@@ -87,11 +87,15 @@ pub(super) const TIOCSTI: libc::c_ulong = 0x8001_7472;
 /// it (TIOCSTI): the `on-a-terminal` role runs on a new pseudo-terminal and checks.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn a_worker_on_a_terminal_cannot_type_into_it() {
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
+    // Its other streams are pipes, whatever runs the tests: the role knows which is a terminal.
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
         .env(ROLE, "on-a-terminal")
-        .status()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
         .unwrap();
-    assert!(status.success(), "{status}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{}: {said}", output.status);
 }
 
 /// The `on-a-terminal` role: its standard input is a new pseudo-terminal.
@@ -175,6 +179,15 @@ pub(super) fn on_a_terminal() {
         (after.c_lflag & settings_only, after.c_cc),
         (before.c_lflag & settings_only, before.c_cc)
     );
+    drop(worker);
+    // A controller, whose name opens a new terminal, is no terminal: the worker gets none.
+    // SAFETY: dup2 takes the controller's descriptor, which lives for the call.
+    let moved = unsafe { libc::dup2(controller.as_raw_fd(), libc::STDIN_FILENO) };
+    assert_eq!(moved, libc::STDIN_FILENO);
+    let mut worker = Worker::start_on_terminal(Options::new(), &required()).unwrap();
+    let stderr = worker.call(b"stderr", 100).unwrap();
+    let null = std::fs::File::open("/dev/null").unwrap();
+    assert_eq!(stderr.as_str().unwrap(), identity(null.as_raw_fd()));
 }
 
 /// The settings of the terminal on `descriptor`.
