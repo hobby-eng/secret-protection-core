@@ -89,6 +89,8 @@ fn main() {
         Ok("impersonating-sibling") => windows::an_impersonating_sibling_keeps_its_own_integrity(),
         #[cfg(windows)]
         Ok("limited-windows") => windows::limited_role(),
+        #[cfg(windows)]
+        Ok("limited-later-windows") => windows::limited_later_role(),
         #[cfg(target_os = "linux")]
         Ok("traced") => linux::traced_role(false),
         #[cfg(target_os = "linux")]
@@ -106,17 +108,27 @@ fn main() {
         #[cfg(unix)]
         Ok("inherited") => inherited::inherited_role(),
         #[cfg(unix)]
-        Ok("secret-line") => screen::secret_line_role(),
+        Ok("secret-line") => terminal::secret_line_role(),
         #[cfg(unix)]
-        Ok("terminal-signal") => screen::terminal_signal_role(),
+        Ok("terminal-signal") => terminal::terminal_signal_role(),
         #[cfg(unix)]
-        Ok("fork-guards") => screen::fork_guards_role(),
+        Ok("hidden-reach") => terminal::hidden_reach_role(),
+        #[cfg(target_os = "linux")]
+        Ok("screen-tables") => screen::screen_tables_role(),
+        #[cfg(unix)]
+        Ok("fork-guards") => terminal::fork_guards_role(),
         #[cfg(unix)]
         Ok("screen-session") => screen::screen_session_role(),
         #[cfg(target_os = "linux")]
         Ok("screen-isolated") => screen::screen_isolated_role(),
         #[cfg(target_os = "linux")]
+        Ok("screen-namespace") => screen::screen_namespace_role(),
+        #[cfg(target_os = "linux")]
         Ok("screen-held") => screen::screen_held_role(),
+        #[cfg(target_os = "linux")]
+        Ok("screen-ctrl-c") => terminal::screen_ctrl_c_role(),
+        #[cfg(target_os = "linux")]
+        Ok("screen-lent") => screen::screen_lent_role(),
         #[cfg(target_os = "linux")]
         Ok("screen-prepared") => screen::screen_prepared_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -264,6 +276,14 @@ fn checks() {
             support::role_ended("limited-windows", output.status, &output.stderr);
         },
     );
+    #[cfg(windows)]
+    run(
+        "the memory limit asked after a first isolation nests in its job",
+        || {
+            let output = child("limited-later-windows").wait_with_output().unwrap();
+            support::role_ended("limited-later-windows", output.status, &output.stderr);
+        },
+    );
     #[cfg(target_os = "linux")]
     if support::LINUX_SECCOMP {
         run(
@@ -391,17 +411,27 @@ fn started_and_terminal_checks() {
     #[cfg(unix)]
     run(
         "secret lines come from standard input one at a time, nothing read past them",
-        screen::secret_lines_come_from_standard_input_one_at_a_time,
+        terminal::secret_lines_come_from_standard_input_one_at_a_time,
     );
     #[cfg(unix)]
     run(
         "a signal handler puts the terminal and the private screen back",
-        screen::a_signal_handler_puts_the_terminal_and_the_screen_back,
+        terminal::a_signal_handler_puts_the_terminal_and_the_screen_back,
+    );
+    #[cfg(unix)]
+    run(
+        "a hidden reading pselect could not wait on is refused, the terminal untouched",
+        terminal::a_reading_pselect_cannot_wait_on_is_refused,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a thread with a descriptor table of its own moves no write off the screen's terminal",
+        screen::another_descriptor_table_moves_no_write,
     );
     #[cfg(unix)]
     run(
         "a child of fork leaves its parent's terminal and private screen alone",
-        screen::a_child_of_fork_leaves_its_parents_terminal_alone,
+        terminal::a_child_of_fork_leaves_its_parents_terminal_alone,
     );
     #[cfg(unix)]
     run(
@@ -410,13 +440,33 @@ fn started_and_terminal_checks() {
     );
     #[cfg(target_os = "linux")]
     run(
-        "a private screen entered after isolation shows its text and is cleared",
-        screen::a_private_screen_entered_after_isolation_is_cleared,
+        "a private screen not prepared is refused after isolation",
+        screen::a_private_screen_not_prepared_is_refused_after_isolation,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a screen left in a PID namespace of its own leaves one thread",
+        screen::a_left_screen_leaves_one_thread_in_a_pid_namespace_of_its_own,
     );
     #[cfg(target_os = "linux")]
     run(
         "a stopped screen stays up, its writes refused, until its leave clears it",
         screen::a_clearing_the_handler_could_not_write_is_written_by_the_leave,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "Ctrl+C on a stopped terminal is handled by a thread of its own, the main one busy",
+        terminal::ctrl_c_on_a_stopped_terminal_is_handled_by_another_thread,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a prepared descriptor's copy is used only as it was opened",
+        screen::a_prepared_copy_is_used_only_as_it_was_opened,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a build that aborts on a panic puts the terminal back and leaves the screen",
+        screen::a_build_that_aborts_on_a_panic_puts_the_terminal_back,
     );
     #[cfg(target_os = "linux")]
     run(
@@ -903,6 +953,8 @@ mod leaving;
 mod linux;
 #[cfg(unix)]
 mod screen;
+#[cfg(unix)]
+mod terminal;
 
 #[cfg(windows)]
 mod windows;

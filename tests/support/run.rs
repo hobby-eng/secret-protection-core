@@ -96,6 +96,13 @@ pub(crate) fn skip_role(reason: &str) -> ! {
     std::process::exit(SKIPPED)
 }
 
+/// Ends a role as [`skip_role`] does, but for a reason CI must never have, such as a missing
+/// pseudo-terminal, where it fails instead.
+pub(crate) fn skip_role_off_ci(reason: &str) -> ! {
+    assert!(std::env::var_os("CI").is_none(), "on CI: {reason}");
+    skip_role(reason)
+}
+
 /// The prefix of a line on standard error by which a role says that a part was not checked.
 pub(crate) const NOT_CHECKED: &str = "not checked here: ";
 

@@ -305,3 +305,20 @@ pub(super) fn limited_role() {
         Outcome::NotRequested
     );
 }
+
+/// The `limited-later-windows` role: the memory limit asked after a first isolation, whose job
+/// has the desktop limits already, as the parent of the job it then takes. Both read back, and
+/// the memory limit holds.
+pub(super) fn limited_later_role() {
+    use secret_protection_core::{Isolation, Options};
+    let first = Isolation::enter();
+    assert!(first.desktop_restricted, "{first:?}\n{}", job_state());
+    let later = Isolation::enter_with(Options::new().limit_memory(256));
+    assert!(
+        later.memory_limited && later.desktop_restricted,
+        "{later:?}\nafter: {}",
+        job_state()
+    );
+    let mut past: Vec<u8> = Vec::new();
+    assert!(past.try_reserve_exact(512 << 20).is_err());
+}

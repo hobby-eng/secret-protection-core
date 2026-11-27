@@ -63,12 +63,16 @@ pub(crate) use linux::{attaching_restricted, in_first_user_namespace, one_thread
 pub(crate) use linux::{enter_granting, evidence, shared_mappings};
 #[cfg(any(unix, windows))]
 pub(crate) use typed::Typed;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use unix::stop_output_for_test;
+#[cfg(all(test, unix))]
+pub(crate) use unix::{ErrorTo, PAUSE, pseudo_terminal, set_nonblocking_for_test};
 #[cfg(unix)]
 pub(crate) use unix::{
-    HiddenTerminal, WorkerProcess, close_inherited, input_bytes, keeping_errno, leave_terminal,
-    open_channels, output_on_screen, restore_input_on_signal, run_on_stack, screen_close,
-    screen_mode_back, screen_open, screen_prepare, screen_text, screen_write, starts_clean,
-    worker_streams, write_secret,
+    HiddenTerminal, WorkerProcess, close_inherited, handlers_done, input_bytes, keeping_errno,
+    leave_terminal, open_channels, output_on_screen, restore_input_finally,
+    restore_input_on_signal, run_on_stack, screen_close, screen_mode_back, screen_open,
+    screen_prepare, screen_text, screen_write, starts_clean, worker_streams, write_secret,
 };
 #[cfg(not(any(unix, windows)))]
 pub(crate) use unsupported::{
@@ -76,10 +80,10 @@ pub(crate) use unsupported::{
 };
 #[cfg(windows)]
 pub(crate) use windows::{
-    HiddenTerminal, WorkerProcess, enter, evidence, input_bytes, keeping_errno, leave_terminal,
-    open_channels, output_on_screen, restore_input_on_signal, run_on_stack, screen_close,
-    screen_mode_back, screen_open, screen_prepare, screen_text, screen_write, starts_clean,
-    worker_streams, write_secret,
+    HiddenTerminal, WorkerProcess, enter, evidence, handlers_done, input_bytes, keeping_errno,
+    leave_terminal, open_channels, output_on_screen, restore_input_finally,
+    restore_input_on_signal, run_on_stack, screen_close, screen_mode_back, screen_open,
+    screen_prepare, screen_text, screen_write, starts_clean, worker_streams, write_secret,
 };
 
 /// The refusal of a standard input that is a terminal, which would show the line.
