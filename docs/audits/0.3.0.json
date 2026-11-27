@@ -8488,17 +8488,19 @@
     {
       "id": "AUD-027-SEC011",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "SecretVec skips remaining destructors after an unwinding callback",
       "foundIn": {
         "auditId": "AUD-027",
         "commit": "2e005ae"
       },
       "fixCommits": [
-        "d4dfa0f"
+        "d4dfa0f",
+        "650996f",
+        "a4f06bd"
       ],
       "verificationCommit": null,
-      "evidence": "The ordinary multi-value destructor-panic test passes. Dropping a later caught payload can still skip the page wipe, and a value whose Zeroize panics misses its Drop. AUD-028-SEC007. AUD-027 · AUD-028"
+      "evidence": "The ordinary multi-value destructor-panic test passes. Dropping a later caught payload can still skip the page wipe, and a value whose Zeroize panics misses its Drop. AUD-028-SEC007. Page wipe before later payloads in `650996f` (AUD-028-SEC007, verified); cuts and the WebAssembly backend in `a4f06bd` (AUD-029-SEC007). AUD-027 · AUD-028"
     },
     {
       "id": "AUD-028-API001",
@@ -8585,10 +8587,11 @@
         "commit": "1c37f67"
       },
       "fixCommits": [
-        "7c94269"
+        "7c94269",
+        "a4f06bd"
       ],
       "verificationCommit": null,
-      "evidence": "The new error exposes unconfirmed termination. The duplicate cleanup path can misclassify an already ended child. See AUD-029-API001. No native Windows run. AUD-029."
+      "evidence": "The new error exposes unconfirmed termination. The duplicate cleanup path can misclassify an already ended child. See AUD-029-API001. No native Windows run. One cleanup owner from `a4f06bd` (AUD-029-API001). AUD-029."
     },
     {
       "id": "AUD-028-DOC001",
@@ -8653,17 +8656,18 @@
     {
       "id": "AUD-028-SEC004",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "Revoked Unix screen writes can return to an unbounded wait",
       "foundIn": {
         "auditId": "AUD-028",
         "commit": "1c37f67"
       },
       "fixCommits": [
-        "e0c5b6d"
+        "e0c5b6d",
+        "4569e0d"
       ],
       "verificationCommit": null,
-      "evidence": "Readiness-slice checks and writer lifetime accounting improved. The fallback can still block inside write, which the held-output role does not establish. See AUD-029-SEC006. AUD-029."
+      "evidence": "Readiness-slice checks and writer lifetime accounting improved. The fallback can still block inside write, which the held-output role does not establish. See AUD-029-SEC006. The copy that waited is gone in `4569e0d`: every write goes through a descriptor that does not wait (AUD-029-SEC006). AUD-029."
     },
     {
       "id": "AUD-028-SEC005",
@@ -8683,17 +8687,18 @@
     {
       "id": "AUD-028-SEC006",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "Hidden terminal restoration can use an endpoint after its lease ends",
       "foundIn": {
         "auditId": "AUD-028",
         "commit": "1c37f67"
       },
       "fixCommits": [
-        "e0c5b6d"
+        "e0c5b6d",
+        "4569e0d"
       ],
       "verificationCommit": null,
-      "evidence": "Handler quiescence and owned Windows handler copy improve restoration. Unix and Windows normal endpoints can still fall back to unstable handles. See AUD-029-SEC004. AUD-029."
+      "evidence": "Handler quiescence and owned Windows handler copy improve restoration. Unix and Windows normal endpoints can still fall back to unstable handles. See AUD-029-SEC004. Readings own copies of every endpoint from `4569e0d` (AUD-029-SEC004). AUD-029."
     },
     {
       "id": "AUD-028-SEC007",
@@ -8728,285 +8733,322 @@
     {
       "id": "AUD-028-SEC009",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Windows readiness probing leaves transient secret key records outside wiping",
       "foundIn": {
         "auditId": "AUD-028",
         "commit": "1c37f67"
       },
       "fixCommits": [
-        "e0c5b6d"
+        "e0c5b6d",
+        "4569e0d"
       ],
       "verificationCommit": null,
-      "evidence": "Record extraction is now in place and a wipe is attempted. The padding contract of the new destructor remains open as AUD-029-SEC003. AUD-029."
+      "evidence": "Record extraction is now in place and a wipe is attempted. The padding contract of the new destructor remains open as AUD-029-SEC003. The wipe reads no padding from `4569e0d` (AUD-029-SEC003). AUD-029."
     },
     {
       "id": "AUD-029-SEC001",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "Swap policy can be attributed to the wrong mounted object",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "c5b1333"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. The group's folder is opened once under the last cgroup2 mount that holds the group and counts only where it lies on that very mount (`mnt_id` of /proc/self/fdinfo) and lists this process in `cgroup.procs`; the limits are read relative to it, up to the mount's root. Unit test `limits_come_only_from_the_process_own_folder` (another mount, a link, a folder without this process); dropping either check is killed. CORE-53 review 12 found the first form of the fix, which judged covering by mountinfo order and checked the device only, partial; it was replaced before the commit was final. AUD-029."
     },
     {
       "id": "AUD-029-SEC002",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "Cgroup membership parsing can select a different group",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "c5b1333"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. Both /proc files are read as bytes split at line breaks alone; a record of another form or a second `0::` record gives no place. Unit tests `a_group_is_read_byte_for_byte_or_not_at_all` and `a_group_lies_under_the_last_mount_that_holds_it`; a mutant that drops CR is killed. AUD-029."
     },
     {
       "id": "AUD-029-SEC003",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "Windows record wipe assumes initialized struct padding",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "4569e0d"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-028-SEC009"
       ],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. Record's drop wipes through `wipe_unwritten` (MaybeUninit bytes). Clippy for Windows GNU passed; no native Windows run. AUD-029."
     },
     {
       "id": "AUD-029-SEC004",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "Hidden input does not consistently own the endpoints it changes or writes",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "4569e0d"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-028-SEC006"
       ],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. Unix: the streams are copied first and the copies checked, with no fallback; only the copies in use stay, and the input's copy beyond FD_SETSIZE refuses the reading. Role `hidden-reach` takes every number below FD_SETSIZE and expects `Unsupported` with the terminal untouched; removing the check is killed. Windows: the reading owns copies of its input and output handles, and a null or invalid standard handle is refused; no native Windows run. AUD-029."
     },
     {
       "id": "AUD-029-SEC005",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "Terminal aliases can bypass the hidden-input exclusivity check",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "4569e0d"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. One hidden reading per process (one flag, no device key). Unit test `one_hidden_reading_at_a_time_in_the_process` refuses a second reading on another terminal; the old per-device rule fails it. AUD-029."
     },
     {
       "id": "AUD-029-SEC006",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "Private-screen output can outlast cancellation and the panic cleanup budget",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "4569e0d"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-028-SEC004"
       ],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. The Unix screen writes only through a descriptor that does not wait; unprepared after isolation it is refused (`screen-isolated` role), prepared it writes and clears (`screen-prepared` role). Windows writes with a deadline from a helper thread and reports an unconfirmed write as TimedOut; the panic hook bounds the mode's turn too and leaves the handle to the process's end. No native Windows run. AUD-029."
     },
     {
       "id": "AUD-029-SEC007",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "SecretVec truncation can strand a value when its wiping callback unwinds",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "a4f06bd"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-028-SEC007"
       ],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. A cut wipes a value while it is counted; the WebAssembly backend wipes every value under catch_unwind, then drops each in place. Tests `a_value_whose_wipe_panics_in_a_cut_stays_counted`, `a_panicking_wipe_leaves_the_others_wiped_and_all_dropped` and `a_cut_wipes_what_it_drops_and_keeps_a_panicking_one` (the heap backend built for host tests); the old orders are killed. API.md and the SecretVec rustdoc state the panic policy. AUD-029."
     },
     {
       "id": "AUD-029-API001",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Windows startup can report an already ended worker as unconfirmed",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "a4f06bd"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-028-API006"
       ],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. One cleanup owner, `ended_before_it_ran`, which waits on the process whatever TerminateProcess answered. Clippy for Windows GNU passed; no native Windows run. AUD-029."
     },
     {
       "id": "AUD-029-API002",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Unix terminal worker does not verify the terminal reopened by name",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "4569e0d"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. The terminal worker copies the stream, takes its node, refuses names that stand for several terminals or make a new one (`/dev/ptmx` added) and opens only that node, sharing the screen's `reopened`. The `on-a-terminal` role refuses a controller on standard input; removing `/dev/ptmx` is killed. AUD-029."
     },
     {
       "id": "AUD-029-API003",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "The first private-screen owner can miss a concurrent cancellation",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "4569e0d"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-028-SEC001"
       ],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. Entry reserves the session (ENTERING), records the owner, then publishes UP; the handler stops the screen before it restores input. Screen roles passed; no scheduled interleaving test. AUD-029."
     },
     {
       "id": "AUD-029-API004",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Busy computes a rejected overflowing increment on 32-bit targets",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "4569e0d"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-028-SEC005"
       ],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. The increment is computed only where the count has room (`then`); `a_busy_count_belongs_to_its_process` tries the all-ones word through `enter_as`, and `then_some` is killed. No 32-bit run. AUD-029."
     },
     {
       "id": "AUD-029-BLD001",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Release CI omits Clippy on Linux ARM64 and Windows MSVC",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "0fa1a16"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. Clippy runs on the Linux ARM64 and Windows MSVC runners; TARGETS.md rows updated. Takes effect on the next CI run. AUD-029."
     },
     {
       "id": "AUD-029-BLD002",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Externally named cgroup paths have no parser fuzz coverage",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "c5b1333"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-029-SEC002"
       ],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. The `cgroup` fuzz target, raw and in the kernel's form, checks one group record, no `..`, a mount ID of a cgroup2 line and the folder's last names byte for byte; its first run found a relative-root case before the commit. 30 s, exit 0. AUD-029."
     },
     {
       "id": "AUD-029-BLD003",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "WASM-only dependency edits do not trigger the branch RustSec workflow",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "0fa1a16"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. wasm/Cargo.toml and wasm/Cargo.lock are in both path filters. AUD-029."
     },
     {
       "id": "AUD-029-DOC001",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Swap policy documentation omits pre-existing memory charges",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "0fa1a16"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. API, TECHNICAL and rustdoc describe a snapshot of the policy and charges kept after a move; strict callers ask before they allocate. AUD-029."
     },
     {
       "id": "AUD-029-DOC002",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "The attestation example omits the signed tag commit constraint",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "0fa1a16"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. The example passes `--source-digest` from the signed tag; crates.io equality is a comparison of SHA-256 at release. AUD-029."
     },
     {
       "id": "AUD-029-DOC003",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Hidden-input documentation states conflicting signal latency conditions",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "0fa1a16"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. One contract in rustdoc and API.md: at once on the reading thread, with SA_RESTART or not; within 100 ms from another, but for the instant between a wait and its read. AUD-029."
     },
     {
       "id": "AUD-029-DOC004",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "The public line-input failure contract is missing a case",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "0fa1a16"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "Source and contract review. AUD-029."
+      "evidence": "Source and contract review. Each SecretError variant with what returns it; NoMemory names Secret::try_with_capacity; read_secret_line documents OutOfMemory. AUD-029."
     }
   ]
 }
