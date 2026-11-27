@@ -25,7 +25,8 @@ mod worker;
 
 pub(crate) use inherited::close_inherited;
 pub(crate) use screen::{
-    keeping_errno, output_on_screen, screen_left, screen_possible, write_screen,
+    keeping_errno, output_on_screen, screen_left, screen_possible, write_screen, write_screen_now,
+    write_text,
 };
 pub(crate) use terminal::{HiddenTerminal, restore_on_signal as restore_input_on_signal};
 pub(crate) use worker::WorkerProcess;

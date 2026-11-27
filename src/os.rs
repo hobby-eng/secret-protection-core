@@ -68,7 +68,7 @@ pub(crate) use unix::{
     HiddenTerminal, WorkerProcess, close_inherited, input_is_terminal, keeping_errno,
     leave_terminal, open_channels, output_on_screen, read_input_byte, restore_input_on_signal,
     run_on_stack, screen_left, screen_possible, starts_clean, worker_streams, write_screen,
-    write_secret,
+    write_screen_now, write_secret, write_text,
 };
 #[cfg(not(any(unix, windows)))]
 pub(crate) use unsupported::{
@@ -79,7 +79,7 @@ pub(crate) use windows::{
     HiddenTerminal, WorkerProcess, enter, evidence, input_is_terminal, keeping_errno,
     leave_terminal, open_channels, output_on_screen, read_input_byte, restore_input_on_signal,
     run_on_stack, screen_left, screen_possible, starts_clean, worker_streams, write_screen,
-    write_secret,
+    write_screen_now, write_secret, write_text,
 };
 
 /// The isolation without folders to write in.

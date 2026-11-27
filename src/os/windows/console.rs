@@ -41,8 +41,10 @@ const HELD: u64 = 1 << 32;
 /// that claimed it, kept before the switch; 0 for none.
 static SAVED: AtomicU64 = AtomicU64::new(0);
 
-/// Set once a console handler put the input mode back, until a hidden console claims it again.
+/// Set once a console handler takes up putting the input mode back, until a hidden console claims
+/// it again: every reading ends there. [`FLUSHED`] tells whether its flush went through.
 static RESTORED: AtomicBool = AtomicBool::new(false);
+static FLUSHED: AtomicBool = AtomicBool::new(false);
 
 /// Whether a hidden reading has the console switched now: a second would take the first's mode
 /// for the one to restore, and leave the echo off after both. A process has one console.
@@ -80,9 +82,6 @@ impl HiddenTerminal {
     /// takes virtual-terminal input, as on Windows 10 from 1607.
     pub(crate) fn open(ctrl_c: CtrlC) -> io::Result<Self> {
         let input = standard(STD_INPUT_HANDLE);
-        let original = mode(input).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "standard input is no console")
-        })?;
         let (off, on) = match ctrl_c {
             CtrlC::Key => (SWITCHED_OFF, 0),
             CtrlC::Signal => (
@@ -90,15 +89,25 @@ impl HiddenTerminal {
                 ENABLE_PROCESSED_INPUT,
             ),
         };
+        // The console is claimed before its mode is read: another reading's hidden mode is no
+        // mode to put back.
         if SWITCHED.swap(true, Ordering::AcqRel) {
             return Err(io::Error::new(
                 io::ErrorKind::ResourceBusy,
                 "another hidden reading has the console switched; nothing was read",
             ));
         }
-        // From the moment before the switch a console handler can put the mode back. Its mark is
-        // cleared first: no other reading has the console switched, so none still needs it.
+        let Some(original) = mode(input) else {
+            SWITCHED.store(false, Ordering::Release);
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "standard input is no console",
+            ));
+        };
+        // From the moment before the switch a console handler can put the mode back. Its marks
+        // are cleared first: no other reading has the console switched, so none still needs them.
         RESTORED.store(false, Ordering::Release);
+        FLUSHED.store(false, Ordering::Release);
         let claimed = (SAVED.compare_exchange(
             0,
             HELD | u64::from(original),
@@ -160,7 +169,7 @@ impl HiddenTerminal {
         use windows_sys::Win32::Foundation::{
             ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_INVALID_HANDLE,
         };
-        let wide: Vec<u16> = text.encode_utf16().collect();
+        let wide = zeroize::Zeroizing::new(text.encode_utf16().collect::<Vec<u16>>());
         while let Some(&output) = self.outputs.first() {
             match write_wide(output, &wide) {
                 Err(error)
@@ -310,8 +319,8 @@ impl HiddenTerminal {
 
     fn put_back(&mut self) -> io::Result<()> {
         // After a console handler's restore the keys typed since, which the console showed, stay
-        // for the next reader, as on Unix.
-        let handled = self.claimed && RESTORED.load(Ordering::Acquire);
+        // for the next reader, as on Unix, where its own flush went through.
+        let handled = self.claimed && FLUSHED.load(Ordering::Acquire);
         // SAFETY: the console input handle of this process.
         let flushed =
             !self.switched || handled || unsafe { FlushConsoleInputBuffer(self.input) } != 0;
@@ -348,12 +357,15 @@ pub(crate) fn restore_on_signal() {
         return;
     }
     let input = standard(STD_INPUT_HANDLE);
-    // SAFETY: the console input handle of this process, and the mode read before the switch.
-    unsafe {
-        FlushConsoleInputBuffer(input);
-        SetConsoleMode(input, original);
-    }
+    // Readings end from here on, whatever the calls below achieve.
     RESTORED.store(true, Ordering::Release);
+    // SAFETY: the console input handle of this process, and the mode read before the switch.
+    let flushed = unsafe {
+        let flushed = FlushConsoleInputBuffer(input) != 0;
+        SetConsoleMode(input, original);
+        flushed
+    };
+    FLUSHED.store(flushed, Ordering::Release);
 }
 
 /// Runs `work` and puts the thread's last error back as it was, as the Unix side keeps `errno`.
@@ -366,17 +378,50 @@ pub(crate) fn keeping_errno(work: impl FnOnce()) {
 }
 
 /// Whether standard input is a console, or a terminal of MSYS or Cygwin, as mintty gives one: a
-/// pipe that echoes what is typed, which the standard library recognizes by its name.
+/// pipe that echoes what is typed, which its name tells, as the standard library tells it. Asked
+/// of the system by the raw handle, which may be no valid one.
 pub(crate) fn input_is_terminal() -> bool {
-    use std::io::IsTerminal;
     let input = standard(STD_INPUT_HANDLE);
     if input.is_null() || input == INVALID_HANDLE_VALUE {
         return false;
     }
-    // SAFETY: a standard handle of this process, neither null nor invalid, which stays open while
-    // it is borrowed here.
-    mode(input).is_some()
-        || unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(input) }.is_terminal()
+    mode(input).is_some() || msys_terminal(input)
+}
+
+/// Whether `handle` is the pipe of an MSYS or Cygwin terminal: `msys-` or `cygwin-` and `-pty`
+/// in its name.
+fn msys_terminal(handle: HANDLE) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_TYPE_PIPE, FileNameInfo, GetFileInformationByHandleEx, GetFileType,
+    };
+    /// FILE_NAME_INFO with room for a name of 260 units.
+    #[repr(C)]
+    struct NameInfo {
+        length: u32,
+        name: [u16; 260],
+    }
+    // SAFETY: reads the type of a handle of this process; an invalid one answers unknown.
+    if unsafe { GetFileType(handle) } != FILE_TYPE_PIPE {
+        return false;
+    }
+    let mut info = NameInfo {
+        length: 0,
+        name: [0; 260],
+    };
+    let size = u32::try_from(std::mem::size_of::<NameInfo>()).unwrap_or(0);
+    // SAFETY: writes at most `size` bytes into `info`, which lives for the call.
+    if unsafe { GetFileInformationByHandleEx(handle, FileNameInfo, (&raw mut info).cast(), size) }
+        == 0
+    {
+        return false;
+    }
+    let units = usize::try_from(info.length / 2).unwrap_or(usize::MAX);
+    let Some(name) = info.name.get(..units) else {
+        return false;
+    };
+    let name = String::from_utf16_lossy(name);
+    let name = name.rsplit('\\').next().unwrap_or(&name);
+    (name.starts_with("msys-") || name.starts_with("cygwin-")) && name.contains("-pty")
 }
 
 /// Reads one byte of standard input, which is no console, into `byte`; `false` at the end of the
@@ -453,11 +498,26 @@ pub(crate) fn screen_left() {
     }
 }
 
-/// Whether standard output and standard error are consoles: a process has one console.
+/// Whether standard output and standard error are one console screen buffer: the same kernel
+/// object, as a console can have several buffers. Handles opened apart count as different.
 pub(crate) fn output_on_screen() -> bool {
-    [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
-        .into_iter()
-        .all(|which| mode(standard(which)).is_some())
+    use windows_sys::Win32::Foundation::CompareObjectHandles;
+    let (output, error) = (standard(STD_OUTPUT_HANDLE), standard(STD_ERROR_HANDLE));
+    // SAFETY: compares two handles of this process; an invalid one answers false.
+    mode(output).is_some()
+        && mode(error).is_some()
+        && unsafe { CompareObjectHandles(output, error) } != 0
+}
+
+/// As [`write_screen`]: a console takes no flow control from a handler's point of view.
+pub(crate) fn write_screen_now(bytes: &[u8]) -> io::Result<()> {
+    write_screen(bytes)
+}
+
+/// Writes `text` whole to standard error's console, as UTF-16 in a buffer that is wiped.
+pub(crate) fn write_text(text: &str) -> io::Result<()> {
+    let wide = zeroize::Zeroizing::new(text.encode_utf16().collect::<Vec<u16>>());
+    write_wide(standard(STD_ERROR_HANDLE), &wide)
 }
 
 /// A standard handle of this process, which it keeps open; a missing one is no console.

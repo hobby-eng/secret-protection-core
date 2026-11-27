@@ -27,10 +27,10 @@ fn up_here() -> bool {
     UP.load(Ordering::SeqCst) && ENTERED_BY.load(Ordering::SeqCst) == std::process::id()
 }
 
-/// The alternate screen of standard error's terminal, as `less` shows a file: what is drawn there
-/// never reaches the main screen or its scrollback. Leaving it, by [`PrivateScreen::leave`], the
-/// drop or [`restore_terminal_on_signal`], clears it first. The program draws on standard error,
-/// and on standard output where [`PrivateScreen::shows_output`] says the screen holds it too.
+/// The alternate screen of standard error's terminal, as `less` shows a file, which leaving clears
+/// first. It asks the terminal for that screen and cannot tell whether it has one: GNU Screen
+/// without `altscreen on`, or a serial console, shows what is drawn on its main screen and keeps
+/// it in scrollback. A secret goes through [`PrivateScreen::write`], to the terminal entered on.
 pub struct PrivateScreen {
     left: bool,
 }
@@ -60,8 +60,8 @@ impl PrivateScreen {
         if let Err(error) = crate::os::write_screen(ENTER) {
             // Entered or not, it is cleared and left before the error goes back.
             if crate::os::write_screen(LEAVE).is_ok() {
-                UP.store(false, Ordering::SeqCst);
                 crate::os::screen_left();
+                UP.store(false, Ordering::SeqCst);
             }
             return Err(error);
         }
@@ -74,11 +74,16 @@ impl PrivateScreen {
         UP.load(Ordering::SeqCst)
     }
 
-    /// Whether standard output shows on the private screen: it is the same terminal as standard
-    /// error. Output that goes to another terminal would stay on that one's main screen, so a
-    /// secret result goes to standard output only where this holds.
+    /// Whether standard output is the very terminal of standard error: the same device node on
+    /// Unix, the same console handle on Windows. Where that cannot be told it is false.
     pub fn shows_output() -> bool {
         crate::os::output_on_screen()
+    }
+
+    /// Writes `text` whole to the private screen, on the terminal it was entered on, standard
+    /// error; on Windows as UTF-16 in a buffer that is wiped.
+    pub fn write(&self, text: &str) -> io::Result<()> {
+        crate::os::write_text(text)
     }
 
     /// Clears the screen and moves to its top left, for what comes next in its place.
@@ -116,23 +121,25 @@ fn leave_now() -> io::Result<()> {
         return Ok(());
     }
     crate::os::write_screen(LEAVE)?;
-    UP.store(false, Ordering::SeqCst);
+    // Up until its mode came back too, which a new screen would otherwise race.
     crate::os::screen_left();
+    UP.store(false, Ordering::SeqCst);
     Ok(())
 }
 
-/// Leaves a private screen that is up, clearing it, and puts back the terminal that a
-/// [`crate::HiddenInput`] or [`crate::read_hidden_line`] switched, with only the calls a signal
-/// handler may make: no lock, no allocation; on Windows from a console control handler. The
-/// handler then ends the process. Only the process that entered the screen or switched the
-/// terminal puts it back: a child of `fork` leaves its parent's alone.
+/// Puts back the terminal that a [`crate::HiddenInput`] or [`crate::read_hidden_line`] switched,
+/// then leaves a private screen that is up, clearing it where the terminal takes output now, with
+/// only the calls a signal handler may make: no lock, no allocation; on Windows from a console
+/// control handler. Only the process that entered the screen or switched the terminal acts: a
+/// child of `fork` leaves its parent's alone.
 pub fn restore_terminal_on_signal() {
     crate::os::keeping_errno(|| {
-        if up_here() && crate::os::write_screen(LEAVE).is_ok() {
-            UP.store(false, Ordering::SeqCst);
-            crate::os::screen_left();
-        }
+        // The input first: a terminal whose output is stopped takes no clearing until it resumes.
         crate::os::restore_input_on_signal();
+        if up_here() && crate::os::write_screen_now(LEAVE).is_ok() {
+            crate::os::screen_left();
+            UP.store(false, Ordering::SeqCst);
+        }
     });
 }
 
