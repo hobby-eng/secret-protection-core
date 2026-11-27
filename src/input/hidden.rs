@@ -24,7 +24,23 @@ pub enum CtrlC {
 /// [`CtrlC`] says, as the terminal reads back before anything is read. The keys waiting when it
 /// opens are dropped. [`HiddenInput::restore`], or the drop, puts the settings back and drops
 /// the keys typed and not read, but for those typed after a signal handler's restore.
-pub struct HiddenInput(crate::os::HiddenTerminal);
+///
+/// It belongs to the thread that opened it, as a [`crate::Worker`] does, and is neither `Send`
+/// nor `Sync`; another thread puts the terminal back with [`crate::restore_terminal_on_signal`].
+///
+/// ```compile_fail
+/// fn sent<T: Send>() {}
+/// sent::<secret_protection_core::HiddenInput>();
+/// ```
+///
+/// ```compile_fail
+/// fn shared<T: Sync>() {}
+/// shared::<secret_protection_core::HiddenInput>();
+/// ```
+pub struct HiddenInput(
+    crate::os::HiddenTerminal,
+    std::marker::PhantomData<*const ()>,
+);
 
 impl HiddenInput {
     /// Switches the terminal of standard input, else of standard error, and refuses unless the
@@ -34,7 +50,11 @@ impl HiddenInput {
     /// panic, the first call installs a panic hook that puts the terminal back.
     pub fn open(ctrl_c: CtrlC) -> io::Result<Self> {
         crate::screen::restore_on_abort();
-        crate::os::HiddenTerminal::open(ctrl_c).map(Self)
+        if crate::screen::sealed() {
+            return Err(crate::screen::ending_input());
+        }
+        crate::os::HiddenTerminal::open(ctrl_c)
+            .map(|terminal| Self(terminal, std::marker::PhantomData))
     }
 
     /// The next character typed, `None` at the end of the input: Enter as `'\r'` or `'\n'`, an
