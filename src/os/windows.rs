@@ -89,19 +89,25 @@ static WORKING_SET_RAISED: Once = Once::new();
 impl Pages {
     /// `bytes` bytes, at least one, in pages of their own.
     pub(crate) fn new(bytes: usize) -> Self {
-        let start = commit(bytes).unwrap_or_else(|| super::out_of_memory(bytes));
+        Self::try_new(bytes).unwrap_or_else(|| super::out_of_memory(bytes))
+    }
+
+    /// Like [`Pages::new`], or `None` where Windows commits no pages, where `new` ends the
+    /// process.
+    pub(crate) fn try_new(bytes: usize) -> Option<Self> {
+        let start = commit(bytes)?;
         WORKING_SET_RAISED.call_once(|| {
             move_working_set(WORKING_SET_RAISE.cast_signed());
         });
         // SAFETY: VirtualLock only changes how Windows keeps the pages of the region just made.
         let locked = unsafe { VirtualLock(start.as_ptr().cast(), bytes) } != 0;
-        Self {
+        Some(Self {
             start,
             bytes,
             locked,
             excluded: exclude_from_reports(start, bytes),
             raised: 0,
-        }
+        })
     }
 
     /// Commits pages and attempts to grow the working set. `VirtualLock` determines whether

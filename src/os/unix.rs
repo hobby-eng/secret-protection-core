@@ -27,8 +27,14 @@ pub(crate) use worker::WorkerProcess;
 impl Pages {
     /// `bytes` bytes, at least one, in pages of their own.
     pub(crate) fn new(bytes: usize) -> Self {
+        Self::try_new(bytes).unwrap_or_else(|| super::out_of_memory(bytes))
+    }
+
+    /// Like [`Pages::new`], or `None` where the system gives no pages, where `new` ends the
+    /// process.
+    pub(crate) fn try_new(bytes: usize) -> Option<Self> {
         if !forks::watched() {
-            super::out_of_memory(bytes);
+            return None;
         }
         #[cfg(target_os = "linux")]
         if let Some(start) = super::linux::secret_pages(bytes) {
@@ -36,16 +42,16 @@ impl Pages {
             // `locked` promises: on a newer kernel the mapping itself carries no lock.
             // `secret_pages` keeps the mapping out of a child process (MADV_DONTFORK) or gives it
             // back.
-            return Self {
+            return Some(Self {
                 start,
                 bytes,
                 locked: true,
                 out_of_dumps: true,
                 out_of_children: true,
                 generation: forks::generation(),
-            };
+            });
         }
-        Self::anonymous(bytes, Purpose::Secret).unwrap_or_else(|| super::out_of_memory(bytes))
+        Self::anonymous(bytes, Purpose::Secret)
     }
 
     /// The work area of a computation: anonymous pages as for a secret, never secret memory, or

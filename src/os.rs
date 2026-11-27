@@ -398,11 +398,16 @@ mod heap {
         }
 
         /// `None` when the allocator has no such buffer, where `new` would end the program.
-        pub(crate) fn work_area(bytes: usize) -> Option<Self> {
+        pub(crate) fn try_new(bytes: usize) -> Option<Self> {
             let mut area = Vec::new();
             area.try_reserve_exact(bytes).ok()?;
             area.resize(bytes, 0);
             Some(Self(area.into_boxed_slice()))
+        }
+
+        /// As [`Pages::try_new`]: a heap has no other kind of pages.
+        pub(crate) fn work_area(bytes: usize) -> Option<Self> {
+            Self::try_new(bytes)
         }
 
         pub(crate) fn as_slice(&self) -> &[u8] {

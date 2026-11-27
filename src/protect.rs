@@ -32,7 +32,7 @@ pub enum SecretError {
     /// back before any byte was put in them. A lock limit, such as `RLIMIT_MEMLOCK`, is the usual
     /// reason.
     NotLocked,
-    /// The system gave no pages for a work area.
+    /// The system gave no pages for a work area, or for a buffer made with [`Secret::try_zeroed`].
     NoMemory,
 }
 
@@ -146,6 +146,18 @@ impl Secret {
         secret
     }
 
+    /// Like [`Secret::zeroed`], but refuses with [`SecretError::NoMemory`] where the system gives
+    /// no pages, rather than ending the process: for a library whose secret's size its caller sets.
+    /// Pages that could not be locked are taken, as by `zeroed`: check [`Secret::is_locked`].
+    pub fn try_zeroed(bytes: usize) -> Result<Self, SecretError> {
+        let pages = Pages::try_new(bytes.max(1)).ok_or(SecretError::NoMemory)?;
+        Ok(Self {
+            pages,
+            capacity: bytes,
+            len: bytes,
+        })
+    }
+
     /// The bytes pushed so far, to change in place; as a slice, they cannot outgrow the buffer.
     pub fn as_mut_bytes(&mut self) -> &mut [u8] {
         &mut self.pages.as_mut_slice()[..self.len]
@@ -211,6 +223,15 @@ impl WorkArea {
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
         self.writable_borrowed = true;
         self.pages.as_mut_slice()
+    }
+
+    /// Wipes the whole area in place, with writes the compiler keeps, as its drop does: between
+    /// the rounds of a computation that keeps one area, such as a password hash's memory. An area
+    /// never borrowed for writing is zero already and is left untouched, its pages uncommitted.
+    pub fn wipe(&mut self) {
+        if self.writable_borrowed && self.pages.here() {
+            self.pages.as_mut_slice().zeroize();
+        }
     }
 
     /// Whether the system keeps the pages in memory, never in swap.
@@ -666,6 +687,34 @@ mod tests {
         assert!(!area.writable_borrowed);
         assert_eq!(area.as_mut_slice(), &[0; 8]);
         assert!(area.writable_borrowed);
+    }
+
+    #[test]
+    fn a_work_area_is_wiped_in_place_between_rounds() {
+        let mut area = WorkArea::new(16).unwrap();
+        // Untouched, it stays as it is: nothing is written into its pages.
+        area.wipe();
+        assert!(!area.writable_borrowed);
+        area.as_mut_slice().copy_from_slice(b"public round one");
+        area.wipe();
+        assert_eq!(area.as_slice(), &[0; 16]);
+        area.as_mut_slice()[..9].copy_from_slice(b"round two");
+        assert_eq!(&area.as_slice()[..9], b"round two");
+    }
+
+    #[test]
+    fn a_fallible_zeroed_secret_holds_its_zero_bytes() {
+        let mut secret = Secret::try_zeroed(32).unwrap();
+        assert_eq!(secret.as_bytes(), &[0; 32]);
+        assert_eq!(secret.capacity(), 32);
+        secret.as_mut_bytes()[..6].copy_from_slice(b"public");
+        assert_eq!(&secret.as_bytes()[..6], b"public");
+        assert_eq!(Secret::try_zeroed(0).unwrap().as_bytes(), b"");
+        // Past what any address space maps: refused, not the end of the process.
+        assert_eq!(
+            Secret::try_zeroed(usize::MAX).unwrap_err(),
+            SecretError::NoMemory
+        );
     }
 
     /// The range and the permissions of the mapping that holds `address`, as /proc/self/maps lists
