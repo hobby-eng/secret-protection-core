@@ -16,9 +16,9 @@ use heap::Typed as Storage;
 
 /// Secret values of a type in pages of their own, as a [`crate::Secret`]'s bytes: locked, out of
 /// core dumps and child processes where the system allows, between guard pages, never grown. On
-/// drop each value is wiped and dropped in place, then the pages whole, padding included. Memory
-/// a value owns elsewhere, as a `String`'s, needs a protected owner too. WebAssembly keeps the
-/// values on the heap, wiped on drop. A child of `fork` must leave them alone.
+/// drop each value is wiped and dropped in place, then the pages whole, a value's panic caught till
+/// then. Memory a value owns elsewhere, as a `String`'s, needs a protected owner too. WebAssembly
+/// keeps the values on the heap, wiped on drop. A child of `fork` must leave them alone.
 pub struct SecretVec<T: Zeroize>(Storage<T>);
 
 impl<T: Zeroize> SecretVec<T> {
@@ -148,8 +148,12 @@ impl<T: Zeroize> fmt::Debug for SecretVec<T> {
     }
 }
 
-/// WebAssembly's values, on the heap: no pages of their own there.
-#[cfg(not(any(unix, windows)))]
+/// WebAssembly's values, on the heap: no pages of their own there. Built for the tests too.
+#[cfg(any(test, not(any(unix, windows))))]
+#[cfg_attr(
+    all(test, any(unix, windows)),
+    expect(dead_code, reason = "used on WebAssembly; here only its tests use it")
+)]
 mod heap {
     use zeroize::Zeroize;
 
@@ -212,7 +216,90 @@ mod heap {
 
     impl<T: Zeroize> Drop for Typed<T> {
         fn drop(&mut self) {
+            // As in pages: every value is wiped before any is dropped, the last first, a panic of
+            // either step caught so that the rest go on; then the room whole, before the first
+            // panic goes on.
+            let mut caught = Vec::new();
+            for value in &mut self.values {
+                let wiped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    value.zeroize();
+                }));
+                caught.extend(wiped.err());
+            }
+            // Dropped in place, the last first: a value whose wipe panicked is copied nowhere.
+            while let Some(last) = self.values.len().checked_sub(1) {
+                let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.values.truncate(last);
+                }));
+                caught.extend(dropped.err());
+            }
             self.values.zeroize();
+            crate::os::resume_first_panic(caught);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A value that counts its wipes and drops, and whose wipe panics where told to.
+        struct Stubborn<'a> {
+            counts: &'a std::cell::Cell<(usize, usize)>,
+            wipe_panics: bool,
+        }
+
+        impl Zeroize for Stubborn<'_> {
+            fn zeroize(&mut self) {
+                let (wipes, drops) = self.counts.get();
+                self.counts.set((wipes + 1, drops));
+                assert!(!self.wipe_panics, "a value's wipe panics");
+            }
+        }
+
+        impl Drop for Stubborn<'_> {
+            fn drop(&mut self) {
+                let (wipes, drops) = self.counts.get();
+                self.counts.set((wipes, drops + 1));
+            }
+        }
+
+        /// A wipe that panics leaves the other values wiped and every value dropped, and the
+        /// panic goes on.
+        #[test]
+        fn a_panicking_wipe_leaves_the_others_wiped_and_all_dropped() {
+            let counts = std::cell::Cell::new((0, 0));
+            let mut values = Typed::try_new(3).unwrap();
+            for wipe_panics in [true, false, false] {
+                let value = Stubborn {
+                    counts: &counts,
+                    wipe_panics,
+                };
+                assert!(values.push(value).is_ok());
+            }
+            let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(values)));
+            assert!(dropped.is_err());
+            assert_eq!(counts.get(), (3, 3));
+        }
+
+        /// A cut wipes and drops the values after it; one whose wipe panics stays counted.
+        #[test]
+        fn a_cut_wipes_what_it_drops_and_keeps_a_panicking_one() {
+            let counts = std::cell::Cell::new((0, 0));
+            let mut values = Typed::try_new(3).unwrap();
+            for wipe_panics in [false, true, false] {
+                let value = Stubborn {
+                    counts: &counts,
+                    wipe_panics,
+                };
+                assert!(values.push(value).is_ok());
+            }
+            values.truncate(2);
+            assert_eq!((values.len(), counts.get()), (2, (1, 1)));
+            let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| values.truncate(0)));
+            assert!(cut.is_err());
+            assert_eq!(values.len(), 2);
+            let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(values)));
+            assert!(dropped.is_err());
         }
     }
 }

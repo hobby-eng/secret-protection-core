@@ -56,16 +56,31 @@ impl WorkerProcess {
         if passed(deadline) {
             return Err(late());
         }
-        let program = std::env::current_exe()?;
+        // A step that failed after the deadline counts as late, whatever its own error, which its
+        // text keeps; the one place that turns errors so. Each step starts only in time.
+        let late_once_passed = |error: io::Error| late_past(deadline, error);
+        let in_time = || {
+            if passed(deadline) {
+                Err(late())
+            } else {
+                Ok(())
+            }
+        };
+        let program = std::env::current_exe().map_err(late_once_passed)?;
         let path: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
-        let container = Container::of(&path)?;
-        let (pipe, name) = listen(&container)?;
-        let launch_nonce = random_u128()?;
-        let (process, id) = container.start(
-            &path,
-            &format!("{setting},{name},{launch_nonce:032x}"),
-            deadline,
-        )?;
+        in_time()?;
+        let container = Container::of(&path).map_err(late_once_passed)?;
+        in_time()?;
+        let (pipe, name) = listen(&container).map_err(late_once_passed)?;
+        in_time()?;
+        let launch_nonce = random_u128().map_err(late_once_passed)?;
+        let (process, id) = container
+            .start(
+                &path,
+                &format!("{setting},{name},{launch_nonce:032x}"),
+                deadline,
+            )
+            .map_err(late_once_passed)?;
         let mut worker = Self {
             to: None,
             from: None,
@@ -74,14 +89,14 @@ impl WorkerProcess {
             launch_nonce,
         };
         let process: HANDLE = worker.process.as_raw_handle().cast();
-        let accepted = accept(&pipe, process, id, deadline).and_then(|()| {
+        let accepted = accept(&pipe, process, id, deadline).and_then(|()| pipe.try_clone());
+        match accepted.map_err(late_once_passed).and_then(|second| {
             if passed(deadline) {
                 Err(late())
             } else {
-                Ok(())
+                Ok(second)
             }
-        });
-        match accepted.and_then(|()| pipe.try_clone()) {
+        }) {
             Ok(second) => {
                 worker.to = Some(File::from(pipe));
                 worker.from = Some(File::from(second));
@@ -105,7 +120,7 @@ impl WorkerProcess {
         if deadline.is_none() {
             return work(self, None);
         }
-        let watched = self.process.try_clone()?;
+        let watched = (self.process.try_clone()).map_err(|error| late_past(deadline, error))?;
         within(&watched, deadline, || work(self, None))
     }
 
@@ -236,7 +251,8 @@ fn within<T>(
         return Err(late());
     }
     let state = Arc::new(AtomicU8::new(RUNNING));
-    let watched = process.try_clone()?;
+    let late_now = |error| late_past(Some(deadline), error);
+    let watched = process.try_clone().map_err(late_now)?;
     let (done, waiting) = channel::<()>();
     let watchdog = {
         let state = Arc::clone(&state);
@@ -253,7 +269,8 @@ fn within<T>(
                     // SAFETY: ends the worker through a handle this thread owns, with that right.
                     unsafe { TerminateProcess(watched.as_raw_handle().cast(), 1) };
                 }
-            })?
+            })
+            .map_err(late_now)?
     };
     let result = work();
     let in_time = state
@@ -271,15 +288,27 @@ fn within<T>(
     result
 }
 
+/// `error`, as `TimedOut` keeping its text where `deadline` has passed: the one mapping of a
+/// failure past the deadline, of the start, the startup report and its watchdog alike.
+fn late_past(deadline: Option<std::time::Instant>, error: io::Error) -> io::Error {
+    if passed(deadline) && error.kind() != io::ErrorKind::TimedOut {
+        io::Error::new(io::ErrorKind::TimedOut, format!("{}: {error}", late()))
+    } else {
+        error
+    }
+}
+
 /// Ends the suspended worker `process`, which never ran, after `error` stopped its start, and
-/// waits up to 2 seconds for it to be gone: the error says so where that cannot be confirmed.
+/// waits up to 2 seconds for it to be gone, whatever the request to end it answered, as a worker
+/// already gone refuses it: the error says so where its end cannot be confirmed. The one cleanup
+/// of a start that failed.
 fn ended_before_it_ran(process: &OwnedHandle, error: io::Error) -> io::Error {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
     // SAFETY: the full handle of the worker this call made, which the caller owns.
     let ended = unsafe {
-        TerminateProcess(process.as_raw_handle(), 1) != 0
-            && WaitForSingleObject(process.as_raw_handle(), 2000) == WAIT_OBJECT_0
+        TerminateProcess(process.as_raw_handle(), 1);
+        WaitForSingleObject(process.as_raw_handle(), 2000) == WAIT_OBJECT_0
     };
     if ended {
         error
@@ -392,13 +421,14 @@ fn accept(
     let pipe: HANDLE = pipe.as_raw_handle().cast();
     loop {
         // Checked on every turn, also after another process was put off: one that keeps taking
-        // the pipe holds the start no longer than the deadline or the worker's life.
+        // the pipe holds the start no longer than the deadline or the worker's life. The time
+        // comes first: a worker that ended past the deadline is a late start.
+        if passed(deadline) {
+            return Err(late());
+        }
         // SAFETY: asks, without waiting, whether the worker has ended.
         if unsafe { WaitForSingleObject(process, 0) } == WAIT_OBJECT_0 {
             return Err(io::Error::other("the worker did not open its pipe"));
-        }
-        if passed(deadline) {
-            return Err(late());
         }
         // SAFETY: the pipe does not wait, so the call returns at once; the error is its own.
         // Such a pipe answers yes only to say that it listens again after a client was put off.
@@ -540,10 +570,8 @@ impl Container {
         if passed(deadline) {
             return Err(late());
         }
-        // A step of the preparation that failed after the deadline counts as late.
-        let (process, thread, id) = self
-            .create(path, setting, CREATE_SUSPENDED, deadline)
-            .map_err(|error| if passed(deadline) { late() } else { error })?;
+        // A failure past the deadline is turned late by the caller, its text kept.
+        let (process, thread, id) = self.create(path, setting, CREATE_SUSPENDED, deadline)?;
         let ready = self
             .give_start_up_list(&process)
             .and_then(|()| limited_process(&process))
@@ -672,12 +700,12 @@ impl Container {
     }
 }
 
-/// Retain only the rights used to wait for and terminate the worker.
+/// Retain only the rights used to wait for and terminate the worker; a failure leaves the worker
+/// to the start's cleanup ([`ended_before_it_ran`]).
 fn limited_process(process: &OwnedHandle) -> io::Result<OwnedHandle> {
     use windows_sys::Win32::Foundation::DuplicateHandle;
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
-        WaitForSingleObject,
+        GetCurrentProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     };
     let mut limited = ptr::null_mut();
     // SAFETY: both process pseudo handles name the caller. The source is owned throughout;
@@ -694,11 +722,7 @@ fn limited_process(process: &OwnedHandle) -> io::Result<OwnedHandle> {
             0,
         ) == 0
         {
-            let error = io::Error::last_os_error();
-            if TerminateProcess(process.as_raw_handle().cast(), 1) != 0 {
-                WaitForSingleObject(process.as_raw_handle().cast(), 1000);
-            }
-            return Err(error);
+            return Err(io::Error::last_os_error());
         }
         Ok(OwnedHandle::from_raw_handle(limited.cast()))
     }
@@ -715,8 +739,8 @@ impl Drop for Container {
 /// that was initialized. The worker gets its AppContainer, of the less privileged kind, without
 /// ALL APPLICATION PACKAGES, and from its creation the mitigation policies it would otherwise set
 /// on itself after its start-up code: no child process, no extension points, no unknown image.
-/// Its job it still makes itself: Windows nests no job with desktop limits in another, so one
-/// given at creation would fail the start of a launcher that runs in any job.
+/// Its job it still makes itself, as the isolation of any process does, which reads the job's
+/// limits back.
 struct Attributes {
     list: windows_sys::Win32::System::Threading::LPPROC_THREAD_ATTRIBUTE_LIST,
     _memory: Vec<u64>,
