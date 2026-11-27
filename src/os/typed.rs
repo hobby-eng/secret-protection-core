@@ -71,16 +71,16 @@ impl<T: Zeroize> Typed<T> {
         unsafe { std::slice::from_raw_parts_mut(first, self.len) }
     }
 
-    /// Wipes and drops the values after the first `len`.
+    /// Wipes and drops the values after the first `len`, the last first. A value is counted out
+    /// only once wiped: one whose wipe panics stays, for a later cut or the drop.
     pub(crate) fn truncate(&mut self, len: usize) {
         while self.len > len {
-            self.len -= 1;
-            let slot = self.first();
-            // SAFETY: the slot at the new `len` held a value `push` wrote, which is no longer
-            // counted; it is wiped, then dropped in place, once.
+            // SAFETY: the last value counted, which `push` wrote; wiped while counted, then counted
+            // out and dropped in place, once.
             unsafe {
-                let slot = slot.add(self.len);
+                let slot = self.first().add(self.len - 1);
                 (*slot).zeroize();
+                self.len -= 1;
                 std::ptr::drop_in_place(slot);
             }
         }
@@ -141,21 +141,7 @@ impl<T: Zeroize> Drop for Typed<T> {
         self.pages.wipe_any();
         #[cfg(test)]
         WIPED.with(|wiped| wiped.set(wiped.get() + 1));
-        let mut caught = caught.into_iter();
-        let first_panic = caught.next();
-        for later in caught {
-            // What a later panic's drop throws is dropped too; only a third such panic is forgotten.
-            if let Err(nested) =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(later)))
-                && let Err(deeper) =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(nested)))
-            {
-                std::mem::forget(deeper);
-            }
-        }
-        if let Some(panic) = first_panic {
-            std::panic::resume_unwind(panic);
-        }
+        crate::os::resume_first_panic(caught);
     }
 }
 
@@ -163,9 +149,10 @@ impl<T: Zeroize> Drop for Typed<T> {
 #[cfg(test)]
 #[cfg_attr(
     target_os = "android",
-    expect(
+    allow(
         clippy::missing_const_for_thread_local,
-        reason = "the initializer is const; clippy 1.99 misreads Android's thread_local! expansion"
+        reason = "the initializer is const; clippy 1.99 reports Android's thread_local! expansion \
+                  in one installation and not in another, so no expectation can hold"
     )
 )]
 mod wiped {
@@ -260,6 +247,46 @@ mod tests {
             self.0.set(self.0.get() + 1);
             std::panic::panic_any(Bomb);
         }
+    }
+
+    /// A value that counts its drops, and whose wipe panics once where told to.
+    struct Stubborn<'a> {
+        drops: &'a std::cell::Cell<usize>,
+        wipe_panics: bool,
+    }
+
+    impl Zeroize for Stubborn<'_> {
+        fn zeroize(&mut self) {
+            assert!(
+                !std::mem::take(&mut self.wipe_panics),
+                "a value's wipe panics"
+            );
+        }
+    }
+
+    impl Drop for Stubborn<'_> {
+        fn drop(&mut self) {
+            self.drops.set(self.drops.get() + 1);
+        }
+    }
+
+    /// A value whose wipe panics as it is cut off stays counted, dropped by a later cut.
+    #[test]
+    fn a_value_whose_wipe_panics_in_a_cut_stays_counted() {
+        let drops = std::cell::Cell::new(0);
+        let mut values = Typed::try_new(2).unwrap();
+        for wipe_panics in [false, true] {
+            let value = Stubborn {
+                drops: &drops,
+                wipe_panics,
+            };
+            assert!(values.push(value).is_ok());
+        }
+        let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| values.truncate(0)));
+        assert!(cut.is_err());
+        assert_eq!((values.len(), drops.get()), (2, 0));
+        values.truncate(0);
+        assert_eq!((values.len(), drops.get()), (0, 2));
     }
 
     /// Two drops that throw payloads which panic as they go: both values are dropped, the pages
