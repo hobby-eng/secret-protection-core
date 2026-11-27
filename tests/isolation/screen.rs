@@ -74,7 +74,8 @@ extern "C" fn on_interrupt(_: libc::c_int) {
 
 /// The `terminal-signal` role: on its own controlling terminal, with the private screen up and
 /// the keys hidden but Ctrl+C a signal, a Ctrl+C typed while it waits for a key ends the wait;
-/// its handler has left the screen and put the settings back.
+/// its handler has put the settings back and stopped the screen's writes, and the screen's drop,
+/// in the ordinary code after it, clears the screen.
 pub(crate) fn terminal_signal_role() {
     let Some((controller, terminal)) = pseudo_terminal() else {
         crate::support::skip_role("no pseudo-terminal");
@@ -119,6 +120,9 @@ pub(crate) fn terminal_signal_role() {
     typing.join().unwrap();
     let after = settings(0);
     let up = PrivateScreen::is_up();
+    let refused = screen
+        .as_ref()
+        .is_ok_and(|screen| screen.write("after the signal").is_err());
     let restored = input.restore().map_err(|error| error.to_string());
     drop(screen);
     // SAFETY: dup2 takes integers; standard error comes back for the checks below.
@@ -128,7 +132,8 @@ pub(crate) fn terminal_signal_role() {
     assert_ne!(switched.c_lflag & libc::ISIG, 0);
     assert_eq!(waited, Err(io::ErrorKind::Interrupted));
     assert!(SIGNALLED.load(Ordering::SeqCst));
-    assert!(!up, "the handler left the screen");
+    assert!(up, "the handler leaves the clearing to the program");
+    assert!(refused, "the screen took a write after the handler");
     assert_eq!(
         (after.c_lflag & libc::ECHO, after.c_iflag, after.c_cc),
         (before.c_lflag & libc::ECHO, before.c_iflag, before.c_cc)
@@ -226,8 +231,9 @@ pub(crate) fn a_private_screen_writes_to_its_own_session_only() {
 }
 
 /// The `screen-session` role: a private screen writes to the terminal it was entered on after
-/// standard error goes elsewhere; once a handler's way out left it, it writes nothing more; and
-/// the guard of a session that was left cannot leave the next one.
+/// standard error goes elsewhere; once a handler stopped it, it writes nothing more and no other
+/// screen is entered until its guard leaves it, which clears it; the next one is a session of its
+/// own on the terminal standard error is then.
 pub(crate) fn screen_session_role() {
     let (Some((first_controller, first)), Some((second_controller, second))) =
         (pseudo_terminal(), pseudo_terminal())
@@ -249,8 +255,10 @@ pub(crate) fn screen_session_role() {
     let after = screen
         .write("after the way out")
         .map_err(|error| error.kind());
-    let next = PrivateScreen::enter().unwrap();
+    let stopped_up = PrivateScreen::is_up();
+    let entered_meanwhile = PrivateScreen::enter().is_ok();
     drop(screen);
+    let next = PrivateScreen::enter().unwrap();
     let still_up = PrivateScreen::is_up();
     next.write("second words").unwrap();
     let left = next.leave().map_err(|error| error.to_string());
@@ -269,7 +277,8 @@ pub(crate) fn screen_session_role() {
         "{first_shown:?}"
     );
     assert!(!second_shown.contains("first words"), "{second_shown:?}");
-    assert!(still_up, "the old guard left the new session");
+    assert!(stopped_up && !entered_meanwhile);
+    assert!(still_up);
     assert_eq!(left, Ok(()));
     assert!(second_shown.starts_with("\x1b[?1049h"), "{second_shown:?}");
     assert!(second_shown.contains("second words"), "{second_shown:?}");
@@ -278,6 +287,62 @@ pub(crate) fn screen_session_role() {
         1,
         "{second_shown:?}"
     );
+}
+
+/// Starts the `screen-prepared` role and expects it to end well.
+#[cfg(target_os = "linux")]
+pub(crate) fn a_screen_prepared_before_isolation_writes_without_waiting() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .env(crate::ROLE, "screen-prepared")
+        .env("TERM", "xterm")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    crate::support::role_ended("screen-prepared", output.status, &output.stderr);
+}
+
+/// The `screen-prepared` role: a screen prepared before isolation gets a descriptor of its own
+/// that does not wait, the same one again on a second call, and a screen entered after isolation
+/// writes through it and is cleared when it is left.
+#[cfg(target_os = "linux")]
+pub(crate) fn screen_prepared_role() {
+    let Some((controller, terminal)) = pseudo_terminal() else {
+        crate::support::skip_role("no pseudo-terminal");
+    };
+    // SAFETY: dup and dup2 take integers; the descriptors are this process's.
+    let saved_error = unsafe {
+        let saved = libc::dup(2);
+        assert!(saved >= 0);
+        assert_eq!(libc::dup2(terminal.as_raw_fd(), 2), 2);
+        OwnedFd::from_raw_fd(saved)
+    };
+    let prepared = PrivateScreen::prepare().map_err(|error| error.to_string());
+    let again = PrivateScreen::prepare().map_err(|error| error.to_string());
+    let _isolation = protect::Isolation::enter();
+    let screen = PrivateScreen::enter().map_err(|error| error.to_string());
+    let written = match &screen {
+        Ok(screen) => screen
+            .write("prepared words")
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.clone()),
+    };
+    let left = screen.map(|screen| screen.leave().map_err(|error| error.to_string()));
+    // SAFETY: dup2 takes integers; standard error comes back for the checks below.
+    unsafe { libc::dup2(saved_error.as_raw_fd(), 2) };
+    let shown = shown(&controller);
+    let descriptor = prepared.clone().unwrap().unwrap();
+    // SAFETY: fcntl takes a descriptor and a command.
+    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
+    assert_eq!(prepared, again);
+    assert!(descriptor > 2);
+    assert_ne!(flags & libc::O_NONBLOCK, 0);
+    assert_eq!(written, Ok(()), "{shown:?}");
+    assert_eq!(left, Ok(Ok(())));
+    assert!(shown.starts_with("\x1b[?1049h"), "{shown:?}");
+    assert!(shown.contains("prepared words"), "{shown:?}");
+    assert!(shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{shown:?}");
 }
 
 /// Starts the `screen-isolated` role and expects it to end well.
@@ -357,9 +422,10 @@ pub(crate) fn a_clearing_the_handler_could_not_write_is_written_by_the_leave() {
     crate::support::role_ended("screen-held", output.status, &output.stderr);
 }
 
-/// The `screen-held` role: on a terminal whose output is stopped a handler's clearing does not go
-/// out; the screen stays up with its writes refused, and its leave, once output resumes, writes the
-/// clearing once.
+/// The `screen-held` role: on a terminal whose output is stopped, a writer of another thread waits
+/// for room until a handler stops the screen, then returns refused at once, as does every write
+/// after it, before output resumes; the screen stays up, and its leave, once output resumes,
+/// writes the clearing once. An alarm ends the role where a refused writer would wait on.
 #[cfg(target_os = "linux")]
 pub(crate) fn screen_held_role() {
     let Some((controller, terminal)) = pseudo_terminal() else {
@@ -379,15 +445,30 @@ pub(crate) fn screen_held_role() {
             .map_err(|error| error.to_string()),
         Err(error) => Err(error.clone()),
     };
-    // SAFETY: tcflow takes a descriptor and a constant.
-    let stopped = unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOOFF) };
-    protect::restore_terminal_on_signal();
+    // SAFETY: alarm and tcflow take integers.
+    let stopped = unsafe {
+        libc::alarm(10);
+        libc::tcflow(terminal.as_raw_fd(), libc::TCOOFF)
+    };
+    let waiting = std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let screen = screen.as_ref().ok()?;
+            Some(screen.write(&"waiting words ".repeat(100)).is_err())
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        protect::restore_terminal_on_signal();
+        writer.join().unwrap()
+    });
     let up = PrivateScreen::is_up();
-    // SAFETY: as above.
-    let resumed = unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOON) };
     let refused = screen
         .as_ref()
-        .is_ok_and(|screen| screen.write("refused words").is_err());
+        .is_ok_and(|screen| screen.write("refused words").is_err() && screen.clear().is_err());
+    // SAFETY: as above.
+    let resumed = unsafe {
+        let resumed = libc::tcflow(terminal.as_raw_fd(), libc::TCOON);
+        libc::alarm(0);
+        resumed
+    };
     let left = screen.map(|screen| screen.leave().map_err(|error| error.to_string()));
     let up_after = PrivateScreen::is_up();
     // SAFETY: dup2 takes integers; standard error comes back for the checks below.
@@ -399,9 +480,11 @@ pub(crate) fn screen_held_role() {
         up,
         "a clearing that did not go out counted the screen as left"
     );
+    assert_eq!(waiting, Some(true));
     assert!(refused);
     assert_eq!(left, Ok(Ok(())));
     assert!(!up_after);
+    assert!(!shown.contains("waiting words"), "{shown:?}");
     assert!(shown.contains("held words"), "{shown:?}");
     assert!(!shown.contains("refused words"), "{shown:?}");
     assert_eq!(

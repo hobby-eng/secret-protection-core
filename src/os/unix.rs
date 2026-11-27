@@ -25,7 +25,7 @@ mod worker;
 
 pub(crate) use inherited::close_inherited;
 pub(crate) use screen::{
-    keeping_errno, output_on_screen, screen_close, screen_leave_now, screen_mode_back, screen_open,
+    keeping_errno, output_on_screen, screen_close, screen_mode_back, screen_open, screen_prepare,
     screen_text, screen_write,
 };
 pub(crate) use terminal::{HiddenTerminal, restore_on_signal as restore_input_on_signal};
@@ -751,27 +751,36 @@ pub(crate) fn write_secret(text: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether standard input is a terminal.
-pub(crate) fn input_is_terminal() -> bool {
-    // SAFETY: isatty takes an integer.
-    unsafe { libc::isatty(libc::STDIN_FILENO) == 1 }
-}
-
-/// Standard input a byte at a time ([`read_input_byte`]).
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "Windows makes a copy of its handle first, which can fail"
-)]
+/// Standard input a byte at a time ([`read_input_byte`]) through a copy of its descriptor, taken
+/// once: the copy is what is checked to be no terminal and what is read, so that another thread
+/// that points standard input elsewhere meanwhile changes neither. Where the check cannot tell, it
+/// refuses.
 pub(crate) fn input_bytes() -> io::Result<impl FnMut(&mut u8) -> io::Result<bool>> {
-    Ok(read_input_byte)
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // SAFETY: F_DUPFD_CLOEXEC takes a descriptor and a number and makes a new descriptor.
+    let copy = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor just made, which nothing else holds.
+    let copy = unsafe { OwnedFd::from_raw_fd(copy) };
+    // SAFETY: isatty takes an integer.
+    if unsafe { libc::isatty(copy.as_raw_fd()) } == 1 {
+        return Err(crate::os::input_is_a_terminal());
+    }
+    let error = io::Error::last_os_error();
+    if !matches!(error.raw_os_error(), Some(libc::ENOTTY | libc::EINVAL)) {
+        return Err(error);
+    }
+    Ok(move |byte: &mut u8| read_input_byte(copy.as_raw_fd(), byte))
 }
 
-/// Reads one byte of standard input into `byte`; `false` at the end of the input. Again when a
-/// signal cut the read short.
-fn read_input_byte(byte: &mut u8) -> io::Result<bool> {
+/// Reads one byte of `input` into `byte`; `false` at the end of the input. Again when a signal cut
+/// the read short.
+fn read_input_byte(input: libc::c_int, byte: &mut u8) -> io::Result<bool> {
     loop {
         // SAFETY: read writes at most one byte, into `byte`, which lives for the call.
-        match unsafe { libc::read(libc::STDIN_FILENO, ptr::from_mut(byte).cast(), 1) } {
+        match unsafe { libc::read(input, ptr::from_mut(byte).cast(), 1) } {
             1 => return Ok(true),
             0 => return Ok(false),
             _ => {
