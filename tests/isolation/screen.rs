@@ -305,7 +305,8 @@ pub(crate) fn a_screen_prepared_before_isolation_writes_without_waiting() {
 
 /// The `screen-prepared` role: a screen prepared before isolation gets a descriptor of its own
 /// that does not wait, the same one again on a second call, and a screen entered after isolation
-/// writes through it and is cleared when it is left.
+/// writes through it a text longer than one write, whole; a handler's way out refuses what comes
+/// after, and the leave clears the screen.
 #[cfg(target_os = "linux")]
 pub(crate) fn screen_prepared_role() {
     let Some((controller, terminal)) = pseudo_terminal() else {
@@ -321,13 +322,16 @@ pub(crate) fn screen_prepared_role() {
     let prepared = PrivateScreen::prepare().map_err(|error| error.to_string());
     let again = PrivateScreen::prepare().map_err(|error| error.to_string());
     let _isolation = protect::Isolation::enter();
+    let words = "prepared words ".repeat(20);
     let screen = PrivateScreen::enter().map_err(|error| error.to_string());
     let written = match &screen {
-        Ok(screen) => screen
-            .write("prepared words")
-            .map_err(|error| error.to_string()),
+        Ok(screen) => screen.write(&words).map_err(|error| error.to_string()),
         Err(error) => Err(error.clone()),
     };
+    protect::restore_terminal_on_signal();
+    let refused_after = screen
+        .as_ref()
+        .is_ok_and(|screen| screen.write("after the way out").is_err());
     let left = screen.map(|screen| screen.leave().map_err(|error| error.to_string()));
     // SAFETY: dup2 takes integers; standard error comes back for the checks below.
     unsafe { libc::dup2(saved_error.as_raw_fd(), 2) };
@@ -340,14 +344,16 @@ pub(crate) fn screen_prepared_role() {
     assert_ne!(flags & libc::O_NONBLOCK, 0);
     assert_eq!(written, Ok(()), "{shown:?}");
     assert_eq!(left, Ok(Ok(())));
+    assert!(refused_after);
     assert!(shown.starts_with("\x1b[?1049h"), "{shown:?}");
-    assert!(shown.contains("prepared words"), "{shown:?}");
+    assert!(shown.contains(&words), "{shown:?}");
     assert!(shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{shown:?}");
+    assert!(!shown.contains("after the way out"), "{shown:?}");
 }
 
 /// Starts the `screen-isolated` role and expects it to end well.
 #[cfg(target_os = "linux")]
-pub(crate) fn a_private_screen_entered_after_isolation_is_cleared() {
+pub(crate) fn a_private_screen_not_prepared_is_refused_after_isolation() {
     let output = Command::new(std::env::current_exe().unwrap())
         .env(crate::ROLE, "screen-isolated")
         .env("TERM", "xterm")
@@ -359,9 +365,8 @@ pub(crate) fn a_private_screen_entered_after_isolation_is_cleared() {
     crate::support::role_ended("screen-isolated", output.status, &output.stderr);
 }
 
-/// The `screen-isolated` role: after isolation, where Linux refuses to open the terminal again
-/// and the screen writes through a copy of standard error, a text longer than one write shows
-/// whole, and a handler's way out clears the screen and refuses what comes after.
+/// The `screen-isolated` role: after isolation, where Linux refuses to open the terminal again, a
+/// screen that was not prepared is refused, and nothing reaches the terminal.
 #[cfg(target_os = "linux")]
 pub(crate) fn screen_isolated_role() {
     let Some((controller, terminal)) = pseudo_terminal() else {
@@ -386,26 +391,16 @@ pub(crate) fn screen_isolated_role() {
         unsafe { libc::dup2(saved_error.as_raw_fd(), 2) };
         crate::support::skip_role("isolation here does not refuse opening the terminal again");
     }
-    let words = "isolated words ".repeat(20);
-    let screen = PrivateScreen::enter().map_err(|error| error.to_string());
-    let written = match &screen {
-        Ok(screen) => screen.write(&words).map_err(|error| error.to_string()),
-        Err(error) => Err(error.clone()),
-    };
-    protect::restore_terminal_on_signal();
-    let refused_after = screen
-        .as_ref()
-        .is_ok_and(|screen| screen.write("after the way out").is_err());
-    drop(screen);
+    let entered = PrivateScreen::enter()
+        .map(drop)
+        .map_err(|error| error.kind());
+    let up = PrivateScreen::is_up();
     // SAFETY: dup2 takes integers; standard error comes back for the checks below.
     unsafe { libc::dup2(saved_error.as_raw_fd(), 2) };
     let shown = shown(&controller);
-    assert_eq!(written, Ok(()), "{shown:?}");
-    assert!(refused_after);
-    assert!(shown.starts_with("\x1b[?1049h"), "{shown:?}");
-    assert!(shown.contains(&words), "{shown:?}");
-    assert!(shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{shown:?}");
-    assert!(!shown.contains("after the way out"), "{shown:?}");
+    assert_eq!(entered, Err(io::ErrorKind::Unsupported));
+    assert!(!up);
+    assert!(shown.is_empty(), "{shown:?}");
 }
 
 /// Starts the `screen-held` role and expects it to end well.
@@ -493,6 +488,72 @@ pub(crate) fn screen_held_role() {
         "{shown:?}"
     );
     assert!(shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{shown:?}");
+}
+
+/// Starts the `hidden-reach` role and expects it to end well.
+#[cfg(unix)]
+pub(crate) fn a_reading_pselect_cannot_wait_on_is_refused() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .env(crate::ROLE, "hidden-reach")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    crate::support::role_ended("hidden-reach", output.status, &output.stderr);
+}
+
+/// The `hidden-reach` role: with every number below `FD_SETSIZE` taken, a copy of its terminal
+/// input would lie beyond `pselect`'s reach, and a hidden reading is refused, the terminal left as
+/// it was, never read through standard input itself; with the numbers free again it opens.
+#[cfg(unix)]
+pub(crate) fn hidden_reach_role() {
+    let Some((_controller, terminal)) = pseudo_terminal() else {
+        crate::support::skip_role("no pseudo-terminal");
+    };
+    let wanted = libc::rlim_t::try_from(libc::FD_SETSIZE + 16).unwrap();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit and setrlimit read or write the struct, which lives for the calls.
+    let raised = unsafe {
+        libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_max >= wanted && {
+            limit.rlim_cur = limit.rlim_cur.max(wanted);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit) == 0
+        }
+    };
+    if !raised {
+        crate::support::skip_role("the limit of descriptors stays below FD_SETSIZE");
+    }
+    // SAFETY: dup2 takes integers; standard input becomes the terminal.
+    assert_eq!(unsafe { libc::dup2(terminal.as_raw_fd(), 0) }, 0);
+    let kept = |settings: libc::termios| (settings.c_iflag, settings.c_lflag, settings.c_cc);
+    let before = kept(settings(0));
+    let mut taken = Vec::new();
+    for number in 3..libc::c_int::try_from(libc::FD_SETSIZE).unwrap() {
+        // SAFETY: fcntl and dup2 take integers; each number taken is closed below.
+        unsafe {
+            if libc::fcntl(number, libc::F_GETFD) == -1 {
+                assert_eq!(libc::dup2(terminal.as_raw_fd(), number), number);
+                taken.push(number);
+            }
+        }
+    }
+    let refused = HiddenInput::open(CtrlC::Key)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let after = kept(settings(0));
+    for number in taken {
+        // SAFETY: a number this role took, closed once.
+        unsafe { libc::close(number) };
+    }
+    let opened = HiddenInput::open(CtrlC::Key)
+        .map(drop)
+        .map_err(|error| error.kind());
+    assert_eq!(refused, Err(io::ErrorKind::Unsupported));
+    assert_eq!(before, after);
+    assert_eq!(opened, Ok(()));
 }
 
 /// A new pseudo-terminal: its controller, and the terminal end; `None` where the system has

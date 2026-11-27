@@ -66,8 +66,6 @@ pub(crate) struct HiddenTerminal {
     restored: bool,
     /// The generation of its claim of the slot a signal handler restores from, where it holds it.
     lease: Option<usize>,
-    /// The terminal it switched, among those [`SWITCHED`] holds.
-    device: libc::dev_t,
     /// The process that switched it: a child of `fork` that drops a copy leaves the terminal alone.
     switched_by: u32,
     /// Its own copies of the descriptors it uses, closed once the restore and any handler at work
@@ -75,16 +73,10 @@ pub(crate) struct HiddenTerminal {
     copies: Vec<std::os::fd::OwnedFd>,
 }
 
-/// The terminals a hidden reading has switched now, by device. A second switch of one would take
-/// the first's hidden settings for those to restore, and leave the echo off after both.
-static SWITCHED: std::sync::Mutex<Vec<libc::dev_t>> = std::sync::Mutex::new(Vec::new());
-
-/// The lock of [`SWITCHED`]; a panic while it was held leaves a list that is whole.
-fn switched_now() -> std::sync::MutexGuard<'static, Vec<libc::dev_t>> {
-    SWITCHED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+/// Whether a hidden reading has a terminal switched now; one at a time in the process. Two names
+/// of one terminal, such as `/dev/tty` and its own node, have different device numbers, and a
+/// second switch would take the first's hidden settings for those to restore.
+static SWITCHED: AtomicBool = AtomicBool::new(false);
 
 impl HiddenTerminal {
     /// The terminal of standard input, else of standard error, where a worker on the terminal has
@@ -92,40 +84,55 @@ impl HiddenTerminal {
     /// and standard output that is the same terminal open for writing, else to any of them that
     /// is a terminal open for writing.
     pub(crate) fn open(ctrl_c: CtrlC) -> io::Result<Self> {
-        let input = [libc::STDIN_FILENO, libc::STDERR_FILENO]
+        use std::os::fd::AsRawFd;
+        // Each stream is copied first and the copy checked: another thread that points a standard
+        // stream elsewhere meanwhile moves neither the reading, nor its restore, nor a handler's.
+        // A stream to read whose copy fails cannot be judged, and refuses the reading.
+        let streams = [libc::STDIN_FILENO, libc::STDERR_FILENO, libc::STDOUT_FILENO];
+        let mut copies: [Option<std::os::fd::OwnedFd>; 3] = [None, None, None];
+        let raw = |copy: &Option<std::os::fd::OwnedFd>| copy.as_ref().map(AsRawFd::as_raw_fd);
+        let mut reading = None;
+        for index in [0, 1] {
+            copies[index] = copy_of(streams[index])?;
+            if raw(&copies[index]).is_some_and(|copy| terminal_for(copy, libc::O_RDONLY)) {
+                reading = Some(index);
+                break;
+            }
+        }
+        let reading = reading.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "neither standard input nor standard error is a terminal to read",
+            )
+        })?;
+        let input = raw(&copies[reading]).unwrap_or(-1);
+        within_reach(input)?;
+        // The prompt: the same terminal first, `/dev/tty`, as `< /dev/tty` gives it, being a
+        // device of its own; a stream whose copy fails gets none.
+        for index in [1, 2] {
+            if copies[index].is_none() {
+                copies[index] = copy_of(streams[index]).ok().flatten();
+            }
+        }
+        let writable =
+            |index: usize| raw(&copies[index]).filter(|&copy| terminal_for(copy, libc::O_WRONLY));
+        let same = |copy: RawFd| device(copy).is_some_and(|own| Some(own) == device(input));
+        let chosen = [reading, 1, 2]
             .into_iter()
-            .find(|&descriptor| terminal_for(descriptor, libc::O_RDONLY))
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "neither standard input nor standard error is a terminal to read",
-                )
-            })?;
-        // The same terminal first; `/dev/tty`, as `< /dev/tty` gives it, is a device of its own.
-        let writable = [input, libc::STDERR_FILENO, libc::STDOUT_FILENO]
-            .into_iter()
-            .filter(|&descriptor| terminal_for(descriptor, libc::O_WRONLY));
-        let output = writable
-            .clone()
-            .find(|&descriptor| device(descriptor).is_some_and(|own| Some(own) == device(input)))
-            .or_else(|| writable.clone().next());
-        // Copies taken once: another thread that points the standard streams elsewhere meanwhile
-        // moves neither the reading, nor its restore, nor a handler's. A copy beyond pselect's
-        // reach gives way to the descriptor it was made from.
-        let input_copy = copy_of(input)?;
-        let output_copy = output.map(copy_of).transpose()?.flatten();
-        let mut terminal = Self::on(
-            input_copy
-                .as_ref()
-                .map_or(input, std::os::fd::AsRawFd::as_raw_fd),
-            output_copy
-                .as_ref()
-                .map(std::os::fd::AsRawFd::as_raw_fd)
-                .or(output),
-            ctrl_c,
-        )?;
-        terminal.copies.extend(input_copy);
-        terminal.copies.extend(output_copy);
+            .find(|&index| writable(index).is_some_and(same))
+            .or_else(|| {
+                [reading, 1, 2]
+                    .into_iter()
+                    .find(|&index| writable(index).is_some())
+            });
+        let output = chosen.and_then(writable);
+        let mut terminal = Self::on(input, output, ctrl_c)?;
+        // Only the copies in use stay, closed after the restore.
+        for (index, copy) in copies.into_iter().enumerate() {
+            if index == reading || Some(index) == chosen {
+                terminal.copies.extend(copy);
+            }
+        }
         Ok(terminal)
     }
 
@@ -146,21 +153,16 @@ impl HiddenTerminal {
         }
         // The terminal is claimed before its settings are read: another reading's hidden ones are
         // no settings to put back.
-        let device = device(input).ok_or_else(io::Error::last_os_error)?;
-        {
-            let mut switched = switched_now();
-            if switched.contains(&device) {
-                return Err(io::Error::new(
-                    io::ErrorKind::ResourceBusy,
-                    "another hidden reading has the terminal switched; nothing was read",
-                ));
-            }
-            switched.push(device);
+        if SWITCHED.swap(true, Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "another hidden reading has a terminal switched; nothing was read",
+            ));
         }
         let mut original = match settings(input) {
             Ok(original) => original,
             Err(error) => {
-                switched_now().retain(|&each| each != device);
+                SWITCHED.store(false, Ordering::SeqCst);
                 return Err(error);
             }
         };
@@ -176,7 +178,6 @@ impl HiddenTerminal {
             draining: None,
             restored: false,
             lease: HANDLER.claim(input, &original),
-            device,
             switched_by: std::process::id(),
             copies: Vec::new(),
         };
@@ -334,7 +335,7 @@ impl HiddenTerminal {
         if self.lease.take().is_some() {
             HANDLER.release();
         }
-        switched_now().retain(|&device| device != self.device);
+        SWITCHED.store(false, Ordering::SeqCst);
         restored
     }
 
@@ -475,13 +476,17 @@ impl Busy {
     /// counted does not take the step, as nothing would wait for it.
     #[must_use]
     pub(super) fn enter(&self) -> bool {
-        let stamp = Self::stamp();
+        self.enter_as(Self::stamp())
+    }
+
+    /// As [`Busy::enter`], for the process `stamp` names.
+    fn enter_as(&self, stamp: usize) -> bool {
         self.0
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
                 if word & !COUNT != stamp {
                     Some(stamp | 1)
                 } else {
-                    (word & COUNT < COUNT).then_some(word + 1)
+                    (word & COUNT < COUNT).then(|| word + 1)
                 }
             })
             .is_ok()
@@ -657,9 +662,8 @@ fn switched(descriptor: RawFd, hidden: &libc::termios) -> io::Result<()> {
 }
 
 /// What a signal handler puts back ([`restore_on_signal`]): the settings a hidden terminal
-/// changes, of the one that claimed the slot, written before it switches. With several open at
-/// once, as on several terminals, the first holds it. A generation count, odd while they are
-/// written, tells the handler a torn read; atomics alone, no lock.
+/// changes, of the one reading a process has open, written before it switches. A generation
+/// count, odd while they are written, tells the handler a torn read; atomics alone, no lock.
 struct HandlerSlot {
     claimed: AtomicBool,
     /// The process that claimed it: a child of `fork` inherits the slot, and its handler leaves
@@ -694,7 +698,7 @@ static HANDLER: HandlerSlot = HandlerSlot {
 
 impl HandlerSlot {
     /// Takes the slot for `original`, the settings of `input`, and returns the claim's generation;
-    /// `None` when another terminal has it. A handler of this process still at work on an earlier
+    /// `None` where it is held, as by a reading a parent had open when it forked this process. A handler of this process still at work on an earlier
     /// claim is waited for, however long, as it would put that claim's settings back over this one;
     /// a count a `fork` left behind, of a thread the child does not have, is not.
     fn claim(&self, input: RawFd, original: &libc::termios) -> Option<usize> {
@@ -835,18 +839,32 @@ fn put_back_from_handler(
     flushed
 }
 
-/// A copy of `descriptor` that the caller owns; `None` where it would lie beyond pselect's reach.
+/// A copy of `descriptor` that the caller owns; `None` where the stream is closed.
 fn copy_of(descriptor: RawFd) -> io::Result<Option<std::os::fd::OwnedFd>> {
     // SAFETY: F_DUPFD_CLOEXEC takes a descriptor and a number and makes a new descriptor.
     let copy = unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, 3) };
     if copy < 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        return if error.raw_os_error() == Some(libc::EBADF) {
+            Ok(None)
+        } else {
+            Err(error)
+        };
     }
     // SAFETY: the descriptor just made, which nothing else holds.
-    let owned: std::os::fd::OwnedFd = unsafe { std::os::fd::FromRawFd::from_raw_fd(copy) };
-    Ok(usize::try_from(copy)
-        .is_ok_and(|index| index < libc::FD_SETSIZE)
-        .then_some(owned))
+    Ok(Some(unsafe { std::os::fd::FromRawFd::from_raw_fd(copy) }))
+}
+
+/// Refuses a descriptor that `pselect` cannot wait on, beyond `FD_SETSIZE`.
+pub(super) fn within_reach(descriptor: RawFd) -> io::Result<()> {
+    if usize::try_from(descriptor).is_ok_and(|index| index < libc::FD_SETSIZE) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the terminal's descriptor is beyond pselect's reach (FD_SETSIZE); nothing was done",
+        ))
+    }
 }
 
 /// Whether `descriptor` is a terminal open for `access`, `O_RDONLY` to read or `O_WRONLY` to
@@ -936,6 +954,13 @@ mod tests {
 
     use crate::os::unix::pseudo_terminal;
 
+    /// The turn of a test that opens hidden readings: one at a time in the process.
+    fn one_reading() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        ONE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Switches the terminal end, its prompt going to the same terminal.
     fn hidden(terminal: &OwnedFd) -> io::Result<HiddenTerminal> {
         HiddenTerminal::on(terminal.as_raw_fd(), Some(terminal.as_raw_fd()), CtrlC::Key)
@@ -982,6 +1007,7 @@ mod tests {
     /// settings are as before.
     #[test]
     fn a_hidden_line_is_read_unseen_and_the_terminal_restored() -> io::Result<()> {
+        let _one = one_reading();
         let (controller, terminal) = pseudo_terminal();
         // A break condition raises Ctrl+C before the reading, never during it, and output dropped
         // after a Ctrl+O (FLUSHO) shows again, the prompt first.
@@ -1015,6 +1041,7 @@ mod tests {
     /// are off while it reads. An input set not to wait is refused before anything changes.
     #[test]
     fn keys_arrive_whole_and_an_input_that_does_not_wait_is_refused() -> io::Result<()> {
+        let _one = one_reading();
         let (controller, terminal) = pseudo_terminal();
         let mut before = settings(terminal.as_raw_fd())?;
         before.c_iflag |= libc::IXON | libc::IGNCR | libc::ISTRIP;
@@ -1068,6 +1095,7 @@ mod tests {
     /// Ctrl+C cancels the line, and the drop restores the terminal all the same.
     #[test]
     fn a_cancelled_line_restores_the_terminal() -> io::Result<()> {
+        let _one = one_reading();
         let (controller, terminal) = pseudo_terminal();
         let before = settings(terminal.as_raw_fd())?;
         let mut hidden = hidden(&terminal)?;
@@ -1101,6 +1129,7 @@ mod tests {
     /// soon as they were written: those still on their way included.
     #[test]
     fn keys_outside_the_reading_are_dropped() -> io::Result<()> {
+        let _one = one_reading();
         let (controller, terminal) = pseudo_terminal();
         type_keys(&controller, b"typed ahead\r");
         let mut hidden = hidden(&terminal)?;
@@ -1119,6 +1148,7 @@ mod tests {
     /// Bytes that make no UTF-8 are refused, not taken into the line.
     #[test]
     fn bytes_that_are_no_text_are_refused() -> io::Result<()> {
+        let _one = one_reading();
         // A byte no UTF-8 starts with, characters cut short, and a surrogate's encoding.
         for bytes in [&b"\xff"[..], b"\xc3a", b"\xe2\x82a", b"\xed\xa0\x80"] {
             let (controller, terminal) = pseudo_terminal();
@@ -1160,6 +1190,7 @@ mod tests {
     /// as for a line; the restore puts every one back.
     #[test]
     fn ctrl_c_can_stay_a_signal_while_the_other_signal_keys_come_as_keys() -> io::Result<()> {
+        let _one = one_reading();
         let (controller, terminal) = pseudo_terminal();
         let before = settings(terminal.as_raw_fd())?;
         let descriptor = terminal.as_raw_fd();
@@ -1181,6 +1212,7 @@ mod tests {
     /// A key that waits is seen without being read, and none is seen when none comes.
     #[test]
     fn a_waiting_key_is_seen_before_it_is_read() -> io::Result<()> {
+        let _one = one_reading();
         let (controller, terminal) = pseudo_terminal();
         let mut hidden = hidden(&terminal)?;
         assert!(!hidden.key_within(Duration::from_millis(20))?);
@@ -1191,7 +1223,7 @@ mod tests {
     }
 
     /// The terminal on `descriptor` switched with Ctrl+C left a signal, once it holds the slot a
-    /// signal handler restores from; other tests hold the slot for a moment at most.
+    /// signal handler restores from, which a release before may hold for a moment.
     fn holding_the_slot(descriptor: RawFd) -> io::Result<HiddenTerminal> {
         (0..200)
             .find_map(|_| {
@@ -1210,6 +1242,7 @@ mod tests {
     /// restore after it finds them back already.
     #[test]
     fn a_signal_handler_puts_the_settings_back() -> io::Result<()> {
+        let _one = one_reading();
         let (_controller, terminal) = pseudo_terminal();
         let descriptor = terminal.as_raw_fd();
         let before = settings(descriptor)?;
@@ -1226,6 +1259,7 @@ mod tests {
     /// since, which the terminal showed, stay for the next reader.
     #[test]
     fn keys_typed_after_a_handlers_restore_stay_for_the_next_reader() -> io::Result<()> {
+        let _one = one_reading();
         let (controller, terminal) = pseudo_terminal();
         let mut hidden = holding_the_slot(terminal.as_raw_fd())?;
         restore_on_signal();
@@ -1247,6 +1281,7 @@ mod tests {
     /// `Interrupted`, at the next key or when its time is up.
     #[test]
     fn a_wait_ends_interrupted_after_a_restore_on_another_thread() -> io::Result<()> {
+        let _one = one_reading();
         let (controller, terminal) = pseudo_terminal();
         let mut hidden = holding_the_slot(terminal.as_raw_fd())?;
         let typist = controller.try_clone()?;
@@ -1289,6 +1324,7 @@ mod tests {
     /// `Interrupted`, a key typed after it included, and a wait for a key too.
     #[test]
     fn a_restore_by_a_signal_handler_ends_every_reading() -> io::Result<()> {
+        let _one = one_reading();
         let (controller, terminal) = pseudo_terminal();
         let mut hidden = holding_the_slot(terminal.as_raw_fd())?;
         restore_on_signal();
@@ -1302,18 +1338,24 @@ mod tests {
         Ok(())
     }
 
-    /// A terminal that a hidden reading has switched refuses a second switch, which changes
-    /// nothing; once the first is restored, a new one switches it.
+    /// One hidden reading at a time in the process, on any terminal: a second, on the same one or
+    /// another, is refused and changes nothing; once the first is restored, a new one switches.
     #[test]
-    fn a_terminal_is_switched_by_one_reading_at_a_time() -> io::Result<()> {
+    fn one_hidden_reading_at_a_time_in_the_process() -> io::Result<()> {
+        let _one = one_reading();
         let (_controller, terminal) = pseudo_terminal();
+        let (_other_controller, other) = pseudo_terminal();
         let first = hidden(&terminal)?;
         let switched = settings(terminal.as_raw_fd())?;
-        let second = hidden(&terminal).map(|_| ()).map_err(|error| error.kind());
-        assert_eq!(second, Err(io::ErrorKind::ResourceBusy));
+        let untouched = settings(other.as_raw_fd())?;
+        for second in [&terminal, &other] {
+            let refused = hidden(second).map(|_| ()).map_err(|error| error.kind());
+            assert_eq!(refused, Err(io::ErrorKind::ResourceBusy));
+        }
         assert!(same(&settings(terminal.as_raw_fd())?, &switched));
+        assert!(same(&settings(other.as_raw_fd())?, &untouched));
         drop(first);
-        hidden(&terminal)?.restore()
+        hidden(&other)?.restore()
     }
 
     /// A count left by another process reads as idle and is taken over; this process's counts
@@ -1332,12 +1374,17 @@ mod tests {
         let full = Busy(AtomicUsize::new(Busy::stamp() | COUNT));
         assert!(!full.enter());
         assert_eq!(full.0.load(Ordering::SeqCst), Busy::stamp() | COUNT);
+        // The highest stamp with a full count is every bit set: no step past it is computed.
+        let top = Busy(AtomicUsize::new(usize::MAX));
+        assert!(!top.enter_as(!COUNT));
+        assert_eq!(top.0.load(Ordering::SeqCst), usize::MAX);
     }
 
     /// A handler's marks name the claim it acted on: one published late, after a newer claim,
     /// leaves the newer reading alone.
     #[test]
     fn a_late_handler_leaves_a_newer_claim_alone() -> io::Result<()> {
+        let _one = one_reading();
         let (_controller, terminal) = pseudo_terminal();
         let mut first = holding_the_slot(terminal.as_raw_fd())?;
         let old = first.lease.unwrap();
@@ -1353,6 +1400,7 @@ mod tests {
     /// those keys typed after the handler included.
     #[test]
     fn what_a_handler_could_not_drop_the_restore_drops() -> io::Result<()> {
+        let _one = one_reading();
         let (controller, terminal) = pseudo_terminal();
         let mut hidden = holding_the_slot(terminal.as_raw_fd())?;
         restore_on_signal();
@@ -1374,6 +1422,7 @@ mod tests {
     /// a descriptor that is no terminal is refused for that each time, never as busy.
     #[test]
     fn a_failed_read_of_the_settings_gives_the_claim_back() {
+        let _one = one_reading();
         let mut ends = [0; 2];
         // SAFETY: pipe writes two new descriptors into the array, each owned once below.
         assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
@@ -1393,6 +1442,7 @@ mod tests {
     /// waits: the reading ends `Interrupted`, and the line typed after it stays unread.
     #[test]
     fn a_handler_on_the_reading_thread_ends_the_wait_and_leaves_the_line() -> io::Result<()> {
+        let _one = one_reading();
         extern "C" fn on_signal(_: libc::c_int) {
             restore_on_signal();
         }

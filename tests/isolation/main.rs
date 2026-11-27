@@ -110,6 +110,8 @@ fn main() {
         #[cfg(unix)]
         Ok("terminal-signal") => screen::terminal_signal_role(),
         #[cfg(unix)]
+        Ok("hidden-reach") => screen::hidden_reach_role(),
+        #[cfg(unix)]
         Ok("fork-guards") => screen::fork_guards_role(),
         #[cfg(unix)]
         Ok("screen-session") => screen::screen_session_role(),
@@ -400,6 +402,11 @@ fn started_and_terminal_checks() {
     );
     #[cfg(unix)]
     run(
+        "a hidden reading pselect could not wait on is refused, the terminal untouched",
+        screen::a_reading_pselect_cannot_wait_on_is_refused,
+    );
+    #[cfg(unix)]
+    run(
         "a child of fork leaves its parent's terminal and private screen alone",
         screen::a_child_of_fork_leaves_its_parents_terminal_alone,
     );
@@ -410,8 +417,8 @@ fn started_and_terminal_checks() {
     );
     #[cfg(target_os = "linux")]
     run(
-        "a private screen entered after isolation shows its text and is cleared",
-        screen::a_private_screen_entered_after_isolation_is_cleared,
+        "a private screen not prepared is refused after isolation",
+        screen::a_private_screen_not_prepared_is_refused_after_isolation,
     );
     #[cfg(target_os = "linux")]
     run(

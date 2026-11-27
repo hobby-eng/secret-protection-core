@@ -175,6 +175,17 @@ pub(super) fn on_a_terminal() {
         (after.c_lflag & settings_only, after.c_cc),
         (before.c_lflag & settings_only, before.c_cc)
     );
+    drop(worker);
+    // A controller is a terminal too, whose name, /dev/ptmx, opens a new one: refused.
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: dup2 takes the controller's descriptor, which lives for the call.
+        let moved = unsafe { libc::dup2(controller.as_raw_fd(), libc::STDIN_FILENO) };
+        assert_eq!(moved, libc::STDIN_FILENO);
+        let refused = Worker::start_on_terminal(Options::new(), &required()).map(drop);
+        let said = refused.unwrap_err().to_string();
+        assert!(said.contains("cannot be opened again"), "{said}");
+    }
 }
 
 /// The settings of the terminal on `descriptor`.
