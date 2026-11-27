@@ -65,8 +65,8 @@ pub enum SecretError {
     /// back before any byte was put in them. A lock limit, such as `RLIMIT_MEMLOCK`, is the usual
     /// reason.
     NotLocked,
-    /// The system gave no pages for a work area, or for a buffer made with [`Secret::try_zeroed`]
-    /// or [`SecretVec::try_with_capacity`].
+    /// The system gave no pages for a work area, or for a buffer made with
+    /// [`Secret::try_with_capacity`], [`Secret::try_zeroed`] or [`SecretVec::try_with_capacity`].
     NoMemory,
     /// The pages lack this guarantee, which `require` asked for.
     NotGuaranteed(Guarantee),
