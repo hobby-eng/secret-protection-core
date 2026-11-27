@@ -123,25 +123,44 @@ fn run<T>(work: impl FnOnce() -> T) -> T {
 
 /// Overwrites [`CLEARED_STACK_BYTES`] of the calling thread's stack below the caller's frame: on
 /// each thread of a pool after secret work it ran, such as the lanes of a password hash.
-#[inline(never)]
+#[inline(always)]
 pub fn clear_stack() {
     clear_stack_bytes(CLEARED_STACK_BYTES);
 }
 
-/// The stack each step of a clearing overwrites, in a frame of its own.
-const STEP_BYTES: usize = 4 << 10;
+/// The stack a clearing overwrites in each of its steps: a clearing is a number of them.
+pub(crate) const STEP_BYTES: usize = 4 << 10;
 /// What a clearing leaves unwritten above the stack's end that the system names: its guard and what
 /// the system itself writes there, such as a signal's frame.
 pub(crate) const END_MARGIN_BYTES: usize = 16 << 10;
 
-/// Overwrites up to `bytes` of the calling thread's stack below the caller's frame, in steps of
-/// 4 KiB, and returns how many it overwrote. It stops 16 KiB above the stack's end where the
-/// system names it (Linux, Android, Apple's systems, Windows, WebAssembly), and after
-/// [`CLEARED_STACK_BYTES`] where that lookup fails; elsewhere a depth past the stack ends the
-/// program at its guard page. A program passes the depth its secret work reaches.
-#[inline(never)]
+/// Overwrites `bytes` of the calling thread's stack below the caller's frame in whole steps of
+/// 4 KiB, and returns the depth it covered, steps times 4 KiB. It stops 16 KiB above the stack's
+/// end where the system names it (Linux, Android, Apple's systems, Windows, WebAssembly), and
+/// clears nothing where that lookup fails; elsewhere a depth past the stack ends the program at its
+/// guard page. A program passes the depth its secret work reaches. The zeros go into frames of the
+/// clearing's own, each below the one before, in two passes, the second half a step lower. The
+/// depth returned counts the zeros' arrays; the stack the clearing takes runs past it by the half
+/// step and each frame's own bytes, about 3 KiB for 128 KiB in an optimized x86-64 build and more
+/// without optimization, and a frame that stops at the floor is entered before it looks.
+#[inline(always)]
 pub fn clear_stack_bytes(bytes: usize) -> usize {
-    let here = 0_u8;
+    // Each pass is called from the caller's own frame, after the one before has returned: the
+    // first pass's frames, the one that plans it included, lie dead under the second's arrays,
+    // and what the second leaves unwritten the first has zeroed already.
+    let cleared = first_pass(bytes);
+    if cleared > 0 {
+        half_a_step_lower(cleared / STEP_BYTES);
+    }
+    cleared
+}
+
+/// The first pass, which finds the floor, keeps it for the second, and returns the depth it
+/// covered.
+#[inline(never)]
+fn first_pass(bytes: usize) -> usize {
+    // Written whole, so that this frame keeps none of what lay where it is.
+    let here = [0_u64; 4];
     let here = std::hint::black_box(&raw const here) as usize;
     let floor = crate::os::stack_end(here).map_or(0, |end| end.saturating_add(END_MARGIN_BYTES));
     let steps = bytes / STEP_BYTES;
@@ -154,16 +173,36 @@ pub fn clear_stack_bytes(bytes: usize) -> usize {
     clear_steps(steps) * STEP_BYTES
 }
 
+/// The second pass of a clearing, the frames of [`clear_steps`] half a step lower than the first
+/// pass's, under the floor the first one kept: a compiled frame leaves a few bytes it never
+/// writes, such as the 8 that Apple's AArch64 stack probe only reads, the padding of 32-bit x86
+/// and the space Windows keeps below a call for its arguments, and each such byte of one pass lies
+/// in an array of the other.
+#[inline(never)]
+fn half_a_step_lower(steps: usize) {
+    use zeroize::Zeroize;
+    let mut half = [const { std::mem::MaybeUninit::<u8>::uninit() }; STEP_BYTES / 2];
+    if ((&raw const half) as usize) < FLOOR.get() {
+        return;
+    }
+    half.as_mut_slice().zeroize();
+    std::hint::black_box(&half);
+    clear_steps(steps);
+    std::hint::black_box(&half);
+}
+
 /// The lowest address a step of this thread's clearing may start at, 0 where nothing bounds it.
 /// Each frame reads it here rather than taking it as an argument, so that a frame keeps no more
-/// across its call than before and stays its 4 KiB and the registers it saves: a slot of its own
-/// that it never wrote would keep what lay there, as the tests below would find. AddressSanitizer's
-/// redzones around the array are such bytes, which no write of the program reaches.
+/// across its call than its 4 KiB and the registers it saves: a slot of its own that it never
+/// wrote keeps what lay there until the second pass writes over it, which the tests below check.
+/// AddressSanitizer's redzones around the array are such bytes, which no write of the program
+/// reaches.
 #[cfg_attr(
     target_os = "android",
-    expect(
+    allow(
         clippy::missing_const_for_thread_local,
-        reason = "the initializer is const; clippy 1.99 misreads Android's thread_local! expansion"
+        reason = "the initializer is const; clippy 1.99 reports Android's thread_local! expansion \
+                  in one installation and not in another, so no expectation can hold"
     )
 )]
 mod floor {
@@ -260,6 +299,34 @@ mod clearing {
             .join()
             .unwrap();
         assert!(cleared > 12 << 20 && cleared < 16 << 20, "{cleared}");
+    }
+
+    /// A clearing of 16 KiB covers that depth and stops well short of 40 KiB: work within the
+    /// depth leaves nothing, and work about 40 KiB down stays. The half step and each frame's own
+    /// bytes take it a little past 16 KiB, which this test does not measure.
+    #[test]
+    fn a_clearing_covers_its_depth_and_little_more() {
+        const NEAR: u64 = 0x5350_435f_4e45_4121; // "SPC_NEA!"
+        const FAR: u64 = 0x5350_435f_4641_5221; // "SPC_FAR!"
+        clear_stack();
+        assert_eq!(below(10, FAR), !FAR);
+        assert_eq!(work(NEAR), !NEAR);
+        assert_eq!(clear_stack_bytes(16 << 10), 16 << 10);
+        assert!(!stack_holds(!NEAR));
+        assert!(stack_holds(!FAR));
+    }
+
+    /// Runs `work(mark)` `levels` frames of 4 KiB below this one.
+    #[inline(never)]
+    fn below(levels: usize, mark: u64) -> u64 {
+        if levels == 0 {
+            return work(mark);
+        }
+        let frame = [black_box(0_u8); STEP_BYTES];
+        black_box(&frame);
+        let done = below(levels - 1, mark);
+        black_box(&frame);
+        done
     }
 
     /// `clear_stack` alone, as a thread of a pool calls it after the work it ran, clears what that
