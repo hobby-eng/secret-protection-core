@@ -271,6 +271,26 @@ fn within<T>(
     result
 }
 
+/// Ends the suspended worker `process`, which never ran, after `error` stopped its start, and
+/// waits up to 2 seconds for it to be gone: the error says so where that cannot be confirmed.
+fn ended_before_it_ran(process: &OwnedHandle, error: io::Error) -> io::Error {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
+    // SAFETY: the full handle of the worker this call made, which the caller owns.
+    let ended = unsafe {
+        TerminateProcess(process.as_raw_handle(), 1) != 0
+            && WaitForSingleObject(process.as_raw_handle(), 2000) == WAIT_OBJECT_0
+    };
+    if ended {
+        error
+    } else {
+        io::Error::new(
+            error.kind(),
+            format!("{error}; the worker, which never ran, was not confirmed ended"),
+        )
+    }
+}
+
 /// Whether `deadline` has passed.
 fn passed(deadline: Option<std::time::Instant>) -> bool {
     deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
@@ -516,13 +536,14 @@ impl Container {
         setting: &str,
         deadline: Option<std::time::Instant>,
     ) -> io::Result<(OwnedHandle, u32)> {
-        use windows_sys::Win32::System::Threading::{
-            CREATE_SUSPENDED, ResumeThread, TerminateProcess,
-        };
+        use windows_sys::Win32::System::Threading::{CREATE_SUSPENDED, ResumeThread};
         if passed(deadline) {
             return Err(late());
         }
-        let (process, thread, id) = self.create(path, setting, CREATE_SUSPENDED)?;
+        // A step of the preparation that failed after the deadline counts as late.
+        let (process, thread, id) = self
+            .create(path, setting, CREATE_SUSPENDED, deadline)
+            .map_err(|error| if passed(deadline) { late() } else { error })?;
         let ready = self
             .give_start_up_list(&process)
             .and_then(|()| limited_process(&process))
@@ -538,11 +559,7 @@ impl Container {
             });
         match ready {
             Ok(limited) => Ok((limited, id)),
-            Err(error) => {
-                // SAFETY: the handle of the worker this call made, which never ran.
-                unsafe { TerminateProcess(process.as_raw_handle(), 1) };
-                Err(error)
-            }
+            Err(error) => Err(ended_before_it_ran(&process, error)),
         }
     }
 
@@ -585,6 +602,7 @@ impl Container {
         path: &[u16],
         setting: &str,
         flags: u32,
+        deadline: Option<std::time::Instant>,
     ) -> io::Result<(OwnedHandle, OwnedHandle, u32)> {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::System::Threading::{
@@ -616,6 +634,10 @@ impl Container {
             .chain([u16::from(b'"'), 0])
             .collect();
         let mut information = PROCESS_INFORMATION::default();
+        // The last look at the deadline before the process exists.
+        if passed(deadline) {
+            return Err(late());
+        }
         // SAFETY: every pointer is valid for the call: the NUL-terminated path, the command line,
         // which the call may change, the two security attributes, the environment block ending in
         // two NULs, and the startup information with its attribute list. No handle is inherited.
@@ -958,7 +980,8 @@ mod handle_tests {
         let program = std::env::current_exe()?;
         let path: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
         let container = super::Container::of(&path)?;
-        let (process, thread, id) = container.create(&path, "0,0,none,0", CREATE_SUSPENDED)?;
+        let (process, thread, id) =
+            container.create(&path, "0,0,none,0", CREATE_SUSPENDED, None)?;
         let start_up = container.give_start_up_list(&process);
         let attributes = token_attributes(&process);
         let policies = creation_policies(&process);
