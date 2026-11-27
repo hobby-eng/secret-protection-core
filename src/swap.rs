@@ -58,6 +58,17 @@ mod linux {
 
     /// The areas under `root` that are not encrypted or not known to be.
     pub(super) fn unencrypted_under(root: &Path) -> Result<Vec<PathBuf>, SwapError> {
+        unencrypted_by(root, |path, partition| {
+            number(&under(root, path), partition)
+        })
+    }
+
+    /// As [`unencrypted_under`], with `number` giving the device number behind an area: of the
+    /// block device itself for a partition, of the device that holds it for a file.
+    fn unencrypted_by(
+        root: &Path,
+        number: impl Fn(&Path, bool) -> Option<u64>,
+    ) -> Result<Vec<PathBuf>, SwapError> {
         let table = fs::read(root.join("proc/swaps")).map_err(|_| SwapError::Unreadable)?;
         let mut lines = table.split(|&byte| byte == b'\n').filter(|l| !l.is_empty());
         if fields(lines.next().ok_or(SwapError::Unreadable)?) != COLUMNS {
@@ -70,10 +81,11 @@ mod linux {
             };
             let path = unescape(path).ok_or(SwapError::Unreadable)?;
             let device = match kind {
-                b"partition" => device_name(root, &path),
-                b"file" => device_of_file(root, &path),
+                b"partition" => number(&path, true),
+                b"file" => number(&path, false),
                 _ => return Err(SwapError::Unreadable),
             };
+            let device = device.and_then(|device| block_name(root, device));
             if !device.is_some_and(|name| encrypted(root, &name, 0)) {
                 risky.push(path);
             }
@@ -111,16 +123,23 @@ mod linux {
         root.join(path.strip_prefix("/").unwrap_or(path))
     }
 
-    /// The kernel's name of a block device, such as dm-0 or sda2, from its path in /dev.
-    fn device_name(root: &Path, path: &Path) -> Option<String> {
-        let resolved = fs::canonicalize(under(root, path)).ok()?;
-        Some(resolved.file_name()?.to_string_lossy().into_owned())
+    /// The device number of the block device at `path` for a partition, by the node itself, not
+    /// its name, which an alias node need not share; of the device that holds the file for a file.
+    fn number(path: &Path, partition: bool) -> Option<u64> {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let metadata = fs::metadata(path).ok()?;
+        if !partition {
+            return Some(metadata.dev());
+        }
+        metadata
+            .file_type()
+            .is_block_device()
+            .then(|| metadata.rdev())
     }
 
-    /// The block device that holds a swap file, by the file's device number.
-    fn device_of_file(root: &Path, path: &Path) -> Option<String> {
-        use std::os::unix::fs::MetadataExt;
-        let device = fs::metadata(under(root, path)).ok()?.dev();
+    /// The kernel's name of the block device numbered `device`, such as dm-0 or sda2, from
+    /// /sys/dev/block.
+    fn block_name(root: &Path, device: u64) -> Option<String> {
         let (major, minor) = (libc::major(device), libc::minor(device));
         let link = root.join(format!("sys/dev/block/{major}:{minor}"));
         let resolved = fs::canonicalize(link).ok()?;
@@ -150,9 +169,14 @@ mod linux {
         let Ok(entries) = fs::read_dir(device.join("slaves")) else {
             return false;
         };
-        let below: Vec<String> = (entries.flatten())
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
+        // An entry that cannot be read leaves the stack unknown, which counts as not encrypted.
+        let mut below = Vec::new();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            below.push(entry.file_name().to_string_lossy().into_owned());
+        }
         !below.is_empty() && below.iter().all(|slave| encrypted(root, slave, depth + 1))
     }
 
@@ -223,33 +247,42 @@ mod linux {
                  /dev/mapper/lvm    partition\t1000\t0\t-3\n\
                  /dev/zram0         partition\t1000\t0\t100\n\
                  /dev/sda2          partition\t1000\t0\t-4\n\
-                 /swap\\040file     file\t\t1000\t0\t-5\n",
+                 /tmp/dm-0          partition\t1000\t0\t-5\n\
+                 /swap\\040file     file\t\t1000\t0\t-6\n",
             );
-            for device in ["dm-0", "dm-1", "zram0", "sda2"] {
-                root.write(&format!("dev/{device}"), "");
+            // Device numbers by path, as the nodes give them: /tmp/dm-0 is an alias of sda2 whose
+            // name is that of the encrypted dm-0; the swap file lies on sdz9.
+            let numbers = [
+                ("/dev/dm-0", (253, 0), "dm-0"),
+                ("/dev/mapper/lvm", (253, 1), "dm-1"),
+                ("/dev/zram0", (252, 0), "zram0"),
+                ("/dev/sda2", (8, 2), "sda2"),
+                ("/tmp/dm-0", (8, 2), "sda2"),
+                ("/swap file", (8, 89), "sdz9"),
+            ];
+            for (_, (major, minor), name) in numbers {
+                fs::create_dir_all(root.0.join("sys/devices").join(name)).unwrap();
+                fs::create_dir_all(root.0.join("sys/dev/block")).unwrap();
+                let link = root.0.join(format!("sys/dev/block/{major}:{minor}"));
+                let _ = symlink(root.0.join("sys/devices").join(name), link);
             }
-            fs::create_dir_all(root.0.join("dev/mapper")).unwrap();
-            symlink("../dm-1", root.0.join("dev/mapper/lvm")).unwrap();
+            let number = |path: &Path, _: bool| {
+                (numbers.iter())
+                    .find(|(each, ..)| Path::new(each) == path)
+                    .map(|&(_, (major, minor), _)| libc::makedev(major, minor))
+            };
             root.write("sys/class/block/dm-0/dm/uuid", "CRYPT-LUKS2-0123-swap\n");
             root.write("sys/class/block/dm-1/slaves/dm-0", "");
             fs::create_dir_all(root.0.join("sys/block/zram0")).unwrap();
-            // The swap file lies on the test's own device, which the pretended /sys names sdz9.
-            root.write("swap file", "");
-            let device = fs::metadata(root.0.join("swap file")).unwrap();
-            let number = std::os::unix::fs::MetadataExt::dev(&device);
-            let (major, minor) = (libc::major(number), libc::minor(number));
-            fs::create_dir_all(root.0.join("sys/devices/sdz9")).unwrap();
-            fs::create_dir_all(root.0.join("sys/dev/block")).unwrap();
-            let link = root.0.join(format!("sys/dev/block/{major}:{minor}"));
-            symlink(root.0.join("sys/devices/sdz9"), link).unwrap();
-            let risky = unencrypted_under(&root.0).unwrap();
-            assert_eq!(
-                risky,
-                [PathBuf::from("/dev/sda2"), PathBuf::from("/swap file")]
-            );
+            let risky = unencrypted_by(&root.0, number).unwrap();
+            let plain = [PathBuf::from("/dev/sda2"), PathBuf::from("/tmp/dm-0")];
+            assert_eq!(risky, [&plain[..], &[PathBuf::from("/swap file")]].concat());
             root.write("sys/class/block/sdz9/dm/uuid", "CRYPT-PLAIN-0456-home\n");
+            assert_eq!(unencrypted_by(&root.0, number).unwrap(), plain);
+            // A node that is no block device, as a plain file here, is not known to be safe.
+            root.write("dev/dm-0", "");
             let risky = unencrypted_under(&root.0).unwrap();
-            assert_eq!(risky, [PathBuf::from("/dev/sda2")]);
+            assert!(risky.contains(&PathBuf::from("/dev/dm-0")));
         }
 
         #[test]

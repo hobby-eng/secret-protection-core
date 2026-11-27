@@ -344,8 +344,7 @@ fn enter_with_census<E>(
         SECURE_PROCESSES_ALLOWED,
     );
     let speculation_limited = mitigate(ProcessSideChannelIsolationPolicy, SIDE_CHANNELS, 0);
-    let memory_limited = options.memory_mib > 0 && enter_memory_job(options.memory_mib);
-    let desktop_restricted = enter_restricted_job();
+    let (desktop_restricted, memory_limited) = enter_jobs(options.memory_mib);
     let mut token = ptr::null_mut();
     // Once the token is low, Windows may refuse a later call the right to change it: reading it is
     // enough for the read-backs below.
@@ -581,29 +580,56 @@ fn job_limits_hold() -> bool {
         && basic.ActiveProcessLimit == 1
 }
 
-/// Puts the process into a job of its own with [`DESKTOP_LIMITS`] that allows only one process,
-/// unless its job has both already, and returns whether they read back. Reading the clipboard
-/// stays, so people can paste a secret in.
-fn enter_restricted_job() -> bool {
+/// The desktop limits ([`DESKTOP_LIMITS`], one process) and, where `mebibytes` is above 0, the
+/// process-memory limit, and whether each reads back. Windows lets a process that is in a job
+/// into a new one only where that has no desktop limits: a process in no job gets one job with
+/// all of them; one in a job with the desktop limits gets the memory limit in a job nested inside.
+fn enter_jobs(mebibytes: u16) -> (bool, bool) {
+    let asked = mebibytes > 0;
     if job_limits_hold() {
-        return true;
+        return (true, asked && enter_memory_job(mebibytes));
     }
+    let mut inside = 1;
+    // SAFETY: a null job asks about any job; the call writes the flag, which lives for it.
+    let in_a_job = unsafe { IsProcessInJob(GetCurrentProcess(), ptr::null_mut(), &raw mut inside) }
+        == 0
+        || inside != 0;
+    let memory = asked
+        .then(|| usize::try_from(u64::from(mebibytes) << 20).ok())
+        .flatten();
+    if in_a_job || (asked && memory.is_none()) {
+        // The desktop limits are refused here; the memory limit can still nest.
+        let desktop = enter_restricted_job(None).0;
+        return (desktop, asked && enter_memory_job(mebibytes));
+    }
+    enter_restricted_job(memory)
+}
+
+/// Puts the process into a job of its own with [`DESKTOP_LIMITS`] that allows only one process,
+/// and limits its memory to `memory` bytes where given; whether the desktop limits and that
+/// memory limit read back. Reading the clipboard stays, so people can paste a secret in.
+fn enter_restricted_job(memory: Option<usize>) -> (bool, bool) {
     // SAFETY: makes a new unnamed job; its handle is closed below.
     let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
     if job.is_null() {
-        return false;
+        return (false, false);
     }
     let interface = JOBOBJECT_BASIC_UI_RESTRICTIONS {
         UIRestrictionsClass: DESKTOP_LIMITS,
     };
-    let limits = JOBOBJECT_BASIC_LIMIT_INFORMATION {
-        LimitFlags: JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
-        ActiveProcessLimit: 1,
-        ..JOBOBJECT_BASIC_LIMIT_INFORMATION::default()
-    };
-    // SAFETY: each call reads the struct it is given, which lives for the call; the job and this
-    // process's pseudo handle stay valid for them.
-    unsafe {
+    let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    if let Some(bytes) = memory {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        limits.ProcessMemoryLimit = bytes;
+    }
+    let mut read = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    let mut inside = 0;
+    // SAFETY: each call reads or writes the struct or flag it is given, which lives for the call
+    // and whose size it is told; the job and this process's pseudo handle stay valid for them.
+    let entered = unsafe {
         SetInformationJobObject(
             job,
             JobObjectBasicUIRestrictions,
@@ -612,19 +638,34 @@ fn enter_restricted_job() -> bool {
         );
         SetInformationJobObject(
             job,
-            JobObjectBasicLimitInformation,
+            JobObjectExtendedLimitInformation,
             (&raw const limits).cast(),
-            size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>() as u32,
+            size,
         );
         AssignProcessToJobObject(job, GetCurrentProcess());
-        CloseHandle(job);
-    }
-    job_limits_hold()
+        IsProcessInJob(GetCurrentProcess(), job, &raw mut inside) != 0
+            && inside != 0
+            && QueryInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw mut read).cast(),
+                size,
+                ptr::null_mut(),
+            ) != 0
+    };
+    // SAFETY: the job's handle came from CreateJobObjectW and is closed once; the job lasts as
+    // long as the process in it.
+    unsafe { CloseHandle(job) };
+    let memory_holds = memory.is_some_and(|bytes| {
+        entered
+            && read.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY != 0
+            && read.ProcessMemoryLimit == bytes
+    });
+    (job_limits_hold(), memory_holds)
 }
 
-/// Puts the process into a job of its own whose process-memory limit is `mebibytes` MiB, inside
-/// any job it is in, and returns whether the limit reads back through that job's handle: a job
-/// entered later, as [`enter_restricted_job`]'s, is the one a null handle would name.
+/// Puts the process into a job of its own whose process-memory limit is `mebibytes` MiB, nested
+/// inside the job it is in, and returns whether the limit reads back through that job's handle.
 fn enter_memory_job(mebibytes: u16) -> bool {
     let Ok(limit) = usize::try_from(u64::from(mebibytes) << 20) else {
         return false;

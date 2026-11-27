@@ -241,12 +241,16 @@ fn token_label_rid(token: HANDLE) -> u32 {
     }
 }
 
-/// The `limited-windows` role: the memory limit as an option. It reads back, and holds: memory
-/// within it is given, a reservation past it refused.
+/// The `limited-windows` role: the memory limit as an option, with the desktop limits beside it
+/// in one job. Both read back, and the memory limit holds: memory within it is given, a
+/// reservation past it refused.
 pub(super) fn limited_role() {
     use secret_protection_core::{Isolation, Options, Outcome, Protection};
     let isolation = Isolation::enter_with(Options::new().limit_memory(256));
-    assert!(isolation.memory_limited, "{isolation:?}");
+    assert!(
+        isolation.memory_limited && isolation.desktop_restricted,
+        "{isolation:?}"
+    );
     let mut within: Vec<u8> = Vec::new();
     assert!(within.try_reserve_exact(64 << 20).is_ok());
     let mut past: Vec<u8> = Vec::new();

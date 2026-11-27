@@ -71,11 +71,30 @@ pub(crate) fn locked_role() {
 }
 
 /// The `limited` role: the memory limit and the controlling terminal, as options. Both read back,
-/// and the limit holds: memory within it is given, a reservation past it refused.
+/// the limit holds, memory within it given and a reservation past it refused, and a stricter soft
+/// limit the process had stays as it was.
 pub(crate) fn limited_role() {
     use secret_protection_core::{Options, Outcome, Protection};
+    let data = || {
+        let mut data = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes the struct, which lives for the call.
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_DATA, &mut data) }, 0);
+        data
+    };
+    let mib = |count: u64| libc::rlim_t::try_from(count << 20).unwrap();
+    let stricter = libc::rlimit {
+        rlim_cur: mib(200),
+        ..data()
+    };
+    // SAFETY: setrlimit reads the struct, which lives for the call.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_DATA, &stricter) }, 0);
     let isolation = Isolation::enter_with(Options::new().limit_memory(256).leave_terminal());
     assert!(isolation.memory_limited, "{isolation:?}");
+    let after = data();
+    assert_eq!((after.rlim_cur, after.rlim_max), (mib(200), mib(256)));
     assert_eq!(
         isolation.outcome(Protection::NoControllingTerminal),
         Outcome::Confirmed

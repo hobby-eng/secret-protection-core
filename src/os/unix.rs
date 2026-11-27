@@ -623,29 +623,37 @@ pub(super) fn forbid_core_dumps() -> bool {
     read && (limit.rlim_cur, limit.rlim_max) == (0, 0)
 }
 
-/// Sets both limits of RLIMIT_DATA to `mebibytes` MiB, which on Linux counts private mappings too,
-/// and returns whether they read back so ([`crate::Options::limit_memory`]).
+/// Lowers both limits of RLIMIT_DATA to `mebibytes` MiB, which on Linux counts private mappings
+/// too, keeping either where it is lower already, and returns whether both read back at most that
+/// ([`crate::Options::limit_memory`]).
 #[cfg(target_os = "linux")]
 pub(super) fn limit_data(mebibytes: u16) -> bool {
     // Past what a 32-bit limit holds, no limit is set.
     let Some(bytes) = libc::rlim_t::from(mebibytes).checked_mul(1 << 20) else {
         return false;
     };
-    let limit = libc::rlimit {
-        rlim_cur: bytes,
-        rlim_max: bytes,
+    let read = || {
+        let mut read = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes the struct, which lives for the call.
+        (unsafe { libc::getrlimit(libc::RLIMIT_DATA, &mut read) } == 0).then_some(read)
     };
-    // SAFETY: setrlimit reads the struct, which lives for the call.
-    if unsafe { libc::setrlimit(libc::RLIMIT_DATA, &limit) } != 0 {
+    let Some(now) = read() else {
         return false;
-    }
-    let mut read = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
     };
-    // SAFETY: getrlimit writes the struct, which lives for the call.
-    let got = unsafe { libc::getrlimit(libc::RLIMIT_DATA, &mut read) } == 0;
-    got && (read.rlim_cur, read.rlim_max) == (bytes, bytes)
+    let limit = libc::rlimit {
+        rlim_cur: now.rlim_cur.min(bytes),
+        rlim_max: now.rlim_max.min(bytes),
+    };
+    if (limit.rlim_cur, limit.rlim_max) != (now.rlim_cur, now.rlim_max) {
+        // SAFETY: setrlimit reads the struct, which lives for the call.
+        if unsafe { libc::setrlimit(libc::RLIMIT_DATA, &limit) } != 0 {
+            return false;
+        }
+    }
+    read().is_some_and(|after| after.rlim_cur <= bytes && after.rlim_max <= bytes)
 }
 
 /// Gives up the controlling terminal (TIOCNOTTY) and reads back that `/dev/tty` no longer opens
