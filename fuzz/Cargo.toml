@@ -67,6 +67,15 @@ test = false
 doc = false
 bench = false
 
+# /proc/self/cgroup and /proc/self/mountinfo, whose group names and mount points a user may choose,
+# as swap_forbidden reads them.
+[[bin]]
+name = "cgroup"
+path = "fuzz_targets/cgroup.rs"
+test = false
+doc = false
+bench = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

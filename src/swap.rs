@@ -1,9 +1,10 @@
 //! [`unencrypted_swap`]: whether swap may write the memory of the process to a disk unencrypted,
 //! and [`swap_forbidden`]: whether the process's control group lets it use no swap at all. Both
 //! read what the kernel writes, /proc/swaps, /proc/self/cgroup and /proc/self/mountinfo, whose
-//! mount points a user may name; a form they do not expect answers the cautious way (RUST-18).
-//! The kernel writes `/proc/swaps`, from the areas an administrator gave `swapon`: no input an
-//! attacker of the program writes, so it has no fuzz target (RUST-18).
+//! group names and mount points a user may choose; a form they do not expect answers the cautious
+//! way. The cgroup files have the `cgroup` fuzz target (RUST-18). The kernel writes `/proc/swaps`
+//! from the areas an administrator gave `swapon`, no input an attacker of the program writes, so
+//! it has none.
 
 use std::path::PathBuf;
 
@@ -45,17 +46,16 @@ pub fn unencrypted_swap() -> Result<Vec<PathBuf>, SwapError> {
 }
 
 /// Whether the control group of this process, or one above it, lets it use no swap now: cgroup
-/// v2's `memory.swap.max` at 0, as `systemd-run -p MemorySwapMax=0` sets. Pages swapped out
-/// before, a limit changed later, and hibernation, which writes all memory to swap, stay as
-/// [`unencrypted_swap`] tells them. False where that cannot be read, outside Linux and Android,
-/// and for a group outside the process's cgroup namespace; read it before isolation.
+/// v2's `memory.swap.max` at 0, as `systemd-run -p MemorySwapMax=0` sets. A snapshot of the
+/// policy, not of the memory, which docs/API.md details: ask before a secret is allocated. False
+/// where that cannot be told for sure, as outside Linux and Android or outside the process's
+/// cgroup namespace; read it before isolation.
 pub fn swap_forbidden() -> bool {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        let read = |path: &std::path::Path| std::fs::read_to_string(path).ok();
-        let membership = read(std::path::Path::new("/proc/self/cgroup")).unwrap_or_default();
-        let mounts = read(std::path::Path::new("/proc/self/mountinfo")).unwrap_or_default();
-        cgroup::swap_forbidden_with(&membership, &mounts, read)
+        let membership = std::fs::read("/proc/self/cgroup").unwrap_or_default();
+        let mounts = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
+        cgroup::swap_forbidden_with(&membership, &mounts, cgroup::limits_at)
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
@@ -64,158 +64,357 @@ pub fn swap_forbidden() -> bool {
 }
 
 /// The process's group in cgroup v2, the only version that says in one file that a group may use
-/// no swap.
+/// no swap. The /proc files are read as bytes, split at line breaks alone: a group's name keeps
+/// every byte, a carriage return too, and a record of another form answers false.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-mod cgroup {
-    use std::path::{Path, PathBuf};
+pub(crate) mod cgroup {
+    use std::ffi::OsStr;
+    use std::fs::File;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Component, Path, PathBuf};
 
-    /// [`super::swap_forbidden`] for the given /proc files, reading control files through `read`.
-    pub(super) fn swap_forbidden_with(
-        membership: &str,
-        mounts: &str,
-        read: impl Fn(&Path) -> Option<String>,
-    ) -> bool {
-        let Some(group) = unified_group(membership) else {
-            return false;
-        };
-        // A group outside the namespace shows as `..`: its limits are not seen from here.
-        if Path::new(&group).components().any(|part| {
-            matches!(
-                part,
-                std::path::Component::ParentDir | std::path::Component::CurDir
-            )
-        }) {
-            return false;
-        }
-        // The mount whose root holds the group, of those of cgroup2: a group outside every
-        // mounted part, as in a container without its own namespace, is not seen.
-        let Some((below, mount_point)) = unified_mounts(mounts).find_map(|(root, point)| {
-            let below = Path::new(&group).strip_prefix(&root).ok()?.to_path_buf();
-            Some((below, point))
-        }) else {
-            return false;
-        };
-        mount_point
-            .join(below)
-            .ancestors()
-            .take_while(|directory| directory.starts_with(&mount_point))
-            .any(|directory| {
-                read(&directory.join("memory.swap.max")).is_some_and(|max| max.trim() == "0")
-            })
+    /// Where the process's group lies: the cgroup2 mount, by the ID mountinfo gives it, the
+    /// group's folder under that mount's point, and how many groups above it the mount shows.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) struct Place {
+        pub(crate) mount: u64,
+        pub(crate) folder: PathBuf,
+        pub(crate) above: usize,
     }
 
-    /// The process's group path in cgroup v2, from /proc/self/cgroup's `0::path` line; none
-    /// where cgroup v1's memory controller holds the process.
-    fn unified_group(membership: &str) -> Option<String> {
+    /// [`super::swap_forbidden`] for the given /proc files, with `limits` reading the
+    /// `memory.swap.max` files at the group's place.
+    pub(super) fn swap_forbidden_with(
+        membership: &[u8],
+        mounts: &[u8],
+        limits: impl Fn(&Place) -> Option<Vec<Vec<u8>>>,
+    ) -> bool {
+        (place(membership, mounts).and_then(|place| limits(&place)))
+            .is_some_and(|limits| limits.iter().any(|max| max.trim_ascii() == b"0"))
+    }
+
+    /// The `memory.swap.max` of the group at `place` and of each group above it on that mount,
+    /// read through the group's folder, opened once: `None` unless the folder lies on that mount
+    /// and lists this process in `cgroup.procs`, so that no mount moved or bound over the path,
+    /// and no link above it, puts another folder there. A group without the file is passed over.
+    pub(super) fn limits_at(place: &Place) -> Option<Vec<Vec<u8>>> {
+        use std::os::fd::AsRawFd;
+        let on_mount = |file: &File| mount_of_file(file) == Some(place.mount);
+        let folder = open(&place.folder, libc::O_DIRECTORY)?;
+        // This thread's view: its descriptor table need not be the main thread's.
+        let mut up = PathBuf::from(format!("/proc/thread-self/fd/{}", folder.as_raw_fd()));
+        let members = open(&up.join("cgroup.procs"), 0)
+            .filter(on_mount)
+            .and_then(read)?;
+        let own = std::process::id().to_string();
+        if !members
+            .split(|&byte| byte == b'\n')
+            .any(|pid| pid == own.as_bytes())
+        {
+            return None;
+        }
+        let mut limits = Vec::new();
+        for _ in 0..=place.above {
+            if let Some(max) = open(&up.join("memory.swap.max"), 0).filter(on_mount) {
+                limits.push(read(max)?);
+            }
+            up.push("..");
+        }
+        Some(limits)
+    }
+
+    /// `path` opened for reading as it is, no link, without waiting and as no controlling
+    /// terminal, whatever turns up there.
+    fn open(path: &Path, flags: libc::c_int) -> Option<File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+        (std::fs::OpenOptions::new().read(true))
+            .custom_flags(flags)
+            .open(path)
+            .ok()
+    }
+
+    fn read(mut file: File) -> Option<Vec<u8>> {
+        let mut text = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut text).ok()?;
+        Some(text)
+    }
+
+    /// The ID of the mount `file` lies on, from this thread's fdinfo, as mountinfo numbers mounts.
+    pub(super) fn mount_of_file(file: &File) -> Option<u64> {
+        use std::os::fd::AsRawFd;
+        let info = std::fs::read(format!("/proc/thread-self/fdinfo/{}", file.as_raw_fd())).ok()?;
+        let line = info
+            .split(|&byte| byte == b'\n')
+            .find_map(|line| line.strip_prefix(b"mnt_id:"))?;
+        std::str::from_utf8(line).ok()?.trim().parse().ok()
+    }
+
+    /// Where the process's group lies, under the last cgroup2 mount that holds it; `None` where
+    /// cgroup v1's memory controller holds the process, or the group is outside the namespace
+    /// (`..`) or every mount.
+    pub(crate) fn place(membership: &[u8], mounts: &[u8]) -> Option<Place> {
+        let group = Path::new(OsStr::from_bytes(unified_group(membership)?));
+        if (group.components()).any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+        {
+            return None;
+        }
+        let mounts = mounts_of(mounts)?;
+        let (mount, below) = mounts.iter().rev().find_map(|mount| {
+            let below = group
+                .strip_prefix(Path::new(OsStr::from_bytes(&mount.root)))
+                .ok()?;
+            (mount.kind == b"cgroup2").then_some((mount, below))
+        })?;
+        Some(Place {
+            mount: mount.id,
+            folder: mount.point.join(below),
+            above: below.components().count(),
+        })
+    }
+
+    /// The process's group path in cgroup v2, from /proc/self/cgroup's one `0::path` record;
+    /// `None` where cgroup v1's memory controller holds the process, where a record has another
+    /// form, as a name with a line break would make, or where there is not exactly one such record.
+    fn unified_group(membership: &[u8]) -> Option<&[u8]> {
+        let records = membership.strip_suffix(b"\n").unwrap_or(membership);
         let mut unified = None;
-        for line in membership.lines() {
-            let mut fields = line.splitn(3, ':');
+        for record in records.split(|&byte| byte == b'\n') {
+            let mut fields = record.splitn(3, |&byte| byte == b':');
             let (Some(hierarchy), Some(controllers), Some(path)) =
                 (fields.next(), fields.next(), fields.next())
             else {
-                continue;
+                return None;
             };
-            if controllers.split(',').any(|name| name == "memory") {
+            if hierarchy.is_empty()
+                || !hierarchy.iter().all(u8::is_ascii_digit)
+                || !path.starts_with(b"/")
+            {
                 return None;
             }
-            if hierarchy == "0" && controllers.is_empty() {
-                unified = Some(path.to_owned());
+            if controllers
+                .split(|&byte| byte == b',')
+                .any(|name| name == b"memory")
+            {
+                return None;
+            }
+            if hierarchy == b"0" && controllers.is_empty() && unified.replace(path).is_some() {
+                return None;
             }
         }
         unified
     }
 
-    /// The root and the mount point of each cgroup2 mount, from /proc/self/mountinfo: "id parent
-    /// device root mount-point options [optional fields] - type source super-options".
-    fn unified_mounts(mounts: &str) -> impl Iterator<Item = (String, PathBuf)> + '_ {
-        mounts.lines().filter_map(|line| {
-            let (mount, file_system) = line.split_once(" - ")?;
-            let mut fields = mount.split(' ');
-            let (root, point) = (fields.nth(3)?, fields.next()?);
-            (file_system.split(' ').next()? == "cgroup2")
-                .then(|| (unescape(root), PathBuf::from(unescape(point))))
+    /// A mount, from a line of /proc/self/mountinfo: "id parent major:minor root mount-point
+    /// options [optional fields] - type source super-options".
+    struct Mount {
+        id: u64,
+        root: Vec<u8>,
+        point: PathBuf,
+        kind: Vec<u8>,
+    }
+
+    /// Every mount of mountinfo; `None` where a line has another form.
+    fn mounts_of(mounts: &[u8]) -> Option<Vec<Mount>> {
+        let lines = mounts.strip_suffix(b"\n").unwrap_or(mounts);
+        (lines.split(|&byte| byte == b'\n')).map(mount_of).collect()
+    }
+
+    fn mount_of(line: &[u8]) -> Option<Mount> {
+        let mut fields = line.split(|&byte| byte == b' ');
+        // The ID as the kernel writes it, decimal without a sign or leading zeros.
+        let field = fields.next()?;
+        let id: u64 = std::str::from_utf8(field).ok()?.parse().ok()?;
+        if id.to_string().as_bytes() != field {
+            return None;
+        }
+        let (_parent, _device) = (fields.next()?, fields.next()?);
+        let (root, point) = (unescape(fields.next()?)?, unescape(fields.next()?)?);
+        // The kernel writes both from the root down; another form is no line of its own.
+        if !root.starts_with(b"/") || !point.starts_with(b"/") {
+            return None;
+        }
+        // After the separator, the type, the source and the super-options, as the kernel writes.
+        let mut after = fields.skip_while(|&field| field != b"-");
+        after.next()?;
+        let kind = after.next()?.to_vec();
+        let (_source, _options) = (after.next()?, after.next()?);
+        Some(Mount {
+            id,
+            root,
+            point: PathBuf::from(OsStr::from_bytes(&point)),
+            kind,
         })
     }
 
-    /// mountinfo writes a space, tab, line break and backslash in a path as \040, \011, \012 and
-    /// \134.
-    fn unescape(field: &str) -> String {
-        let mut text = String::with_capacity(field.len());
+    /// A path as mountinfo writes it, a space, tab, line break and backslash as \040, \011, \012
+    /// and \134; `None` for another escape.
+    fn unescape(field: &[u8]) -> Option<Vec<u8>> {
+        let mut bytes = Vec::with_capacity(field.len());
         let mut rest = field;
-        while let Some(index) = rest.find('\\') {
-            text.push_str(rest.get(..index).unwrap_or_default());
-            let code = rest.get(index + 1..index + 4);
-            match code.and_then(|digits| u8::from_str_radix(digits, 8).ok()) {
-                Some(byte) => {
-                    text.push(char::from(byte));
-                    rest = rest.get(index + 4..).unwrap_or_default();
-                }
-                None => {
-                    text.push('\\');
-                    rest = rest.get(index + 1..).unwrap_or_default();
-                }
-            }
+        while let Some(at) = rest.iter().position(|&byte| byte == b'\\') {
+            bytes.extend_from_slice(rest.get(..at)?);
+            let byte = match rest.get(at + 1..at + 4)? {
+                b"040" => b' ',
+                b"011" => b'\t',
+                b"012" => b'\n',
+                b"134" => b'\\',
+                _ => return None,
+            };
+            bytes.push(byte);
+            rest = rest.get(at + 4..)?;
         }
-        text.push_str(rest);
-        text
+        bytes.extend_from_slice(rest);
+        Some(bytes)
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
-        use std::collections::HashMap;
 
-        /// A fake /sys/fs/cgroup: control files and their contents.
-        fn files(entries: &[(&str, &str)]) -> impl Fn(&Path) -> Option<String> {
-            let map: HashMap<PathBuf, String> = entries
-                .iter()
-                .map(|(path, text)| (PathBuf::from(path), (*text).to_owned()))
-                .collect();
-            move |path: &Path| map.get(path).cloned()
+        const MOUNTS: &[u8] = b"22 1 8:2 / / rw - ext4 /dev/sda2 rw\n\
+            30 22 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n";
+
+        /// The place `membership` and `mounts` give, as (mount, folder, groups above).
+        fn at(membership: &[u8], mounts: &[u8]) -> Option<(u64, Vec<u8>, usize)> {
+            let place = place(membership, mounts)?;
+            Some((
+                place.mount,
+                place.folder.as_os_str().as_bytes().to_vec(),
+                place.above,
+            ))
         }
 
-        /// Swap is forbidden by the group or one above it; not by a group without the limit, nor
-        /// where cgroup v1 holds the memory controller.
+        /// The group's folder under the last cgroup2 mount that holds it, with the groups above it
+        /// there; no place where cgroup v1 holds the memory controller, outside the namespace or
+        /// without a mount.
+        #[test]
+        fn a_group_lies_under_the_last_mount_that_holds_it() {
+            let run = b"0::/user.slice/run.scope\n";
+            let folder = b"/sys/fs/cgroup/user.slice/run.scope".to_vec();
+            assert_eq!(at(run, MOUNTS), Some((30, folder, 2)));
+            assert_eq!(
+                at(b"0::/\n", MOUNTS),
+                Some((30, b"/sys/fs/cgroup/".to_vec(), 0))
+            );
+            assert_eq!(at(b"4:memory:/docker/abc\n0::/\n", MOUNTS), None);
+            assert_eq!(at(b"0::/../outside\n", MOUNTS), None);
+            assert_eq!(at(run, b""), None);
+            let subtree = b"31 22 0:27 /app /mnt/cg\\040x rw - cgroup2 cgroup2 rw\n";
+            let both = [MOUNTS, subtree].concat();
+            assert_eq!(
+                at(b"0::/app/job\n", &both),
+                Some((31, b"/mnt/cg x/job".to_vec(), 1))
+            );
+            assert_eq!(
+                at(b"0::/other\n", &both),
+                Some((30, b"/sys/fs/cgroup/other".to_vec(), 1))
+            );
+            assert_eq!(unescape(b"/a\\040b\\134c"), Some(b"/a b\\c".to_vec()));
+            assert_eq!(unescape(b"/x\\y"), None);
+        }
+
+        /// A group's name keeps its carriage return, and a record of another form, a second group
+        /// record or a mountinfo line of another form gives no place.
+        #[test]
+        fn a_group_is_read_byte_for_byte_or_not_at_all() {
+            let folder = b"/sys/fs/cgroup/app\r".to_vec();
+            assert_eq!(at(b"0::/app\r\n", MOUNTS), Some((30, folder, 1)));
+            for refused in [
+                &b"0::/job\n0::/other\n"[..],
+                b"0::/x\nfree text\n0::/job\n",
+                b"0::job\n",
+                b"x::/job\n",
+            ] {
+                assert_eq!(at(refused, MOUNTS), None, "{refused:?}");
+            }
+            // A root or a mount point not from the root down, or an ID of another form, is no line
+            // of the kernel's.
+            let relative = b"30 22 0:27  /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n";
+            assert_eq!(at(b"0::/\n", relative), None);
+            assert_eq!(at(b"0::/\n", b"30 22 0:27 / /x rw - cgroup2"), None);
+            for id in [&b"030"[..], b"+30", b" 30"] {
+                let line = [id, b" 22 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n"].concat();
+                assert_eq!(at(b"0::/\n", &line), None, "{id:?}");
+            }
+        }
+
+        /// Swap is forbidden where the group's limit or one above it is 0; not where none is, and
+        /// not where the limits cannot be read.
         #[test]
         fn swap_is_forbidden_by_the_group_or_one_above_it() {
-            let mounts = "30 25 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n";
-            let membership = "0::/user.slice/run.scope\n";
-            let above = files(&[("/sys/fs/cgroup/user.slice/memory.swap.max", "0\n")]);
-            assert!(swap_forbidden_with(membership, mounts, above));
-            let allowed = files(&[(
-                "/sys/fs/cgroup/user.slice/run.scope/memory.swap.max",
-                "max\n",
-            )]);
-            assert!(!swap_forbidden_with(membership, mounts, allowed));
-            let v1 = "4:memory:/docker/abc\n0::/\n";
-            assert!(!swap_forbidden_with(v1, mounts, files(&[])));
-            assert!(!swap_forbidden_with(membership, "", files(&[])));
-        }
-
-        /// A group outside the namespace is not judged by the namespace's root; a mount of a
-        /// sub-tree, an escaped mount point and a second mount are followed.
-        #[test]
-        fn only_the_group_the_process_is_in_decides() {
-            let mounts = "30 25 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n";
-            let root_forbids = files(&[("/sys/fs/cgroup/memory.swap.max", "0\n")]);
+            let run = b"0::/user.slice/run.scope\n";
+            let limits = |texts: &'static [&'static str]| {
+                move |_: &Place| Some(texts.iter().map(|text| text.as_bytes().to_vec()).collect())
+            };
+            assert!(swap_forbidden_with(run, MOUNTS, limits(&["max\n", "0\n"])));
             assert!(!swap_forbidden_with(
-                "0::/../outside\n",
-                mounts,
-                root_forbids
+                run,
+                MOUNTS,
+                limits(&["max\n", "1G\n"])
             ));
-            let subtree = "31 25 0:28 /app /mnt/cg\\040x rw - cgroup2 cgroup2 rw\n";
-            let both = format!("{mounts}{subtree}");
-            let read = files(&[("/mnt/cg x/job/memory.swap.max", "0\n")]);
-            assert!(swap_forbidden_with("0::/app/job\n", subtree, read));
-            let read = files(&[("/sys/fs/cgroup/app/job/memory.swap.max", "0\n")]);
-            assert!(swap_forbidden_with("0::/app/job\n", &both, read));
+            assert!(!swap_forbidden_with(run, MOUNTS, |_: &Place| None));
+            assert!(!swap_forbidden_with(
+                b"0::/../x\n",
+                MOUNTS,
+                limits(&["0\n"])
+            ));
         }
 
-        /// An escaped mount point is read back, and a stray backslash kept.
+        /// The limits are read only through a folder on the mount named that lists this process,
+        /// and never through a link; the group's own comes first.
         #[test]
-        fn mount_points_are_unescaped() {
-            assert_eq!(unescape("/a\\040b\\134c"), "/a b\\c");
-            assert_eq!(unescape("/x\\y"), "/x\\y");
+        fn limits_come_only_from_the_process_own_folder() {
+            let base = std::env::temp_dir().join(format!("spc-cgroup-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            let folder = base.join("slice/job");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("memory.swap.max"), "max\n").unwrap();
+            std::fs::write(base.join("slice/memory.swap.max"), "0\n").unwrap();
+            let procs = folder.join("cgroup.procs");
+            std::fs::write(&procs, format!("1\n{}\n", std::process::id())).unwrap();
+            let link = base.join("link");
+            std::os::unix::fs::symlink(&folder, &link).unwrap();
+            let mount = mount_of_file(&File::open(&folder).unwrap()).unwrap();
+            let place = |folder: &Path, mount, above| Place {
+                mount,
+                folder: folder.to_owned(),
+                above,
+            };
+            let both = Some(vec![b"max\n".to_vec(), b"0\n".to_vec()]);
+            assert_eq!(limits_at(&place(&folder, mount, 1)), both);
+            // A thread with a descriptor table of its own reads through its own descriptors.
+            let apart = std::thread::scope(|scope| {
+                let reader = scope.spawn(|| {
+                    if !crate::os::own_descriptor_table() {
+                        return None;
+                    }
+                    let _taken = (0..8).map(|_| File::open(&base)).collect::<Vec<_>>();
+                    Some(limits_at(&place(&folder, mount, 1)))
+                });
+                reader.join().unwrap()
+            });
+            // Where no table of its own can be had, the case is skipped, and said so; CI must run
+            // it.
+            match apart {
+                Some(apart) => assert_eq!(apart, both),
+                None => {
+                    assert!(std::env::var_os("CI").is_none(), "unshare refused on CI");
+                    #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
+                    {
+                        eprintln!("skipped: this thread cannot have a descriptor table of its own");
+                    }
+                }
+            }
+            assert_eq!(
+                limits_at(&place(&folder, mount, 0)),
+                Some(vec![b"max\n".to_vec()])
+            );
+            assert_eq!(limits_at(&place(&folder, mount + 1, 1)), None);
+            assert_eq!(limits_at(&place(&link, mount, 1)), None);
+            std::fs::write(&procs, "1\n").unwrap();
+            assert_eq!(limits_at(&place(&folder, mount, 1)), None);
+            std::fs::remove_dir_all(&base).unwrap();
         }
     }
 }
