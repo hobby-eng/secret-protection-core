@@ -24,6 +24,8 @@ mod terminal;
 mod worker;
 
 pub(crate) use inherited::close_inherited;
+#[cfg(test)]
+pub(crate) use screen::PAUSE;
 pub(crate) use screen::{
     keeping_errno, output_on_screen, screen_close, screen_mode_back, screen_open, screen_prepare,
     screen_text, screen_write,
@@ -293,6 +295,47 @@ pub(crate) fn pseudo_terminal() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) 
         let terminal = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
         assert!(terminal >= 0);
         (controller, OwnedFd::from_raw_fd(terminal))
+    }
+}
+
+/// Standard error pointed at `descriptor` for a test in a process of its own, the old one put back
+/// when this drops.
+#[cfg(test)]
+pub(crate) struct ErrorTo(std::os::fd::OwnedFd);
+
+#[cfg(test)]
+impl ErrorTo {
+    pub(crate) fn new(descriptor: i32) -> Self {
+        use std::os::fd::FromRawFd;
+        // SAFETY: dup and dup2 take integers; the copy is owned once, here.
+        unsafe {
+            let saved = libc::dup(libc::STDERR_FILENO);
+            assert!(saved >= 0);
+            assert_eq!(
+                libc::dup2(descriptor, libc::STDERR_FILENO),
+                libc::STDERR_FILENO
+            );
+            Self(std::os::fd::OwnedFd::from_raw_fd(saved))
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for ErrorTo {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: dup2 takes integers; the copy lives until this returns.
+        unsafe { libc::dup2(self.0.as_raw_fd(), libc::STDERR_FILENO) };
+    }
+}
+
+/// Makes reads of `file` not wait, for a test that takes what a terminal showed.
+#[cfg(test)]
+pub(crate) fn set_nonblocking_for_test(file: &impl std::os::fd::AsRawFd) {
+    // SAFETY: fcntl takes a descriptor the caller holds, and integers.
+    unsafe {
+        let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
+        libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
     }
 }
 

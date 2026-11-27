@@ -63,6 +63,8 @@ pub(crate) use linux::{attaching_restricted, in_first_user_namespace, one_thread
 pub(crate) use linux::{enter_granting, evidence, shared_mappings};
 #[cfg(any(unix, windows))]
 pub(crate) use typed::Typed;
+#[cfg(all(test, unix))]
+pub(crate) use unix::{ErrorTo, PAUSE, pseudo_terminal, set_nonblocking_for_test};
 #[cfg(unix)]
 pub(crate) use unix::{
     HiddenTerminal, WorkerProcess, close_inherited, input_bytes, keeping_errno, leave_terminal,

@@ -11,13 +11,12 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::mem::ManuallyDrop;
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
-use zeroize::Zeroize;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_OPERATION_ABORTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, SetLastError,
@@ -83,8 +82,7 @@ static SCREEN_OUTPUT: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(ptr::null_mu
 /// session puts the mode back and closes the handle.
 static SCREEN_OWNER: AtomicUsize = AtomicUsize::new(0);
 
-/// The private screen's opening, writes, mode and closing, and a console handler's leave, take
-/// turns.
+/// The private screen's opening, writes, mode and closing take turns.
 static SCREEN_TURN: Mutex<()> = Mutex::new(());
 
 /// The turn of `lock`, whatever a panic left in it.
@@ -97,18 +95,16 @@ fn turn_soon(lock: &Mutex<()>) -> Option<MutexGuard<'_, ()>> {
     turn_by(lock, Instant::now() + Duration::from_millis(50))
 }
 
-/// The turn of `lock` by `deadline`, or `None` past it.
+/// The turn of `lock` by `deadline`, or `None` past it, a free turn included.
 fn turn_by(lock: &Mutex<()>, deadline: Instant) -> Option<MutexGuard<'_, ()>> {
-    loop {
+    while Instant::now() < deadline {
         match lock.try_lock() {
             Ok(turn) => return Some(turn),
             Err(std::sync::TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::yield_now();
-            }
-            Err(std::sync::TryLockError::WouldBlock) => return None,
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::yield_now(),
         }
     }
+    None
 }
 
 /// `text` as UTF-16 in a buffer that is wiped, whose room is reserved first: no smaller buffer
@@ -119,14 +115,16 @@ fn wide(text: &str) -> zeroize::Zeroizing<Vec<u16>> {
     wide
 }
 
-/// A console that shows nothing typed on it until [`HiddenTerminal::restore`] or the drop.
+/// A console that shows nothing typed on it until [`HiddenTerminal::restore`] or the drop. Its
+/// handles are its own copies, taken once and checked, closed after the restore: standard handles
+/// that another thread changes or closes meanwhile move neither the reading nor its restore.
 pub(crate) struct HiddenTerminal {
-    input: HANDLE,
+    input: OwnedHandle,
     /// Where the prompt may go: standard error, then standard output, those that are character
     /// devices, as a console is; never a file or pipe they were redirected to. One that refuses
     /// the console write is passed over: a handle without write access, or a device such as NUL
     /// that is no console. A console output needs no read access, so no mode is read here.
-    outputs: Vec<HANDLE>,
+    outputs: Vec<OwnedHandle>,
     original: CONSOLE_MODE,
     restored: bool,
     /// Whether the switch read back, after which input is dropped on the way out too.
@@ -135,19 +133,20 @@ pub(crate) struct HiddenTerminal {
     lease: Option<u64>,
 }
 
-// SAFETY: its handles are this process's standard handles, which every thread may use, and it
-// holds nothing bound to the thread that made it; it is moved or shared like its Unix twin.
-unsafe impl Send for HiddenTerminal {}
-// SAFETY: as above; every method that reads or changes the console takes it mutably.
-unsafe impl Sync for HiddenTerminal {}
-
 impl HiddenTerminal {
     /// The console of standard input, switched, and refused unless the switch reads back: echo
     /// and line editing off, Ctrl+C a key or, for `CtrlC::Signal`, the console's signal. Keys
     /// that type no character, such as the arrows, come as escape sequences where the console
     /// takes virtual-terminal input, as on Windows 10 from 1607.
     pub(crate) fn open(ctrl_c: CtrlC) -> io::Result<Self> {
-        let input = standard(STD_INPUT_HANDLE);
+        // A console's screen buffer has a mode too, whose bits mean other things there.
+        let owned = owned_handle(standard(STD_INPUT_HANDLE))
+            .ok()
+            .filter(|owned| input_buffer(owned.as_raw_handle()))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "standard input is no console")
+            })?;
+        let input = owned.as_raw_handle();
         let (off, on) = match ctrl_c {
             CtrlC::Key => (SWITCHED_OFF, 0),
             CtrlC::Signal => (
@@ -184,21 +183,43 @@ impl HiddenTerminal {
             )
             .is_ok()
             .then_some(lease);
-        if lease.is_some() {
-            let copy = duplicate(input).unwrap_or(ptr::null_mut());
-            let old = SAVED_INPUT.swap(copy, Ordering::AcqRel);
-            if !old.is_null() {
-                // SAFETY: a copy an earlier claim made, which nothing else holds.
-                unsafe { CloseHandle(old) };
+        // No switch that a console handler could not put back: the claim needs its lease and a
+        // copy of the input handle of its own, else it is given up and nothing changes.
+        let claimed = lease
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::ResourceBusy,
+                    "the console's restore is held by another claim; nothing was read",
+                )
+            })
+            .and_then(|lease| match duplicate(input) {
+                Ok(copy) => Ok((lease, copy)),
+                Err(error) => {
+                    SAVED.store(0, Ordering::Release);
+                    Err(error)
+                }
+            });
+        let (lease, copy) = match claimed {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                drop(turn);
+                SWITCHED.store(false, Ordering::Release);
+                return Err(error);
             }
+        };
+        let old = SAVED_INPUT.swap(copy, Ordering::AcqRel);
+        if !old.is_null() {
+            // SAFETY: a copy an earlier claim made, which nothing else holds.
+            unsafe { CloseHandle(old) };
         }
         drop(turn);
+        let lease = Some(lease);
         let mut console = Self {
-            input,
+            input: owned,
             outputs: [STD_ERROR_HANDLE, STD_OUTPUT_HANDLE]
                 .into_iter()
-                .map(standard)
-                .filter(|&handle| character_device(handle))
+                .filter_map(|which| owned_handle(standard(which)).ok())
+                .filter(|copy| character_device(copy.as_raw_handle()))
                 .collect(),
             original,
             restored: false,
@@ -248,8 +269,8 @@ impl HiddenTerminal {
             ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_INVALID_HANDLE,
         };
         let wide = wide(text);
-        while let Some(&output) = self.outputs.first() {
-            match write_wide(output, &wide) {
+        while let Some(output) = self.outputs.first() {
+            match write_wide(output.as_raw_handle(), &wide) {
                 Err(error)
                     if [
                         ERROR_ACCESS_DENIED,
@@ -305,7 +326,7 @@ impl HiddenTerminal {
         // SAFETY: ReadConsoleW writes at most one unit, into `unit`, which lives for the call.
         let done = unsafe {
             ReadConsoleW(
-                self.input,
+                self.input.as_raw_handle(),
                 ptr::from_mut(unit).cast(),
                 1,
                 &mut read,
@@ -351,7 +372,7 @@ impl HiddenTerminal {
             let slice = left.min(Duration::from_millis(100));
             let milliseconds = u32::try_from(slice.as_millis().max(1)).unwrap_or(100);
             // SAFETY: waits on the console input handle of this process.
-            match unsafe { WaitForSingleObject(self.input, milliseconds) } {
+            match unsafe { WaitForSingleObject(self.input.as_raw_handle(), milliseconds) } {
                 WAIT_OBJECT_0 | WAIT_TIMEOUT => {}
                 _ => return Err(io::Error::last_os_error()),
             }
@@ -365,12 +386,13 @@ impl HiddenTerminal {
     /// of the console's input, outside this process's turns, can still empty the queue between
     /// them, so the reading must be the console's only reader. Each record is wiped after.
     fn key_waiting(&mut self, budget: usize) -> io::Result<Option<bool>> {
+        let input = self.input.as_raw_handle();
         for _ in 0..budget {
             let _turn = turn_of(&TURN);
             let mut record = Record::new();
             let mut count = 0;
             // SAFETY: room for one record, which lives for the call.
-            if unsafe { PeekConsoleInputW(self.input, &raw mut record.0, 1, &mut count) } == 0 {
+            if unsafe { PeekConsoleInputW(input, &raw mut record.0, 1, &mut count) } == 0 {
                 return Err(io::Error::last_os_error());
             }
             if count == 0 {
@@ -388,7 +410,7 @@ impl HiddenTerminal {
                 }
             }
             // SAFETY: as above: takes the record just looked at out of the queue.
-            if unsafe { ReadConsoleInputW(self.input, &raw mut record.0, 1, &mut count) } == 0 {
+            if unsafe { ReadConsoleInputW(input, &raw mut record.0, 1, &mut count) } == 0 {
                 return Err(io::Error::last_os_error());
             }
         }
@@ -403,9 +425,11 @@ impl HiddenTerminal {
         if std::mem::replace(&mut self.restored, true) {
             return Ok(());
         }
+        // In the turn a console handler's restore takes: its flush, and the keys typed after it,
+        // which stay for the next reader, are seen whole or not at all.
+        let turn = turn_of(&TURN);
         let restored = self.put_back();
         if self.lease.take().is_some() {
-            let _turn = turn_of(&TURN);
             SAVED.store(0, Ordering::Release);
             let copy = SAVED_INPUT.swap(ptr::null_mut(), Ordering::AcqRel);
             if !copy.is_null() {
@@ -413,24 +437,25 @@ impl HiddenTerminal {
                 unsafe { CloseHandle(copy) };
             }
         }
+        drop(turn);
         SWITCHED.store(false, Ordering::Release);
         restored
     }
 
     fn put_back(&mut self) -> io::Result<()> {
+        let input = self.input.as_raw_handle();
         // After a console handler's restore the keys typed since, which the console showed, stay
         // for the next reader, as on Unix, where its own flush went through.
         let handled = self
             .lease
             .is_some_and(|lease| FLUSHED.load(Ordering::Acquire) == lease);
         // SAFETY: the console input handle of this process.
-        let flushed =
-            !self.switched || handled || unsafe { FlushConsoleInputBuffer(self.input) } != 0;
+        let flushed = !self.switched || handled || unsafe { FlushConsoleInputBuffer(input) } != 0;
         // SAFETY: as above, and the mode read before the switch.
-        if unsafe { SetConsoleMode(self.input, self.original) } == 0 {
+        if unsafe { SetConsoleMode(input, self.original) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        if mode(self.input) != Some(self.original) {
+        if mode(input) != Some(self.original) {
             return Err(io::Error::other("the console did not take back its mode"));
         }
         if !flushed {
@@ -499,15 +524,14 @@ impl Record {
 
 impl Drop for Record {
     fn drop(&mut self) {
-        // SAFETY: the record's own bytes, all of them written, as zeros first and then by the
-        // console in place.
+        // SAFETY: the record's own bytes, which nothing else refers to as it goes; its padding is
+        // wiped without being taken for bytes that were written.
         unsafe {
-            std::slice::from_raw_parts_mut(
-                (&raw mut self.0).cast::<u8>(),
+            crate::os::wipe_unwritten(
+                (&raw mut self.0).cast(),
                 std::mem::size_of::<INPUT_RECORD>(),
-            )
+            );
         }
-        .zeroize();
     }
 }
 
@@ -594,10 +618,25 @@ pub(super) fn owned_copy(handle: HANDLE) -> io::Result<File> {
     Ok(unsafe { File::from_raw_handle(copy) })
 }
 
-/// A new handle of this process for what `handle` names; fails where it names nothing.
+/// A copy of `handle` that this process owns and closes; fails where it names nothing.
+fn owned_handle(handle: HANDLE) -> io::Result<OwnedHandle> {
+    let copy = duplicate(handle)?;
+    // SAFETY: a handle this call made, which nothing else holds.
+    Ok(unsafe { OwnedHandle::from_raw_handle(copy) })
+}
+
+/// A new handle of this process for what `handle` names; fails where it names nothing, as for a
+/// standard handle that is null or `INVALID_HANDLE_VALUE`, which `DuplicateHandle` would take for
+/// the process itself.
 fn duplicate(handle: HANDLE) -> io::Result<HANDLE> {
     use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no such standard handle",
+        ));
+    }
     let mut copy = ptr::null_mut();
     // SAFETY: copies a handle value of this process into this process, written into `copy`; a
     // value that names no handle fails.
@@ -646,12 +685,13 @@ pub(crate) const fn screen_prepare() -> io::Result<Option<i32>> {
 pub(crate) fn screen_open(id: usize) -> io::Result<()> {
     let _turn = turn_of(&SCREEN_TURN);
     let copy = duplicate(standard(STD_ERROR_HANDLE))?;
-    let Some(found) = mode(copy) else {
+    // A console's input handle has a mode too, whose bits mean other things there, such as echo.
+    let Some(found) = mode(copy).filter(|_| screen_buffer(copy)) else {
         // SAFETY: the copy just made, closed once.
         unsafe { CloseHandle(copy) };
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "standard error is no console",
+            "standard error is no console screen buffer",
         ));
     };
     let wanted = found | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
@@ -679,21 +719,55 @@ pub(crate) fn screen_open(id: usize) -> io::Result<()> {
 }
 
 /// Writes `bytes` whole to the session's console buffer while `session` holds, which is asked in
-/// the turn of the writes; that turn is waited for until `deadline` where one is given. A console
-/// paused with the Pause key, or selecting text, holds the write until it goes on.
+/// the turn of the writes. A console paused with the Pause key, or selecting text, holds the write
+/// until it goes on: by a `deadline`, the write goes from a thread of its own, which takes the turn
+/// itself, and one not over by then is `TimedOut`, tried but not confirmed.
 pub(crate) fn screen_write(
-    bytes: &[u8],
-    session: impl Fn() -> bool,
+    bytes: &'static [u8],
+    session: impl Fn() -> bool + Send + 'static,
+    written: impl FnOnce() + Send + 'static,
     deadline: Option<Instant>,
 ) -> io::Result<()> {
-    let _turn = match deadline {
-        None => turn_of(&SCREEN_TURN),
-        Some(deadline) => turn_by(&SCREEN_TURN, deadline).ok_or(io::ErrorKind::TimedOut)?,
+    let Some(deadline) = deadline else {
+        let _turn = turn_of(&SCREEN_TURN);
+        return write_in_turn(bytes, &session, written);
     };
+    if Instant::now() >= deadline {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    let (sender, answer) = std::sync::mpsc::sync_channel(1);
+    // The thread that makes the write records its success itself, in the turn, even after the
+    // caller gave up waiting for it.
+    std::thread::Builder::new().spawn(move || {
+        let result = turn_by(&SCREEN_TURN, deadline).map_or_else(
+            || Err(io::ErrorKind::TimedOut.into()),
+            |_turn| write_in_turn(bytes, &session, written),
+        );
+        let _ = sender.send(result);
+    })?;
+    answer
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .unwrap_or_else(|_| {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the console has not taken the write by the deadline",
+            ))
+        })
+}
+
+/// Writes `bytes` to the session's console buffer where `session` holds, in the caller's turn,
+/// and runs `written` there once they went out.
+fn write_in_turn(
+    bytes: &[u8],
+    session: &impl Fn() -> bool,
+    written: impl FnOnce(),
+) -> io::Result<()> {
     if !session() {
         return Err(io::Error::other("the private screen was left"));
     }
-    write_bytes(SCREEN_OUTPUT.load(Ordering::Acquire), bytes)
+    write_bytes(SCREEN_OUTPUT.load(Ordering::Acquire), bytes)?;
+    written();
+    Ok(())
 }
 
 /// Writes `text` whole to the session's console buffer, as UTF-16 in a buffer that is wiped.
@@ -710,11 +784,15 @@ pub(crate) fn screen_text(text: &str, session: impl Fn() -> bool) -> io::Result<
     write_wide(output, &wide)
 }
 
-/// Puts back the mode of the session `id`'s console buffer, in the turn of the writes, and whether
-/// it reads back so; nothing to put back where the mode held is another session's or none.
-pub(crate) fn screen_mode_back(id: usize) -> bool {
-    let _turn = turn_of(&SCREEN_TURN);
-    SCREEN_OWNER.load(Ordering::Acquire) != id || mode_back()
+/// Puts back the mode of the session `id`'s console buffer, in the turn of the writes, which is
+/// waited for until `deadline` where one is given, and whether it reads back so; nothing to put
+/// back where the mode held is another session's or none.
+pub(crate) fn screen_mode_back(id: usize, deadline: Option<Instant>) -> bool {
+    let turn = match deadline {
+        None => Some(turn_of(&SCREEN_TURN)),
+        Some(deadline) => turn_by(&SCREEN_TURN, deadline),
+    };
+    turn.is_some() && (SCREEN_OWNER.load(Ordering::Acquire) != id || mode_back())
 }
 
 /// Puts back the mode the console buffer had, in the caller's turn, and whether it reads back so:
@@ -745,6 +823,9 @@ pub(crate) fn screen_close(id: usize) {
     let owned = SCREEN_OWNER.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Relaxed);
     let output = SCREEN_OUTPUT.load(Ordering::Acquire);
     if owned.is_ok() && !output.is_null() {
+        // A session let go without its leave, as where the clearing could not be written, gives
+        // the mode back all the same.
+        mode_back();
         SCREEN_OUTPUT.store(ptr::null_mut(), Ordering::Release);
         // SAFETY: a copy this module made, which nothing else holds.
         unsafe { CloseHandle(output) };
@@ -767,9 +848,29 @@ pub(crate) fn output_on_screen() -> bool {
     use windows_sys::Win32::Foundation::CompareObjectHandles;
     let (output, error) = (standard(STD_OUTPUT_HANDLE), standard(STD_ERROR_HANDLE));
     // SAFETY: compares two handles of this process; an invalid one answers false.
-    mode(output).is_some()
-        && mode(error).is_some()
+    screen_buffer(output)
+        && screen_buffer(error)
         && unsafe { CompareObjectHandles(output, error) } != 0
+}
+
+/// Whether `handle` is a console's input buffer, which only it can count the input events of.
+fn input_buffer(handle: HANDLE) -> bool {
+    use windows_sys::Win32::System::Console::GetNumberOfConsoleInputEvents;
+    let mut events = 0;
+    // SAFETY: asks about a handle of this process, writing into `events`, which lives for it.
+    unsafe { GetNumberOfConsoleInputEvents(handle, &raw mut events) != 0 }
+}
+
+/// Whether `handle` is a console screen buffer, which output goes to; a console's input handle
+/// is not.
+fn screen_buffer(handle: HANDLE) -> bool {
+    use windows_sys::Win32::System::Console::{
+        CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo,
+    };
+    // SAFETY: an all-zero CONSOLE_SCREEN_BUFFER_INFO is valid; the call fills it or fails.
+    let mut info: CONSOLE_SCREEN_BUFFER_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: asks about a handle of this process, writing into `info`, which lives for the call.
+    unsafe { GetConsoleScreenBufferInfo(handle, &raw mut info) != 0 }
 }
 
 /// A standard handle of this process, which it keeps open; a missing one is no console.
@@ -808,4 +909,17 @@ fn write_wide(output: HANDLE, wide: &[u16]) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A turn past its deadline is refused, free or not; one within it comes.
+    #[test]
+    fn a_turn_past_its_deadline_is_refused_even_when_free() {
+        let lock = Mutex::new(());
+        assert!(turn_by(&lock, Instant::now()).is_none());
+        assert!(turn_by(&lock, Instant::now() + Duration::from_secs(1)).is_some());
+    }
 }
