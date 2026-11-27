@@ -1,0 +1,1565 @@
+{
+  "schemaVersion": 1,
+  "auditId": "AUD-026",
+  "auditNumber": 26,
+  "date": "2026-11-27",
+  "title": "SPC 0.2.1 full release-candidate audit",
+  "reviewer": {
+    "name": "Codex coordinator and scoped independent reviewers",
+    "model": null,
+    "reasoningEffort": null
+  },
+  "snapshot": {
+    "commit": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+    "branch": "main",
+    "workingTree": "Committed candidate, with pre-existing untracked historical harnesses excluded from scope",
+    "tree": "334445cdc8e15012709a6197df1cfe48812220b4",
+    "sourceFingerprint": "f4514f41736fcc6ae85be0047d91ac7126bf7d8673f1c249784460e720928e34",
+    "upstream": "f2148fe0ba842fb27ce01cf1d1dd688f07db31a6",
+    "startedUtc": "2026-11-27T13:02:11Z",
+    "completedUtc": "2026-11-27T13:17:24.300649+00:00"
+  },
+  "scope": {
+    "coverageBoundary": "Whole-source release-candidate audit under V2. All 158 paths were inventoried. Review includes all production modules, public surfaces and OS dispatch, all changed paths, relevant tests and fuzz harnesses, guides and release workflows. Dynamic evidence is limited by individual matrix rows.",
+    "inventory": "Local AUD-026-evidence/file-scope.json",
+    "tracked": 158,
+    "publicDeclarationCount": 178,
+    "unsafeInventoryCount": 422
+  },
+  "auditKind": "release",
+  "releasePhase": "candidate",
+  "verdict": "FAIL",
+  "procedureHashes": {
+    "FULL_AUDIT_GUIDE_V2.md": "a1d9b30c3b6cbe0cb1bb597652993380b06c65b8bedaef5c82ce23fb73933b44",
+    "AUDIT_STANDARD.md": "cb022824fb61bba3a59c5bf138f533aaffb0796f34476a54286a21236685ef4d",
+    "AUDIT_TEMPLATE.md": "6dc3bcf05df0f058ec39eee4b528c8a49b2b1044e5c42a71f0845fb62c504e0d",
+    "audit-report.schema.json": "49360df3a7e8e39657e10270f76f47bee5a1801f8e76941536415f35c0376fe5",
+    "audit-report-rust.schema.json": "9a3c9114d1d4a2aa0eedb874b73186e583de898d712dcdb009b328287f7c3600",
+    "docs/audits/TARGETS.md": "3c2022217578659efd02f4eecd22900027855dc3361a428aa8b26a65a0f5acbb"
+  },
+  "targetMatrix": [
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "package": "secret-protection-core",
+      "profile": "test, opt-level 2",
+      "environment": "Native Linux x86-64, kernel 7.0.0-44-generic, 4 KiB pages",
+      "features": "default",
+      "required": true,
+      "clippy": "passed",
+      "link": "passed",
+      "run": "passed",
+      "evidence": "Fresh exact run: 96 unit, 43 isolation, 9 secret-memory, 24 worker. Clippy from retained gates.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "package": "secret-protection-core",
+      "profile": "release stack suite",
+      "environment": "Native Linux x86-64",
+      "features": "default",
+      "required": true,
+      "clippy": "passed",
+      "link": "passed",
+      "run": "passed",
+      "evidence": "The retained exact-candidate optimized stack suite passed 12 checks. The fresh repeat stopped at the supervisor’s 480-second limit with its thermal guard active.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "package": "secret-protection-core",
+      "profile": "release full suite and abort consumer",
+      "environment": "Native Linux x86-64",
+      "features": "default",
+      "required": true,
+      "clippy": "passed",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Unit harnesses do not execute the panic-abort hook. No linked abort consumer was exercised.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "package": "secret-protection-core",
+      "profile": "ASan",
+      "environment": "Native Linux x86-64, pinned nightly",
+      "features": "default",
+      "required": true,
+      "clippy": "passed",
+      "link": "passed",
+      "run": "passed",
+      "evidence": "Retained exact summary and ASan log, with stack/locking/capacity exclusions in TARGETS.md.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "aarch64-unknown-linux-gnu",
+      "package": "secret-protection-core",
+      "profile": "test and release",
+      "environment": "Native Linux ARM64",
+      "features": "default",
+      "required": true,
+      "clippy": "not-run",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "No native run or target Clippy for this unpublished commit.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "i686-unknown-linux-gnu",
+      "package": "secret-protection-core",
+      "profile": "test and release",
+      "environment": "32-bit Linux compatibility",
+      "features": "default",
+      "required": false,
+      "clippy": "passed",
+      "link": "blocked",
+      "run": "not-run",
+      "evidence": "Cross Clippy retained. Earlier link attempts lack 32-bit C startup files. Miri separately exercised only its compatible paths.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "armv5te-unknown-linux-gnueabi",
+      "package": "secret-protection-core",
+      "profile": "lint",
+      "environment": "ARMv5 cross toolchain",
+      "features": "default",
+      "required": false,
+      "clippy": "passed",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Cross Clippy retained. Native execution and system emulation were unavailable.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "aarch64-apple-darwin",
+      "package": "secret-protection-core",
+      "profile": "test and release",
+      "environment": "Apple silicon macOS",
+      "features": "default",
+      "required": true,
+      "clippy": "passed",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Candidate not native tested. Clippy where shown is cross evidence. No exact hardened-runtime or terminal run.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "x86_64-apple-darwin",
+      "package": "secret-protection-core",
+      "profile": "test and release",
+      "environment": "Intel macOS",
+      "features": "default",
+      "required": true,
+      "clippy": "passed",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Candidate not native tested. Clippy where shown is cross evidence. No exact hardened-runtime or terminal run.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "x86_64-pc-windows-msvc",
+      "package": "secret-protection-core",
+      "profile": "test and release",
+      "environment": "Windows MSVC console",
+      "features": "default",
+      "required": true,
+      "clippy": "not-run",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Candidate not native tested. Clippy where shown is cross evidence. No exact real console, combined jobs, or abort-hook run.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "x86_64-pc-windows-gnu",
+      "package": "secret-protection-core",
+      "profile": "test and release",
+      "environment": "Windows GNU console",
+      "features": "default",
+      "required": true,
+      "clippy": "passed",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Candidate not native tested. Clippy where shown is cross evidence. No exact real console, combined jobs, or abort-hook run.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "aarch64-linux-android",
+      "package": "secret-protection-core",
+      "profile": "lint",
+      "environment": "Android ARM64 NDK",
+      "features": "default",
+      "required": false,
+      "clippy": "passed",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Cross Clippy retained. Support is build-only in current TARGETS.md. Execution on a board, device or emulator remains unverified.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "aarch64-apple-ios",
+      "package": "secret-protection-core",
+      "profile": "lint",
+      "environment": "iOS device",
+      "features": "default",
+      "required": false,
+      "clippy": "passed",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Cross Clippy retained. Support is build-only in current TARGETS.md. Execution on a board, device or emulator remains unverified.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "aarch64-apple-ios-sim",
+      "package": "secret-protection-core",
+      "profile": "lint",
+      "environment": "iOS Apple silicon simulator",
+      "features": "default",
+      "required": false,
+      "clippy": "passed",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Cross Clippy retained. Support is build-only in current TARGETS.md. Execution on a board, device or emulator remains unverified.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "wasm32-unknown-unknown",
+      "package": "secret-protection-core-wasm-checks",
+      "profile": "release",
+      "environment": "Node/V8 WebAssembly",
+      "features": "default",
+      "required": true,
+      "clippy": "passed",
+      "link": "passed",
+      "run": "passed",
+      "evidence": "Fresh release build and Node run. Node v26.12.1, V8 14.6.202.34-node.40, module SHA-256 a2ff76620f5b997025fd4f99db1089c6e0b40c666e8207dfa35e89bec4323d2e buffers: 7 of 7 checks passed input: 4 of 4 checks passed fallbacks: 10 of 10 checks passed stack: 2 of 2 checks passed",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "package": "fuzz/setting",
+      "profile": "release fuzzing with ASan",
+      "environment": "Hosted release campaign",
+      "features": "default",
+      "required": true,
+      "clippy": "passed",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Retained local smoke log reported 31 s on a configured 30 s budget. The exact hosted 90-second run and corpus coverage remain unverified.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "package": "fuzz/report",
+      "profile": "release fuzzing with ASan",
+      "environment": "Hosted release campaign",
+      "features": "default",
+      "required": true,
+      "clippy": "passed",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Retained local smoke log reported 31 s on a configured 30 s budget. The exact hosted 90-second run and corpus coverage remain unverified.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "package": "fuzz/keystrokes",
+      "profile": "release fuzzing with ASan",
+      "environment": "Hosted release campaign",
+      "features": "default",
+      "required": true,
+      "clippy": "passed",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Retained local smoke log reported 31 s on a configured 30 s budget. The exact hosted 90-second run and corpus coverage remain unverified.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "package": "fuzz/frames",
+      "profile": "release fuzzing with ASan",
+      "environment": "Hosted release campaign",
+      "features": "default",
+      "required": true,
+      "clippy": "passed",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Retained local smoke log reported 31 s on a configured 30 s budget. The exact hosted 90-second run and corpus coverage remain unverified.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "package": "fuzz/roster",
+      "profile": "release fuzzing with ASan",
+      "environment": "Hosted release campaign",
+      "features": "default",
+      "required": true,
+      "clippy": "passed",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Retained local smoke log reported 31 s on a configured 30 s budget. The exact hosted 90-second run and corpus coverage remain unverified.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "package": "fuzz/editor",
+      "profile": "release fuzzing with ASan",
+      "environment": "Hosted release campaign",
+      "features": "default",
+      "required": true,
+      "clippy": "passed",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Retained local smoke log reported 31 s on a configured 30 s budget. The exact hosted 90-second run and corpus coverage remain unverified.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "package": "fuzz/lines",
+      "profile": "release fuzzing with ASan",
+      "environment": "Hosted release campaign",
+      "features": "default",
+      "required": true,
+      "clippy": "passed",
+      "link": "not-run",
+      "run": "not-run",
+      "evidence": "Retained local smoke log reported 31 s on a configured 30 s budget. The exact hosted 90-second run and corpus coverage remain unverified.",
+      "revision": "d409b76e8e5df56d9cc58844bcf19acce9065c2b"
+    }
+  ],
+  "coverageLedger": [
+    {
+      "checkId": "CHECK-SEC-001",
+      "category": "SEC",
+      "group": "Threat model and secret ownership",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "passed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Mapped library, owning processes, launcher trust, same-user threat, and MHFE call boundaries."
+    },
+    {
+      "checkId": "CHECK-SEC-002",
+      "category": "SEC",
+      "group": "Secret Vault, CSP, sandbox, and transport",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-applicable",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "No browser application vault. Platform out-of-process transport and terminal boundaries are covered separately."
+    },
+    {
+      "checkId": "CHECK-SEC-003",
+      "category": "SEC",
+      "group": "Network egress and secret guards",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "failed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Descriptor and process isolation inspected. AUD-026-SEC007 finds a false-complete descriptor fallback."
+    },
+    {
+      "checkId": "CHECK-SEC-004",
+      "category": "SEC",
+      "group": "Randomness, encryption, and authentication",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-applicable",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "The crate does not implement a cipher, mnemonic, key generation or wallet authentication. Worker startup nonce and framing were reviewed under SEC-010."
+    },
+    {
+      "checkId": "CHECK-SEC-005",
+      "category": "SEC",
+      "group": "Secret lifecycle and exceptional paths",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "failed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Terminal restoration, wrong output sink, retained UTF-16 copies and an exceptional SecretVec wipe are tracked."
+    },
+    {
+      "checkId": "CHECK-SEC-006",
+      "category": "SEC",
+      "group": "Browser injection, persistence, and sensitive APIs",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-applicable",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "No DOM, browser persistence or injected scripts. WASM library operations are covered as target rows."
+    },
+    {
+      "checkId": "CHECK-SEC-007",
+      "category": "SEC",
+      "group": "Read-only guarantees and availability bounds",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "failed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Backpressure, data-limit composition and swap classification issues affect protection and availability."
+    },
+    {
+      "checkId": "CHECK-SEC-008",
+      "category": "SEC",
+      "group": "Grants and mechanisms",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "passed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Grant scopes, application startup ordering and reviewed process/terminal boundaries recorded below."
+    },
+    {
+      "checkId": "CHECK-FUN-001",
+      "category": "FUN",
+      "group": "BIP39, entropy, and seed interpretation",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-applicable",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "BIP39 is an MHFE consumer concern outside this crate."
+    },
+    {
+      "checkId": "CHECK-FUN-002",
+      "category": "FUN",
+      "group": "HD derivation and every coin/profile",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-applicable",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "No wallet derivation."
+    },
+    {
+      "checkId": "CHECK-FUN-003",
+      "category": "FUN",
+      "group": "BIP85, BIP38, messages, and Silent Payments",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-applicable",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "No message, key or payment format."
+    },
+    {
+      "checkId": "CHECK-FUN-004",
+      "category": "FUN",
+      "group": "Scripts, descriptors, Miniscript, and multisig",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-applicable",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "No scripts or multisig."
+    },
+    {
+      "checkId": "CHECK-FUN-005",
+      "category": "FUN",
+      "group": "Transactions, PSBT version context, and commitments",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-applicable",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "No transaction or PSBT API."
+    },
+    {
+      "checkId": "CHECK-FUN-006",
+      "category": "FUN",
+      "group": "Recovery and backup formats",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-applicable",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "No backup or mnemonic format; typed input and worker framing covered by API checks."
+    },
+    {
+      "checkId": "CHECK-FUN-007",
+      "category": "FUN",
+      "group": "Discovery, providers, proofs, and accounting",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-applicable",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "No chain providers or accounting."
+    },
+    {
+      "checkId": "CHECK-API-001",
+      "category": "API",
+      "group": "Actual dependency call contracts",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "failed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Public patch type compatibility and MHFE integration checked, with API001, API002 and platform contracts recorded."
+    },
+    {
+      "checkId": "CHECK-API-002",
+      "category": "API",
+      "group": "Async state, cancellation, and revisions",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "failed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Signal cleanup findings remain open. Previous optional worker-launch deadline fix was verified at this candidate."
+    },
+    {
+      "checkId": "CHECK-API-003",
+      "category": "API",
+      "group": "Public export schema and monetary fidelity",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-applicable",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "No monetary or public export schema."
+    },
+    {
+      "checkId": "CHECK-API-004",
+      "category": "API",
+      "group": "Encoding and import/export interoperability",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "passed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Portable input encoding and worker frames, startup and report decoding inspected. Miri retained on three architectures."
+    },
+    {
+      "checkId": "CHECK-BLD-001",
+      "category": "BLD",
+      "group": "Manifest, flags, and feature composition",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "passed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Reviewed all three manifests and locks; actual package tests and pins remain separate documented checks."
+    },
+    {
+      "checkId": "CHECK-BLD-002",
+      "category": "BLD",
+      "group": "Matrix depth and runtime sampling",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-run",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Native runs and Clippy on every required target not available. See matrix."
+    },
+    {
+      "checkId": "CHECK-BLD-003",
+      "category": "BLD",
+      "group": "Lockfiles, source provenance, and licenses",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-run",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Retained RustSec for the candidate, graph and license inputs inspected; no independent cargo-deny bans/sources result credited."
+    },
+    {
+      "checkId": "CHECK-BLD-004",
+      "category": "BLD",
+      "group": "Canonical WASM and Docker bytes",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "passed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Standalone WASM release build and exact byte hash verified at Node execution. No Docker-canonical application in this crate."
+    },
+    {
+      "checkId": "CHECK-BLD-005",
+      "category": "BLD",
+      "group": "Artifacts, CI, and release workflows",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-run",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Candidate scope only. Fresh cargo package --list passed and recorded the selected files. Verification of the packaged archive and attestation remains pending. No tag, exact hosted matrix, release package attestation or 90-second hosted fuzz."
+    },
+    {
+      "checkId": "CHECK-UI-001",
+      "category": "UI",
+      "group": "Real files and representative viewports",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-applicable",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "No graphical or browser application."
+    },
+    {
+      "checkId": "CHECK-UI-002",
+      "category": "UI",
+      "group": "Navigation, inputs, and state preservation",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "failed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Native terminal cancellation and screen state transitions were inspected. Audit records multiple incorrect transitions."
+    },
+    {
+      "checkId": "CHECK-UI-003",
+      "category": "UI",
+      "group": "Secret visibility, help, QR, and accessibility",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "failed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Terminal secret visibility is part of the crate. Private-screen capabilities and output identity admit false success."
+    },
+    {
+      "checkId": "CHECK-ARC-001",
+      "category": "ARC",
+      "group": "Ownership, imports, and composition seams",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "passed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Platform backends own FFI, public wrappers own semantics; user-facing MHFE orchestration remains at its layer."
+    },
+    {
+      "checkId": "CHECK-ARC-002",
+      "category": "ARC",
+      "group": "Dead code, duplication, and false positives",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "passed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Duplicate mechanism search included SPC vs MHFE and checked process, memory, stdin, screen and swap responsibilities."
+    },
+    {
+      "checkId": "CHECK-ARC-003",
+      "category": "ARC",
+      "group": "Comments, tests, and production-path fidelity",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-run",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Tests and fuzz harnesses reviewed; native console and panic-abort link/run lack evidence. No new defect reproductions were run."
+    },
+    {
+      "checkId": "CHECK-ARC-004",
+      "category": "ARC",
+      "group": "Workspace coding rules on the whole snapshot",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "failed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Whole-production static scopes and active rules reviewed. Local fuzz recipe, documented contracts and platform evidence uncovered issues. Full automated all-target checking is incomplete."
+    },
+    {
+      "checkId": "CHECK-DOC-001",
+      "category": "DOC",
+      "group": "User-facing capability and safety descriptions",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "failed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Terminal safety and local fuzz budgets contain overbroad or conflicting advice."
+    },
+    {
+      "checkId": "CHECK-DOC-002",
+      "category": "DOC",
+      "group": "Commands, metadata, links, and legal materials",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "passed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Active README, API, technical, security, changelog, target and workflow claims reconciled. Mismatches are attached to their findings."
+    },
+    {
+      "checkId": "CHECK-DOC-003",
+      "category": "DOC",
+      "group": "Audit records and evidence consistency",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "passed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Older reports and fix history reviewed selectively for prior root causes; unchanged verdicts are preserved."
+    },
+    {
+      "checkId": "CHECK-DOC-004",
+      "category": "DOC",
+      "group": "Claims per target",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-run",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Targets documented, with gaps in runtime and exact CI. Historical Linux coverage is explicitly for 0.2.0."
+    },
+    {
+      "checkId": "CHECK-SEC-009",
+      "category": "SEC",
+      "group": "Rust soundness on every target",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "failed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Reviewed allocation ownership, stack/platform bounds, FFI, native typed storage and unsafe handler contracts. Confirmed raw-handle and restore issues."
+    },
+    {
+      "checkId": "CHECK-SEC-010",
+      "category": "SEC",
+      "group": "Processes, IPC and the same-user attacker",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "failed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Worker start, report, transport, same-user policy and teardown covered. Unexpected F_GETFD errors can be treated as closed descriptors in the shared Unix probe. The public descriptor-closure fallback is a distinct application startup path."
+    },
+    {
+      "checkId": "CHECK-API-005",
+      "category": "API",
+      "group": "Platform fallbacks and boundary inputs",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "failed",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Guard, EOF, capacity, stack, alternate output and process policy edges inspected. Findings and tests are individually bound."
+    },
+    {
+      "checkId": "CHECK-BLD-006",
+      "category": "BLD",
+      "group": "Every target linked and run",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-run",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Required Native macOS, Windows and ARM64 results unavailable; i686 link/runtime and mobile boundaries also missing."
+    },
+    {
+      "checkId": "CHECK-BLD-007",
+      "category": "BLD",
+      "group": "Dynamic analysis minimum",
+      "scope": "Whole SPC candidate; MHFE as integration context",
+      "method": "Static review plus named run evidence",
+      "outcome": "not-run",
+      "snapshot": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Retained ASan and compatible Miri only. All hosted fuzz budgets/corpus coverage and unsupported sanitizer edges are reported distinctly."
+    }
+  ],
+  "checks": [
+    {
+      "command": "run-capped --mem 4G --time 8m -- cargo test --offline --locked",
+      "workingDirectory": "secret-protection-core",
+      "environment": {
+        "CARGO_BUILD_JOBS": "2",
+        "RUST_TEST_THREADS": "2",
+        "CPU_HOT": "90",
+        "CPU_COOL": "85"
+      },
+      "startedUtc": "2026-11-27T13:02:11Z",
+      "endedUtc": "2026-11-27T13:02:53Z",
+      "exitCode": 0,
+      "log": "host-test.log",
+      "sha256": "e11a542aded96fff384da0591e2933ccd1dacf76b93d7b50457d934ac18510a6",
+      "evidence": "Local AUD-026-evidence/host-test.log",
+      "outcome": "passed"
+    },
+    {
+      "command": "cargo build --offline --locked --release --manifest-path wasm/Cargo.toml --target wasm32-unknown-unknown",
+      "workingDirectory": "secret-protection-core",
+      "startedUtc": "2026-11-27T13:12:09Z",
+      "endedUtc": "2026-11-27T13:12:10Z",
+      "exitCode": 0,
+      "log": "wasm-build.log",
+      "sha256": "525679bc105910168239b723168b93a5cfa49e1c325acc249495175d18297b10",
+      "evidence": "Local AUD-026-evidence/wasm-build.log",
+      "outcome": "passed"
+    },
+    {
+      "command": "node wasm/run.mjs <audit-target>/wasm32-unknown-unknown/release/secret_protection_core_wasm_checks.wasm",
+      "workingDirectory": "secret-protection-core",
+      "startedUtc": "2026-11-27T13:12:10Z",
+      "endedUtc": "2026-11-27T13:12:10Z",
+      "exitCode": 0,
+      "log": "wasm-node.log",
+      "sha256": "01da574a6364ba1ea997ed031c63feb752c77b8b4b860b66160af9202cb6fbc1",
+      "evidence": "Local AUD-026-evidence/wasm-node.log",
+      "outcome": "passed"
+    },
+    {
+      "command": "cargo package --list",
+      "workingDirectory": "secret-protection-core",
+      "startedUtc": "2026-11-27T13:12:10Z",
+      "endedUtc": "2026-11-27T13:12:10Z",
+      "exitCode": 0,
+      "log": "package-list.log",
+      "sha256": "2a668211f83a0497249d81fd032642da669ae2f8aed9602f55b44aa407470af6",
+      "evidence": "Local AUD-026-evidence/package-list.log",
+      "outcome": "passed"
+    },
+    {
+      "command": "cargo test --release --lib stack::",
+      "workingDirectory": "secret-protection-core",
+      "exitCode": 124,
+      "log": "second-batch-supervisor.log",
+      "sha256": "f57a9e24201fa35cfca388106be6c19aa5f2e1b19442a25a054e1d388e9ae9f6",
+      "evidence": "Partial compiler log in host-release-stack.log. The supervisor stopped the batch at its time limit.",
+      "outcome": "not-run"
+    }
+  ],
+  "grants": [
+    {
+      "grant": "Memory maps, locks and guard pages",
+      "location": "src/os/{unix,windows,typed,wasm}.rs",
+      "purpose": "Own and wipe secret storage before release",
+      "admits": "Best-effort OS protection and process abort limits; generic callbacks can unwind.",
+      "narrowestForm": "Retain exact ownership and check refusal before secrets enter.",
+      "order": "Allocate, guard, lock/probe, fill, wipe and release.",
+      "findingId": "AUD-026-SEC012"
+    },
+    {
+      "grant": "Worker process and IPC",
+      "location": "src/worker.rs; src/os/{unix,windows}/worker.rs",
+      "purpose": "Run on a narrowly scoped child authority",
+      "admits": "Trusted executable/launcher, descriptor grants, and a channel authenticated by the backend.",
+      "narrowestForm": "Same-user startup policy and verified child before any application request.",
+      "order": "Configure and start, verify clean start and required process-wide protections, exchange, close and collect.",
+      "findingId": null
+    },
+    {
+      "grant": "Terminal, signal and panic",
+      "location": "src/screen.rs; src/os/unix/{screen,terminal}.rs; src/os/windows/console.rs",
+      "purpose": "Read with echo disabled and show selected private output",
+      "admits": "Terminal emulation, output queues, caller-owned signal placement and diagnostic paths.",
+      "narrowestForm": "One validated destination and serialized normal restoration. Genuine signal path requires bounded, lock-free work.",
+      "order": "Acquire endpoint, read setting, mutate, publish checked state, restore, clear and release. Several actual paths invert this order.",
+      "findingId": "AUD-026-SEC001"
+    },
+    {
+      "grant": "Inherited file and IPC channels",
+      "location": "src/channels.rs; src/os/unix/inherited.rs",
+      "purpose": "Drop leaked launcher descriptors before secret operations",
+      "admits": "Configured standard streams, ownership precondition and potential incomplete enumeration.",
+      "narrowestForm": "Require authoritative completion and preserve only the channels the application needs.",
+      "order": "Do the closure at a genuine startup point and perform a separate post-isolation census.",
+      "findingId": "AUD-026-SEC007"
+    },
+    {
+      "grant": "Process jobs, kernel limits and swap metadata",
+      "location": "src/os/{unix,windows}.rs; src/swap.rs",
+      "purpose": "Bound resources and confirm platform barriers",
+      "admits": "Compatibility of enclosing jobs, syscall availability, and potentially incomplete sysfs state.",
+      "narrowestForm": "Preserve stronger prior limits and map device identity authoritatively.",
+      "order": "Inspect environment and devices before application isolation; read back the entire policy before use.",
+      "findingId": "AUD-026-SEC009"
+    }
+  ],
+  "findings": [
+    {
+      "id": "AUD-026-API001",
+      "category": "API",
+      "kind": "finding",
+      "title": "The patch release changes the public type of Protection::ALL",
+      "severity": "medium",
+      "releaseBlocking": true,
+      "status": "open",
+      "affected": [
+        "src/protect/options.rs:222"
+      ],
+      "applicableBuilds": "Rust downstream consumers compiled with the public fixed-array or const-generic contract from 0.2.0.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "A Cargo-compatible patch release preserves the public type accepted by existing consumers.",
+      "observed": "The public constant changes from a fixed array of 19 elements in 0.2.0 to a fixed array of 21. This is part of downstream Rust type checking despite the semver tool's green result.",
+      "impact": "A compatible 0.2.1 resolution can break existing consumers with a typed binding or const-generic use.",
+      "evidence": [
+        "src/protect/options.rs:222"
+      ],
+      "recommendedFix": "Preserve the 19-element constant’s type and clarify its legacy contents. Add an extensible current enumeration for internal checks and serialization, or release the type change as 0.3.0.",
+      "requiredVerification": "Compile a consumer that depends on the published 19-element array type, and separately test the replacement enumeration API or version policy.",
+      "releaseBlockReason": "A compatible 0.2.1 resolution can break existing consumers with a typed binding or const-generic use."
+    },
+    {
+      "id": "AUD-026-SEC001",
+      "category": "SEC",
+      "kind": "finding",
+      "title": "Terminal backpressure can prevent signal cleanup from restoring input",
+      "severity": "medium",
+      "releaseBlocking": true,
+      "status": "open",
+      "affected": [
+        "src/screen.rs:129",
+        "src/os/unix/screen.rs:9"
+      ],
+      "applicableBuilds": "Actual Unix signal delivery or a linked abort panic hook while a private screen and hidden input are active.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "Input mode restoration must not wait for output capacity.",
+      "observed": "The Unix signal and abort-panic cleanup first writes the screen-clear sequence synchronously. The write loop retries interruptions and has no deadline. Input restoration comes after it.",
+      "impact": "When output is stopped and the terminal cannot accept more bytes, cleanup can wait with echo and line mode still changed. Async-signal-safe writes do not guarantee progress. Confirmed by independent source review; no runtime disclosure was demonstrated.",
+      "evidence": [
+        "src/screen.rs:129",
+        "src/os/unix/screen.rs:9"
+      ],
+      "recommendedFix": "Restore input first. Use a prevalidated bounded output mechanism or notify normal cleanup and preserve pending cleanup state. Avoid changing the shared inherited output descriptor’s blocking mode.",
+      "requiredVerification": "Verify input restoration and that an unsuccessful screen clear stays pending under ordinary output backpressure. Cover a release panic-abort consumer.",
+      "releaseBlockReason": "When output is stopped and the terminal cannot accept more bytes, cleanup can wait with echo and line mode still changed. Async-signal-safe writes do not guarantee progress. Confirmed by independent source review; no runtime disclosure was demonstrated."
+    },
+    {
+      "id": "AUD-026-SEC002",
+      "category": "SEC",
+      "kind": "finding",
+      "title": "A returning Unix signal handler can restore echo before a pending read starts",
+      "severity": "medium",
+      "releaseBlocking": true,
+      "status": "open",
+      "affected": [
+        "src/os/unix/terminal.rs:222",
+        "src/os/unix/terminal.rs:264",
+        "docs/API.md:590"
+      ],
+      "applicableBuilds": "Unix HiddenInput with a returning handler, including installation without SA_RESTART.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "After restoration the pending secret input must return without reading on a restored echoing terminal.",
+      "observed": "The reader checks the restored mark, then enters a blocking syscall. A handler on that thread can restore successfully in the interval. There is no in-flight syscall to interrupt, even without SA_RESTART.",
+      "impact": "The read can wait on the restored canonical terminal, echo later input and consume a byte before returning Interrupted. The bounded wait path has the same ordering gap. A handler that terminates the process is outside this case.",
+      "evidence": [
+        "src/os/unix/terminal.rs:222",
+        "src/os/unix/terminal.rs:264",
+        "docs/API.md:590"
+      ],
+      "recommendedFix": "Require terminating handlers until there is an atomic readiness and cancellation protocol, or implement that protocol and preserve cancellation and no-echo semantics.",
+      "requiredVerification": "Check read/cancel ordering before and during blocking wait on native Unix, and assert no user byte is consumed after restoration.",
+      "releaseBlockReason": "The read can wait on the restored canonical terminal, echo later input and consume a byte before returning Interrupted. The bounded wait path has the same ordering gap. A handler that terminates the process is outside this case."
+    },
+    {
+      "id": "AUD-026-SEC003",
+      "category": "SEC",
+      "kind": "finding",
+      "title": "PrivateScreen accepts terminals that do not provide an alternate screen",
+      "severity": "medium",
+      "releaseBlocking": true,
+      "status": "open",
+      "affected": [
+        "src/screen.rs:11",
+        "src/screen.rs:43",
+        "src/os/unix/screen.rs:28",
+        "docs/API.md:630"
+      ],
+      "applicableBuilds": "Unix PrivateScreen on an admitted terminal emulator or multiplexer without alternate-screen support.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "PrivateScreen success must establish the stated display isolation or the operation must fail conservatively.",
+      "observed": "Unix admission checks terminal status and TERM=dumb. Successful writes of ANSI bytes do not show the terminal honors its requested alternate screen. GNU Screen defaults to alternate-screen switching disabled.",
+      "impact": "An admitted ordinary terminal configuration can put intended private output on its main display or in scrollback. Clearing visible rows does not establish removal from history.",
+      "evidence": [
+        "src/screen.rs:11",
+        "src/screen.rs:43",
+        "src/os/unix/screen.rs:28",
+        "docs/API.md:630"
+      ],
+      "recommendedFix": "Require explicit trustworthy output capability or document a conservative contract and decline private-only operations where the capability is unknown.",
+      "requiredVerification": "Exercise a documented supporting emulator and a configuration with alternate screen disabled. Verify the display and scrollback contract at the emulator, beyond checking emitted bytes.",
+      "releaseBlockReason": "An admitted ordinary terminal configuration can put intended private output on its main display or in scrollback. Clearing visible rows does not establish removal from history."
+    },
+    {
+      "id": "AUD-026-SEC004",
+      "category": "SEC",
+      "kind": "finding",
+      "title": "Output comparison can match distinct terminal destinations",
+      "severity": "medium",
+      "releaseBlocking": true,
+      "status": "open",
+      "affected": [
+        "src/screen.rs:77",
+        "src/os/unix/screen.rs:43",
+        "src/os/windows/console.rs:456"
+      ],
+      "applicableBuilds": "Linux PTYs in distinct devpts mounts or distinct Windows console output buffers.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "shows_output must be true only for the admitted output destination.",
+      "observed": "Unix compares only st_rdev, which can match independent PTY indices across Linux devpts mounts. Windows checks that both handles are consoles, and one console can have independent screen buffers.",
+      "impact": "shows_output can report that stdout is covered by the private screen even when stdout has another destination. The API is a forwarding guard for secret output.",
+      "evidence": [
+        "src/screen.rs:77",
+        "src/os/unix/screen.rs:43",
+        "src/os/windows/console.rs:456"
+      ],
+      "recommendedFix": "Route secret bytes through the guard's own validated sink. If the equality API remains, report unknown as false and verify native endpoint identity.",
+      "requiredVerification": "Verify two actual terminal destinations are distinguished and that secret writes use only the admitted destination.",
+      "releaseBlockReason": "shows_output can report that stdout is covered by the private screen even when stdout has another destination. The API is a forwarding guard for secret output."
+    },
+    {
+      "id": "AUD-026-SEC005",
+      "category": "SEC",
+      "kind": "finding",
+      "title": "Windows screen teardown can overwrite a newer owner's console mode",
+      "severity": "medium",
+      "releaseBlocking": true,
+      "status": "open",
+      "affected": [
+        "src/screen.rs:60",
+        "src/screen.rs:114",
+        "src/os/windows/console.rs:424",
+        "src/os/windows/console.rs:445"
+      ],
+      "applicableBuilds": "Windows console with consecutive PrivateScreen guards whose transition overlaps.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "The previous lifetime retains ownership until cleanup and output-mode restoration have ended.",
+      "observed": "The former screen writer publishes UP=false before screen_left restores the output mode. A new screen can enter, install or read back VT settings, and race the former restoration.",
+      "impact": "The former owner can take or overwrite the new mode and the second call can wrongly claim that its private display was established.",
+      "evidence": [
+        "src/screen.rs:60",
+        "src/screen.rs:114",
+        "src/os/windows/console.rs:424",
+        "src/os/windows/console.rs:445"
+      ],
+      "recommendedFix": "Keep ownership through both the physical clear and the mode restore. Publish final state after both and make the handler path respect the same transition.",
+      "requiredVerification": "Verify on MSVC and GNU that restoration cannot overwrite a new guard’s mode and that sequential enter and leave still restore the original mode.",
+      "releaseBlockReason": "The former owner can take or overwrite the new mode and the second call can wrongly claim that its private display was established."
+    },
+    {
+      "id": "AUD-026-SEC007",
+      "category": "SEC",
+      "kind": "finding",
+      "title": "Inherited descriptor fallback can incorrectly report full closure",
+      "severity": "medium",
+      "releaseBlocking": true,
+      "status": "open",
+      "affected": [
+        "src/os/unix/inherited.rs:18",
+        "src/os/unix/inherited.rs:54",
+        "src/os/unix.rs:272"
+      ],
+      "applicableBuilds": "Unix startup descriptor fallback when an exhaustive table is unavailable, including systems without usable close_range.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "Success certifies the whole inherited table under the requested policy.",
+      "observed": "The fallback uses current _SC_OPEN_MAX for both closing and verification when the descriptor list is unavailable. Already open descriptors can have higher numbers after the limit was lowered. F_GETFD failures are also collapsed into absence.",
+      "impact": "The function can return success with a writable inherited channel still open. This affects the read-only policy without authoritative enumeration and the close-all fallback when close_range does not succeed.",
+      "evidence": [
+        "src/os/unix/inherited.rs:18",
+        "src/os/unix/inherited.rs:54",
+        "src/os/unix.rs:272"
+      ],
+      "recommendedFix": "Require exhaustive enumeration or a verified complete range primitive. Return incomplete or NoTable when neither proves the postcondition, and distinguish valid closure from failed inspection.",
+      "requiredVerification": "Verify authoritative coverage above the current soft limit and that unexpected descriptor-inspection failures return incomplete.",
+      "releaseBlockReason": "The function can return success with a writable inherited channel still open. This affects the read-only policy without authoritative enumeration and the close-all fallback when close_range does not succeed."
+    },
+    {
+      "id": "AUD-026-SEC008",
+      "category": "SEC",
+      "kind": "finding",
+      "title": "A swap node pathname can be mistaken for another block device",
+      "severity": "medium",
+      "releaseBlocking": true,
+      "status": "open",
+      "affected": [
+        "src/swap.rs:71",
+        "src/swap.rs:114",
+        "src/swap.rs:132"
+      ],
+      "applicableBuilds": "Linux only, with partition swap identified through a valid alternative block node or stacked devices.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "An empty risky-swap result requires affirmative classification of every active device.",
+      "observed": "Partition swap classification assumes the canonical pathname basename is its kernel block-device name. Alternate real device nodes can have unrelated names. The stacked-device iterator also discards enumeration errors.",
+      "impact": "An application can receive an empty risky-swap list for an actual plaintext partition or a partly inspected topology. This is a false-safe result for a host relying on the detector.",
+      "evidence": [
+        "src/swap.rs:71",
+        "src/swap.rs:114",
+        "src/swap.rs:132"
+      ],
+      "recommendedFix": "Resolve partitions by verified block type and st_rdev through /sys/dev/block. Carry topology inspection errors as unknown and retain the separate filesystem dev check for swap files.",
+      "requiredVerification": "Verify device-number identity against documented aliases, correctly classified encrypted and plaintext volumes, and an incomplete topology read.",
+      "releaseBlockReason": "An application can receive an empty risky-swap list for an actual plaintext partition or a partly inspected topology. This is a false-safe result for a host relying on the detector."
+    },
+    {
+      "id": "AUD-026-SEC009",
+      "category": "SEC",
+      "kind": "finding",
+      "title": "Windows process-memory job prevents desktop restrictions from being applied",
+      "severity": "medium",
+      "releaseBlocking": true,
+      "status": "open",
+      "affected": [
+        "src/os/windows.rs:346",
+        "src/os/windows.rs:586",
+        "src/os/windows.rs:627",
+        "tests/isolation/windows.rs:244"
+      ],
+      "applicableBuilds": "Windows memory cap and desktop restrictions requested together in a process eligible for a Job assignment.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "Additional memory policy preserves every compatible pre-existing mandatory protection.",
+      "observed": "A successful memory-only Job assignment precedes an independent job with UI limits. Windows refuses assigning an already-jobbed process to a target job with UI restrictions.",
+      "impact": "A fresh eligible process can lose DesktopRestricted when requesting the additional memory cap. The read-back reports the refusal, so strict use fails closed. The existing Windows test requires only the memory outcome.",
+      "evidence": [
+        "src/os/windows.rs:346",
+        "src/os/windows.rs:586",
+        "src/os/windows.rs:627",
+        "tests/isolation/windows.rs:244"
+      ],
+      "recommendedFix": "Use a single compatible job for the new process and verify both measures. Handle compatible or incompatible enclosing jobs explicitly and cover combined requirements.",
+      "requiredVerification": "Use clean Windows MSVC and GNU consumers to require both bits and check discriminated refusal in incompatible enclosing jobs.",
+      "releaseBlockReason": "A fresh eligible process can lose DesktopRestricted when requesting the additional memory cap. The read-back reports the refusal, so strict use fails closed. The existing Windows test requires only the memory outcome."
+    },
+    {
+      "id": "AUD-026-API002",
+      "category": "API",
+      "kind": "finding",
+      "title": "Fallible line input still uses infallible buffer allocation",
+      "severity": "low",
+      "releaseBlocking": false,
+      "status": "open",
+      "affected": [
+        "src/input/piped.rs:37",
+        "src/protect.rs:159"
+      ],
+      "applicableBuilds": "Native and WASM read_secret_line with user-supplied capacity and a fallible return type.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "Capacity rejection or allocator refusal returns a typed error without aborting.",
+      "observed": "Public line input returns io::Result but creates its buffer with Secret::with_capacity. The new fallible allocation primitive is not used.",
+      "impact": "A caller-provided size or resource refusal can abort the process instead of returning a recoverable allocation error. This is separate from the documented 64 KiB discard bound.",
+      "evidence": [
+        "src/input/piped.rs:37",
+        "src/protect.rs:159"
+      ],
+      "recommendedFix": "Expose a fallible empty buffer constructor, or build one through try_zeroed and truncate, then return a typed allocation error from the input path.",
+      "requiredVerification": "Cover failure and temporary-buffer destruction, capacity and EOF boundaries, and successful clean reads."
+    },
+    {
+      "id": "AUD-026-API003",
+      "category": "API",
+      "kind": "finding",
+      "title": "Linux memory cap replaces a stricter earlier process limit",
+      "severity": "low",
+      "releaseBlocking": false,
+      "status": "open",
+      "affected": [
+        "src/os/unix.rs:627",
+        "src/protect/options.rs:130"
+      ],
+      "applicableBuilds": "Linux RLIMIT_DATA with existing bounds below the requested maximum.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "An additional upper limit never widens earlier limits and recognizes already stricter bounds.",
+      "observed": "limit_data writes the requested amount to both RLIMIT_DATA bounds without preserving a stricter soft value. A pre-existing lower hard limit can instead make its confirmation fail.",
+      "impact": "An upper-bound option can widen an inherited soft limit or report Refused even though the prior non-raiseable limit was already stricter.",
+      "evidence": [
+        "src/os/unix.rs:627",
+        "src/protect/options.rs:130"
+      ],
+      "recommendedFix": "Read the current bounds, preserve the stricter values, and verify both as no larger than requested.",
+      "requiredVerification": "Check lockstep reported and actual soft and hard limits with pre-existing caps and normal permission failures."
+    },
+    {
+      "id": "AUD-026-DOC001",
+      "category": "DOC",
+      "kind": "finding",
+      "title": "Signal-handler guidance permits a lock in a true signal context",
+      "severity": "low",
+      "releaseBlocking": false,
+      "status": "open",
+      "affected": [
+        "SECURITY.md:23",
+        "src/screen.rs:124"
+      ],
+      "applicableBuilds": "True POSIX signal handlers used with the documented PrivateScreen drawer.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "Guidance avoids any application mutex acquisition by the asynchronous handler.",
+      "observed": "The security policy suggests coordinating a drawer with the handler under one lock, while the public API advertises a true POSIX handler with no locks.",
+      "impact": "A caller can read this as permission to acquire a lock in an asynchronous handler, which can deadlock if a drawing operation was interrupted.",
+      "evidence": [
+        "SECURITY.md:23",
+        "src/screen.rs:124"
+      ],
+      "recommendedFix": "Distinguish a signal-masked writer, a minimal notifier and a normal cancellation thread. Specify that the true handler never takes the application drawing mutex.",
+      "requiredVerification": "Cross-check docs and examples against POSIX signal safety and the actual lock-free notifier or signal-masking contract."
+    },
+    {
+      "id": "AUD-026-DOC002",
+      "category": "DOC",
+      "kind": "finding",
+      "title": "The local fuzz recipe exceeds the workspace cap",
+      "severity": "low",
+      "releaseBlocking": false,
+      "status": "open",
+      "affected": [
+        "AGENTS.md:24",
+        "AGENTS.md:30",
+        "docs/audits/TARGETS.md:25"
+      ],
+      "applicableBuilds": "The documented local fuzz example and project hosted release jobs.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "Each local invocation has a hard wall bound of 30 seconds while hosted budgets remain separately documented.",
+      "observed": "The local project example sets each fuzz target to 90 seconds. The workspace and ordinary SPC audit cap local runs at 30 seconds.",
+      "impact": "A maintainer following the example can exceed the local limit. The dedicated GitHub workflow is a separate hosted budget.",
+      "evidence": [
+        "AGENTS.md:24",
+        "AGENTS.md:30",
+        "docs/audits/TARGETS.md:25"
+      ],
+      "recommendedFix": "Document an actual 30-second local wall limit and keep long runs in hosted CI with their own scope.",
+      "requiredVerification": "Check that the local example enforces the wall bound and identifies how to obtain the hosted result."
+    },
+    {
+      "id": "AUD-026-SEC006",
+      "category": "SEC",
+      "kind": "finding",
+      "title": "HiddenInput snapshots terminal mode before it claims exclusivity",
+      "severity": "low",
+      "releaseBlocking": false,
+      "status": "open",
+      "affected": [
+        "src/os/unix/terminal.rs:127",
+        "src/os/windows/console.rs:81"
+      ],
+      "applicableBuilds": "Native Unix and Windows HiddenInput callers competing for the same endpoint.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "A guard snapshots the input mode only while it holds exclusive input ownership.",
+      "observed": "Both backends can read an earlier owner's hidden mode, then acquire their own slot after that owner restores and releases it.",
+      "impact": "The second guard can restore stale raw or no-echo settings when it closes. This is a supported safe-call concurrency case, with no native stress test run.",
+      "evidence": [
+        "src/os/unix/terminal.rs:127",
+        "src/os/windows/console.rs:81"
+      ],
+      "recommendedFix": "Claim the actual input endpoint before reading its mode and release the claim when reading or switching fails.",
+      "requiredVerification": "Check serialized ownership and restoration across consecutive guards and all admission error paths."
+    },
+    {
+      "id": "AUD-026-SEC010",
+      "category": "SEC",
+      "kind": "finding",
+      "title": "Windows terminal classification borrows unvalidated raw handles",
+      "severity": "low",
+      "releaseBlocking": false,
+      "status": "open",
+      "affected": [
+        "src/os/windows/console.rs:370"
+      ],
+      "applicableBuilds": "Windows terminal probing of inherited or otherwise process-supplied standard handles.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "Rust BorrowedHandle is formed only from a currently valid handle with a lifetime that covers the borrow.",
+      "observed": "The terminal check excludes NULL and INVALID_HANDLE_VALUE, then constructs a BorrowedHandle for other supplied table values without ensuring it is valid and open.",
+      "impact": "A malformed inherited standard handle can violate the Rust precondition. Static contract only; no memory corruption observed.",
+      "evidence": [
+        "src/os/windows/console.rs:370"
+      ],
+      "recommendedFix": "Use native validation without creating a Rust reference-like handle from an unknown value, or validate and hold an appropriate owned handle.",
+      "requiredVerification": "Review raw Win32 probe and lifetime contracts, and cover null, unavailable and ordinary console handles on native Windows."
+    },
+    {
+      "id": "AUD-026-SEC011",
+      "category": "SEC",
+      "kind": "finding",
+      "title": "Windows hidden editor output can leave a UTF-16 copy",
+      "severity": "low",
+      "releaseBlocking": false,
+      "status": "open",
+      "affected": [
+        "src/os/windows/console.rs:158",
+        "src/input/hidden.rs:58"
+      ],
+      "applicableBuilds": "Windows hidden-input output receiving private editor text from a consumer.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "Transient copies of secret display text receive the same normal cleanup as other library-owned copies.",
+      "observed": "HiddenInput::write encodes the displayed string into an ordinary Vec<u16>. Its output is selected by prompt availability rather than a private screen guard.",
+      "impact": "If a consumer draws private editor text through this method, the temporary buffer is freed without explicit wiping. The method is safe for public prompts.",
+      "evidence": [
+        "src/os/windows/console.rs:158",
+        "src/input/hidden.rs:58"
+      ],
+      "recommendedFix": "Use zeroizing UTF-16 storage for potentially secret text and expose a fallible write that stays bound to the admitted private destination.",
+      "requiredVerification": "Trace UTF-16 storage through normal and early returns and verify zeroizing ownership and correct destination."
+    },
+    {
+      "id": "AUD-026-SEC012",
+      "category": "SEC",
+      "kind": "finding",
+      "title": "A user callback panic skips whole-page wiping for SecretVec",
+      "severity": "low",
+      "releaseBlocking": false,
+      "status": "open",
+      "affected": [
+        "src/protect/vec.rs:17",
+        "src/os/typed.rs:75",
+        "src/os/typed.rs:110"
+      ],
+      "applicableBuilds": "Native SecretVec with a user-defined Zeroize or Drop implementation that unwinds.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "The library’s own mapping is wiped before release on every unwinding path.",
+      "observed": "During native drop a user implementation of Zeroize or Drop can unwind out of truncate before the final wipe_any call. The Pages field is then destroyed.",
+      "impact": "The library's native mapped storage can be released without the otherwise promised whole-page wipe. There is no claim of Rust memory unsoundness from an unwinding callback.",
+      "evidence": [
+        "src/protect/vec.rs:17",
+        "src/os/typed.rs:75",
+        "src/os/typed.rs:110"
+      ],
+      "recommendedFix": "Run the mapped-byte wipe through an unwind guard and document the limits for user-owned nested buffers and process abort.",
+      "requiredVerification": "Verify drop ordering with an instrumented wipe and mapping-release observer. Treat process abort separately."
+    },
+    {
+      "id": "AUD-026-SEC013",
+      "category": "SEC",
+      "kind": "finding",
+      "title": "Signal cleanup publishes successful restoration after an unchecked attempt",
+      "severity": "low",
+      "releaseBlocking": false,
+      "status": "open",
+      "affected": [
+        "src/os/unix/terminal.rs:556",
+        "src/os/unix/terminal.rs:578",
+        "src/os/windows/console.rs:342"
+      ],
+      "applicableBuilds": "Unix and Windows signal restoration when a flush or terminal-mode operation fails.",
+      "reproduction": "Static review of the committed implementation. No vulnerability reproduction was run.",
+      "expected": "Cancellation and confirmed restoration are tracked separately so retry or failure remains visible.",
+      "observed": "The signal paths mark restoration even when input flush or mode changes fail. Normal cleanup can then skip its own flush or retry because it assumes the handler did it.",
+      "impact": "The input cleanup or restore can stay incomplete while the read reports interruption. The completed-restore lost wakeup is addressed separately by AUD-026-SEC002.",
+      "evidence": [
+        "src/os/unix/terminal.rs:556",
+        "src/os/unix/terminal.rs:578",
+        "src/os/windows/console.rs:342"
+      ],
+      "recommendedFix": "Distinguish cancellation requested from confirmed input flush and mode restoration. Preserve retry or explicit unknown semantics for failures.",
+      "requiredVerification": "Check negative return handling and subsequent normal restoration on both native backends."
+    }
+  ],
+  "observations": [],
+  "reviewNotes": [
+    "The stack code, allocator and native typed buffer audit reviewed layout bounds, ownership, guard pages, fork, register/stack limits, realloc failure and the paths for zero-sized or over-aligned typed values. No additional allocator contract defect was confirmed. The actual generated frame layout and machine behavior are platform evidence, recorded at the supported level.",
+    "Post-signal terminal state transitions require testing beyond passing a PTY sequence-byte check. A successful write does not prove emulator interpretation, display privacy or bounded progress.",
+    "Independent runtime evidence covers the fresh Linux test suite and fresh Node build and run. The sanitizer, Miri, RustSec, target Clippy and optimized stack results are retained. Earlier ASan and i686 failures and the s390x compiler ICE remain identifiable.",
+    "The worker normally re-executes the running program. If application deployment substitutes a different version at the executable path, the 0.2.1 parent expects a longer report than the 0.2.0 worker sends. Deadline-free start can then wait, while deadline-bounded start eventually fails. Future changes to the frame merit an explicit length or version boundary.",
+    "MHFE and MHFE Core pin SPC to =0.2.0 at the integration revisions reviewed here. Native Argon2 WorkArea wipes and fallible normalization have the clearest substitutions after the release blockers close."
+  ],
+  "variantReview": [
+    {
+      "group": "32-bit size and layout",
+      "scope": "Rechecked raw slices, typed-vector layout, stack bounds and checked frame lengths. The 32-bit native run remains blocked at link."
+    },
+    {
+      "group": "Unsupported platform calls",
+      "scope": "WASM release tests cover unsupported worker, descriptor, channel and swap operations on the portable backend. The native worker filter and mobile branches were reviewed in source."
+    },
+    {
+      "group": "Process or file endpoint identity",
+      "scope": "Rechecked worker ownership, transport, same-user admission and Unix descriptor census. The new descriptor, output and block-device checks have source findings."
+    },
+    {
+      "group": "Policy revoked or reported precisely",
+      "scope": "Rechecked Windows lock and protected modes, Linux limits, desktop jobs and terminal read-back. See the specific failures in SEC005, SEC009, SEC013 and API003."
+    },
+    {
+      "group": "Exceptional cleanup and transient copies",
+      "scope": "Rechecked stack unwind, typed storage callbacks, raw windows handles and temporary terminal output. See SEC010–SEC013 and the abort-consumer gap."
+    },
+    {
+      "group": "Terminal ioctl and delivery",
+      "scope": "Retained Linux ioctl trace verifies selected ordinary restore calls. Its positive control is not evidence about signal-time progress or alternate-buffer behavior in emulators."
+    },
+    {
+      "group": "Unsafe cross-thread promises",
+      "scope": "Reviewed guarded bytes, typed storage ownership, atomic publication and backend process state by module. Full per-unsafe-block proof entries remain incomplete."
+    },
+    {
+      "group": "Optimized code and test selectivity",
+      "scope": "Retained optimized-stack checks use native byte readback and a search that does not require alignment. Physical zeroization throughout all release binaries and target runtime counts remain incomplete."
+    }
+  ],
+  "remediation": [
+    {
+      "id": "AUD-025-API001",
+      "status": "verified",
+      "fixCommit": "f6c12a31f773b37654470fdf97421f852cb3e08f",
+      "verificationCommit": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "Deadline rechecked after dlsym and before fallback. no_launch_starts_past_its_deadline passed in the fresh Linux suite."
+    },
+    {
+      "id": "AUD-025-DOC001",
+      "status": "verified",
+      "fixCommit": "f6c12a31f773b37654470fdf97421f852cb3e08f",
+      "verificationCommit": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "TARGETS distinguishes each native stack-reading facility and optimized stack jobs."
+    },
+    {
+      "id": "AUD-025-DOC002",
+      "status": "verified",
+      "fixCommit": "f6c12a31f773b37654470fdf97421f852cb3e08f",
+      "verificationCommit": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "API explicitly limits io_uring read-back to Linux and explains Android."
+    },
+    {
+      "id": "AUD-025-DOC003",
+      "status": "verified",
+      "fixCommit": "f6c12a31f773b37654470fdf97421f852cb3e08f",
+      "verificationCommit": "d409b76e8e5df56d9cc58844bcf19acce9065c2b",
+      "evidence": "SECURITY describes macOS TIOCSTI through sandbox and controlling-terminal scope."
+    },
+    {
+      "id": "AUD-026-API001",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-SEC001",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-SEC002",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-SEC003",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-SEC004",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-SEC005",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-SEC007",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-SEC008",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-SEC009",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-API002",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-API003",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-DOC001",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-DOC002",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-SEC006",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-SEC010",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-SEC011",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-SEC012",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    },
+    {
+      "id": "AUD-026-SEC013",
+      "status": "open",
+      "fixCommit": null,
+      "verificationCommit": null,
+      "evidence": "Static finding at audited candidate."
+    }
+  ],
+  "limitations": [
+    "Full repository scope was inventoried and the independent completeness pass challenged the subsystem coverage. All production modules were reviewed by subsystem. Historical audit records and harnesses were consulted selectively. Full line review and reruns of historical harnesses were not credited.",
+    "Independent checks used the committed source and the current machine. Native macOS, Windows and Linux ARM64, native i686 tests, actual Windows console, mobile runs, and linked panic-abort behavior remain without exact runtime evidence.",
+    "Android and iOS are build-only in TARGETS.md and Clippy was retained. Some other documentation uses the word supported or describes runtime behavior. Those runtime claims have no device evidence.",
+    "No new local fuzz was started. The exact 90-second hosted release fuzz, measured corpus reach and the post-tag package attestation remain missing.",
+    "Miri excludes native guard-page allocation and OS I/O, and ASan has explicit exclusions. Strict Provenance and Tree Borrows were not documented in the retained invocations.",
+    "Local rustc-target-cfg.json records the 12 default target configurations. cfg-locations.json locates source selection sites. Full per-profile cfg evaluation, a per-block unsafe precondition register and optimized artifact zeroization inspection remain incomplete.",
+    "The declared Rust 1.99.0 minimum, cargo-deny-equivalent advisories/bans/sources, exact test-count comparisons and some native role branches lack new execution evidence.",
+    "Pre-existing untracked AUD-019 and AUD-022 harnesses fall outside the committed candidate."
+  ],
+  "mhfeIntegration": {
+    "mhfe": "63259b2a924fd0543e0d1b9c38282c570b042098",
+    "mhfeCore": "24a0b70df487de488dc1f4b2b5573896ef1dcff4",
+    "review": [
+      {
+        "surface": "WorkArea::wipe",
+        "disposition": "Direct substitution in MHFE Core",
+        "advice": "Use after the final borrow of the Argon2 block slice, on both success and error. Keep the separate worker-stack cleanup and the existing per-area lock and memory-admission policy. It also wipes any unused tail of the mapped area. A last wipe followed by drop currently writes the area twice.",
+        "evidence": "mhfe_core/src/engine/native.rs:130–153; src/protect.rs:238–242"
+      },
+      {
+        "surface": "Secret::try_zeroed",
+        "disposition": "Direct substitution in MHFE Core",
+        "advice": "Use for both user-sized NFKD buffers, and map allocation refusal to the public resource error. Preserve sequential ownership and wipe of the first buffer if the second allocation fails. Align the exact SPC pins of MHFE and MHFE Core and verify the RSC protect feature still resolves that same instance.",
+        "evidence": "mhfe_core/src/nfkd.rs:42,86; mhfe_core/Cargo.toml:43; mhfe/Cargo.toml:40; src/protect.rs:159"
+      },
+      {
+        "surface": "read_secret_line",
+        "disposition": "Adapter required for MHFE CLI",
+        "advice": "Preserve the 8192-byte limit, UTF-8 validation, lock warning and process exit on an exhausted discard budget. The SPC reader admits exactly-capacity EOF without a newline, unlike the current MHFE wrapper. The API still allocates infallibly. Expose a typed distinction between fully discarded and partially discarded lines for callers that continue.",
+        "evidence": "mhfe/src/bin/mhfe/terminal.rs:496–539; src/input/piped.rs:22–76"
+      },
+      {
+        "surface": "HiddenInput and PrivateScreen",
+        "disposition": "Defer adoption until corrected",
+        "advice": "Keep MHFE's line editor, cursor and hint logic, character rules, private UI presentation, menu behavior and Unix self-pipe cancellation policy. After the blockers close, use SPC for mode, key and screen primitives. Route private text through one fallible protected output sink. The real handler should notify or terminate according to its contract and must not take a UI mutex. Clarify which layer owns panic hooks.",
+        "evidence": "mhfe/src/bin/mhfe/hidden_input.rs:139; mhfe/src/bin/mhfe/typed_line.rs:95; mhfe/src/bin/mhfe/protect.rs:151; src/screen.rs:129–154"
+      },
+      {
+        "surface": "close_inherited and unencrypted_swap",
+        "disposition": "Defer safety decisions until corrected",
+        "advice": "Use Keep::Nothing at the established single-threaded startup point, check its result and retain the post-isolation open_channels and shared-mapping census. Keep MHFE's cgroup and systemd restart, encrypted-swap decision, display filtering and interactive versus script policy. An unreadable inventory must not mean safe swap.",
+        "evidence": "mhfe/src/bin/mhfe/protect.rs:46–92,462–503; src/os/unix/inherited.rs:54; src/swap.rs:114"
+      },
+      {
+        "surface": "SecretVec and ZeroingAllocator",
+        "disposition": "Optional integration",
+        "advice": "Use SecretVec only where there is a demonstrated need for typed fixed-capacity secret storage, such as a selected index or editor buffer. Install ZeroingAllocator only in the final native executable after measurement if desired. Retain explicit secret ownership and wipes. Neither substitutes for OS lock, swap policy, stack wipe or monotone memory caps.",
+        "evidence": "src/protect/vec.rs:17; src/os/allocator.rs:16; mhfe/src/memory.rs:18"
+      },
+      {
+        "surface": "limit_memory and leave_terminal",
+        "disposition": "Policy choices for host processes",
+        "advice": "Windows must compose the desktop and memory limits first. A u16 MiB cap is below the MHFE format's supported maximum of 3 TiB and the cap must allow the complete process overhead. Neither an application workload nor an interactive foreground program should enable these options unconditionally. Leave the terminal on a worker or appropriate non-interactive path only.",
+        "evidence": "src/protect/options.rs:115–139; src/os/windows.rs:346; mhfe_core/src/suite.rs:111"
+      }
+    ]
+  },
+  "retainedEvidence": {
+    "summary": "Local AUD-026-evidence/retained-summary7.log",
+    "runtime": "Fresh release build and Node run. Node v26.12.1, V8 14.6.202.34-node.40, module SHA-256 a2ff76620f5b997025fd4f99db1089c6e0b40c666e8207dfa35e89bec4323d2e buffers: 7 of 7 checks passed input: 4 of 4 checks passed fallbacks: 10 of 10 checks passed stack: 2 of 2 checks passed",
+    "stack": "The retained exact-candidate optimized stack suite passed 12 checks. The fresh repeat stopped at the supervisor’s 480-second limit with its thermal guard active.",
+    "archive": "Fresh cargo package --list passed and recorded the selected files. Verification of the packaged archive and attestation remains pending."
+  }
+}
