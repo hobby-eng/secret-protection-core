@@ -1,6 +1,8 @@
 //! A GUI can forward individual keystrokes to a worker that holds the text in a [`SecretLine`].
 //! The GUI sees each key event. Its toolkit and the application control any copies they retain.
-//! On a terminal, [`read_hidden_line`] reads the keys into a line without showing them.
+//! On a terminal, [`read_hidden_line`] reads the keys into a line without showing them, and
+//! [`HiddenInput`] switches the terminal for a program that edits its line itself;
+//! [`read_secret_line`] reads a line of a script's standard input.
 
 #[cfg(any(unix, windows))]
 use std::io;
@@ -8,6 +10,18 @@ use std::io;
 use zeroize::Zeroize;
 
 use crate::protect::{Secret, SecretError};
+
+#[cfg(any(unix, windows))]
+mod hidden;
+#[cfg(any(unix, windows))]
+mod piped;
+
+#[cfg(any(unix, windows))]
+pub use hidden::{CtrlC, HiddenInput};
+#[cfg(any(unix, windows))]
+pub use piped::read_secret_line;
+#[cfg(all(fuzzing, any(unix, windows)))]
+pub(crate) use piped::{DROPPED_BYTES, line_of};
 
 /// What a window sends for one key of a secret field.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -188,11 +202,11 @@ pub enum LineEnd {
     Cancelled,
 }
 
-/// Reads a line typed on the terminal into `line` and shows none of it. The terminal's echo, line
-/// editing and signal keys are off while it reads, on Unix also flow control and the settings that
-/// would drop Enter or a byte's eighth bit, as the terminal reports back, and restored after; a
-/// failed restore is an error, and a Unix input set not to wait is refused. The line is emptied
-/// first, and again unless Enter took it. Keys, errors and which terminal: docs/API.md.
+/// Reads a line typed on the terminal into `line` and shows none of it: echo, line editing and
+/// signal keys are off while it reads, as the terminal reports back, and restored after, a failed
+/// restore being an error. A Unix input set not to wait is refused, as is a terminal that a
+/// [`HiddenInput`] has switched. In a build that aborts on a panic, the first call installs a
+/// panic hook that puts the terminal back. Keys, errors and which terminal: docs/API.md.
 #[cfg(any(unix, windows))]
 pub fn read_hidden_line(prompt: &str, line: &mut SecretLine) -> io::Result<LineEnd> {
     // One reading at a time: a second would take the first's hidden settings for the ones to
@@ -202,12 +216,13 @@ pub fn read_hidden_line(prompt: &str, line: &mut SecretLine) -> io::Result<LineE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     line.clear();
+    crate::screen::restore_on_abort();
     // Each character passes through the stack on its way into the line: wiped after.
     let ended = crate::stack::with_cleared(READING_STACK_BYTES, || {
-        let mut terminal = crate::os::HiddenTerminal::open()?;
+        let mut terminal = crate::os::HiddenTerminal::open(CtrlC::Key)?;
         let edited = terminal
             .write(prompt)
-            .and_then(|()| edit(line, || terminal.next_char()));
+            .and_then(|()| edit(line, || terminal.next_char(false)));
         // Back first, so that output that cannot drain keeps no key hidden; a terminal left
         // changed is the error that counts most, and is returned before anything is written.
         let restored = terminal.restore();

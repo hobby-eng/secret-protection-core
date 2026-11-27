@@ -65,8 +65,10 @@ pub(crate) use linux::{enter_granting, evidence, shared_mappings};
 pub(crate) use typed::Typed;
 #[cfg(unix)]
 pub(crate) use unix::{
-    HiddenTerminal, WorkerProcess, close_inherited, leave_terminal, open_channels, run_on_stack,
-    starts_clean, worker_streams, write_secret,
+    HiddenTerminal, WorkerProcess, close_inherited, input_is_terminal, keeping_errno,
+    leave_terminal, open_channels, output_on_screen, read_input_byte, restore_input_on_signal,
+    run_on_stack, screen_left, screen_possible, starts_clean, worker_streams, write_screen,
+    write_secret,
 };
 #[cfg(not(any(unix, windows)))]
 pub(crate) use unsupported::{
@@ -74,8 +76,10 @@ pub(crate) use unsupported::{
 };
 #[cfg(windows)]
 pub(crate) use windows::{
-    HiddenTerminal, WorkerProcess, enter, evidence, leave_terminal, open_channels, run_on_stack,
-    starts_clean, worker_streams, write_secret,
+    HiddenTerminal, WorkerProcess, enter, evidence, input_is_terminal, keeping_errno,
+    leave_terminal, open_channels, output_on_screen, read_input_byte, restore_input_on_signal,
+    run_on_stack, screen_left, screen_possible, starts_clean, worker_streams, write_screen,
+    write_secret,
 };
 
 /// The isolation without folders to write in.

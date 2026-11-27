@@ -86,6 +86,8 @@ fn main() {
         Ok("idle") => idle(),
         #[cfg(windows)]
         Ok("impersonating-sibling") => windows::an_impersonating_sibling_keeps_its_own_integrity(),
+        #[cfg(windows)]
+        Ok("limited-windows") => windows::limited_role(),
         #[cfg(target_os = "linux")]
         Ok("traced") => linux::traced_role(false),
         #[cfg(target_os = "linux")]
@@ -102,6 +104,22 @@ fn main() {
         Ok("unread-writer") => unread_writer(),
         #[cfg(unix)]
         Ok("inherited") => inherited::inherited_role(),
+        #[cfg(unix)]
+        Ok("secret-line") => screen::secret_line_role(),
+        #[cfg(unix)]
+        Ok("terminal-signal") => screen::terminal_signal_role(),
+        #[cfg(unix)]
+        Ok("fork-guards") => screen::fork_guards_role(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Ok("terminal-leader") => leaving::terminal_leader_role(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Ok("terminal-member") => leaving::terminal_member_role(),
+        #[cfg(not(target_arch = "wasm32"))]
+        Ok("deep-clearing") => leaving::deep_clearing_role(),
+        #[cfg(target_os = "linux")]
+        Ok("thread-fork-clearing") => leaving::thread_fork_clearing_role(),
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        Ok("stack-marks") => leaving::stack_marks_role(),
         _ if cfg!(target_family = "wasm") => {
             run(
                 "WebAssembly applies nothing and says so",
@@ -229,6 +247,14 @@ fn checks() {
         let output = child("impersonating-sibling").wait_with_output().unwrap();
         support::role_ended("impersonating-sibling", output.status, &output.stderr);
     });
+    #[cfg(windows)]
+    run(
+        "the memory limit is given as asked, in a job of its own",
+        || {
+            let output = child("limited-windows").wait_with_output().unwrap();
+            support::role_ended("limited-windows", output.status, &output.stderr);
+        },
+    );
     #[cfg(target_os = "linux")]
     if support::LINUX_SECCOMP {
         run(
@@ -341,12 +367,53 @@ fn checks() {
         "the channels a process holds are listed by kind",
         the_channels_a_process_holds_are_listed_by_kind,
     );
+    started_and_terminal_checks();
+    support::finish();
+}
+
+/// The checks of what a program meets at its start and on its terminal: inherited descriptors,
+/// the lines of a script, a signal's way out, the controlling terminal and the main stack.
+fn started_and_terminal_checks() {
     #[cfg(unix)]
     run(
         "descriptors a program was started with are closed but those that only read",
         inherited::inherited_descriptors_are_closed_but_those_kept,
     );
-    support::finish();
+    #[cfg(unix)]
+    run(
+        "secret lines come from standard input one at a time, nothing read past them",
+        screen::secret_lines_come_from_standard_input_one_at_a_time,
+    );
+    #[cfg(unix)]
+    run(
+        "a signal handler puts the terminal and the private screen back",
+        screen::a_signal_handler_puts_the_terminal_and_the_screen_back,
+    );
+    #[cfg(unix)]
+    run(
+        "a child of fork leaves its parent's terminal and private screen alone",
+        screen::a_child_of_fork_leaves_its_parents_terminal_alone,
+    );
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    run(
+        "a session leader keeps its terminal, and a member of its session gives it up",
+        leaving::a_session_leader_keeps_its_terminal_and_a_member_gives_it_up,
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    run(
+        "a clearing of the main thread deeper than its stack stops above its end",
+        leaving::a_clearing_of_the_main_stack_stops_above_its_end,
+    );
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    run(
+        "a clearing of the main stack leaves none of its work",
+        leaving::a_clearing_of_the_main_stack_leaves_none_of_its_work,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a child of fork made by another thread clears that thread's stack",
+        leaving::a_child_forked_by_a_thread_clears_that_threads_stack,
+    );
 }
 
 /// Starts this program again in `role` and expects it to end well.
@@ -801,8 +868,12 @@ fn cannot_be_read_from_outside(pid: u32) {
 mod folders;
 #[cfg(unix)]
 mod inherited;
+#[cfg(not(target_arch = "wasm32"))]
+mod leaving;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(unix)]
+mod screen;
 
 #[cfg(windows)]
 mod windows;

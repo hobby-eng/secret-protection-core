@@ -1,0 +1,74 @@
+//! [`HiddenInput`]: the terminal switched as [`crate::read_hidden_line`] switches it, for a program
+//! that edits its line itself, such as one that completes words or reads the keys of a menu.
+
+use std::io;
+use std::time::Duration;
+
+/// What Ctrl+C does while a [`HiddenInput`] has the terminal.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtrlC {
+    /// It comes as a key, U+0003, and so do Ctrl+Z and Ctrl+\: no signal ends the program
+    /// meanwhile, and the program restores the terminal on its way out.
+    Key,
+    /// It stays a signal, SIGINT or the Windows console's Ctrl+C event, for a program whose
+    /// handler puts the terminal back with [`crate::restore_terminal_on_signal`] and ends the
+    /// process; Ctrl+Z and Ctrl+\ come as keys. A program that reads on after the handler must
+    /// install it without `SA_RESTART` and have the signal reach the reading thread, blocked in
+    /// every other: the terminal shows every key typed while a reading elsewhere still waits.
+    Signal,
+}
+
+/// The terminal switched so that it shows nothing typed and hands each key over at once: its
+/// echo and its own line editing off, Ctrl+S and Ctrl+Q no flow control, and the signal keys as
+/// [`CtrlC`] says, as the terminal reads back before anything is read. The keys waiting when it
+/// opens are dropped. [`HiddenInput::restore`], or the drop, puts the settings back and drops
+/// the keys typed and not read, but for those typed after a signal handler's restore.
+pub struct HiddenInput(crate::os::HiddenTerminal);
+
+impl HiddenInput {
+    /// Switches the terminal of standard input, else of standard error, and refuses unless the
+    /// switch reads back: `ResourceBusy` where another hidden reading has it switched, an error on
+    /// Unix for an input set not to wait, `Interrupted` where a signal handler puts it back
+    /// meanwhile. While it is open a signal handler can put it back. In a build that aborts on a
+    /// panic, the first call installs a panic hook that puts the terminal back.
+    pub fn open(ctrl_c: CtrlC) -> io::Result<Self> {
+        crate::screen::restore_on_abort();
+        crate::os::HiddenTerminal::open(ctrl_c).map(Self)
+    }
+
+    /// The next character typed, `None` at the end of the input: Enter as `'\r'` or `'\n'`, an
+    /// arrow or a function key as its escape sequence, a character at a time, through a buffer
+    /// that is wiped. Bytes that are no UTF-8 are an error. A signal that cuts the wait short gives
+    /// `Interrupted` where its handler was installed without `SA_RESTART` (on Windows Ctrl+Break),
+    /// and so does every reading once a signal handler has put the terminal back.
+    pub fn next_char(&mut self) -> io::Result<Option<char>> {
+        self.0.next_char(true)
+    }
+
+    /// Whether a key waits, or comes within `wait`, without reading it: what tells the Escape key
+    /// from the start of an escape sequence, whose bytes come at once. A signal on Unix, and a
+    /// restore by a signal handler, end the wait with `Interrupted`.
+    pub fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
+        self.0.key_within(wait)
+    }
+
+    /// Writes `text` where the prompt of [`crate::read_hidden_line`] goes; nowhere when no
+    /// terminal is open for writing.
+    pub fn write(&mut self, text: &str) -> io::Result<()> {
+        self.0.write(text)
+    }
+
+    /// Puts the settings back once the keys typed and not read are dropped; an error when the
+    /// terminal did not take them back or the keys could not be dropped. After a signal handler
+    /// put the terminal back, the keys typed since, which it showed, stay for the next reader.
+    pub fn restore(mut self) -> io::Result<()> {
+        self.0.restore()
+    }
+}
+
+impl std::fmt::Debug for HiddenInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HiddenInput")
+    }
+}

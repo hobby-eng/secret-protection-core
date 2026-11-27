@@ -1,0 +1,290 @@
+//! A secret line read from a script's standard input, and the way out of a signal handler: the
+//! roles run in a process of one thread, the second on a pseudo-terminal of its own that it makes
+//! its controlling terminal, so that Ctrl+C typed there is a real SIGINT.
+
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use secret_protection_core::{self as protect, CtrlC, HiddenInput, PrivateScreen};
+
+/// Starts the `secret-line` role with two lines and a last one without its break on its
+/// standard input, and expects it to end well.
+pub(crate) fn secret_lines_come_from_standard_input_one_at_a_time() {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .env(crate::ROLE, "secret-line")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"first secret\nsecond\r\n").unwrap();
+    input.write_all(&[b'x'; 80]).unwrap();
+    input.write_all(b"\nlast").unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    crate::support::role_ended("secret-line", output.status, &output.stderr);
+}
+
+/// The `secret-line` role: each line in turn, nothing read past it, then the end.
+pub(crate) fn secret_line_role() {
+    let line = |capacity| {
+        let line = protect::read_secret_line(capacity).unwrap();
+        line.map(|line| line.as_str().unwrap().to_owned())
+    };
+    assert_eq!(line(64).as_deref(), Some("first secret"));
+    // What follows the first line is still in the pipe, as read(2) sees it.
+    let mut byte = [0_u8; 1];
+    // SAFETY: read writes at most one byte, into the array, which lives for the call.
+    let read = unsafe { libc::read(0, byte.as_mut_ptr().cast(), 1) };
+    assert_eq!((read, &byte), (1, b"s"));
+    assert_eq!(line(64).as_deref(), Some("econd"));
+    // A line longer than allowed is refused and dropped whole, so the next comes as itself.
+    let refused = protect::read_secret_line(64)
+        .map(|_| ())
+        .map_err(|error| error.kind());
+    assert_eq!(refused, Err(io::ErrorKind::InvalidInput));
+    assert_eq!(line(64).as_deref(), Some("last"));
+    assert_eq!(line(64), None);
+}
+
+/// Starts the `terminal-signal` role and expects it to end well.
+pub(crate) fn a_signal_handler_puts_the_terminal_and_the_screen_back() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .env(crate::ROLE, "terminal-signal")
+        .env("TERM", "xterm")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    crate::support::role_ended("terminal-signal", output.status, &output.stderr);
+}
+
+/// Set by the handler of SIGINT once it has put the terminal back.
+static SIGNALLED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_interrupt(_: libc::c_int) {
+    protect::restore_terminal_on_signal();
+    SIGNALLED.store(true, Ordering::SeqCst);
+}
+
+/// The `terminal-signal` role: on its own controlling terminal, with the private screen up and
+/// the keys hidden but Ctrl+C a signal, a Ctrl+C typed while it waits for a key ends the wait;
+/// its handler has left the screen and put the settings back.
+pub(crate) fn terminal_signal_role() {
+    let Some((controller, terminal)) = pseudo_terminal() else {
+        crate::support::skip_role("no pseudo-terminal");
+    };
+    // SAFETY: dup, dup2, setsid, signal and ioctl take integers; the descriptors are this
+    // process's.
+    let saved_error = unsafe {
+        let saved = libc::dup(2);
+        assert!(saved >= 0);
+        assert!(libc::setsid() > 0);
+        // The session ends with a hangup once the controller closes, at the end of the role.
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        // libc declares TIOCSCTTY narrower than ioctl takes it on Apple systems.
+        #[cfg(target_vendor = "apple")]
+        let take = libc::c_ulong::from(libc::TIOCSCTTY);
+        #[cfg(not(target_vendor = "apple"))]
+        let take = libc::TIOCSCTTY;
+        assert_eq!(libc::ioctl(terminal.as_raw_fd(), take, 0), 0);
+        assert_eq!(libc::dup2(terminal.as_raw_fd(), 0), 0);
+        assert_eq!(libc::dup2(terminal.as_raw_fd(), 2), 2);
+        OwnedFd::from_raw_fd(saved)
+    };
+    let before = settings(0);
+    handle_interrupt();
+    let screen = PrivateScreen::enter();
+    let input = HiddenInput::open(CtrlC::Signal);
+    let switched = settings(0);
+    // Nothing is read off the terminal before the Ctrl+C, whose flush without NOFLSH would drop
+    // the switch to the screen where the controller reads the output queue, as on macOS. On
+    // Linux it drops only what the controller has not taken in yet: there the unit test's
+    // read-back of NOFLSH is the check.
+    // Ctrl+C from another thread, which blocks SIGINT so that this one, waiting, takes it.
+    let typist = controller.try_clone().unwrap();
+    let typing = std::thread::spawn(move || {
+        block_interrupt();
+        std::thread::sleep(Duration::from_millis(200));
+        // SAFETY: write reads one byte, which lives for the call.
+        unsafe { libc::write(typist.as_raw_fd(), b"\x03".as_ptr().cast(), 1) };
+    });
+    let mut input = input.unwrap();
+    let waited = input.next_char().map_err(|error| error.kind());
+    typing.join().unwrap();
+    let after = settings(0);
+    let up = PrivateScreen::is_up();
+    let restored = input.restore().map_err(|error| error.to_string());
+    drop(screen);
+    // SAFETY: dup2 takes integers; standard error comes back for the checks below.
+    unsafe { libc::dup2(saved_error.as_raw_fd(), 2) };
+    let left = shown(&controller);
+    assert_eq!(switched.c_lflag & (libc::ECHO | libc::ICANON), 0);
+    assert_ne!(switched.c_lflag & libc::ISIG, 0);
+    assert_eq!(waited, Err(io::ErrorKind::Interrupted));
+    assert!(SIGNALLED.load(Ordering::SeqCst));
+    assert!(!up, "the handler left the screen");
+    assert_eq!(
+        (after.c_lflag & libc::ECHO, after.c_iflag, after.c_cc),
+        (before.c_lflag & libc::ECHO, before.c_iflag, before.c_cc)
+    );
+    assert_eq!(restored, Ok(()));
+    assert!(left.starts_with("\x1b[?1049h"), "{left:?}");
+    assert!(left.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{left:?}");
+}
+
+/// Starts the `fork-guards` role and expects it to end well.
+pub(crate) fn a_child_of_fork_leaves_its_parents_terminal_alone() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .env(crate::ROLE, "fork-guards")
+        .env("TERM", "xterm")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    crate::support::role_ended("fork-guards", output.status, &output.stderr);
+}
+
+/// The `fork-guards` role: with the private screen up and the keys hidden on a pseudo-terminal, a
+/// child of `fork` takes the way out of a signal handler and drops its copies of both; the
+/// parent's screen stays up and its terminal switched, until the parent leaves and restores.
+pub(crate) fn fork_guards_role() {
+    let Some((controller, terminal)) = pseudo_terminal() else {
+        crate::support::skip_role("no pseudo-terminal");
+    };
+    // SAFETY: dup and dup2 take integers; the descriptors are this process's.
+    let saved_error = unsafe {
+        let saved = libc::dup(2);
+        assert!(saved >= 0);
+        assert_eq!(libc::dup2(terminal.as_raw_fd(), 0), 0);
+        assert_eq!(libc::dup2(terminal.as_raw_fd(), 2), 2);
+        OwnedFd::from_raw_fd(saved)
+    };
+    let screen = PrivateScreen::enter().unwrap();
+    let input = HiddenInput::open(CtrlC::Signal).unwrap();
+    let switched = settings(0);
+    // SAFETY: fork copies this process of one thread; the child ends with _exit, running nothing
+    // of the parent's on its way out.
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        protect::restore_terminal_on_signal();
+        drop(screen);
+        drop(input);
+        // SAFETY: _exit ends the child at once.
+        unsafe { libc::_exit(0) };
+    }
+    assert!(child > 0);
+    let mut status = 0;
+    // SAFETY: waitpid writes the child's status into the int, which lives for the call.
+    let waited = unsafe { libc::waitpid(child, &mut status, 0) };
+    let after_child = settings(0);
+    let shown_after_child = shown(&controller);
+    let restored = input.restore().map_err(|error| error.to_string());
+    let left = screen.leave().map_err(|error| error.to_string());
+    // SAFETY: dup2 takes integers; standard error comes back for the checks below.
+    unsafe { libc::dup2(saved_error.as_raw_fd(), 2) };
+    let left_shown = shown(&controller);
+    assert_eq!(waited, child);
+    assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
+    assert_eq!(
+        (after_child.c_lflag, after_child.c_iflag, after_child.c_cc),
+        (switched.c_lflag, switched.c_iflag, switched.c_cc),
+        "the child left the parent's terminal switched"
+    );
+    assert!(
+        shown_after_child.starts_with("\x1b[?1049h"),
+        "{shown_after_child:?}"
+    );
+    assert!(
+        !shown_after_child.contains("\x1b[?1049l"),
+        "{shown_after_child:?}"
+    );
+    assert_eq!((restored, left), (Ok(()), Ok(())));
+    assert!(
+        left_shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"),
+        "{left_shown:?}"
+    );
+}
+
+/// A new pseudo-terminal: its controller, and the terminal end; `None` where the system has
+/// none to give.
+pub(crate) fn pseudo_terminal() -> Option<(OwnedFd, OwnedFd)> {
+    // SAFETY: posix_openpt opens a new controller, owned once here; grantpt and unlockpt take its
+    // descriptor; ptsname gives a NUL-terminated name that open reads at once.
+    unsafe {
+        let controller = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        if controller < 0 {
+            return None;
+        }
+        let controller = OwnedFd::from_raw_fd(controller);
+        assert_eq!(libc::grantpt(controller.as_raw_fd()), 0);
+        assert_eq!(libc::unlockpt(controller.as_raw_fd()), 0);
+        let name = libc::ptsname(controller.as_raw_fd());
+        assert!(!name.is_null());
+        let terminal = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
+        assert!(terminal >= 0);
+        Some((controller, OwnedFd::from_raw_fd(terminal)))
+    }
+}
+
+/// The settings of the terminal on `descriptor`.
+fn settings(descriptor: libc::c_int) -> libc::termios {
+    // SAFETY: an all-zero termios is valid, and tcgetattr fills it.
+    unsafe {
+        let mut settings: libc::termios = std::mem::zeroed();
+        assert_eq!(libc::tcgetattr(descriptor, &mut settings), 0);
+        settings
+    }
+}
+
+/// Handles SIGINT with [`on_interrupt`], without SA_RESTART, so that a read it cuts short ends.
+fn handle_interrupt() {
+    // SAFETY: a zeroed sigaction is a valid empty one; sigaction reads it during the call only.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_interrupt as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        libc::sigemptyset(&mut action.sa_mask);
+        assert_eq!(
+            libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut()),
+            0
+        );
+    }
+}
+
+/// Blocks SIGINT on the calling thread.
+fn block_interrupt() {
+    // SAFETY: a set on the stack, filled by sigemptyset and sigaddset, read by pthread_sigmask.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGINT);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+}
+
+/// What the terminal showed: all the controller can read now.
+fn shown(controller: &OwnedFd) -> String {
+    let descriptor = controller.as_raw_fd();
+    // SAFETY: fcntl takes a descriptor and integers.
+    unsafe {
+        let flags = libc::fcntl(descriptor, libc::F_GETFL);
+        libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
+    let mut shown = Vec::new();
+    let mut buffer = [0_u8; 256];
+    loop {
+        // SAFETY: read writes at most the buffer's length into it.
+        let read = unsafe { libc::read(descriptor, buffer.as_mut_ptr().cast(), buffer.len()) };
+        match usize::try_from(read) {
+            Ok(read) if read > 0 => shown.extend_from_slice(&buffer[..read]),
+            _ => break,
+        }
+    }
+    String::from_utf8_lossy(&shown).into_owned()
+}

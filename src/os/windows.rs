@@ -73,7 +73,10 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::core::{PCWSTR, w};
 
-pub(crate) use console::HiddenTerminal;
+pub(crate) use console::{
+    HiddenTerminal, input_is_terminal, keeping_errno, output_on_screen, read_input_byte,
+    restore_on_signal as restore_input_on_signal, screen_left, screen_possible, write_screen,
+};
 pub(crate) use worker::{WorkerProcess, leave_terminal, starts_clean, worker_streams};
 
 use super::{Access, Pages, Region};

@@ -109,6 +109,28 @@ pub fn edit_utf16(input: &[u16], capacity: usize) -> (io::Result<crate::LineEnd>
     })
 }
 
+/// How much of the rest of a line too long `read_secret_line` drops at most.
+#[cfg(any(unix, windows))]
+pub const DROPPED_BYTES: usize = crate::input::DROPPED_BYTES;
+
+/// The lines that `read_secret_line` takes from a script's standard input of `input`, each into
+/// `capacity` bytes: their bytes or their refusal, until the end of the input.
+#[cfg(any(unix, windows))]
+pub fn secret_lines(input: &[u8], capacity: usize) -> Vec<io::Result<Option<Vec<u8>>>> {
+    let mut rest = input.iter();
+    let mut lines = Vec::new();
+    loop {
+        let line = crate::input::line_of(capacity, |byte| {
+            Ok(rest.next().map(|&next| *byte = next).is_some())
+        });
+        let last = matches!(line, Ok(None));
+        lines.push(line.map(|line| line.map(|line| line.as_bytes().to_vec())));
+        if last {
+            return lines;
+        }
+    }
+}
+
 #[cfg(any(unix, windows))]
 fn edit(
     capacity: usize,

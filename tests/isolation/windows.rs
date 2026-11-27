@@ -240,3 +240,21 @@ fn token_label_rid(token: HANDLE) -> u32 {
         *GetSidSubAuthority(sid, last)
     }
 }
+
+/// The `limited-windows` role: the memory limit as an option. It reads back, and holds: memory
+/// within it is given, a reservation past it refused.
+pub(super) fn limited_role() {
+    use secret_protection_core::{Isolation, Options, Outcome, Protection};
+    let isolation = Isolation::enter_with(Options::new().limit_memory(256));
+    assert!(isolation.memory_limited, "{isolation:?}");
+    let mut within: Vec<u8> = Vec::new();
+    assert!(within.try_reserve_exact(64 << 20).is_ok());
+    let mut past: Vec<u8> = Vec::new();
+    assert!(past.try_reserve_exact(512 << 20).is_err());
+    // Not asked again, it is not reported as asked.
+    let again = Isolation::enter();
+    assert_eq!(
+        again.outcome(Protection::MemoryLimited),
+        Outcome::NotRequested
+    );
+}

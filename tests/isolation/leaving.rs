@@ -1,0 +1,363 @@
+//! Giving up a real controlling terminal, as `Options::leave_terminal` asks, by a session leader
+//! and by a member of its session; a clearing of the main thread's stack deeper than it is; and a
+//! clearing in a child of `fork` that another thread made.
+
+use std::process::{Command, Stdio};
+
+use secret_protection_core as protect;
+
+/// Starts `role` again with `env` set, its standard input empty, and expects it to end well.
+fn role_ends_well(role: &str, prepare: impl FnOnce(&mut Command)) {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .env(crate::ROLE, role)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    prepare(&mut command);
+    let output = command.output().unwrap();
+    crate::support::role_ended(role, output.status, &output.stderr);
+}
+
+/// Starts the `terminal-leader` role, which makes a pseudo-terminal its controlling terminal.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn a_session_leader_keeps_its_terminal_and_a_member_gives_it_up() {
+    role_ends_well("terminal-leader", |_| {});
+}
+
+/// The `terminal-leader` role: the leader of a session of its own with a controlling terminal
+/// starts a member of that session, which gives the terminal up; then it asks the same and is
+/// refused, as giving it up would hang the terminal up for the session.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn terminal_leader_role() {
+    use protect::{Isolation, Options, Outcome, Protection};
+    use std::os::fd::AsRawFd;
+    let Some((_controller, terminal)) = crate::screen::pseudo_terminal() else {
+        crate::support::skip_role("no pseudo-terminal");
+    };
+    // SAFETY: setsid, signal and ioctl take integers; the descriptor is this process's.
+    unsafe {
+        assert!(libc::setsid() > 0);
+        // The session ends with a hangup once the controller closes, at the end of the role.
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        #[cfg(target_vendor = "apple")]
+        let take = libc::c_ulong::from(libc::TIOCSCTTY);
+        #[cfg(not(target_vendor = "apple"))]
+        let take = libc::TIOCSCTTY;
+        assert_eq!(libc::ioctl(terminal.as_raw_fd(), take, 0), 0);
+    }
+    assert!(controlling_terminal_opens(), "the role has its terminal");
+    // The member first: once isolated, this process starts no program.
+    role_ends_well("terminal-member", |_| {});
+    let isolation = Isolation::enter_with(Options::new().leave_terminal());
+    assert_eq!(
+        isolation.outcome(Protection::NoControllingTerminal),
+        Outcome::Refused,
+        "{isolation:?}"
+    );
+    // macOS's sandbox opens no terminal that is not on a standard stream; there the outcome, read
+    // back before the sandbox, stands for this.
+    #[cfg(target_os = "linux")]
+    assert!(controlling_terminal_opens(), "the leader kept its terminal");
+}
+
+/// The `terminal-member` role: a member of a session with a controlling terminal, not its
+/// leader, gives the terminal up, and `/dev/tty` then opens no more.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn terminal_member_role() {
+    use protect::{Isolation, Options, Outcome, Protection};
+    assert!(controlling_terminal_opens(), "the member has the terminal");
+    let isolation = Isolation::enter_with(Options::new().leave_terminal());
+    assert_eq!(
+        isolation.outcome(Protection::NoControllingTerminal),
+        Outcome::Confirmed,
+        "{isolation:?}"
+    );
+    assert!(isolation.no_controlling_terminal);
+    // As for the leader: on macOS the sandbox would refuse the open whatever happened.
+    #[cfg(target_os = "linux")]
+    assert!(
+        !controlling_terminal_opens(),
+        "the member gave the terminal up"
+    );
+}
+
+/// Whether `/dev/tty`, the process's controlling terminal, opens; a descriptor that does is closed
+/// at once.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn controlling_terminal_opens() -> bool {
+    // SAFETY: open reads the NUL-terminated literal; a descriptor it gives is closed at once.
+    unsafe {
+        let descriptor = libc::open(c"/dev/tty".as_ptr(), libc::O_RDONLY | libc::O_NOCTTY);
+        if descriptor >= 0 {
+            libc::close(descriptor);
+        }
+        descriptor >= 0
+    }
+}
+
+/// The stack limit the `deep-clearing` role starts with on Unix, and so its main thread's stack.
+#[cfg(unix)]
+const MAIN_STACK: usize = 32 << 20;
+
+/// Starts the `deep-clearing` role, on Unix with a main-thread stack of [`MAIN_STACK`].
+pub(crate) fn a_clearing_of_the_main_stack_stops_above_its_end() {
+    role_ends_well("deep-clearing", |command| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: between fork and exec the child calls only getrlimit and setrlimit, which
+            // may be called there, on structs of its own stack.
+            unsafe {
+                command.pre_exec(|| {
+                    let mut limit = libc::rlimit {
+                        rlim_cur: 0,
+                        rlim_max: 0,
+                    };
+                    libc::getrlimit(libc::RLIMIT_STACK, &mut limit);
+                    let wanted = MAIN_STACK as libc::rlim_t;
+                    if limit.rlim_max == libc::RLIM_INFINITY || limit.rlim_max >= wanted {
+                        limit.rlim_cur = wanted;
+                        libc::setrlimit(libc::RLIMIT_STACK, &limit);
+                    }
+                    Ok(())
+                });
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = command;
+    });
+}
+
+/// The `deep-clearing` role. On Linux and Android, isolated and left no descriptor to open, so
+/// that a clearing finds the main stack as isolation read it: a clearing deeper than the stack
+/// has reached stops a page below it, which 1 MiB of address space left allows; after work took
+/// the stack 1 MiB short of its limit it reaches that far. Elsewhere it is cut short above the
+/// stack's end. AddressSanitizer's larger frames clear less: that build leaves the role out.
+pub(crate) fn deep_clearing_role() {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let _isolation = protect::Isolation::enter();
+        let size = vm_size();
+        let descriptors = limit_of(libc::RLIMIT_NOFILE);
+        set_limit(
+            libc::RLIMIT_NOFILE,
+            libc::rlimit {
+                rlim_cur: lowest_free(),
+                ..descriptors
+            },
+        );
+        let cleared = protect::clear_stack_bytes(usize::MAX);
+        assert!(
+            cleared < 1 << 20,
+            "{cleared} bytes, past what the stack reached"
+        );
+        let room = limit_of(libc::RLIMIT_AS);
+        let tight = libc::rlim_t::try_from(size + (1 << 20)).unwrap();
+        set_limit(
+            libc::RLIMIT_AS,
+            libc::rlimit {
+                rlim_cur: tight,
+                ..room
+            },
+        );
+        let cleared = protect::clear_stack_bytes(usize::MAX);
+        set_limit(libc::RLIMIT_AS, room);
+        assert!(
+            cleared < 1 << 20,
+            "{cleared} bytes, past what the stack reached"
+        );
+        let stack = stack_limit();
+        deepen(stack - (1 << 20), 0);
+        let cleared = protect::clear_stack_bytes(usize::MAX);
+        set_limit(libc::RLIMIT_NOFILE, descriptors);
+        assert!(
+            cleared > stack - (2 << 20) && cleared < stack,
+            "{cleared} of {stack}"
+        );
+    }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+    {
+        let cleared = protect::clear_stack_bytes(usize::MAX);
+        let stack = stack_limit();
+        // Within 1 MiB of the whole: the frames' surplus over their 4 KiB, and what main used.
+        assert!(
+            cleared > stack.saturating_sub(1 << 20) && cleared < stack,
+            "{cleared} of {stack}"
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        let cleared = protect::clear_stack_bytes(usize::MAX);
+        assert!(cleared > 256 << 10, "{cleared}");
+    }
+    // The program goes on after the clearing, its stack whole.
+    assert_eq!(protect::clear_stack_bytes(8 << 10), 8 << 10);
+}
+
+/// The mark the `stack-marks` role's work leaves on the stack.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const MARK: u8 = 0xA5;
+
+/// Starts the `stack-marks` role.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn a_clearing_of_the_main_stack_leaves_none_of_its_work() {
+    role_ends_well("stack-marks", |_| {});
+}
+
+/// The `stack-marks` role, on Linux and Android: work that took the main thread's stack 4 MiB
+/// deep filled its frames with a mark, and a clearing deeper than that leaves none of it, in the
+/// lowest page the stack reached too. AddressSanitizer's redzones keep marks: that build leaves the
+/// role out.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn stack_marks_role() {
+    use std::os::unix::fs::FileExt;
+    deepen(4 << 20, MARK);
+    // Steps of 4 KiB in frames a little larger: the count stays under the depth it covers.
+    let cleared = protect::clear_stack_bytes(usize::MAX);
+    assert!(cleared > 3 << 20, "{cleared}");
+    let here = std::hint::black_box(&raw const cleared).addr();
+    let maps = std::fs::read("/proc/self/maps").unwrap();
+    let bottom = String::from_utf8_lossy(&maps)
+        .lines()
+        .find(|line| line.ends_with("[stack]"))
+        .and_then(|line| line.split('-').next())
+        .and_then(|start| usize::from_str_radix(start, 16).ok())
+        .unwrap();
+    let mut below = vec![0_u8; here - bottom];
+    let memory = std::fs::File::open("/proc/self/mem").unwrap();
+    memory
+        .read_exact_at(&mut below, u64::try_from(bottom).unwrap())
+        .unwrap();
+    let marked = below
+        .windows(64)
+        .position(|bytes| bytes.iter().all(|&byte| byte == MARK));
+    assert_eq!(
+        marked, None,
+        "work's marks left at {bottom:#x} + the offset"
+    );
+}
+
+/// The stack limit, 32 MiB at most.
+#[cfg(unix)]
+fn stack_limit() -> usize {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes the struct, which lives for the call.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut limit) };
+    assert_eq!(read, 0);
+    usize::try_from(limit.rlim_cur)
+        .unwrap_or(usize::MAX)
+        .min(32 << 20)
+}
+
+/// The type of a limit's name, as each C library declares getrlimit's.
+#[cfg(all(any(target_os = "linux", target_os = "android"), target_env = "gnu"))]
+type Resource = libc::__rlimit_resource_t;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_env = "gnu")
+))]
+type Resource = libc::c_int;
+
+/// The process's limit of `resource`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn limit_of(resource: Resource) -> libc::rlimit {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes the struct, which lives for the call.
+    let read = unsafe { libc::getrlimit(resource, &mut limit) };
+    assert_eq!(read, 0);
+    limit
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn set_limit(resource: Resource, limit: libc::rlimit) {
+    // SAFETY: setrlimit reads the struct, which lives for the call.
+    let set = unsafe { libc::setrlimit(resource, &limit) };
+    assert_eq!(set, 0);
+}
+
+/// The lowest descriptor number free now: a limit at it leaves no descriptor to open.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn lowest_free() -> libc::rlim_t {
+    // SAFETY: F_DUPFD makes a new descriptor of standard input at the lowest number free, which
+    // is closed at once.
+    let free = unsafe { libc::fcntl(0, libc::F_DUPFD, 0) };
+    assert!(free >= 0);
+    // SAFETY: closes the descriptor just made, which nothing else uses.
+    unsafe { libc::close(free) };
+    libc::rlim_t::try_from(free).unwrap()
+}
+
+/// The process's address space now, in bytes, as /proc/self/status gives it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn vm_size() -> usize {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let size = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmSize:"))
+        .unwrap();
+    size.trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse::<usize>()
+        .unwrap()
+        << 10
+}
+
+/// Work that takes the stack `bytes` deeper than its caller, in frames of 64 KiB it fills with
+/// `mark`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[inline(never)]
+fn deepen(bytes: usize, mark: u8) {
+    let mut frame = [mark; 64 << 10];
+    std::hint::black_box(&mut frame);
+    if bytes > 64 << 10 {
+        deepen(bytes - (64 << 10), mark);
+    }
+    std::hint::black_box(&mut frame);
+}
+
+/// Starts the `thread-fork-clearing` role.
+#[cfg(target_os = "linux")]
+pub(crate) fn a_child_forked_by_a_thread_clears_that_threads_stack() {
+    role_ends_well("thread-fork-clearing", |_| {});
+}
+
+/// The `thread-fork-clearing` role: isolated on its main thread, which notes that thread's stack,
+/// it forks from a thread of 4 MiB. The child is the process's first thread but runs on the
+/// forking thread's stack, and a clearing deeper than that stack takes most of it, which only that
+/// thread's own end gives: the main stack's would clear nothing, the default depth 128 KiB.
+#[cfg(target_os = "linux")]
+pub(crate) fn thread_fork_clearing_role() {
+    let _isolation = protect::Isolation::enter();
+    let forking = std::thread::Builder::new()
+        .stack_size(4 << 20)
+        .spawn(|| {
+            // SAFETY: glibc's fork takes malloc's locks before and resets them in the child, so
+            // the clearing may allocate there; the child then only ends.
+            let child = unsafe { libc::fork() };
+            if child == 0 {
+                let cleared = protect::clear_stack_bytes(usize::MAX);
+                let whole = ((2 << 20)..(4 << 20)).contains(&cleared);
+                // SAFETY: _exit ends the child at once.
+                unsafe { libc::_exit(i32::from(!whole)) };
+            }
+            assert!(child > 0);
+            let mut status = 0;
+            // SAFETY: waitpid writes the child's status into the int, which lives for the call.
+            assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+            status
+        })
+        .unwrap();
+    let status = forking.join().unwrap();
+    assert!(
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+        "the child's clearing did not take the forking thread's stack: {status}"
+    );
+}

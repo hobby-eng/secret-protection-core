@@ -59,6 +59,14 @@ test = false
 doc = false
 bench = false
 
+# A script's standard input, as read_secret_line takes it a line at a time.
+[[bin]]
+name = "lines"
+path = "fuzz_targets/lines.rs"
+test = false
+doc = false
+bench = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

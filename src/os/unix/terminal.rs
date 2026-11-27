@@ -1,21 +1,43 @@
 //! The terminal of a hidden line on Unix: its echo, its own line editing and its signal keys off,
 //! checked by reading the settings back, and the settings it had restored after. Only descriptors
-//! the process holds are used, as a worker isolated from opening files has them.
+//! the process holds are used, as a worker isolated from opening files has them. A signal handler
+//! can put the settings back too ([`restore_on_signal`]).
 #![allow(
     unsafe_code,
-    reason = "isatty, fcntl, fstat, tcgetattr, tcsetattr, read, write and poll are foreign \
-              functions"
+    reason = "isatty, fcntl, fstat, tcgetattr, tcsetattr, tcflush, read, write, poll and select \
+              are foreign functions"
 )]
 
 use std::io;
 use std::os::fd::RawFd;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicUsize, Ordering, fence};
+use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
+use crate::input::CtrlC;
+
 /// What a hidden line switches off in the local modes: echo, the terminal's own line editing, and
-/// Ctrl+C, Ctrl+Z and Ctrl+\ as signals, so that every way out of the reading restores it.
+/// Ctrl+C, Ctrl+Z and Ctrl+\ as signals, so that every way out of the reading restores it. A
+/// reading that leaves Ctrl+C a signal turns ISIG on again and makes the others keys.
 const LOCAL_OFF: libc::tcflag_t =
     libc::ECHO | libc::ECHONL | libc::ICANON | libc::IEXTEN | libc::ISIG;
+
+/// The control keys a hidden reading may change: how a read waits, and the quit and suspend keys
+/// (macOS's delayed suspend too), which a reading that leaves Ctrl+C a signal makes keys.
+#[cfg(target_vendor = "apple")]
+const CHANGED_KEYS: [usize; 5] = [
+    libc::VMIN,
+    libc::VTIME,
+    libc::VQUIT,
+    libc::VSUSP,
+    libc::VDSUSP,
+];
+#[cfg(not(target_vendor = "apple"))]
+const CHANGED_KEYS: [usize; 4] = [libc::VMIN, libc::VTIME, libc::VQUIT, libc::VSUSP];
+
+/// The keys of [`CHANGED_KEYS`] after the two of a read's waiting.
+const SIGNAL_KEYS: usize = 2;
 
 /// What it switches off in the input modes: Ctrl+C on a break, and what would change or lose a
 /// typed key: Ctrl+S and Ctrl+Q as flow control, a dropped carriage return (Enter), and the
@@ -42,6 +64,23 @@ pub(crate) struct HiddenTerminal {
     /// as a read in line-editing mode waits for a whole line.
     draining: Option<libc::termios>,
     restored: bool,
+    /// Whether it holds the slot a signal handler restores from.
+    claimed: bool,
+    /// The terminal it switched, among those [`SWITCHED`] holds.
+    device: libc::dev_t,
+    /// The process that switched it: a child of `fork` that drops a copy leaves the terminal alone.
+    switched_by: u32,
+}
+
+/// The terminals a hidden reading has switched now, by device. A second switch of one would take
+/// the first's hidden settings for those to restore, and leave the echo off after both.
+static SWITCHED: std::sync::Mutex<Vec<libc::dev_t>> = std::sync::Mutex::new(Vec::new());
+
+/// The lock of [`SWITCHED`]; a panic while it was held leaves a list that is whole.
+fn switched_now() -> std::sync::MutexGuard<'static, Vec<libc::dev_t>> {
+    SWITCHED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl HiddenTerminal {
@@ -49,7 +88,7 @@ impl HiddenTerminal {
     /// it, as far as it is open for reading; the prompt goes to the first of it, standard error
     /// and standard output that is the same terminal open for writing, else to any of them that
     /// is a terminal open for writing.
-    pub(crate) fn open() -> io::Result<Self> {
+    pub(crate) fn open(ctrl_c: CtrlC) -> io::Result<Self> {
         let input = [libc::STDIN_FILENO, libc::STDERR_FILENO]
             .into_iter()
             .find(|&descriptor| terminal_for(descriptor, libc::O_RDONLY))
@@ -67,12 +106,12 @@ impl HiddenTerminal {
             .clone()
             .find(|&descriptor| device(descriptor).is_some_and(|own| Some(own) == device(input)))
             .or_else(|| writable.clone().next());
-        Self::on(input, output)
+        Self::on(input, output, ctrl_c)
     }
 
     /// Switches the terminal on `input`, and refuses before reading anything unless the switch
     /// reads back. Break conditions on a serial line stop raising Ctrl+C too.
-    pub(crate) fn on(input: RawFd, output: Option<RawFd>) -> io::Result<Self> {
+    pub(crate) fn on(input: RawFd, output: Option<RawFd>, ctrl_c: CtrlC) -> io::Result<Self> {
         // A read that does not wait ends the line at once, and a drain cannot tell an empty queue
         // from a refusal: such an input is refused before anything changes.
         // SAFETY: fcntl with F_GETFL takes integers and only asks.
@@ -89,26 +128,45 @@ impl HiddenTerminal {
         // Neither the hidden settings nor the restore sets the terminal's own bits again: FLUSHO
         // left on by a Ctrl+O would drop the prompt and all output after the reading.
         original.c_lflag &= !LOCAL_STATE;
-        // From here on every way out restores the settings, whatever went through.
+        let device = device(input).ok_or_else(io::Error::last_os_error)?;
+        {
+            let mut switched = switched_now();
+            if switched.contains(&device) {
+                return Err(io::Error::new(
+                    io::ErrorKind::ResourceBusy,
+                    "another hidden reading has the terminal switched; nothing was read",
+                ));
+            }
+            switched.push(device);
+        }
+        // From here on every way out restores the settings, whatever went through. A signal
+        // handler can restore them too, from the moment before they change.
         let mut terminal = Self {
             input,
             output,
             original,
             draining: None,
             restored: false,
+            claimed: HANDLER.claim(input, &original),
+            device,
+            switched_by: std::process::id(),
         };
-        let mut hidden = original;
-        hidden.c_lflag &= !LOCAL_OFF;
-        hidden.c_iflag &= !INPUT_OFF;
-        hidden.c_cc[libc::VMIN] = 0;
-        hidden.c_cc[libc::VTIME] = 0;
+        let mut hidden = hidden_from(&original, ctrl_c);
         set(input, &hidden)?;
         // tcsetattr succeeds when any one of the changes was made: what reads back decides.
-        switched(input, 0)?;
+        terminal.unless_restored(switched(input, &hidden))?;
+        // A handler that put the settings back meanwhile left a terminal the drain would wait on.
+        if terminal.restored_by_signal() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         // Keys waiting now, which the terminal may have shown or another program put in, are no
         // part of the line: read and dropped without waiting, those still on their way included.
         // A failed drain is not tried again on the way out, which would drop more than allowed.
         if !terminal.drain() {
+            // A handler's restore stops the drain.
+            if terminal.restored_by_signal() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             return Err(io::Error::other(
                 "the input waiting before the reading could not be dropped; nothing was read",
             ));
@@ -116,8 +174,25 @@ impl HiddenTerminal {
         terminal.draining = Some(hidden);
         hidden.c_cc[libc::VMIN] = 1;
         set(input, &hidden)?;
-        switched(input, 1)?;
+        terminal.unless_restored(switched(input, &hidden))?;
+        if terminal.restored_by_signal() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         Ok(terminal)
+    }
+
+    /// Whether a signal handler put back the settings this terminal holds the slot for.
+    fn restored_by_signal(&self) -> bool {
+        self.claimed && HANDLER.restored.load(Ordering::Acquire)
+    }
+
+    /// `result`, or `Interrupted` where a signal handler has put the settings back meanwhile,
+    /// which a read-back then finds.
+    fn unless_restored(&self, result: io::Result<()>) -> io::Result<()> {
+        match result {
+            Err(_) if self.restored_by_signal() => Err(io::ErrorKind::Interrupted.into()),
+            other => other,
+        }
     }
 
     /// Writes `text` where the prompt goes, if anywhere.
@@ -140,41 +215,134 @@ impl HiddenTerminal {
     }
 
     /// The next character typed, or `None` at the end of the input. Its bytes come one at a time
-    /// into a buffer that is wiped when the character is whole.
-    pub(crate) fn next_char(&mut self) -> io::Result<Option<char>> {
-        let input = self.input;
+    /// into a buffer that is wiped when the character is whole. A signal that cuts the wait for a
+    /// character short is `Interrupted` where `interruptible`, so that the caller can look at what
+    /// its handler noted; within a character the read goes on. Once a signal handler has put the
+    /// settings back, every reading is `Interrupted`: the terminal shows what is typed again.
+    pub(crate) fn next_char(&mut self, interruptible: bool) -> io::Result<Option<char>> {
+        let (input, claimed) = (self.input, self.claimed);
+        let mut first = true;
         crate::input::utf8_char(|byte| {
             loop {
+                if claimed && HANDLER.restored.load(Ordering::Acquire) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
                 // SAFETY: read writes at most one byte, into `byte`, which lives for the call.
                 let read = unsafe { libc::read(input, std::ptr::from_mut(byte).cast(), 1) };
+                let error = io::Error::last_os_error();
+                if claimed && HANDLER.restored.load(Ordering::Acquire) {
+                    // A key that came after the settings went back was shown; it is no key here.
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
                 match read {
-                    1 => return Ok(true),
+                    1 => {
+                        first = false;
+                        return Ok(true);
+                    }
                     0 => return Ok(false),
-                    _ if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
-                    _ => return Err(io::Error::last_os_error()),
+                    _ if error.kind() == io::ErrorKind::Interrupted
+                        && !(first && interruptible) => {}
+                    _ => return Err(error),
                 }
             }
         })
     }
 
-    /// Puts back the settings it found, once. What is left after Enter, such as the rest of a
-    /// pasted text, is read and dropped first, under the hidden settings whatever another program
-    /// set meanwhile, so that the next reader, often the shell, does not take it.
-    /// The drain reads only under settings read back as not waiting, as a read in line-editing
-    /// mode would wait for a line; the settings put back are read back too. Either failing is an
-    /// error, after the settings were put back as far as the terminal took them.
+    /// Whether a key waits, or comes within `wait`. select, as macOS's poll takes no terminal, in
+    /// waits of a day at most, as macOS refuses more than 100,000,000 seconds. A signal cuts the
+    /// wait short as `Interrupted`; after a restore by a signal handler it ends `Interrupted` too,
+    /// at once on the handler's thread, else when a key comes or its time is up.
+    pub(crate) fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
+        let index = usize::try_from(self.input)
+            .ok()
+            .filter(|&i| i < libc::FD_SETSIZE);
+        if index.is_none() {
+            return Err(io::Error::other(
+                "the terminal's descriptor is beyond select's reach",
+            ));
+        }
+        let deadline = Instant::now().checked_add(wait);
+        loop {
+            if self.claimed && HANDLER.restored.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let left = deadline.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
+            let left = left.min(Duration::from_secs(24 * 60 * 60));
+            #[allow(
+                clippy::unnecessary_fallible_conversions,
+                reason = "suseconds_t is 64 bits on Linux but 32 on macOS, where this can fail"
+            )]
+            let mut timeout = libc::timeval {
+                tv_sec: libc::time_t::try_from(left.as_secs()).unwrap_or(libc::time_t::MAX),
+                tv_usec: libc::suseconds_t::try_from(left.subsec_micros()).unwrap_or(0),
+            };
+            // SAFETY: an all-zero fd_set is valid and FD_ZERO clears it again; the descriptor is
+            // below FD_SETSIZE (above); select reads and writes the set and the timeout, which
+            // live for the call.
+            let ready = unsafe {
+                let mut readable: libc::fd_set = std::mem::zeroed();
+                libc::FD_ZERO(&mut readable);
+                libc::FD_SET(self.input, &mut readable);
+                libc::select(
+                    self.input + 1,
+                    &mut readable,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut timeout,
+                )
+            };
+            match ready {
+                -1 => return Err(io::Error::last_os_error()),
+                _ if self.claimed && HANDLER.restored.load(Ordering::Acquire) => {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                0 if deadline.is_none_or(|end| Instant::now() < end) => {}
+                ready => return Ok(ready > 0),
+            }
+        }
+    }
+
+    /// Puts back the settings it found, once, and gives up the slot a signal handler restores
+    /// from. What is left after Enter, such as the rest of a pasted text, is dropped first, read
+    /// under hidden settings read back as not waiting, so that the next reader, often the shell,
+    /// does not take it. A failed drain or restore is an error, after the settings were put back
+    /// as far as the terminal took them.
     pub(crate) fn restore(&mut self) -> io::Result<()> {
         if std::mem::replace(&mut self.restored, true) {
             return Ok(());
         }
-        let drained = self.draining.is_none_or(|draining| {
-            set(self.input, &draining).is_ok() && switched(self.input, 0).is_ok() && self.drain()
-        });
+        // A child of `fork` shares the terminal with the reading its parent may still be doing.
+        let restored = if self.switched_by == std::process::id() {
+            self.put_back()
+        } else {
+            Ok(())
+        };
+        if std::mem::take(&mut self.claimed) {
+            HANDLER.release();
+        }
+        switched_now().retain(|&device| device != self.device);
+        restored
+    }
+
+    fn put_back(&mut self) -> io::Result<()> {
+        // A signal handler that put the settings back has dropped the input waiting too: the
+        // terminal is not switched again to drain it.
+        let handled = self.restored_by_signal();
+        let drained = handled
+            || self.draining.is_none_or(|draining| {
+                set(self.input, &draining).is_ok()
+                    && switched(self.input, &draining).is_ok()
+                    && self.drain()
+            });
+        // A handler that ran during the drain stopped it, and dropped that input itself.
+        let handled = handled || self.restored_by_signal();
+        let drained = drained || handled;
         // After a reading that ended as it should, what arrived since the drain goes too, just
         // before the settings come back. TCSAFLUSH would do both at once, but it first waits
         // until all output is sent, which a terminal whose output is stopped never does; a key
         // typed between the two calls goes to the next reader.
-        let flushed = self.draining.is_none() || !drained || flush_input(self.input).is_ok();
+        let flushed =
+            handled || self.draining.is_none() || !drained || flush_input(self.input).is_ok();
         set(self.input, &self.original)?;
         if !same(&settings(self.input)?, &self.original) {
             return Err(io::Error::other(
@@ -193,17 +361,24 @@ impl HiddenTerminal {
     /// whether it reached the end of what was waiting. On Linux such a read first takes in the
     /// input still on its way to the terminal.
     fn drain(&mut self) -> bool {
-        drop_waiting(self.input, DRAINED)
+        let claimed = self.claimed;
+        drop_waiting(self.input, DRAINED, || {
+            claimed && HANDLER.restored.load(Ordering::Acquire)
+        })
     }
 }
 
 /// Reads and drops what waits on `input`, never more than `budget` bytes, and says whether that
 /// was all of it: with the budget spent, input still waiting, which `poll` sees without reading
-/// it, makes the answer false.
-fn drop_waiting(input: RawFd, budget: usize) -> bool {
+/// it, makes the answer false. So does `stop`, asked before each read: a signal handler that put
+/// the settings back has left a terminal whose reads wait for a whole line.
+fn drop_waiting(input: RawFd, budget: usize, stop: impl Fn() -> bool) -> bool {
     let mut sink = Zeroizing::new([0u8; 256]);
     let mut left = budget;
     loop {
+        if stop() {
+            return false;
+        }
         if left == 0 {
             return !waiting(input);
         }
@@ -249,19 +424,182 @@ impl Drop for HiddenTerminal {
     }
 }
 
-/// Refuses unless the terminal on `descriptor` reads back switched, with `minimum` as VMIN.
-fn switched(descriptor: RawFd, minimum: libc::cc_t) -> io::Result<()> {
+/// The settings of a hidden reading made from `original`, its reads not waiting: those of a
+/// hidden line, or with Ctrl+C left a signal and the quit and suspend keys made keys.
+fn hidden_from(original: &libc::termios, ctrl_c: CtrlC) -> libc::termios {
+    let mut hidden = *original;
+    hidden.c_lflag &= !LOCAL_OFF;
+    hidden.c_iflag &= !INPUT_OFF;
+    if ctrl_c == CtrlC::Signal {
+        // NOFLSH: the terminal drops no output on Ctrl+C, such as the clearing of a private
+        // screen that a write just handed over, so a leave counted done stays done.
+        hidden.c_lflag |= libc::ISIG | libc::NOFLSH;
+        for &key in CHANGED_KEYS.get(SIGNAL_KEYS..).unwrap_or_default() {
+            hidden.c_cc[key] = libc::_POSIX_VDISABLE;
+        }
+    }
+    hidden.c_cc[libc::VMIN] = 0;
+    hidden.c_cc[libc::VTIME] = 0;
+    hidden
+}
+
+/// Refuses unless the terminal on `descriptor` reads back with what `hidden` switches: echo, line
+/// editing and the signal keys as there, the input modes off, and the changed keys.
+fn switched(descriptor: RawFd, hidden: &libc::termios) -> io::Result<()> {
     let now = settings(descriptor)?;
-    if now.c_lflag & LOCAL_OFF != 0
+    let keys = |settings: &libc::termios| CHANGED_KEYS.map(|key| settings.c_cc[key]);
+    let local = LOCAL_OFF | libc::NOFLSH;
+    if now.c_lflag & local != hidden.c_lflag & local
         || now.c_iflag & INPUT_OFF != 0
-        || now.c_cc[libc::VMIN] != minimum
-        || now.c_cc[libc::VTIME] != 0
+        || keys(&now) != keys(hidden)
     {
         return Err(io::Error::other(
             "the terminal did not take the hidden settings; nothing was read",
         ));
     }
     Ok(())
+}
+
+/// What a signal handler puts back ([`restore_on_signal`]): the settings a hidden terminal
+/// changes, of the one that claimed the slot, written before it switches. With several open at
+/// once, as on several terminals, the first holds it. A generation count, odd while they are
+/// written, tells the handler a torn read; atomics alone, no lock.
+struct HandlerSlot {
+    claimed: AtomicBool,
+    /// The process that claimed it: a child of `fork` inherits the slot, and its handler leaves
+    /// the parent's terminal alone.
+    claimed_by: AtomicU32,
+    /// Set once a handler put the settings back, until a terminal claims the slot again.
+    restored: AtomicBool,
+    generation: AtomicUsize,
+    input: AtomicI32,
+    input_modes: AtomicUsize,
+    local_modes: AtomicUsize,
+    keys: [AtomicU8; CHANGED_KEYS.len()],
+}
+
+static HANDLER: HandlerSlot = HandlerSlot {
+    claimed: AtomicBool::new(false),
+    claimed_by: AtomicU32::new(0),
+    restored: AtomicBool::new(false),
+    generation: AtomicUsize::new(0),
+    input: AtomicI32::new(-1),
+    input_modes: AtomicUsize::new(0),
+    local_modes: AtomicUsize::new(0),
+    keys: [const { AtomicU8::new(0) }; CHANGED_KEYS.len()],
+};
+
+impl HandlerSlot {
+    /// Takes the slot for `original`, the settings of `input`; false when another terminal has it.
+    fn claim(&self, input: RawFd, original: &libc::termios) -> bool {
+        let (Ok(input_modes), Ok(local_modes)) = (
+            usize::try_from(original.c_iflag),
+            usize::try_from(original.c_lflag),
+        ) else {
+            return false;
+        };
+        let free =
+            (self.claimed).compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed);
+        if free.is_err() {
+            return false;
+        }
+        self.restored.store(false, Ordering::Release);
+        self.claimed_by.store(std::process::id(), Ordering::Release);
+        let generation = self.generation.load(Ordering::Relaxed);
+        self.generation
+            .store(generation.wrapping_add(1), Ordering::Relaxed);
+        fence(Ordering::Release);
+        self.input_modes.store(input_modes, Ordering::Relaxed);
+        self.local_modes.store(local_modes, Ordering::Relaxed);
+        for (slot, &key) in self.keys.iter().zip(&CHANGED_KEYS) {
+            slot.store(original.c_cc[key], Ordering::Relaxed);
+        }
+        self.input.store(input, Ordering::Relaxed);
+        self.generation
+            .store(generation.wrapping_add(2), Ordering::Release);
+        true
+    }
+
+    /// Gives the slot up, once the settings are back.
+    fn release(&self) {
+        self.input.store(-1, Ordering::Release);
+        self.claimed.store(false, Ordering::Release);
+    }
+}
+
+/// Puts back the settings that a hidden terminal changed, if one has them changed, from a signal
+/// handler: atomics, tcflush, tcgetattr and tcsetattr only, which a handler may call; no lock and
+/// no allocation. The keys waiting to be read are dropped first, as at the end of a reading.
+pub(crate) fn restore_on_signal() {
+    // getpid may be called in a handler.
+    if HANDLER.claimed_by.load(Ordering::Acquire) != std::process::id() {
+        return;
+    }
+    // A few tries: a torn read means a terminal was being claimed meanwhile.
+    for _ in 0..4 {
+        let before = HANDLER.generation.load(Ordering::Acquire);
+        if before % 2 == 1 {
+            // Being written: the terminal is not switched yet.
+            return;
+        }
+        let input = HANDLER.input.load(Ordering::Relaxed);
+        let input_modes = HANDLER.input_modes.load(Ordering::Relaxed);
+        let local_modes = HANDLER.local_modes.load(Ordering::Relaxed);
+        let keys = HANDLER
+            .keys
+            .each_ref()
+            .map(|key| key.load(Ordering::Relaxed));
+        fence(Ordering::Acquire);
+        if HANDLER.generation.load(Ordering::Relaxed) != before {
+            continue;
+        }
+        if input >= 0 {
+            put_back_from_handler(input, input_modes, local_modes, keys);
+            HANDLER.restored.store(true, Ordering::Release);
+        }
+        return;
+    }
+}
+
+/// The modes and keys a hidden terminal changed, put back on the terminal on `input`; each call
+/// again when a signal cut it short, a few times at most.
+fn put_back_from_handler(
+    input: RawFd,
+    input_modes: usize,
+    local_modes: usize,
+    keys: [libc::cc_t; CHANGED_KEYS.len()],
+) {
+    let (Ok(input_modes), Ok(local_modes)) = (
+        libc::tcflag_t::try_from(input_modes),
+        libc::tcflag_t::try_from(local_modes),
+    ) else {
+        return;
+    };
+    let interrupted = || io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+    for _ in 0..4 {
+        // SAFETY: tcflush takes a descriptor and a constant, and touches no memory of this
+        // process.
+        if unsafe { libc::tcflush(input, libc::TCIFLUSH) } == 0 || !interrupted() {
+            break;
+        }
+    }
+    // SAFETY: an all-zero termios is valid, and tcgetattr fills it or fails.
+    let mut now: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: as above; tcgetattr touches nothing else.
+    if unsafe { libc::tcgetattr(input, &mut now) } != 0 {
+        return;
+    }
+    now.c_iflag = input_modes;
+    now.c_lflag = local_modes;
+    for (&key, value) in CHANGED_KEYS.iter().zip(keys) {
+        now.c_cc[key] = value;
+    }
+    for _ in 0..4 {
+        // SAFETY: a termios that lives for the call, for the terminal on `input`.
+        if unsafe { libc::tcsetattr(input, libc::TCSANOW, &now) } == 0 || !interrupted() {
+            break;
+        }
+    }
 }
 
 /// Whether `descriptor` is a terminal open for `access`, `O_RDONLY` to read or `O_WRONLY` to
@@ -370,7 +708,7 @@ mod tests {
 
     /// Switches the terminal end, its prompt going to the same terminal.
     fn hidden(terminal: &OwnedFd) -> io::Result<HiddenTerminal> {
-        HiddenTerminal::on(terminal.as_raw_fd(), Some(terminal.as_raw_fd()))
+        HiddenTerminal::on(terminal.as_raw_fd(), Some(terminal.as_raw_fd()), CtrlC::Key)
     }
 
     /// Writes `bytes` to `descriptor`, as keys typed on the terminal.
@@ -427,7 +765,10 @@ mod tests {
         // Backspace, a word, Ctrl+U, an arrow key, two-byte UTF-8, Enter.
         type_keys(&controller, "pass\x7fs w\x15\x1b[Asec\u{e9}t\r".as_bytes());
         let mut line = crate::SecretLine::with_capacity(64);
-        assert_eq!(edit(&mut line, || hidden.next_char())?, LineEnd::Entered);
+        assert_eq!(
+            edit(&mut line, || hidden.next_char(false))?,
+            LineEnd::Entered
+        );
         hidden.restore()?;
         assert_eq!(line.as_str(), "sec\u{e9}t");
         let after = settings(terminal.as_raw_fd())?;
@@ -453,7 +794,10 @@ mod tests {
         // Ctrl+S is a key, which the line drops; é keeps its eighth bit; Enter ends the line.
         type_keys(&controller, "a\x13\u{e9}\r".as_bytes());
         let mut line = crate::SecretLine::with_capacity(16);
-        assert_eq!(edit(&mut line, || hidden.next_char())?, LineEnd::Entered);
+        assert_eq!(
+            edit(&mut line, || hidden.next_char(false))?,
+            LineEnd::Entered
+        );
         hidden.restore()?;
         drop(hidden);
         assert_eq!(line.as_str(), "a\u{e9}");
@@ -499,7 +843,7 @@ mod tests {
         let mut hidden = hidden(&terminal)?;
         type_keys(&controller, b"ab\x03");
         let mut line = crate::SecretLine::with_capacity(64);
-        let cancelled = edit(&mut line, || hidden.next_char());
+        let cancelled = edit(&mut line, || hidden.next_char(false));
         drop(hidden);
         assert_eq!(cancelled?, LineEnd::Cancelled);
         assert_eq!(
@@ -532,7 +876,10 @@ mod tests {
         let mut hidden = hidden(&terminal)?;
         type_keys(&controller, b"inside\rafter Enter\r");
         let mut line = crate::SecretLine::with_capacity(64);
-        assert_eq!(edit(&mut line, || hidden.next_char())?, LineEnd::Entered);
+        assert_eq!(
+            edit(&mut line, || hidden.next_char(false))?,
+            LineEnd::Entered
+        );
         hidden.restore()?;
         assert_eq!(line.as_str(), "inside");
         assert_eq!(waiting(&terminal), 0);
@@ -547,7 +894,7 @@ mod tests {
             let (controller, terminal) = pseudo_terminal();
             let mut hidden = hidden(&terminal)?;
             type_keys(&controller, bytes);
-            let refused = hidden.next_char().map_err(|error| error.kind());
+            let refused = hidden.next_char(false).map_err(|error| error.kind());
             assert_eq!(refused, Err(io::ErrorKind::InvalidData), "{bytes:?}");
         }
         Ok(())
@@ -566,12 +913,176 @@ mod tests {
                 libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
             }
             writer.write_all(&vec![b'x'; written])?;
-            assert_eq!(drop_waiting(reader.as_raw_fd(), 1000), whole, "{written}");
+            assert_eq!(
+                drop_waiting(reader.as_raw_fd(), 1000, || false),
+                whole,
+                "{written}"
+            );
             let mut rest = [0u8; 8];
             // SAFETY: read writes at most the buffer's length into it.
             let read = unsafe { libc::read(reader.as_raw_fd(), rest.as_mut_ptr().cast(), 8) };
             assert_eq!(usize::try_from(read).unwrap_or(0), left, "{written}");
         }
         Ok(())
+    }
+
+    /// With Ctrl+C left a signal, the quit and suspend keys come as keys and the rest is hidden
+    /// as for a line; the restore puts every one back.
+    #[test]
+    fn ctrl_c_can_stay_a_signal_while_the_other_signal_keys_come_as_keys() -> io::Result<()> {
+        let (controller, terminal) = pseudo_terminal();
+        let before = settings(terminal.as_raw_fd())?;
+        let descriptor = terminal.as_raw_fd();
+        let mut hidden = HiddenTerminal::on(descriptor, Some(descriptor), CtrlC::Signal)?;
+        let now = settings(descriptor)?;
+        assert_ne!(now.c_lflag & libc::ISIG, 0);
+        assert_eq!(now.c_lflag & (libc::ECHO | libc::ICANON | libc::IEXTEN), 0);
+        assert_eq!(now.c_cc[libc::VQUIT], libc::_POSIX_VDISABLE);
+        assert_eq!(now.c_cc[libc::VSUSP], libc::_POSIX_VDISABLE);
+        assert_ne!(now.c_lflag & libc::NOFLSH, 0);
+        type_keys(&controller, b"\x1c\x1a");
+        assert_eq!(hidden.next_char(true)?, Some('\u{1c}'));
+        assert_eq!(hidden.next_char(true)?, Some('\u{1a}'));
+        hidden.restore()?;
+        assert!(same(&settings(descriptor)?, &before));
+        Ok(())
+    }
+
+    /// A key that waits is seen without being read, and none is seen when none comes.
+    #[test]
+    fn a_waiting_key_is_seen_before_it_is_read() -> io::Result<()> {
+        let (controller, terminal) = pseudo_terminal();
+        let mut hidden = hidden(&terminal)?;
+        assert!(!hidden.key_within(Duration::from_millis(20))?);
+        type_keys(&controller, b"x");
+        assert!(hidden.key_within(Duration::from_secs(5))?);
+        assert_eq!(hidden.next_char(false)?, Some('x'));
+        Ok(())
+    }
+
+    /// The terminal on `descriptor` switched with Ctrl+C left a signal, once it holds the slot a
+    /// signal handler restores from; other tests hold the slot for a moment at most.
+    fn holding_the_slot(descriptor: RawFd) -> io::Result<HiddenTerminal> {
+        (0..200)
+            .find_map(|_| {
+                let hidden = HiddenTerminal::on(descriptor, None, CtrlC::Signal).ok()?;
+                if hidden.claimed {
+                    return Some(hidden);
+                }
+                drop(hidden);
+                std::thread::sleep(Duration::from_millis(10));
+                None
+            })
+            .ok_or_else(|| io::Error::other("the slot stayed taken"))
+    }
+
+    /// A signal handler puts back the settings of the terminal that holds the slot, and the
+    /// restore after it finds them back already.
+    #[test]
+    fn a_signal_handler_puts_the_settings_back() -> io::Result<()> {
+        let (_controller, terminal) = pseudo_terminal();
+        let descriptor = terminal.as_raw_fd();
+        let before = settings(descriptor)?;
+        let mut hidden = holding_the_slot(descriptor)?;
+        assert!(!same(&settings(descriptor)?, &before));
+        restore_on_signal();
+        assert!(same(&settings(descriptor)?, &before));
+        hidden.restore()?;
+        assert!(same(&settings(descriptor)?, &before));
+        Ok(())
+    }
+
+    /// After a signal handler's restore the reading's own restore drains nothing: the keys typed
+    /// since, which the terminal showed, stay for the next reader.
+    #[test]
+    fn keys_typed_after_a_handlers_restore_stay_for_the_next_reader() -> io::Result<()> {
+        let (controller, terminal) = pseudo_terminal();
+        let mut hidden = holding_the_slot(terminal.as_raw_fd())?;
+        restore_on_signal();
+        type_keys(&controller, b"k\r");
+        hidden.restore()?;
+        // The line reaches the terminal's reader a moment after it is typed.
+        let mut entry = libc::pollfd {
+            fd: terminal.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: poll reads and writes the one entry, which lives for the call.
+        unsafe { libc::poll(&raw mut entry, 1, 1000) };
+        assert_eq!(waiting(&terminal), 2);
+        Ok(())
+    }
+
+    /// A wait for a key that a handler's restore on another thread does not cut short still ends
+    /// `Interrupted`, at the next key or when its time is up.
+    #[test]
+    fn a_wait_ends_interrupted_after_a_restore_on_another_thread() -> io::Result<()> {
+        let (controller, terminal) = pseudo_terminal();
+        let mut hidden = holding_the_slot(terminal.as_raw_fd())?;
+        let typist = controller.try_clone()?;
+        let restoring = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            restore_on_signal();
+            // A line, which the restored terminal gives whole: the wait ends there at the latest.
+            type_keys(&typist, b"k\r");
+        });
+        let waited = hidden.key_within(Duration::from_secs(5));
+        restoring.join().unwrap();
+        assert_eq!(
+            waited.map_err(|error| error.kind()),
+            Err(io::ErrorKind::Interrupted)
+        );
+        Ok(())
+    }
+
+    /// A drain asked to stop reads nothing more and says it did not reach the end.
+    #[test]
+    fn a_drain_asked_to_stop_leaves_what_waits() {
+        let mut ends = [0; 2];
+        // SAFETY: pipe writes two new descriptors into the array, each owned once below.
+        assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+        // SAFETY: as above.
+        let (reader, writer) =
+            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        // Not waiting, so that a drain that read on would end rather than hang.
+        // SAFETY: fcntl takes a descriptor and integers.
+        unsafe {
+            let flags = libc::fcntl(reader.as_raw_fd(), libc::F_GETFL);
+            libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+        type_keys(&writer, b"k");
+        assert!(!drop_waiting(reader.as_raw_fd(), DRAINED, || true));
+        assert_eq!(waiting(&reader), 1);
+    }
+
+    /// Once a signal handler has put the settings back, every reading of that terminal is
+    /// `Interrupted`, a key typed after it included, and a wait for a key too.
+    #[test]
+    fn a_restore_by_a_signal_handler_ends_every_reading() -> io::Result<()> {
+        let (controller, terminal) = pseudo_terminal();
+        let mut hidden = holding_the_slot(terminal.as_raw_fd())?;
+        restore_on_signal();
+        type_keys(&controller, b"k");
+        let read = hidden.next_char(false).map_err(|error| error.kind());
+        assert_eq!(read, Err(io::ErrorKind::Interrupted));
+        let waited = hidden
+            .key_within(Duration::ZERO)
+            .map_err(|error| error.kind());
+        assert_eq!(waited, Err(io::ErrorKind::Interrupted));
+        Ok(())
+    }
+
+    /// A terminal that a hidden reading has switched refuses a second switch, which changes
+    /// nothing; once the first is restored, a new one switches it.
+    #[test]
+    fn a_terminal_is_switched_by_one_reading_at_a_time() -> io::Result<()> {
+        let (_controller, terminal) = pseudo_terminal();
+        let first = hidden(&terminal)?;
+        let switched = settings(terminal.as_raw_fd())?;
+        let second = hidden(&terminal).map(|_| ()).map_err(|error| error.kind());
+        assert_eq!(second, Err(io::ErrorKind::ResourceBusy));
+        assert!(same(&settings(terminal.as_raw_fd())?, &switched));
+        drop(first);
+        hidden(&terminal)?.restore()
     }
 }

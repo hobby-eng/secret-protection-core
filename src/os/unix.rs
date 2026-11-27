@@ -19,11 +19,15 @@ use super::{Access, Pages, Region};
 mod child;
 pub(super) mod forks;
 mod inherited;
+mod screen;
 mod terminal;
 mod worker;
 
 pub(crate) use inherited::close_inherited;
-pub(crate) use terminal::HiddenTerminal;
+pub(crate) use screen::{
+    keeping_errno, output_on_screen, screen_left, screen_possible, write_screen,
+};
+pub(crate) use terminal::{HiddenTerminal, restore_on_signal as restore_input_on_signal};
 pub(crate) use worker::WorkerProcess;
 
 impl Pages {
@@ -707,4 +711,28 @@ pub(crate) fn write_secret(text: &str) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether standard input is a terminal.
+pub(crate) fn input_is_terminal() -> bool {
+    // SAFETY: isatty takes an integer.
+    unsafe { libc::isatty(libc::STDIN_FILENO) == 1 }
+}
+
+/// Reads one byte of standard input into `byte`; `false` at the end of the input. Again when a
+/// signal cut the read short.
+pub(crate) fn read_input_byte(byte: &mut u8) -> io::Result<bool> {
+    loop {
+        // SAFETY: read writes at most one byte, into `byte`, which lives for the call.
+        match unsafe { libc::read(libc::STDIN_FILENO, ptr::from_mut(byte).cast(), 1) } {
+            1 => return Ok(true),
+            0 => return Ok(false),
+            _ => {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+        }
+    }
 }

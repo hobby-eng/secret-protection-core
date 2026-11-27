@@ -1,0 +1,142 @@
+//! [`read_secret_line`]: one line of a script's standard input, straight into a [`Secret`].
+
+use std::io;
+
+use zeroize::Zeroizing;
+
+use crate::protect::Secret;
+
+/// The most bytes of the rest of a line too long that a reading drops, so that an input with no
+/// line break, such as `/dev/zero`, ends the reading too. A fuzz build drops far fewer, so that
+/// its inputs, which stay short, reach the bound.
+#[cfg(not(fuzzing))]
+pub(crate) const DROPPED_BYTES: usize = 64 << 10;
+#[cfg(fuzzing)]
+pub(crate) const DROPPED_BYTES: usize = 64;
+
+/// Reads one line of standard input into a new [`Secret`] of `capacity` bytes, without its line
+/// break, a byte at a time straight from the system, so nothing after it is read ahead or copied.
+/// `Ok(None)` when the input had ended. A line that does not fit, its break counted, is
+/// `InvalidInput`, its rest dropped up to its break: `capacity` + 64 KiB + 2 bytes read at most.
+/// A terminal is refused, as it would show the line, which [`crate::read_hidden_line`] hides.
+pub fn read_secret_line(capacity: usize) -> io::Result<Option<Secret>> {
+    if crate::os::input_is_terminal() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "standard input is a terminal, which would show the line",
+        ));
+    }
+    // Each byte passes through the stack on its way into the line: wiped after.
+    crate::stack::with_cleared(super::READING_STACK_BYTES, || {
+        line_of(capacity, crate::os::read_input_byte)
+    })
+}
+
+/// The line whose bytes `read_byte` puts one at a time into `byte`, `false` from it at the end
+/// of the input, as [`read_secret_line`] describes.
+pub(crate) fn line_of(
+    capacity: usize,
+    mut read_byte: impl FnMut(&mut u8) -> io::Result<bool>,
+) -> io::Result<Option<Secret>> {
+    let mut line = Secret::with_capacity(capacity);
+    let mut byte = Zeroizing::new(0_u8);
+    while read_byte(&mut byte)? {
+        if line.push(std::slice::from_ref(&*byte)).is_err() {
+            // The rest of the line goes through the same wiped byte, up to its break.
+            // One byte past the bound tells a line that ends there from one that goes on.
+            let mut dropped = 0;
+            while *byte != b'\n' && read_byte(&mut byte)? {
+                if dropped == DROPPED_BYTES && *byte != b'\n' {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "the line is longer than allowed; more than {DROPPED_BYTES} bytes \
+                             of its rest were dropped without reaching its end, and what \
+                             follows, if anything, stays unread"
+                        ),
+                    ));
+                }
+                dropped += 1;
+            }
+            return Err(super::too_long());
+        }
+        if *byte == b'\n' {
+            break;
+        }
+    }
+    if line.as_bytes().is_empty() {
+        return Ok(None);
+    }
+    let break_length = match line.as_bytes() {
+        [.., b'\r', b'\n'] => 2,
+        [.., b'\n'] => 1,
+        _ => 0,
+    };
+    line.truncate(line.as_bytes().len() - break_length);
+    Ok(Some(line))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads the lines of `input` as standard input would give them, with `capacity` each.
+    fn lines(input: &[u8], capacity: usize) -> Vec<io::Result<Option<String>>> {
+        let mut rest = input.iter();
+        let mut read = Vec::new();
+        loop {
+            let line = line_of(capacity, |byte| {
+                Ok(rest.next().map(|&next| *byte = next).is_some())
+            });
+            let ended = matches!(line, Ok(None));
+            read.push(line.map(|line| line.map(|line| line.as_str().unwrap().to_owned())));
+            if ended {
+                return read;
+            }
+        }
+    }
+
+    #[test]
+    fn each_line_comes_without_its_break_and_nothing_after_it_is_taken() {
+        let read = lines(b"first\nsecond\r\n\nlast", 16);
+        let read: Vec<_> = read.into_iter().map(Result::unwrap).collect();
+        let expected = ["first", "second", "", "last"].map(|line| Some(line.to_owned()));
+        assert_eq!(read[..4], expected);
+        assert_eq!(read[4], None);
+    }
+
+    #[test]
+    fn a_line_that_does_not_fit_with_its_break_is_refused() {
+        let fitting = lines(b"1234567\n", 8);
+        assert_eq!(fitting[0].as_ref().unwrap().as_deref(), Some("1234567"));
+        let refused = lines(b"12345678\nnext\n", 8);
+        let kind = refused[0].as_ref().map_err(io::Error::kind);
+        assert_eq!(kind.err(), Some(io::ErrorKind::InvalidInput));
+        // The rest of the refused line is dropped, and the next line comes whole.
+        assert_eq!(refused[1].as_ref().unwrap().as_deref(), Some("next"));
+        assert_eq!(refused[2].as_ref().unwrap().as_deref(), None);
+        // A last line without its break fits whole.
+        let last = lines(b"12345678", 8);
+        assert_eq!(last[0].as_ref().unwrap().as_deref(), Some("12345678"));
+    }
+
+    /// The rest of a line too long is dropped up to 64 KiB, and what lies past that stays: it comes
+    /// as the next line.
+    #[test]
+    fn the_rest_of_a_line_too_long_is_dropped_up_to_its_bound() {
+        let mut input = vec![b'x'; 9 + DROPPED_BYTES];
+        input.extend_from_slice(b"ay\nnext\n");
+        let read = lines(&input, 8);
+        assert!(read[0].is_err());
+        // A line that ends just past the bound is dropped whole.
+        let mut whole = vec![b'x'; 9 + DROPPED_BYTES];
+        whole.extend_from_slice(b"\nnext\n");
+        let after = lines(&whole, 8);
+        assert_eq!(after[1].as_ref().unwrap().as_deref(), Some("next"));
+        let rest: Vec<_> = read[1..]
+            .iter()
+            .map(|line| line.as_ref().unwrap().clone())
+            .collect();
+        assert_eq!(rest, [Some("y".to_owned()), Some("next".to_owned()), None]);
+    }
+}
