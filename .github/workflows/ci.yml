@@ -77,6 +77,15 @@ jobs:
           done
       - name: Run the tests
         run: cargo test --locked --no-fail-fast
+      # Only a build that aborts on a panic runs the crate's panic hook for real: the release
+      # profile does, and the isolation tests run it on a pseudo-terminal.
+      - name: Run a build that aborts on a panic on a terminal
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --example abort_on_panic
+          SECRET_PROTECTION_CORE_ABORT_EXAMPLE="$PWD/target/release/examples/abort_on_panic" \
+            cargo test --locked --test isolation | tee "$RUNNER_TEMP/abort.log"
+          grep -q '^test a build that aborts on a panic puts the terminal back and leaves the screen \.\.\. ok$' "$RUNNER_TEMP/abort.log"
       # Clearing the stack depends on how the compiler lays out frames: its tests run in the
       # release profile too, as the library ships.
       - name: Run the stack-clearing tests in the release profile
@@ -107,16 +116,20 @@ jobs:
   # compiled only there, so warnings fail the job. macos-15-intel is the Intel macOS runner this
   # workflow uses; GitHub lists the Intel runners it still offers at
   # https://docs.github.com/en/actions/reference/runners/github-hosted-runners
-  # On Windows both toolchains run the tests: MSVC, and GNU, which links with MinGW.
+  # On Windows both toolchains run the tests: MSVC, and GNU, which links with MinGW. Clippy runs
+  # here for the two targets the checks job does not lint, as rust-toolchain.toml lists neither:
+  # Linux ARM64 and Windows with MSVC.
   native:
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-24.04-arm
+            clippy: true
           - os: macos-latest
           - os: macos-15-intel
           - os: windows-latest
+            clippy: true
           - os: windows-latest
             target: x86_64-pc-windows-gnu
     runs-on: ${{ matrix.os }}
@@ -136,6 +149,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force target | Out-Null
           icacls target /grant "*S-1-15-2-2:(OI)(CI)RX"
+      - name: Lint on this system
+        if: matrix.clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Run the tests
         run: cargo test --locked --no-fail-fast ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
       - name: Run the stack-clearing tests in the release profile
