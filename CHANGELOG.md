@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.1 (unreleased)
+
+### New features
+
+- `SecretVec<T>` keeps values of a type, such as dates or the numbers of words, in pages of their own, as a `Secret` keeps bytes: locked, out of core dumps and child processes where the system allows, never grown. Each value is wiped and dropped in place, then the pages are wiped whole, padding included.
+- `ZeroingAllocator` is the system's allocator, wiping every block before it frees it; a program registers it with `#[global_allocator]` so that the copies its dependencies make in ordinary memory are wiped too.
+- `Secret::try_zeroed` returns `NoMemory` where the system gives no pages, rather than ending the process, and `WorkArea::wipe` clears an area in place between the rounds of a computation that keeps it.
+- `clear_stack_bytes` clears a depth of the stack the program gives, and every clearing now stops 16 KiB above the stack's end where the system names it (Linux, Android, Apple's systems, Windows, WebAssembly), so a depth past what the thread has is cut short instead of hitting its guard page.
+- `Options::limit_memory` caps the memory the process may use for its data (`RLIMIT_DATA` on Linux, a job's limit on Windows), so a runaway allocation ends the program rather than pushing secrets out to swap (`Protection::MemoryLimited`). `Options::leave_terminal` gives up the controlling terminal on Unix, so code in the process cannot type into it, which macOS's sandbox does not refuse (`Protection::NoControllingTerminal`).
+- `close_inherited` closes the descriptors a program was started with, keeping on request those open only for reading, as an AppImage's runtime hands over, and reads the table back. It is `unsafe`: it must run first in `main`, while nothing owns a descriptor.
+- `unencrypted_swap` names the swap areas that may write memory to a disk unencrypted, on Linux and Android.
+- `HiddenInput` switches the terminal as `read_hidden_line` does, for a program that edits its line itself, with Ctrl+C as a key or left a signal (`CtrlC`). `read_secret_line` reads a line of a script's standard input a byte at a time into a `Secret`. `PrivateScreen` shows secrets on the terminal's alternate screen and clears it on every way out, and `restore_terminal_on_signal` leaves that screen and puts the terminal back from a signal handler, without a lock.
+
+### Changes
+
+- On WebAssembly `with_cleared_stack` and `clear_stack` now overwrite the stack, down to 16 KiB above the lowest address the linker gives it. They overwrote nothing before.
+- `Protection::ALL` holds the two new protections, so its array is two longer, and `Isolation` has two new fields, `memory_limited` and `no_controlling_terminal`.
+- In a build that aborts on a panic, the first `PrivateScreen`, `HiddenInput` or `read_hidden_line` puts a panic hook ahead of the program's own, which leaves the private screen and puts the terminal back before the program ends.
+- `read_hidden_line` refuses a terminal that a `HiddenInput` has switched, with `ResourceBusy`, rather than taking its hidden settings for the ones to restore.
+- On Linux and Android the main thread's stack end follows the kernel's own rule, read from `/proc/self/maps`: the stack's top less its limit, and no closer than 256 pages to the mapping below. A clearing there stops a page below the lowest page the stack has reached, so that it makes the stack grow by a page or two at most. Entering isolation on the main thread reads that stack first, so that a clearing after isolation opens nothing. A caller on a stack the system does not name for its thread, as a coroutine's, gets nothing cleared, and so does a thread on WebAssembly whose stack lies in the heap.
+- A new fuzz target, `lines`, runs the reader of `read_secret_line`.
+
 ## 0.2.0 (2026-11-26)
 
 ### New features
