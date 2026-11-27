@@ -6,6 +6,8 @@ mod allocator;
 mod apple;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux;
+#[cfg(any(unix, windows))]
+mod typed;
 #[cfg(unix)]
 mod unix;
 #[cfg(target_arch = "wasm32")]
@@ -59,6 +61,8 @@ pub(crate) use heap::Pages;
 pub(crate) use linux::{attaching_restricted, in_first_user_namespace, one_thread};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) use linux::{enter_granting, evidence, shared_mappings};
+#[cfg(any(unix, windows))]
+pub(crate) use typed::Typed;
 #[cfg(unix)]
 pub(crate) use unix::{
     HiddenTerminal, WorkerProcess, leave_terminal, open_channels, run_on_stack, starts_clean,
@@ -183,11 +187,11 @@ pub(crate) struct Region {
 }
 
 /// Wipes `bytes` bytes from `start` without reading them: a stack leaves bytes that were never
-/// written, which no `u8` may stand for.
+/// written, and typed values the padding between them, which no `u8` may stand for.
 ///
 /// # Safety
 /// The bytes must be writable and nothing else may refer to them during the call.
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 #[allow(unsafe_code, reason = "the bytes are reached through a raw pointer")]
 unsafe fn wipe_unwritten(start: *mut u8, bytes: usize) {
     use zeroize::Zeroize;
@@ -279,13 +283,20 @@ impl Pages {
         }
     }
 
-    /// Wipes the pages whatever they hold, as a thread's stack leaves them.
-    #[cfg(unix)]
+    /// Wipes the pages whatever they hold, as a thread's stack or typed values leave them.
     pub(crate) fn wipe_any(&mut self) {
         if self.here() {
             // SAFETY: the pages belong to this value alone and are mapped for `bytes` bytes.
             unsafe { wipe_unwritten(self.start.as_ptr(), self.bytes) };
         }
+    }
+
+    /// The start of the pages, for values of a type placed in them: aligned to a page, which any
+    /// value a page holds needs no more than. No slice is made, as the padding of such values is
+    /// no `u8`.
+    pub(crate) fn start(&self) -> std::ptr::NonNull<u8> {
+        self.check();
+        self.start
     }
 
     pub(crate) fn region(&self) -> Region {

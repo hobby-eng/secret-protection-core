@@ -25,7 +25,7 @@ pub use protect::WritableFolder;
 pub use protect::write_secret;
 pub use protect::{
     ClosedSecret, Isolation, Measure, Missing, Options, Outcome, Protection, Reach, Secret,
-    SecretError, WorkArea,
+    SecretError, SecretVec, WorkArea,
 };
 pub use stack::{
     CLEARED_STACK_BYTES, StackError, StackProperties, StackRun, clear_stack, clear_stack_bytes,

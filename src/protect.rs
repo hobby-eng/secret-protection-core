@@ -14,34 +14,41 @@ mod closed;
 #[cfg(unix)]
 mod folder;
 mod options;
+mod vec;
 
 pub use closed::ClosedSecret;
 #[cfg(unix)]
 pub use folder::WritableFolder;
 pub use options::{Missing, Options, Outcome, Protection};
+pub use vec::SecretVec;
 
 /// Why bytes were not put in a [`Secret`], or a buffer was not made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretError {
-    /// The bytes do not fit: the buffer holds `capacity` bytes and never grows. Nothing was written.
+    /// The bytes do not fit: the buffer holds `capacity` bytes, or values for a [`SecretVec`], and
+    /// never grows. Nothing was written.
     Full {
-        /// The most bytes the buffer holds.
+        /// The most bytes the buffer holds, or values for a [`SecretVec`].
         capacity: usize,
     },
     /// The system did not lock the pages in memory, so that they could reach swap; they were given
     /// back before any byte was put in them. A lock limit, such as `RLIMIT_MEMLOCK`, is the usual
     /// reason.
     NotLocked,
-    /// The system gave no pages for a work area, or for a buffer made with [`Secret::try_zeroed`].
+    /// The system gave no pages for a work area, or for a buffer made with [`Secret::try_zeroed`]
+    /// or [`SecretVec::try_with_capacity`].
     NoMemory,
 }
 
 impl fmt::Display for SecretError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Full { capacity } => write!(f, "a secret buffer of {capacity} bytes has no room"),
+            Self::Full { capacity } => write!(
+                f,
+                "a secret buffer of {capacity} bytes, or values for a SecretVec, has no room"
+            ),
             Self::NotLocked => f.write_str("the system did not lock the memory for the secret"),
-            Self::NoMemory => f.write_str("the system gave no memory for the work area"),
+            Self::NoMemory => f.write_str("the system gave no memory for the secret's pages"),
         }
     }
 }

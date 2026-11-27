@@ -5,13 +5,13 @@
 use std::{io::ErrorKind, time::Duration};
 
 use secret_protection_core::{
-    ClosedSecret, Isolation, Keystroke, Options, Secret, SecretLine, StackError, StackProperties,
-    WorkArea, Worker, WorkerError, clear_stack_bytes, open_channels, run_on_protected_stack,
-    with_cleared_stack,
+    ClosedSecret, Isolation, Keystroke, Options, Secret, SecretLine, SecretVec, StackError,
+    StackProperties, WorkArea, Worker, WorkerError, clear_stack_bytes, open_channels,
+    run_on_protected_stack, with_cleared_stack,
 };
 
-/// The heap buffers: storing, refusing an overflow, truncating, work areas, closed secrets, and
-/// the strict constructors, which refuse where nothing can be locked. Six checks.
+/// The heap buffers: storing, refusing an overflow, truncating, work areas, closed secrets, the
+/// strict constructors, which refuse where nothing can be locked, and typed values. Seven checks.
 #[unsafe(no_mangle)]
 pub extern "C" fn buffers() -> u32 {
     let mut secret = Secret::with_capacity(8);
@@ -29,7 +29,16 @@ pub extern "C" fn buffers() -> u32 {
         && !closed.is_closed()
         && !closed.is_locked();
     let strict = Secret::locked(4).is_err() && WorkArea::locked(4).is_err();
-    count(&[stored, overflow, truncated, work_area, closure, strict])
+    let mut values = SecretVec::with_capacity(2);
+    let typed = values.push(17_u16).is_ok()
+        && values.push(23).is_ok()
+        && values.push(31).is_err()
+        && *values == [17, 23]
+        && !values.is_locked()
+        && SecretVec::<u16>::locked(2).is_err();
+    count(&[
+        stored, overflow, truncated, work_area, closure, strict, typed,
+    ])
 }
 
 /// UTF-8 editing and the keystroke frames. Four checks.
