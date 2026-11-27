@@ -18,7 +18,8 @@ pub(crate) const DROPPED_BYTES: usize = 64;
 /// break, a byte at a time straight from the system, so nothing after it is read ahead or copied.
 /// `Ok(None)` when the input had ended. A line that does not fit, its break counted, is
 /// `InvalidInput`, its rest dropped up to its break: `capacity` + 64 KiB + 2 bytes read at most.
-/// A terminal is refused, as it would show the line, which [`crate::read_hidden_line`] hides.
+/// A terminal is refused, as it would show the line, which [`crate::read_hidden_line`] hides; a
+/// line the system gives no pages for is `OutOfMemory`.
 pub fn read_secret_line(capacity: usize) -> io::Result<Option<Secret>> {
     // Standard input is taken once: what is checked to be no terminal is what is read.
     let bytes = crate::os::input_bytes()?;
