@@ -144,8 +144,14 @@ pub fn clear_stack_bytes(bytes: usize) -> usize {
     let here = 0_u8;
     let here = std::hint::black_box(&raw const here) as usize;
     let floor = crate::os::stack_end(here).map_or(0, |end| end.saturating_add(END_MARGIN_BYTES));
+    let steps = bytes / STEP_BYTES;
+    // Where not even the first step's frame fits above the floor, none is entered: entering it
+    // would touch its page before it looks.
+    if steps == 0 || here.saturating_sub(floor) < 2 * STEP_BYTES {
+        return 0;
+    }
     FLOOR.set(floor);
-    clear_steps(bytes / STEP_BYTES) * STEP_BYTES
+    clear_steps(steps) * STEP_BYTES
 }
 
 /// The lowest address a step of this thread's clearing may start at, 0 where nothing bounds it.

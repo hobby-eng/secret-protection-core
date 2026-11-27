@@ -62,19 +62,32 @@ impl Stack {
 
     /// The lowest address a clearing from `here` may write, before the margin above it. On the
     /// first thread's stack: under the limit it has now, and a page below the lowest page the
-    /// stack has reached at most, as the pages under that never held anything.
+    /// stack has reached at most, as the pages under that never held anything; where mincore does
+    /// not answer, a page below the stack's start as it was read.
     fn end(self, here: usize) -> usize {
+        self.end_with(here, stack_limit(), crate::os::unix::page_size(), reached)
+    }
+
+    /// [`Stack::end`] with the limit as read and the lowest page reached as found, by the caller.
+    fn end_with(
+        self,
+        here: usize,
+        limit: Option<Option<usize>>,
+        page: usize,
+        reached: impl FnOnce(usize, usize, usize) -> Option<usize>,
+    ) -> usize {
         match self {
             Self::Made { end, .. } => end,
             Self::First {
-                top, gap, limited, ..
+                top,
+                bottom,
+                gap,
+                limited,
             } => {
-                let page = crate::os::unix::page_size();
-                let limited = stack_limit().map_or(limited, |limit| limited_by(top, limit, page));
+                let limited = limit.map_or(limited, |limit| limited_by(top, limit, page));
                 let end = gap.max(limited);
-                reached(end, here, page).map_or(end, |lowest| {
-                    end.max(lowest.saturating_sub(page + crate::stack::END_MARGIN_BYTES))
-                })
+                let lowest = reached(end, here, page).unwrap_or_else(|| bottom.max(end));
+                end.max(lowest.saturating_sub(page + crate::stack::END_MARGIN_BYTES))
             }
         }
     }
@@ -446,6 +459,37 @@ mod tests {
             && !stack.holds(start + 4 * page)
             && !stack.holds(start + page)
             && stack.end(here) == floor
+    }
+
+    /// Where mincore gives no answer, a clearing on the first thread's stack stops a page below the
+    /// stack as it was read, or at the kernel's end where a limit puts that higher.
+    #[test]
+    fn a_refused_mincore_stops_below_the_stack_as_read() {
+        let page = 0x1000;
+        let below = page + crate::stack::END_MARGIN_BYTES;
+        let first = Stack::First {
+            top: 0x100_0000,
+            bottom: 0xf0_0000,
+            gap: 0x10_0000,
+            limited: 0x80_0000,
+        };
+        let refused = |_: usize, _: usize, _: usize| -> Option<usize> { None };
+        let limit = Some(Some(0x80_0000));
+        assert_eq!(
+            first.end_with(0xf8_0000, limit, page, refused),
+            0xf0_0000 - below
+        );
+        assert_eq!(
+            first.end_with(0xf8_0000, None, page, refused),
+            0xf0_0000 - below
+        );
+        let tight = Some(Some(0x8_0000));
+        assert_eq!(first.end_with(0xf9_0000, tight, page, refused), 0xf8_0000);
+        let found = |_: usize, _: usize, _: usize| -> Option<usize> { Some(0xe0_0000) };
+        assert_eq!(
+            first.end_with(0xf8_0000, limit, page, found),
+            0xe0_0000 - below
+        );
     }
 
     /// The thread's known stack decides alone; without one, the lookup's answer, and a failed

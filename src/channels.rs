@@ -67,9 +67,11 @@ pub struct OpenChannels {
 
 impl OpenChannels {
     /// `Ok` when the look was whole and found no descriptor beyond `expected` and no shared
-    /// mapping: the check to make after isolation, before a secret is read, as no new channel can
-    /// open then. Else what was unexpected, with `complete` as found. Numbers only, of one moment
-    /// and, on Linux, of the calling thread's table: check an expected descriptor by its purpose.
+    /// mapping: the check to make after isolation, before a secret is read, when the process can
+    /// open no new channel itself. Else what was unexpected, with `complete` as found. Numbers
+    /// only, of one moment and, on Linux, of the calling thread's table: check an expected
+    /// descriptor by its purpose, and trust the peer of every endpoint kept, as a Unix socket can
+    /// still receive a descriptor after the check.
     pub fn only(&self, expected: &[i32]) -> Result<(), Self> {
         let unexpected = Self {
             channels: (self.channels.iter())
@@ -116,8 +118,9 @@ pub enum InheritedError {
     /// Windows and WebAssembly are not closed this way. On Windows a [`crate::Worker`] inherits no
     /// handle but its channel.
     Unsupported,
-    /// The system lists no descriptors, so the closing cannot be read back: those below the
-    /// process's limit were closed, and one above it, opened before the limit came down, may stay.
+    /// The system lists no descriptors, so the closing cannot be read back: `close` was called on
+    /// each number below the process's limit but those kept, and none of it is confirmed. One it
+    /// failed on, one kept, and one above the limit, opened before it came down, may be open.
     NoTable,
     /// These were open, sorted, when the table was read back after the closing.
     StillOpen(Vec<i32>),
@@ -129,7 +132,9 @@ impl std::fmt::Display for InheritedError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unsupported => f.write_str("this system's inherited handles are not closed here"),
-            Self::NoTable => f.write_str("the system does not list the descriptors to read back"),
+            Self::NoTable => {
+                f.write_str("the system lists no descriptors: the closing is unconfirmed")
+            }
             Self::StillOpen(open) => write!(f, "descriptors {open:?} are open after the closing"),
             Self::Unreadable(unknown) => {
                 write!(f, "the state of descriptors {unknown:?} is unknown")

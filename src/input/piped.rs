@@ -38,12 +38,9 @@ pub(crate) fn line_of(
     capacity: usize,
     mut read_byte: impl FnMut(&mut u8) -> io::Result<bool>,
 ) -> io::Result<Option<Secret>> {
-    let mut line = Secret::try_with_capacity(capacity).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::OutOfMemory,
-            "the system gives no memory for a line of that capacity; nothing was read",
-        )
-    })?;
+    // An error of a kind alone allocates nothing, where memory is what is missing.
+    let mut line = Secret::try_with_capacity(capacity)
+        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
     let mut byte = Zeroizing::new(0_u8);
     while read_byte(&mut byte)? {
         if line.push(std::slice::from_ref(&*byte)).is_err() {
