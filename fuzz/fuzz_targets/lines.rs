@@ -9,6 +9,13 @@ use secret_protection_core::fuzzing;
 
 fuzz_target!(|bytes: &[u8]| {
     let [capacity, input @ ..] = bytes else {
+        // The empty input, which every run tries first: a line the system has no room for is
+        // refused once, before any byte is taken, and the list ends there.
+        let refused = fuzzing::secret_lines(b"x", usize::MAX);
+        let [Err(error)] = &refused[..] else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(error.kind(), ErrorKind::OutOfMemory);
         return;
     };
     let capacity = usize::from(*capacity);
@@ -28,7 +35,9 @@ fuzz_target!(|bytes: &[u8]| {
                 };
             }
             Ok(None) => assert_eq!(taken, input.len()),
-            // The one refusal: a line that does not fit, its break counted, which is taken whole,
+            // A line the system has no room for takes no byte, and the list ends with it.
+            Err(error) if error.kind() == ErrorKind::OutOfMemory => {}
+            // The other refusal: a line that does not fit, its break counted, which is taken whole,
             // or as far as the bound of what is dropped.
             Err(error) => {
                 assert_eq!(error.kind(), ErrorKind::InvalidInput);
