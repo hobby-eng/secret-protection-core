@@ -86,6 +86,24 @@ pub(crate) use windows::{
     starts_clean, worker_streams, write_secret,
 };
 
+/// Lets the panics `caught` while values were wiped or dropped go: the first goes on unwinding;
+/// what a later one's drop throws is dropped too, and only a third such panic is forgotten.
+pub(crate) fn resume_first_panic(caught: Vec<Box<dyn std::any::Any + Send>>) {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let mut caught = caught.into_iter();
+    let first = caught.next();
+    for later in caught {
+        if let Err(nested) = catch_unwind(AssertUnwindSafe(|| drop(later)))
+            && let Err(deeper) = catch_unwind(AssertUnwindSafe(|| drop(nested)))
+        {
+            std::mem::forget(deeper);
+        }
+    }
+    if let Some(panic) = first {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 /// The refusal of a standard input that is a terminal, which would show the line.
 #[cfg(any(unix, windows))]
 pub(crate) fn input_is_a_terminal() -> std::io::Error {
