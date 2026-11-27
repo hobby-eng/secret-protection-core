@@ -272,14 +272,16 @@ fn within<T>(
 }
 
 /// Ends the suspended worker `process`, which never ran, after `error` stopped its start, and
-/// waits up to 2 seconds for it to be gone: the error says so where that cannot be confirmed.
+/// waits up to 2 seconds for it to be gone, whatever the request to end it answered, as a worker
+/// already gone refuses it: the error says so where its end cannot be confirmed. The one cleanup
+/// of a start that failed.
 fn ended_before_it_ran(process: &OwnedHandle, error: io::Error) -> io::Error {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
     // SAFETY: the full handle of the worker this call made, which the caller owns.
     let ended = unsafe {
-        TerminateProcess(process.as_raw_handle(), 1) != 0
-            && WaitForSingleObject(process.as_raw_handle(), 2000) == WAIT_OBJECT_0
+        TerminateProcess(process.as_raw_handle(), 1);
+        WaitForSingleObject(process.as_raw_handle(), 2000) == WAIT_OBJECT_0
     };
     if ended {
         error
@@ -672,12 +674,12 @@ impl Container {
     }
 }
 
-/// Retain only the rights used to wait for and terminate the worker.
+/// Retain only the rights used to wait for and terminate the worker; a failure leaves the worker
+/// to the start's cleanup ([`ended_before_it_ran`]).
 fn limited_process(process: &OwnedHandle) -> io::Result<OwnedHandle> {
     use windows_sys::Win32::Foundation::DuplicateHandle;
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
-        WaitForSingleObject,
+        GetCurrentProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     };
     let mut limited = ptr::null_mut();
     // SAFETY: both process pseudo handles name the caller. The source is owned throughout;
@@ -694,11 +696,7 @@ fn limited_process(process: &OwnedHandle) -> io::Result<OwnedHandle> {
             0,
         ) == 0
         {
-            let error = io::Error::last_os_error();
-            if TerminateProcess(process.as_raw_handle().cast(), 1) != 0 {
-                WaitForSingleObject(process.as_raw_handle().cast(), 1000);
-            }
-            return Err(error);
+            return Err(io::Error::last_os_error());
         }
         Ok(OwnedHandle::from_raw_handle(limited.cast()))
     }
