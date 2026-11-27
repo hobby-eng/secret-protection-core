@@ -65,8 +65,8 @@ pub(crate) use linux::{enter_granting, evidence, shared_mappings};
 pub(crate) use typed::Typed;
 #[cfg(unix)]
 pub(crate) use unix::{
-    HiddenTerminal, WorkerProcess, leave_terminal, open_channels, run_on_stack, starts_clean,
-    worker_streams, write_secret,
+    HiddenTerminal, WorkerProcess, close_inherited, leave_terminal, open_channels, run_on_stack,
+    starts_clean, worker_streams, write_secret,
 };
 #[cfg(not(any(unix, windows)))]
 pub(crate) use unsupported::{

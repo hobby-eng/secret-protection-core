@@ -14,7 +14,10 @@ mod protect;
 mod stack;
 mod worker;
 
-pub use channels::{Channel, ChannelKind, OpenChannels, SharedMapping, open_channels};
+pub use channels::{
+    Channel, ChannelKind, InheritedError, Keep, OpenChannels, SharedMapping, close_inherited,
+    open_channels,
+};
 pub use input::{Keystroke, KeystrokeBytes, SecretLine};
 #[cfg(any(unix, windows))]
 pub use input::{LineEnd, read_hidden_line};

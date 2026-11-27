@@ -18,9 +18,11 @@ use super::{Access, Pages, Region};
 
 mod child;
 pub(super) mod forks;
+mod inherited;
 mod terminal;
 mod worker;
 
+pub(crate) use inherited::close_inherited;
 pub(crate) use terminal::HiddenTerminal;
 pub(crate) use worker::WorkerProcess;
 

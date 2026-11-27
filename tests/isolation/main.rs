@@ -100,6 +100,8 @@ fn main() {
         Ok("writer") => writer(),
         #[cfg(unix)]
         Ok("unread-writer") => unread_writer(),
+        #[cfg(unix)]
+        Ok("inherited") => inherited::inherited_role(),
         _ if cfg!(target_family = "wasm") => {
             run(
                 "WebAssembly applies nothing and says so",
@@ -338,6 +340,11 @@ fn checks() {
     run(
         "the channels a process holds are listed by kind",
         the_channels_a_process_holds_are_listed_by_kind,
+    );
+    #[cfg(unix)]
+    run(
+        "descriptors a program was started with are closed but those that only read",
+        inherited::inherited_descriptors_are_closed_but_those_kept,
     );
     support::finish();
 }
@@ -792,6 +799,8 @@ fn cannot_be_read_from_outside(pid: u32) {
     target_os = "macos"
 ))]
 mod folders;
+#[cfg(unix)]
+mod inherited;
 #[cfg(target_os = "linux")]
 mod linux;
 

@@ -95,6 +95,70 @@ pub fn open_channels() -> io::Result<OpenChannels> {
     crate::os::open_channels()
 }
 
+/// Which of the descriptors a program was started with [`close_inherited`] leaves open.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    /// None: every descriptor from 3 on is closed.
+    Nothing,
+    /// Those open only for reading on a pipe, a folder or an ordinary file, such as what an
+    /// AppImage's runtime hands over to keep its image mounted. Nothing is written through them,
+    /// but a folder still opens the files in it, which isolation limits, and where Landlock alone
+    /// limits the process, as on Linux without this crate's filter, a pipe kept can be opened
+    /// again for writing through `/proc/self/fd`.
+    ReadOnly,
+}
+
+/// Why [`close_inherited`] could not close what it should have.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InheritedError {
+    /// Windows and WebAssembly are not closed this way. On Windows a [`crate::Worker`] inherits no
+    /// handle but its channel.
+    Unsupported,
+    /// The system lists no descriptors and gives no limit to count them up to.
+    NoTable,
+    /// These were open, sorted, when the table was read back after the closing.
+    StillOpen(Vec<i32>),
+}
+
+impl std::fmt::Display for InheritedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported => f.write_str("this system's inherited handles are not closed here"),
+            Self::NoTable => f.write_str("the system neither lists nor counts the descriptors"),
+            Self::StillOpen(open) => write!(f, "descriptors {open:?} are open after the closing"),
+        }
+    }
+}
+
+impl std::error::Error for InheritedError {}
+
+/// Closes the descriptors from 3 on that the program was started with, but those `keep` keeps,
+/// so that one a launcher leaked carries no writes past isolation. The table is read back after;
+/// the descriptors kept come back sorted, for [`OpenChannels::only`], open and owned by nothing.
+///
+/// # Safety
+///
+/// Nothing in the process may own, borrow or be about to open a descriptor from 3 on: call it
+/// first in `main`, before any thread starts or anything opens a file, a socket or a pipe.
+#[expect(
+    unsafe_code,
+    reason = "an unsafe function: its caller vouches that nothing owns the descriptors it closes"
+)]
+pub unsafe fn close_inherited(keep: Keep) -> Result<Vec<i32>, InheritedError> {
+    #[cfg(unix)]
+    {
+        // SAFETY: the caller vouches that nothing owns a descriptor from 3 on.
+        unsafe { crate::os::close_inherited(keep) }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = keep;
+        Err(InheritedError::Unsupported)
+    }
+}
+
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
