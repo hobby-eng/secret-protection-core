@@ -153,6 +153,18 @@ impl Secret {
         secret
     }
 
+    /// Like [`Secret::with_capacity`], but refuses with [`SecretError::NoMemory`] where the system
+    /// gives no pages, rather than ending the process. Pages that could not be locked are taken:
+    /// check [`Secret::is_locked`].
+    pub fn try_with_capacity(bytes: usize) -> Result<Self, SecretError> {
+        let pages = Pages::try_new(bytes.max(1)).ok_or(SecretError::NoMemory)?;
+        Ok(Self {
+            pages,
+            capacity: bytes,
+            len: 0,
+        })
+    }
+
     /// Like [`Secret::zeroed`], but refuses with [`SecretError::NoMemory`] where the system gives
     /// no pages, rather than ending the process: for a library whose secret's size its caller sets.
     /// Pages that could not be locked are taken, as by `zeroed`: check [`Secret::is_locked`].

@@ -38,7 +38,12 @@ pub(crate) fn line_of(
     capacity: usize,
     mut read_byte: impl FnMut(&mut u8) -> io::Result<bool>,
 ) -> io::Result<Option<Secret>> {
-    let mut line = Secret::with_capacity(capacity);
+    let mut line = Secret::try_with_capacity(capacity).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::OutOfMemory,
+            "the system gives no memory for a line of that capacity; nothing was read",
+        )
+    })?;
     let mut byte = Zeroizing::new(0_u8);
     while read_byte(&mut byte)? {
         if line.push(std::slice::from_ref(&*byte)).is_err() {
@@ -118,6 +123,21 @@ mod tests {
         // A last line without its break fits whole.
         let last = lines(b"12345678", 8);
         assert_eq!(last[0].as_ref().unwrap().as_deref(), Some("12345678"));
+    }
+
+    /// A capacity the system gives no memory for is an error, before anything is read.
+    #[test]
+    fn a_capacity_past_memory_is_refused_before_reading() {
+        let mut read = false;
+        let line = line_of(usize::MAX, |_| {
+            read = true;
+            Ok(false)
+        });
+        assert_eq!(
+            line.err().map(|error| error.kind()),
+            Some(io::ErrorKind::OutOfMemory)
+        );
+        assert!(!read);
     }
 
     /// The rest of a line too long is dropped up to 64 KiB, and what lies past that stays: it comes
