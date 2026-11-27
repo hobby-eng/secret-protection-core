@@ -110,6 +110,17 @@ impl<T: Zeroize> SecretVec<T> {
     pub fn is_out_of_children(&self) -> bool {
         self.0.is_out_of_children()
     }
+
+    /// This buffer where its pages have every guarantee in `required`, else `NotGuaranteed` with
+    /// the first one they lack, the buffer dropped and its pages wiped; ask it of a new buffer,
+    /// before any secret goes in.
+    pub fn require(self, required: &[super::Guarantee]) -> Result<Self, SecretError> {
+        super::guaranteed(self, required, |values, guarantee| match guarantee {
+            super::Guarantee::Locked => values.is_locked(),
+            super::Guarantee::OutOfDumps => values.is_out_of_dumps(),
+            super::Guarantee::OutOfChildren => values.is_out_of_children(),
+        })
+    }
 }
 
 impl<T: Zeroize> Deref for SecretVec<T> {

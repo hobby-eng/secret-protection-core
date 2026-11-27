@@ -1,4 +1,7 @@
-//! [`unencrypted_swap`]: whether swap may write the memory of the process to a disk unencrypted.
+//! [`unencrypted_swap`]: whether swap may write the memory of the process to a disk unencrypted,
+//! and [`swap_forbidden`]: whether the process's control group lets it use no swap at all. Both
+//! read what the kernel writes, /proc/swaps, /proc/self/cgroup and /proc/self/mountinfo, whose
+//! mount points a user may name; a form they do not expect answers the cautious way (RUST-18).
 //! The kernel writes `/proc/swaps`, from the areas an administrator gave `swapon`: no input an
 //! attacker of the program writes, so it has no fuzz target (RUST-18).
 
@@ -28,8 +31,8 @@ impl std::error::Error for SwapError {}
 /// The swap areas that may write the memory of the process to a disk unencrypted, by their paths
 /// in /proc/swaps; empty when there is none or all is safe: on dm-crypt, also below LVM or RAID,
 /// zram without a backing device, or a swap file on such a device. Hibernation writes all memory
-/// there, locked pages too. Filter a path's control characters before showing it. Read it before
-/// isolation, which may refuse /proc and /sys.
+/// there, locked pages too. Show a path through [`crate::displayable`]. Read it before isolation,
+/// which may refuse /proc and /sys.
 pub fn unencrypted_swap() -> Result<Vec<PathBuf>, SwapError> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -38,6 +41,182 @@ pub fn unencrypted_swap() -> Result<Vec<PathBuf>, SwapError> {
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         Err(SwapError::Unsupported)
+    }
+}
+
+/// Whether the control group of this process, or one above it, lets it use no swap now: cgroup
+/// v2's `memory.swap.max` at 0, as `systemd-run -p MemorySwapMax=0` sets. Pages swapped out
+/// before, a limit changed later, and hibernation, which writes all memory to swap, stay as
+/// [`unencrypted_swap`] tells them. False where that cannot be read, outside Linux and Android,
+/// and for a group outside the process's cgroup namespace; read it before isolation.
+pub fn swap_forbidden() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let read = |path: &std::path::Path| std::fs::read_to_string(path).ok();
+        let membership = read(std::path::Path::new("/proc/self/cgroup")).unwrap_or_default();
+        let mounts = read(std::path::Path::new("/proc/self/mountinfo")).unwrap_or_default();
+        cgroup::swap_forbidden_with(&membership, &mounts, read)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        false
+    }
+}
+
+/// The process's group in cgroup v2, the only version that says in one file that a group may use
+/// no swap.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod cgroup {
+    use std::path::{Path, PathBuf};
+
+    /// [`super::swap_forbidden`] for the given /proc files, reading control files through `read`.
+    pub(super) fn swap_forbidden_with(
+        membership: &str,
+        mounts: &str,
+        read: impl Fn(&Path) -> Option<String>,
+    ) -> bool {
+        let Some(group) = unified_group(membership) else {
+            return false;
+        };
+        // A group outside the namespace shows as `..`: its limits are not seen from here.
+        if Path::new(&group).components().any(|part| {
+            matches!(
+                part,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        }) {
+            return false;
+        }
+        // The mount whose root holds the group, of those of cgroup2: a group outside every
+        // mounted part, as in a container without its own namespace, is not seen.
+        let Some((below, mount_point)) = unified_mounts(mounts).find_map(|(root, point)| {
+            let below = Path::new(&group).strip_prefix(&root).ok()?.to_path_buf();
+            Some((below, point))
+        }) else {
+            return false;
+        };
+        mount_point
+            .join(below)
+            .ancestors()
+            .take_while(|directory| directory.starts_with(&mount_point))
+            .any(|directory| {
+                read(&directory.join("memory.swap.max")).is_some_and(|max| max.trim() == "0")
+            })
+    }
+
+    /// The process's group path in cgroup v2, from /proc/self/cgroup's `0::path` line; none
+    /// where cgroup v1's memory controller holds the process.
+    fn unified_group(membership: &str) -> Option<String> {
+        let mut unified = None;
+        for line in membership.lines() {
+            let mut fields = line.splitn(3, ':');
+            let (Some(hierarchy), Some(controllers), Some(path)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            if controllers.split(',').any(|name| name == "memory") {
+                return None;
+            }
+            if hierarchy == "0" && controllers.is_empty() {
+                unified = Some(path.to_owned());
+            }
+        }
+        unified
+    }
+
+    /// The root and the mount point of each cgroup2 mount, from /proc/self/mountinfo: "id parent
+    /// device root mount-point options [optional fields] - type source super-options".
+    fn unified_mounts(mounts: &str) -> impl Iterator<Item = (String, PathBuf)> + '_ {
+        mounts.lines().filter_map(|line| {
+            let (mount, file_system) = line.split_once(" - ")?;
+            let mut fields = mount.split(' ');
+            let (root, point) = (fields.nth(3)?, fields.next()?);
+            (file_system.split(' ').next()? == "cgroup2")
+                .then(|| (unescape(root), PathBuf::from(unescape(point))))
+        })
+    }
+
+    /// mountinfo writes a space, tab, line break and backslash in a path as \040, \011, \012 and
+    /// \134.
+    fn unescape(field: &str) -> String {
+        let mut text = String::with_capacity(field.len());
+        let mut rest = field;
+        while let Some(index) = rest.find('\\') {
+            text.push_str(rest.get(..index).unwrap_or_default());
+            let code = rest.get(index + 1..index + 4);
+            match code.and_then(|digits| u8::from_str_radix(digits, 8).ok()) {
+                Some(byte) => {
+                    text.push(char::from(byte));
+                    rest = rest.get(index + 4..).unwrap_or_default();
+                }
+                None => {
+                    text.push('\\');
+                    rest = rest.get(index + 1..).unwrap_or_default();
+                }
+            }
+        }
+        text.push_str(rest);
+        text
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::collections::HashMap;
+
+        /// A fake /sys/fs/cgroup: control files and their contents.
+        fn files(entries: &[(&str, &str)]) -> impl Fn(&Path) -> Option<String> {
+            let map: HashMap<PathBuf, String> = entries
+                .iter()
+                .map(|(path, text)| (PathBuf::from(path), (*text).to_owned()))
+                .collect();
+            move |path: &Path| map.get(path).cloned()
+        }
+
+        /// Swap is forbidden by the group or one above it; not by a group without the limit, nor
+        /// where cgroup v1 holds the memory controller.
+        #[test]
+        fn swap_is_forbidden_by_the_group_or_one_above_it() {
+            let mounts = "30 25 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n";
+            let membership = "0::/user.slice/run.scope\n";
+            let above = files(&[("/sys/fs/cgroup/user.slice/memory.swap.max", "0\n")]);
+            assert!(swap_forbidden_with(membership, mounts, above));
+            let allowed = files(&[(
+                "/sys/fs/cgroup/user.slice/run.scope/memory.swap.max",
+                "max\n",
+            )]);
+            assert!(!swap_forbidden_with(membership, mounts, allowed));
+            let v1 = "4:memory:/docker/abc\n0::/\n";
+            assert!(!swap_forbidden_with(v1, mounts, files(&[])));
+            assert!(!swap_forbidden_with(membership, "", files(&[])));
+        }
+
+        /// A group outside the namespace is not judged by the namespace's root; a mount of a
+        /// sub-tree, an escaped mount point and a second mount are followed.
+        #[test]
+        fn only_the_group_the_process_is_in_decides() {
+            let mounts = "30 25 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n";
+            let root_forbids = files(&[("/sys/fs/cgroup/memory.swap.max", "0\n")]);
+            assert!(!swap_forbidden_with(
+                "0::/../outside\n",
+                mounts,
+                root_forbids
+            ));
+            let subtree = "31 25 0:28 /app /mnt/cg\\040x rw - cgroup2 cgroup2 rw\n";
+            let both = format!("{mounts}{subtree}");
+            let read = files(&[("/mnt/cg x/job/memory.swap.max", "0\n")]);
+            assert!(swap_forbidden_with("0::/app/job\n", subtree, read));
+            let read = files(&[("/sys/fs/cgroup/app/job/memory.swap.max", "0\n")]);
+            assert!(swap_forbidden_with("0::/app/job\n", &both, read));
+        }
+
+        /// An escaped mount point is read back, and a stray backslash kept.
+        #[test]
+        fn mount_points_are_unescaped() {
+            assert_eq!(unescape("/a\\040b\\134c"), "/a b\\c");
+            assert_eq!(unescape("/x\\y"), "/x\\y");
+        }
     }
 }
 
