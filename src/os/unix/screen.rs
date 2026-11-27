@@ -9,40 +9,40 @@
 use std::ffi::CStr;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::terminal::{Busy, SignalsBlocked};
+use super::terminal::{Busy, SignalsBlocked, multiplexer, within_reach};
 
 /// A terminal's node: its file system, its inode and the device it names.
-type Node = (libc::dev_t, libc::ino_t, libc::dev_t);
+pub(super) type Node = (libc::dev_t, libc::ino_t, libc::dev_t);
 
 /// The private screen's own descriptor of the terminal it was entered on: the one prepared before
 /// isolation, or that terminal opened anew by its name, both without waiting (O_NONBLOCK), a
-/// description no other holder shares; else a copy of standard error's, which waits, as where
-/// isolation refuses the open. -1 while there is none.
+/// description no other holder shares, so that no write waits. -1 while there is none.
 static OUTPUT: AtomicI32 = AtomicI32::new(-1);
 /// The session [`OUTPUT`] was opened for, 0 for none: only that session's leave lets it go.
 static OWNER: AtomicUsize = AtomicUsize::new(0);
-/// Whether [`OUTPUT`] is the copy that waits for room.
-static WAITS: AtomicBool = AtomicBool::new(false);
 /// Threads writing to [`OUTPUT`] now, waits included, whom a close waits for.
 static WRITING: Busy = Busy::new();
 /// The descriptor [`screen_prepare`] opened, and its node, kept for the process; and the turn of
 /// opening and closing [`OUTPUT`], which only ordinary threads take.
 static ENDPOINT: Mutex<Option<(OwnedFd, Node)>> = Mutex::new(None);
 
-/// The most the copy that waits takes in one write, each after `pselect` reported room: a
-/// terminal that reports room takes that much at once unless its buffer is all but full.
-const CHUNK: usize = 64;
-
 /// The longest wait for room before a writer looks at its session and its time again.
 const SLICE: Duration = Duration::from_millis(100);
 
-/// Names that stand for whichever terminal a process has, not for one: opened again, they could
-/// lead elsewhere under the same node.
-const GENERIC: [&CStr; 3] = [c"/dev/tty", c"/dev/console", c"/dev/tty0"];
+/// Names that stand for whichever terminal a process has, or make a new one, not for one: opened
+/// again, they could lead elsewhere under the same node. A controller is no terminal here
+/// ([`terminal_node`]); its names stay, should that check be refused.
+const GENERIC: [&CStr; 5] = [
+    c"/dev/tty",
+    c"/dev/console",
+    c"/dev/tty0",
+    c"/dev/ptmx",
+    c"/dev/pts/ptmx",
+];
 
 /// Opens standard error's terminal anew, without waiting, for the screens entered later, and
 /// returns its number; the same one again where it was prepared already.
@@ -78,20 +78,9 @@ fn standard_error_copy() -> io::Result<(OwnedFd, Node)> {
     Ok((copy, node))
 }
 
-/// Refuses a descriptor that `pselect` cannot wait on.
-fn within_reach(descriptor: libc::c_int) -> io::Result<()> {
-    if usize::try_from(descriptor).is_ok_and(|index| index < libc::FD_SETSIZE) {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the screen's descriptor is beyond pselect's reach",
-        ))
-    }
-}
-
 /// Opens the descriptor the session `id` writes to: the prepared one where it is standard error's
-/// terminal, else that terminal opened anew, else the copy of standard error, which waits.
+/// terminal, else that terminal opened anew. Refused where neither is there, as after isolation
+/// without [`screen_prepare`]: a copy of standard error would share its waiting writes.
 pub(crate) fn screen_open(id: usize) -> io::Result<()> {
     let (copy, node) = standard_error_copy()?;
     let mut endpoint = ENDPOINT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -99,19 +88,20 @@ pub(crate) fn screen_open(id: usize) -> io::Result<()> {
         .as_ref()
         .filter(|(_, prepared)| *prepared == node)
         .map(|(descriptor, _)| descriptor.as_raw_fd());
-    let (descriptor, waits) = match prepared {
-        Some(descriptor) => (descriptor, false),
-        None => match open_anew(&copy, node) {
-            Some(opened) => (opened.into_raw_fd(), false),
-            None => {
-                within_reach(copy.as_raw_fd())?;
-                (copy.into_raw_fd(), true)
-            }
-        },
+    let descriptor = match prepared {
+        Some(descriptor) => descriptor,
+        None => open_anew(&copy, node)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "standard error's terminal cannot be opened again, as after isolation; \
+                     PrivateScreen::prepare before it opens it",
+                )
+            })?
+            .into_raw_fd(),
     };
     // The owner is named only once the descriptor is in place.
     OWNER.store(0, Ordering::SeqCst);
-    WAITS.store(waits, Ordering::SeqCst);
     let old = OUTPUT.swap(descriptor, Ordering::SeqCst);
     OWNER.store(id, Ordering::SeqCst);
     close_when_free(old, endpoint.as_mut());
@@ -119,9 +109,16 @@ pub(crate) fn screen_open(id: usize) -> io::Result<()> {
 }
 
 /// Standard error's terminal, opened anew by the name its copy `copy` has, for writing without
-/// waiting, where the node opened is the very one; `None` where it cannot be, as where a sandbox
-/// refuses the open, or where the name stands for several terminals.
+/// waiting, within `pselect`'s reach.
 fn open_anew(copy: &OwnedFd, node: Node) -> Option<OwnedFd> {
+    let flags = libc::O_WRONLY | libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    reopened(copy, node, flags).filter(|opened| within_reach(opened.as_raw_fd()).is_ok())
+}
+
+/// The terminal `copy` is, whose node is `node`, opened anew with `flags` by the name it has,
+/// where the node opened is the very one; `None` where it cannot be, as where a sandbox refuses
+/// the open, or where the name stands for several terminals.
+pub(super) fn reopened(copy: &OwnedFd, node: Node, flags: libc::c_int) -> Option<OwnedFd> {
     let mut name = [0 as libc::c_char; 256];
     // SAFETY: ttyname_r writes a NUL-terminated name of at most the buffer's length into it.
     if unsafe { libc::ttyname_r(copy.as_raw_fd(), name.as_mut_ptr(), name.len()) } != 0 {
@@ -132,7 +129,6 @@ fn open_anew(copy: &OwnedFd, node: Node) -> Option<OwnedFd> {
     if GENERIC.contains(&named) {
         return None;
     }
-    let flags = libc::O_WRONLY | libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC;
     // SAFETY: the name is NUL-terminated (above), and open only reads it.
     let descriptor = unsafe { libc::open(named.as_ptr(), flags) };
     if descriptor < 0 {
@@ -140,7 +136,7 @@ fn open_anew(copy: &OwnedFd, node: Node) -> Option<OwnedFd> {
     }
     // SAFETY: the descriptor just opened, which nothing else holds.
     let opened = unsafe { OwnedFd::from_raw_fd(descriptor) };
-    (terminal_node(descriptor) == Some(node) && within_reach(descriptor).is_ok()).then_some(opened)
+    (terminal_node(descriptor) == Some(node)).then_some(opened)
 }
 
 /// Writes `bytes` whole to the session's terminal while `session` holds, by `deadline` where one is
@@ -175,10 +171,8 @@ fn write_all(
     if descriptor < 0 {
         return Err(io::ErrorKind::NotConnected.into());
     }
-    let waits = WAITS.load(Ordering::SeqCst);
     let mut rest = bytes;
-    // The copy writes only once pselect reported room.
-    let mut room = !waits;
+    let mut room = true;
     while !rest.is_empty() {
         if deadline.is_some_and(|end| Instant::now() >= end) {
             return Err(io::ErrorKind::TimedOut.into());
@@ -188,24 +182,16 @@ fn write_all(
             return Err(io::Error::other("the private screen was left"));
         }
         if !room {
-            room = wait_writable(descriptor, &blocked)?;
+            room = wait_writable(descriptor, &blocked, deadline)?;
             continue;
         }
-        let length = if waits {
-            rest.len().min(CHUNK)
-        } else {
-            rest.len()
-        };
-        let chunk = rest.get(..length).unwrap_or(rest);
-        // SAFETY: write reads at most `chunk.len()` bytes of `chunk`, which lives for the call.
-        let written = unsafe { libc::write(descriptor, chunk.as_ptr().cast(), chunk.len()) };
+        // SAFETY: write reads at most `rest.len()` bytes of `rest`, which lives for the call; the
+        // descriptor does not wait.
+        let written = unsafe { libc::write(descriptor, rest.as_ptr().cast(), rest.len()) };
         let error = io::Error::last_os_error();
         match usize::try_from(written) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(written) => {
-                rest = rest.get(written..).unwrap_or_default();
-                room = !waits;
-            }
+            Ok(written) => rest = rest.get(written..).unwrap_or_default(),
             Err(_) if error.kind() == io::ErrorKind::WouldBlock => room = false,
             Err(_) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => return Err(error),
@@ -214,13 +200,18 @@ fn write_all(
     Ok(())
 }
 
-/// Waits up to 100 ms until `descriptor` takes output, with the signals that `blocked` found
-/// unblocked for the wait alone, and whether it does.
-fn wait_writable(descriptor: libc::c_int, blocked: &SignalsBlocked) -> io::Result<bool> {
+/// Waits up to 100 ms, and no later than `deadline`, until `descriptor` takes output, with the
+/// signals that `blocked` found unblocked for the wait alone, and whether it does.
+fn wait_writable(
+    descriptor: libc::c_int,
+    blocked: &SignalsBlocked,
+    deadline: Option<Instant>,
+) -> io::Result<bool> {
     within_reach(descriptor)?;
+    let left = deadline.map_or(SLICE, |end| end.saturating_duration_since(Instant::now()));
     let slice = libc::timespec {
         tv_sec: 0,
-        tv_nsec: libc::c_long::try_from(SLICE.as_nanos()).unwrap_or(100_000_000),
+        tv_nsec: libc::c_long::try_from(left.min(SLICE).as_nanos()).unwrap_or(100_000_000),
     };
     // SAFETY: an all-zero fd_set is valid and FD_ZERO clears it again; the descriptor is between 0
     // and FD_SETSIZE (above); pselect reads and writes the set and reads the timeout and the mask,
@@ -245,7 +236,7 @@ fn wait_writable(descriptor: libc::c_int, blocked: &SignalsBlocked) -> io::Resul
 }
 
 /// Nothing to put back on Unix.
-pub(crate) const fn screen_mode_back(_id: usize) -> bool {
+pub(crate) const fn screen_mode_back(_id: usize, _deadline: Option<Instant>) -> bool {
     true
 }
 
@@ -286,10 +277,11 @@ fn same_terminal(one: libc::c_int, other: libc::c_int) -> bool {
     terminal_node(one).is_some_and(|node| Some(node) == terminal_node(other))
 }
 
-/// The node of the terminal on `descriptor`, or `None` when it is no terminal.
-fn terminal_node(descriptor: libc::c_int) -> Option<(libc::dev_t, libc::ino_t, libc::dev_t)> {
+/// The node of the terminal on `descriptor`, or `None` when it is no terminal or a controller of
+/// one, whose node every controller shares.
+pub(super) fn terminal_node(descriptor: libc::c_int) -> Option<Node> {
     // SAFETY: isatty takes an integer.
-    if unsafe { libc::isatty(descriptor) } != 1 {
+    if unsafe { libc::isatty(descriptor) } != 1 || multiplexer(descriptor) {
         return None;
     }
     // SAFETY: an all-zero `stat` is valid, and fstat writes it for the descriptor or fails.
@@ -356,11 +348,39 @@ mod tests {
     #[test]
     fn one_terminal_is_told_from_another() {
         use std::os::fd::AsRawFd;
-        let (_first_controller, first) = pseudo_terminal();
-        let (_second_controller, second) = pseudo_terminal();
+        let (first_controller, first) = pseudo_terminal();
+        let (second_controller, second) = pseudo_terminal();
         let again = first.try_clone().unwrap();
         assert!(same_terminal(first.as_raw_fd(), again.as_raw_fd()));
         assert!(!same_terminal(first.as_raw_fd(), second.as_raw_fd()));
+        // Two controllers share one node, and are no terminal at all.
+        let controllers = (first_controller.as_raw_fd(), second_controller.as_raw_fd());
+        assert!(!same_terminal(controllers.0, controllers.1));
+    }
+
+    /// A wait for room on a terminal that takes nothing ends by its deadline, not after a whole
+    /// slice.
+    #[test]
+    fn a_wait_for_room_ends_by_its_deadline() {
+        use std::os::fd::AsRawFd;
+        let (_controller, terminal) = pseudo_terminal();
+        let descriptor = terminal.as_raw_fd();
+        // SAFETY: fcntl takes integers; write reads the buffer, which lives for the calls.
+        unsafe {
+            let flags = libc::fcntl(descriptor, libc::F_GETFL);
+            libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            let block = [b'x'; 4096];
+            while libc::write(descriptor, block.as_ptr().cast(), block.len()) > 0 {}
+        }
+        let blocked = SignalsBlocked::for_output().unwrap();
+        let start = Instant::now();
+        let room = wait_writable(descriptor, &blocked, Some(start + Duration::from_millis(5)));
+        assert!(!room.unwrap());
+        assert!(
+            start.elapsed() < Duration::from_millis(60),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     /// The work's own failure leaves `errno` as the code before it set it.

@@ -4,6 +4,7 @@
 
 use std::io;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 /// Switches to the alternate screen, clears it and moves to its top left.
@@ -18,6 +19,8 @@ const LEAVE: &[u8] = b"\x1b[2J\x1b[H\x1b[?1049l";
 /// The session up now and how far it went, in one word, so that a handler moves on only the
 /// session it looked at: the session's number times 4, plus its phase; 0 for none.
 static STATE: AtomicUsize = AtomicUsize::new(0);
+/// Taken, while its owner is recorded; a handler leaves it alone.
+const ENTERING: usize = 0;
 /// Takes writes.
 const UP: usize = 1;
 /// A signal handler stopped its writes; its clearing has still to go out.
@@ -27,6 +30,10 @@ const CLEARED: usize = 3;
 
 /// The numbers sessions get, each its own.
 static NEXT: AtomicUsize = AtomicUsize::new(1);
+
+/// The turn of leaving: an ordinary leave and the panic hook's take turns, so that the second
+/// finds the clearing out and writes none.
+static LEAVING: Mutex<()> = Mutex::new(());
 
 /// The process that entered the private screen: a child of `fork` shares the terminal and copies
 /// [`STATE`], and must not leave its parent's screen.
@@ -85,9 +92,10 @@ impl PrivateScreen {
     }
 
     /// Enters the private screen. Refuses where standard error is no terminal, on Unix where
-    /// `TERM` is `dumb`, on Windows where the console does not read back as carrying out control
-    /// sequences, and while one is up already. In a build that aborts on a panic, the first call
-    /// installs a panic hook that leaves the screen before the program ends.
+    /// `TERM` is `dumb` or where the terminal is neither prepared nor can be opened again, as after
+    /// isolation without [`PrivateScreen::prepare`], on Windows where the console does not read
+    /// back as carrying out control sequences, and while one is up already. In a build that aborts
+    /// on a panic, the first call installs a panic hook that leaves the screen.
     pub fn enter() -> io::Result<Self> {
         restore_on_abort();
         #[cfg(unix)]
@@ -99,12 +107,14 @@ impl PrivateScreen {
         }
         let id = NEXT.fetch_add(1, Ordering::SeqCst);
         if STATE
-            .compare_exchange(0, state(id, UP), Ordering::SeqCst, Ordering::SeqCst)
+            .compare_exchange(0, state(id, ENTERING), Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
             return Err(io::Error::other("a private screen is up already"));
         }
+        // The owner before the session is up: a handler that finds it up finds it this process's.
         ENTERED_BY.store(std::process::id(), Ordering::SeqCst);
+        STATE.store(state(id, UP), Ordering::SeqCst);
         if let Err(error) = crate::os::screen_open(id) {
             end(id);
             return Err(error);
@@ -139,7 +149,7 @@ impl PrivateScreen {
     /// as UTF-16 in a buffer that is wiped. An error once a handler stopped the screen's writes.
     pub fn write(&self, text: &str) -> io::Result<()> {
         let id = self.id;
-        crate::os::screen_text(text, || takes_writes(id))
+        crate::os::screen_text(text, move || takes_writes(id))
     }
 
     /// Clears the screen and moves to its top left, for what comes next in its place.
@@ -161,9 +171,9 @@ impl PrivateScreen {
     }
 
     /// Writes `bytes` to the terminal entered on, while this session takes writes.
-    fn send(&self, bytes: &[u8]) -> io::Result<()> {
+    fn send(&self, bytes: &'static [u8]) -> io::Result<()> {
         let id = self.id;
-        crate::os::screen_write(bytes, || takes_writes(id), None)
+        crate::os::screen_write(bytes, move || takes_writes(id), None)
     }
 }
 
@@ -193,23 +203,48 @@ fn leave(id: usize, deadline: Option<Instant>) -> io::Result<()> {
     if ENTERED_BY.load(Ordering::SeqCst) != std::process::id() {
         return Ok(());
     }
+    let turn = leaving_turn(deadline).ok_or(io::ErrorKind::TimedOut)?;
+    // The panic hook, the only caller with a deadline, leaves the handle to the end of the
+    // process that comes next: a close waits for other writers without one.
+    let close = || {
+        if deadline.is_none() {
+            crate::os::screen_close(id);
+        }
+    };
     let Some(phase) = phase_of(id) else {
-        crate::os::screen_close(id);
+        close();
         return Ok(());
     };
     if phase != CLEARED {
-        crate::os::screen_write(LEAVE, || phase_of(id).is_some(), deadline)?;
+        crate::os::screen_write(LEAVE, move || phase_of(id).is_some(), deadline)?;
         // A refused mode below is tried again without a second clearing.
         move_on(id, CLEARED);
     }
-    if !crate::os::screen_mode_back(id) {
+    if !crate::os::screen_mode_back(id, deadline) {
         return Err(io::Error::other(
             "the console did not take back its output mode",
         ));
     }
-    crate::os::screen_close(id);
+    close();
+    // A child forked once the session ended must not find the turn taken by a thread it lacks.
+    drop(turn);
     end(id);
     Ok(())
+}
+
+/// The turn of leaving, by `deadline` where one is given: `None` past it.
+fn leaving_turn(deadline: Option<Instant>) -> Option<MutexGuard<'static, ()>> {
+    let Some(deadline) = deadline else {
+        return Some(LEAVING.lock().unwrap_or_else(PoisonError::into_inner));
+    };
+    while Instant::now() < deadline {
+        match LEAVING.try_lock() {
+            Ok(turn) => return Some(turn),
+            Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    None
 }
 
 /// Puts back the terminal that a [`crate::HiddenInput`] or [`crate::read_hidden_line`] switched,
@@ -220,21 +255,22 @@ fn leave(id: usize, deadline: Option<Instant>) -> io::Result<()> {
 /// its parent's alone.
 pub fn restore_terminal_on_signal() {
     crate::os::keeping_errno(|| {
-        crate::os::restore_input_on_signal();
+        // The screen's writes stop first, so that none goes out over the terminal put back.
         let now = STATE.load(Ordering::SeqCst);
         if now & 3 == UP && ENTERED_BY.load(Ordering::SeqCst) == std::process::id() {
             // Only the session looked at moves on, and only from taking writes.
             let _ =
                 STATE.compare_exchange(now, now & !3 | STOPPED, Ordering::SeqCst, Ordering::SeqCst);
         }
+        crate::os::restore_input_on_signal();
     });
 }
 
 /// In a build that aborts on a panic, where no drop runs, a panic hook put ahead of the program's
-/// own puts the terminal back and leaves the private screen, giving up after a second where it
-/// waits for its turn or for room; the first private screen or hidden reading installs it, once. A
-/// build that unwinds needs none: the drops do it, and a hook would act on a panic another thread
-/// survives.
+/// own puts the terminal back and leaves the private screen, giving up after a second: a clearing
+/// not taken by then was tried, not confirmed. The first private screen or hidden reading installs
+/// it, once. A build that unwinds needs none: the drops do it, and a hook would act on a panic
+/// another thread survives.
 pub(crate) fn restore_on_abort() {
     // A condition rather than a cfg attribute, so that every build type-checks the hook.
     if !cfg!(panic = "abort") {
@@ -252,4 +288,28 @@ pub(crate) fn restore_on_abort() {
             previous(info);
         }));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The turn of leaving held elsewhere: a leave with a deadline gives up by it, one past it at
+    /// once, and the turn comes once it is free.
+    #[test]
+    fn a_leave_with_a_deadline_waits_for_its_turn_no_longer() {
+        let held = leaving_turn(None).unwrap();
+        let start = Instant::now();
+        let given_up = std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                let late = leaving_turn(Some(Instant::now())).is_none();
+                late && leaving_turn(Some(Instant::now() + Duration::from_millis(50))).is_none()
+            });
+            other.join().unwrap()
+        });
+        assert!(given_up);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        drop(held);
+        assert!(leaving_turn(Some(Instant::now() + Duration::from_secs(1))).is_some());
+    }
 }
