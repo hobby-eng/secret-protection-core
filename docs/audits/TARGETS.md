@@ -25,7 +25,7 @@ The README's "Linux" is built and tested with glibc only: musl, big-endian Linux
 
 ## Fuzzing and analysis budgets
 
-- Ordinary audit: each fuzz target for 30 seconds of wall time on the auditor's machine, built first and bounded by `timeout` as AGENTS.md shows, and the latest `fuzz.yml` run on GitHub, which anyone can also start by hand for a commit; Miri on the host, and on i686 and s390x for the memory and encoding code.
+- Ordinary audit: each fuzz target for 30 seconds of wall time on the auditor's machine, built first and cut off by `timeout` at 30 seconds as AGENTS.md shows, only exit 0 counting as clean, and the latest `fuzz.yml` run on GitHub, which anyone can also start by hand for a commit; Miri on the host, and on i686 and s390x for the memory and encoding code.
 - Release audit: each fuzz target for 90 seconds, as `release.yml` runs them on the candidate before it packages, and AddressSanitizer on the Linux x86-64 suite. The long campaign, 30 minutes a target, runs after the tag in `fuzz.yml`, which the release does not wait for: the audit records the latest such run, or that a target has had none yet, and a crash it finds is fixed in the next version, with its input as a regression test.
 
 ## Platform properties
