@@ -35,7 +35,7 @@ enum Bound {
     Stack(Stack),
     /// Nothing is cleared.
     Nothing,
-    /// The lookup failed with no stack known: the default depth.
+    /// The lookup failed with no stack known: nothing is cleared, as nothing bounds it.
     Default,
 }
 
@@ -65,7 +65,13 @@ impl Stack {
     /// stack has reached at most, as the pages under that never held anything; where mincore does
     /// not answer, a page below the stack's start as it was read.
     fn end(self, here: usize) -> usize {
-        self.end_with(here, stack_limit(), crate::os::unix::page_size(), reached)
+        match self {
+            // A stack the C library made has no limit to read.
+            Self::Made { end, .. } => end,
+            Self::First { .. } => {
+                self.end_with(here, stack_limit(), crate::os::unix::page_size(), reached)
+            }
+        }
     }
 
     /// [`Stack::end`] with the limit as read and the lowest page reached as found, by the caller.
@@ -95,7 +101,7 @@ impl Stack {
 
 /// How far down a clearing from `here` may write, the stack found kept per thread while the
 /// caller lies on it: `here` itself, so nothing, on memory that is no stack the system names or
-/// off the thread's known stack, and the default depth where the lookup fails.
+/// off the thread's known stack, and where the lookup fails.
 #[cfg_attr(
     target_os = "android",
     expect(
@@ -120,7 +126,7 @@ pub(crate) fn stack_end(here: usize) -> Option<usize> {
 
 /// The bound of a clearing from `here`: the thread's known stack decides alone, holding the caller
 /// or not, as a thread's stack does not move; else what `lookup` finds, nothing off any stack, and
-/// the default depth where it fails, unless the first thread's stack is known.
+/// nothing where it fails either.
 fn choose(
     known: Option<Stack>,
     here: usize,
@@ -461,6 +467,13 @@ mod tests {
             && stack.end(here) == floor
     }
 
+    /// Where the lookup fails and no stack is known, a clearing writes nothing.
+    #[test]
+    fn an_unknown_end_clears_nothing() {
+        assert_eq!(choose(None, 0x5000, || None, || false), Bound::Default);
+        assert_eq!(crate::os::unread_end(0x5000), Some(0x5000));
+    }
+
     /// Where mincore gives no answer, a clearing on the first thread's stack stops a page below the
     /// stack as it was read, or at the kernel's end where a limit puts that higher.
     #[test]
@@ -493,7 +506,7 @@ mod tests {
     }
 
     /// The thread's known stack decides alone; without one, the lookup's answer, and a failed
-    /// lookup gives nothing where the first thread's stack is known, else the default depth.
+    /// lookup gives nothing where the first thread's stack is known, else no known bound.
     #[test]
     fn the_bound_comes_from_the_known_stack_first() {
         let stack = Stack::Made {

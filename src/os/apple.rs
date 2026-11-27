@@ -691,7 +691,7 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
 }
 
 /// The lowest address of the calling thread's stack: its top less its size, as the thread's own
-/// record gives them; a record that gives none bounds a clearing below `here` to the default depth.
+/// record gives them; a record that gives none leaves a clearing below `here` nothing to write.
 pub(crate) fn stack_end(here: usize) -> Option<usize> {
     // SAFETY: both calls only read the calling thread's own record.
     let (top, size) = unsafe {

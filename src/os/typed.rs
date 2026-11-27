@@ -110,24 +110,51 @@ impl<T: Zeroize> Typed<T> {
 impl<T: Zeroize> Drop for Typed<T> {
     fn drop(&mut self) {
         // A child of `fork` leaves its parent's values alone: they are gone there, or zeros.
-        if self.pages.here() {
-            // Each value is wiped and dropped in turn, a panic of its own caught so that the rest
-            // are too; the pages are wiped whole after, and the first panic goes on.
-            let mut panic = None;
-            while self.len > 0 {
-                let len = self.len - 1;
-                let dropped =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.truncate(len)));
-                if let Err(caught) = dropped {
-                    panic.get_or_insert(caught);
-                }
+        if !self.pages.here() {
+            return;
+        }
+        // Every value is wiped in place before any is dropped, so that a drop that ends the
+        // process, as a panic during another unwinding does, leaves none; a panic of either step
+        // is caught so that the rest go on. The pages are wiped whole before any caught panic is
+        // let go, as one's own drop may panic too; the first then goes on.
+        let count = std::mem::replace(&mut self.len, 0);
+        let first = self.first();
+        let mut caught = Vec::new();
+        for index in 0..count {
+            // SAFETY: the slot of a value `push` wrote, counted no more, which nothing else reaches.
+            let slot = unsafe { first.add(index) };
+            // SAFETY: as above; a value a panic left is still a valid one.
+            let wiped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                (*slot).zeroize();
+            }));
+            caught.extend(wiped.err());
+        }
+        for index in (0..count).rev() {
+            // SAFETY: as above; each value is dropped in place once.
+            let slot = unsafe { first.add(index) };
+            // SAFETY: as above.
+            let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                std::ptr::drop_in_place(slot);
+            }));
+            caught.extend(dropped.err());
+        }
+        self.pages.wipe_any();
+        #[cfg(test)]
+        WIPED.with(|wiped| wiped.set(wiped.get() + 1));
+        let mut caught = caught.into_iter();
+        let first_panic = caught.next();
+        for later in caught {
+            // What a later panic's drop throws is dropped too; only a third such panic is forgotten.
+            if let Err(nested) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(later)))
+                && let Err(deeper) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(nested)))
+            {
+                std::mem::forget(deeper);
             }
-            self.pages.wipe_any();
-            #[cfg(test)]
-            WIPED.with(|wiped| wiped.set(wiped.get() + 1));
-            if let Some(panic) = panic {
-                std::panic::resume_unwind(panic);
-            }
+        }
+        if let Some(panic) = first_panic {
+            std::panic::resume_unwind(panic);
         }
     }
 }
@@ -210,5 +237,45 @@ mod tests {
         assert!(dropped.is_err());
         assert_eq!(drops.get(), 3);
         assert_eq!(WIPED.with(std::cell::Cell::get), before + 2);
+    }
+
+    /// What a panic throws, whose own drop panics too.
+    struct Bomb;
+
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            panic!("a panic's payload panics as it goes");
+        }
+    }
+
+    /// A value whose drop throws a [`Bomb`].
+    struct Throwing<'a>(&'a std::cell::Cell<usize>);
+
+    impl Zeroize for Throwing<'_> {
+        fn zeroize(&mut self) {}
+    }
+
+    impl Drop for Throwing<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+            std::panic::panic_any(Bomb);
+        }
+    }
+
+    /// Two drops that throw payloads which panic as they go: both values are dropped, the pages
+    /// are wiped whole, and the first payload goes on to the caller.
+    #[test]
+    fn panics_whose_payloads_panic_still_leave_the_pages_wiped() {
+        let before = WIPED.with(std::cell::Cell::get);
+        let drops = std::cell::Cell::new(0);
+        let mut values = Typed::try_new(2).unwrap();
+        assert!(values.push(Throwing(&drops)).is_ok());
+        assert!(values.push(Throwing(&drops)).is_ok());
+        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(values)));
+        assert_eq!(drops.get(), 2);
+        assert_eq!(WIPED.with(std::cell::Cell::get), before + 1);
+        let payload = dropped.unwrap_err();
+        assert!(payload.is::<Bomb>());
+        std::mem::forget(payload);
     }
 }

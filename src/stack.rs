@@ -136,9 +136,9 @@ pub(crate) const END_MARGIN_BYTES: usize = 16 << 10;
 
 /// Overwrites up to `bytes` of the calling thread's stack below the caller's frame, in steps of
 /// 4 KiB, and returns how many it overwrote. It stops 16 KiB above the stack's end where the
-/// system names it (Linux, Android, Apple's systems, Windows, WebAssembly), and after
-/// [`CLEARED_STACK_BYTES`] where that lookup fails; elsewhere a depth past the stack ends the
-/// program at its guard page. A program passes the depth its secret work reaches.
+/// system names it (Linux, Android, Apple's systems, Windows, WebAssembly), and clears nothing
+/// where that lookup fails; elsewhere a depth past the stack ends the program at its guard page. A
+/// program passes the depth its secret work reaches.
 #[inline(never)]
 pub fn clear_stack_bytes(bytes: usize) -> usize {
     let here = 0_u8;
