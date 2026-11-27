@@ -70,6 +70,9 @@ pub(crate) struct HiddenTerminal {
     device: libc::dev_t,
     /// The process that switched it: a child of `fork` that drops a copy leaves the terminal alone.
     switched_by: u32,
+    /// Its own copies of the descriptors it uses, closed once the restore and any handler at work
+    /// on it are done.
+    copies: Vec<std::os::fd::OwnedFd>,
 }
 
 /// The terminals a hidden reading has switched now, by device. A second switch of one would take
@@ -106,7 +109,24 @@ impl HiddenTerminal {
             .clone()
             .find(|&descriptor| device(descriptor).is_some_and(|own| Some(own) == device(input)))
             .or_else(|| writable.clone().next());
-        Self::on(input, output, ctrl_c)
+        // Copies taken once: another thread that points the standard streams elsewhere meanwhile
+        // moves neither the reading, nor its restore, nor a handler's. A copy beyond pselect's
+        // reach gives way to the descriptor it was made from.
+        let input_copy = copy_of(input)?;
+        let output_copy = output.map(copy_of).transpose()?.flatten();
+        let mut terminal = Self::on(
+            input_copy
+                .as_ref()
+                .map_or(input, std::os::fd::AsRawFd::as_raw_fd),
+            output_copy
+                .as_ref()
+                .map(std::os::fd::AsRawFd::as_raw_fd)
+                .or(output),
+            ctrl_c,
+        )?;
+        terminal.copies.extend(input_copy);
+        terminal.copies.extend(output_copy);
+        Ok(terminal)
     }
 
     /// Switches the terminal on `input`, and refuses before reading anything unless the switch
@@ -158,6 +178,7 @@ impl HiddenTerminal {
             lease: HANDLER.claim(input, &original),
             device,
             switched_by: std::process::id(),
+            copies: Vec::new(),
         };
         let mut hidden = hidden_from(&original, ctrl_c);
         set(input, &hidden)?;
@@ -238,7 +259,8 @@ impl HiddenTerminal {
                 if cancelled() {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
-                match wait_readable(input, None, &blocked)? {
+                // Waits of 100 ms, so that a handler on another thread ends the reading soon.
+                match wait_readable(input, Some(Duration::from_millis(100)), &blocked)? {
                     Waited::Key => {}
                     Waited::Signal if cancelled() || (first && interruptible) => {
                         return Err(io::ErrorKind::Interrupted.into());
@@ -267,10 +289,9 @@ impl HiddenTerminal {
         })
     }
 
-    /// Whether a key waits, or comes within `wait`, in waits of a day at most, as macOS refuses
-    /// more than 100,000,000 seconds. A signal cuts the wait short as `Interrupted`; after a
-    /// restore by a signal handler it ends `Interrupted` too, at once on the handler's thread,
-    /// else when a key comes or its time is up.
+    /// Whether a key waits, or comes within `wait`, in waits of 100 ms. A signal cuts the wait
+    /// short as `Interrupted`; after a restore by a signal handler it ends `Interrupted` too, at
+    /// once on the handler's thread, else within 100 ms.
     pub(crate) fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
         let deadline = Instant::now().checked_add(wait);
         loop {
@@ -281,7 +302,7 @@ impl HiddenTerminal {
             let left = deadline.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
             let waited = wait_readable(
                 self.input,
-                Some(left.min(Duration::from_secs(24 * 60 * 60))),
+                Some(left.min(Duration::from_millis(100))),
                 &blocked,
             )?;
             drop(blocked);
@@ -450,20 +471,20 @@ impl Busy {
         usize::try_from(std::process::id()).unwrap_or(0) << COUNT_BITS
     }
 
-    pub(super) fn enter(&self) {
+    /// Counts the caller in, and whether it was: a full count takes no more, and a caller not
+    /// counted does not take the step, as nothing would wait for it.
+    #[must_use]
+    pub(super) fn enter(&self) -> bool {
         let stamp = Self::stamp();
-        let _ = self
-            .0
+        self.0
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
-                // A full count stays full rather than carry into the id.
-                Some(if word & !COUNT != stamp {
-                    stamp | 1
-                } else if word & COUNT < COUNT {
-                    word + 1
+                if word & !COUNT != stamp {
+                    Some(stamp | 1)
                 } else {
-                    word
-                })
-            });
+                    (word & COUNT < COUNT).then_some(word + 1)
+                }
+            })
+            .is_ok()
     }
 
     pub(super) fn leave(&self) {
@@ -707,9 +728,13 @@ impl HandlerSlot {
         Some(lease)
     }
 
-    /// Gives the slot up, once the settings are back.
+    /// Gives the slot up, once the settings are back, and once a handler of this process still at
+    /// work on the claim has ended its calls: none acts on the terminal after the reading returns.
     fn release(&self) {
-        self.input.store(-1, Ordering::Release);
+        self.input.store(-1, Ordering::SeqCst);
+        while self.acting.busy() {
+            std::thread::yield_now();
+        }
         self.claimed.store(false, Ordering::Release);
     }
 }
@@ -722,9 +747,11 @@ pub(crate) fn restore_on_signal() {
     if HANDLER.claimed_by.load(Ordering::Acquire) != std::process::id() {
         return;
     }
-    HANDLER.acting.enter();
-    restore_claim();
-    HANDLER.acting.leave();
+    // Not counted, it does not act: a new claim or a release would not wait for it.
+    if HANDLER.acting.enter() {
+        restore_claim();
+        HANDLER.acting.leave();
+    }
 }
 
 /// The restore of the claim the slot holds, its marks scoped to that claim's generation.
@@ -736,7 +763,8 @@ fn restore_claim() {
             // Being written: the terminal is not switched yet.
             return;
         }
-        let input = HANDLER.input.load(Ordering::Relaxed);
+        // As a release stores -1 and then looks for counted handlers.
+        let input = HANDLER.input.load(Ordering::SeqCst);
         let input_modes = HANDLER.input_modes.load(Ordering::Relaxed);
         let local_modes = HANDLER.local_modes.load(Ordering::Relaxed);
         let keys = HANDLER
@@ -805,6 +833,20 @@ fn put_back_from_handler(
         }
     }
     flushed
+}
+
+/// A copy of `descriptor` that the caller owns; `None` where it would lie beyond pselect's reach.
+fn copy_of(descriptor: RawFd) -> io::Result<Option<std::os::fd::OwnedFd>> {
+    // SAFETY: F_DUPFD_CLOEXEC takes a descriptor and a number and makes a new descriptor.
+    let copy = unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor just made, which nothing else holds.
+    let owned: std::os::fd::OwnedFd = unsafe { std::os::fd::FromRawFd::from_raw_fd(copy) };
+    Ok(usize::try_from(copy)
+        .is_ok_and(|index| index < libc::FD_SETSIZE)
+        .then_some(owned))
 }
 
 /// Whether `descriptor` is a terminal open for `access`, `O_RDONLY` to read or `O_WRONLY` to
@@ -1275,7 +1317,7 @@ mod tests {
     }
 
     /// A count left by another process reads as idle and is taken over; this process's counts
-    /// up and down, never past a full count into the id.
+    /// up and down, and a full count turns a caller away rather than carry into the id.
     #[test]
     fn a_busy_count_belongs_to_its_process() {
         let other = Busy::stamp().wrapping_add(1 << COUNT_BITS);
@@ -1283,12 +1325,12 @@ mod tests {
         assert!(!busy.busy());
         busy.leave();
         assert_eq!(busy.0.load(Ordering::SeqCst), other | 3);
-        busy.enter();
+        assert!(busy.enter());
         assert!(busy.busy());
         busy.leave();
         assert!(!busy.busy());
         let full = Busy(AtomicUsize::new(Busy::stamp() | COUNT));
-        full.enter();
+        assert!(!full.enter());
         assert_eq!(full.0.load(Ordering::SeqCst), Busy::stamp() | COUNT);
     }
 

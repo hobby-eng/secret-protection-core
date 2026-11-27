@@ -20,16 +20,10 @@ pub(crate) const DROPPED_BYTES: usize = 64;
 /// `InvalidInput`, its rest dropped up to its break: `capacity` + 64 KiB + 2 bytes read at most.
 /// A terminal is refused, as it would show the line, which [`crate::read_hidden_line`] hides.
 pub fn read_secret_line(capacity: usize) -> io::Result<Option<Secret>> {
-    if crate::os::input_is_terminal() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "standard input is a terminal, which would show the line",
-        ));
-    }
+    // Standard input is taken once: what is checked to be no terminal is what is read.
+    let bytes = crate::os::input_bytes()?;
     // Each byte passes through the stack on its way into the line: wiped after.
-    crate::stack::with_cleared(super::READING_STACK_BYTES, || {
-        line_of(capacity, crate::os::input_bytes()?)
-    })
+    crate::stack::with_cleared(super::READING_STACK_BYTES, || line_of(capacity, bytes))
 }
 
 /// The line whose bytes `read_byte` puts one at a time into `byte`, `false` from it at the end

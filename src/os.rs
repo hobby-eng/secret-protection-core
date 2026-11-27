@@ -65,10 +65,10 @@ pub(crate) use linux::{enter_granting, evidence, shared_mappings};
 pub(crate) use typed::Typed;
 #[cfg(unix)]
 pub(crate) use unix::{
-    HiddenTerminal, WorkerProcess, close_inherited, input_bytes, input_is_terminal, keeping_errno,
-    leave_terminal, open_channels, output_on_screen, restore_input_on_signal, run_on_stack,
-    screen_close, screen_leave_now, screen_mode_back, screen_open, screen_text, screen_write,
-    starts_clean, worker_streams, write_secret,
+    HiddenTerminal, WorkerProcess, close_inherited, input_bytes, keeping_errno, leave_terminal,
+    open_channels, output_on_screen, restore_input_on_signal, run_on_stack, screen_close,
+    screen_mode_back, screen_open, screen_prepare, screen_text, screen_write, starts_clean,
+    worker_streams, write_secret,
 };
 #[cfg(not(any(unix, windows)))]
 pub(crate) use unsupported::{
@@ -76,11 +76,20 @@ pub(crate) use unsupported::{
 };
 #[cfg(windows)]
 pub(crate) use windows::{
-    HiddenTerminal, WorkerProcess, enter, evidence, input_bytes, input_is_terminal, keeping_errno,
-    leave_terminal, open_channels, output_on_screen, restore_input_on_signal, run_on_stack,
-    screen_close, screen_leave_now, screen_mode_back, screen_open, screen_text, screen_write,
-    starts_clean, worker_streams, write_secret,
+    HiddenTerminal, WorkerProcess, enter, evidence, input_bytes, keeping_errno, leave_terminal,
+    open_channels, output_on_screen, restore_input_on_signal, run_on_stack, screen_close,
+    screen_mode_back, screen_open, screen_prepare, screen_text, screen_write, starts_clean,
+    worker_streams, write_secret,
 };
+
+/// The refusal of a standard input that is a terminal, which would show the line.
+#[cfg(any(unix, windows))]
+pub(crate) fn input_is_a_terminal() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "standard input is a terminal, which would show the line",
+    )
+}
 
 /// The isolation without folders to write in.
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]

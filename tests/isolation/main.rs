@@ -1,3 +1,4 @@
+// long: the dispatch of every role and the run list of the suite, which read best in one place.
 //! The protections of `protect::Isolation::enter` and the secret writer, checked from outside the
 //! code that applies them. The program has a `main` of its own (`harness = false`): a process of
 //! one thread, which a test harness never has, is a child process that it starts again in a role,
@@ -116,6 +117,8 @@ fn main() {
         Ok("screen-isolated") => screen::screen_isolated_role(),
         #[cfg(target_os = "linux")]
         Ok("screen-held") => screen::screen_held_role(),
+        #[cfg(target_os = "linux")]
+        Ok("screen-prepared") => screen::screen_prepared_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("terminal-leader") => leaving::terminal_leader_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -412,8 +415,13 @@ fn started_and_terminal_checks() {
     );
     #[cfg(target_os = "linux")]
     run(
-        "a clearing a handler could not write leaves the screen up, its writes refused",
+        "a stopped screen stays up, its writes refused, until its leave clears it",
         screen::a_clearing_the_handler_could_not_write_is_written_by_the_leave,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a screen prepared before isolation writes without waiting after it",
+        screen::a_screen_prepared_before_isolation_writes_without_waiting,
     );
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     run(
