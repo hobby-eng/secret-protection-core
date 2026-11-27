@@ -93,6 +93,8 @@ fn main() {
         #[cfg(target_os = "linux")]
         Ok("locked") => linux::locked_role(),
         #[cfg(target_os = "linux")]
+        Ok("limited") => linux::limited_role(),
+        #[cfg(target_os = "linux")]
         Ok("in-user-namespace") => linux::in_user_namespace_role(),
         #[cfg(not(target_arch = "wasm32"))]
         Ok("writer") => writer(),
@@ -281,6 +283,11 @@ fn checks() {
     run(
         "locking all memory is reported as the kernel answered",
         linux::locking_all_memory_is_reported,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "the memory limit and the controlling terminal are given up as asked",
+        linux::the_memory_limit_and_the_terminal_are_reported,
     );
     #[cfg(target_os = "linux")]
     run(

@@ -8,10 +8,27 @@
 use crate::protect::{Findings, Isolation, Options};
 use crate::{Outcome, Protection};
 
-/// The options of [`Options`] are for Linux, Android and Windows: none applies here. `folders`
-/// go into the macOS sandbox, which then lets writes through beneath them.
-pub(crate) fn enter_granting(_options: Options, folders: &[&crate::WritableFolder]) -> Isolation {
+/// Of the options of [`Options`] only [`Options::leave_terminal`] applies here, on macOS, and
+/// first: the sandbox may refuse its calls. `folders` go into the macOS sandbox, which then lets
+/// writes through beneath them.
+pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder]) -> Isolation {
     let mut found = Findings::new();
+    #[cfg(target_os = "macos")]
+    if options.leave_terminal {
+        found.set(
+            Protection::NoControllingTerminal,
+            super::unix::give_up_terminal(),
+            true,
+        );
+    } else {
+        found.set(
+            Protection::NoControllingTerminal,
+            Outcome::NotRequested,
+            true,
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = options;
     found.check(
         Protection::NoCoreDumps,
         super::unix::forbid_core_dumps(),
@@ -660,6 +677,15 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
              profile, or the sandbox was in already or refused"
         }
         (P::WholeProcess, O::Confirmed) => "this platform applies isolation at process scope",
+        (P::NoControllingTerminal, O::Confirmed) => {
+            "/dev/tty no longer opens: the process has no controlling terminal"
+        }
+        (P::NoControllingTerminal, O::Refused) => {
+            "the process leads its session, which keeps its terminal, or TIOCNOTTY was refused"
+        }
+        (P::NoControllingTerminal, O::Unknown) => {
+            "/dev/tty failed to open for a reason other than having no terminal"
+        }
         _ => return None,
     })
 }

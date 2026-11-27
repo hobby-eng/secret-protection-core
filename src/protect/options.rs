@@ -16,6 +16,9 @@ pub struct Options {
     pub(crate) own_signals: bool,
     pub(crate) lock_all: bool,
     pub(crate) all_threads: bool,
+    pub(crate) leave_terminal: bool,
+    /// The memory limit in MiB; 0 for none.
+    pub(crate) memory_mib: u16,
 }
 
 impl Options {
@@ -30,6 +33,8 @@ impl Options {
             own_signals: false,
             lock_all: false,
             all_threads: false,
+            leave_terminal: false,
+            memory_mib: 0,
         }
     }
 
@@ -111,7 +116,30 @@ impl Options {
         self
     }
 
-    /// One bit for each option, as a worker gets them from its parent.
+    /// Linux, macOS and other Unix systems but Android and iOS: gives up the controlling terminal
+    /// (`TIOCNOTTY`) first, so that code in the process cannot type commands into it (`TIOCSTI`);
+    /// checked by `/dev/tty` no longer opening. The standard streams keep the terminal. A session
+    /// leader keeps it, and job control no longer stops the process: for a program that stays in
+    /// the foreground, as docs/API.md says. Check [`Isolation::no_controlling_terminal`].
+    #[must_use]
+    pub const fn leave_terminal(mut self) -> Self {
+        self.leave_terminal = true;
+        self
+    }
+
+    /// Linux and Windows: the process may use at most `mebibytes` MiB of memory for its data
+    /// (`RLIMIT_DATA`; on Windows a job's process-memory limit), so that a runaway allocation ends
+    /// the program rather than pushing memory that holds secrets out to swap. 0 sets none. Too
+    /// low a limit ends the program; the limit stays for the processes it starts. Check
+    /// [`Isolation::memory_limited`].
+    #[must_use]
+    pub const fn limit_memory(mut self, mebibytes: u16) -> Self {
+        self.memory_mib = mebibytes;
+        self
+    }
+
+    /// One bit for each option, and the memory limit in the upper half, as a worker gets them from
+    /// its parent.
     pub(crate) fn to_bits(self) -> u32 {
         u32::from(self.file_locks)
             | u32::from(self.sendmsg) << 1
@@ -120,6 +148,8 @@ impl Options {
             | u32::from(self.own_signals) << 4
             | u32::from(self.lock_all) << 5
             | u32::from(self.all_threads) << 6
+            | u32::from(self.leave_terminal) << 7
+            | u32::from(self.memory_mib) << 16
     }
 
     /// The options that [`Options::to_bits`] made.
@@ -132,6 +162,8 @@ impl Options {
             own_signals: bits & 16 != 0,
             lock_all: bits & 32 != 0,
             all_threads: bits & 64 != 0,
+            leave_terminal: bits & 128 != 0,
+            memory_mib: u16::try_from(bits >> 16).unwrap_or_default(),
         }
     }
 }
@@ -179,11 +211,15 @@ pub enum Protection {
     LowIntegrity,
     /// [`Isolation::folder_writes`].
     FolderWrites,
+    /// [`Isolation::memory_limited`].
+    MemoryLimited,
+    /// [`Isolation::no_controlling_terminal`].
+    NoControllingTerminal,
 }
 
 impl Protection {
     /// How many protections there are.
-    pub(crate) const COUNT: usize = 19;
+    pub(crate) const COUNT: usize = 21;
 
     /// Every protection, in the order of the fields of [`Isolation`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -206,6 +242,8 @@ impl Protection {
         Self::DesktopRestricted,
         Self::LowIntegrity,
         Self::FolderWrites,
+        Self::MemoryLimited,
+        Self::NoControllingTerminal,
     ];
 
     /// Its place in [`Protection::ALL`].
@@ -234,6 +272,8 @@ impl Protection {
             Self::DesktopRestricted => "no writing to the clipboard or to other windows",
             Self::LowIntegrity => "low integrity",
             Self::FolderWrites => "writes only beneath the granted folders",
+            Self::MemoryLimited => "memory limited",
+            Self::NoControllingTerminal => "no controlling terminal",
         }
     }
 }
@@ -321,13 +361,22 @@ mod tests {
             Options::new().signals_to_self_only(),
             Options::new().lock_all_memory(),
             Options::new().all_threads(),
+            Options::new().leave_terminal(),
         ];
         let bits: Vec<u32> = each.iter().map(|options| options.to_bits()).collect();
         assert!(bits.iter().all(|bits| bits.count_ones() == 1));
-        assert_eq!(bits.iter().fold(0, |all, bits| all | bits), 0b111_1111);
-        for set in 0..128 {
+        assert_eq!(bits.iter().fold(0, |all, bits| all | bits), 0b1111_1111);
+        for set in 0..256 {
             assert_eq!(Options::from_bits(set).to_bits(), set);
         }
+        // The memory limit crosses in the upper half, whole, with the other options.
+        for mebibytes in [0, 1, 768, u16::MAX] {
+            let options = Options::new().limit_memory(mebibytes).lock_all_memory();
+            assert_eq!(Options::from_bits(options.to_bits()), options);
+            assert_eq!(options.to_bits() >> 16, u32::from(mebibytes));
+        }
+        // Bits between the flags and the limit are none of the options.
+        assert_ne!(Options::from_bits(1 << 8).to_bits(), 1 << 8);
     }
 
     /// A refusal of the strict mode names each protection that does not hold, each by a name of

@@ -45,12 +45,14 @@ use windows_sys::Win32::System::ErrorReporting::{
     WerUnregisterExcludedMemoryBlock,
 };
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
-    JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_UILIMIT_DESKTOP,
+    JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
     JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES,
     JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
     JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_BASIC_UI_RESTRICTIONS,
-    JobObjectBasicLimitInformation, JobObjectBasicUIRestrictions, QueryInformationJobObject,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicLimitInformation,
+    JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, QueryInformationJobObject,
     SetInformationJobObject,
 };
 use windows_sys::Win32::System::LibraryLoader::{
@@ -338,6 +340,7 @@ fn enter_with_census<E>(
         SECURE_PROCESSES_ALLOWED,
     );
     let speculation_limited = mitigate(ProcessSideChannelIsolationPolicy, SIDE_CHANNELS, 0);
+    let memory_limited = options.memory_mib > 0 && enter_memory_job(options.memory_mib);
     let desktop_restricted = enter_restricted_job();
     let mut token = ptr::null_mut();
     // Once the token is low, Windows may refuse a later call the right to change it: reading it is
@@ -402,6 +405,12 @@ fn enter_with_census<E>(
         true,
     );
     found.check(Protection::DesktopRestricted, desktop_restricted, true);
+    found.option(
+        Protection::MemoryLimited,
+        options.memory_mib > 0,
+        memory_limited,
+        true,
+    );
     let effective_threads = census(threads::Phase::Integrity)?;
     let integrity = match low {
         Outcome::Confirmed => inspect_threads(effective_threads, false, None, &mut pinned).1,
@@ -607,6 +616,52 @@ fn enter_restricted_job() -> bool {
         CloseHandle(job);
     }
     job_limits_hold()
+}
+
+/// Puts the process into a job of its own whose process-memory limit is `mebibytes` MiB, inside
+/// any job it is in, and returns whether the limit reads back through that job's handle: a job
+/// entered later, as [`enter_restricted_job`]'s, is the one a null handle would name.
+fn enter_memory_job(mebibytes: u16) -> bool {
+    let Ok(limit) = usize::try_from(u64::from(mebibytes) << 20) else {
+        return false;
+    };
+    let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+    let mut wanted = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    wanted.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    wanted.ProcessMemoryLimit = limit;
+    // SAFETY: makes a new unnamed job; its handle is closed below.
+    let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+    if job.is_null() {
+        return false;
+    }
+    let mut read = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    let mut inside = 0;
+    // SAFETY: each call reads or writes the struct or flag it is given, which lives for the call
+    // and whose size it is told; the job and this process's pseudo handle stay valid for them.
+    let holds = unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw const wanted).cast(),
+            size,
+        ) != 0
+            && AssignProcessToJobObject(job, GetCurrentProcess()) != 0
+            && IsProcessInJob(GetCurrentProcess(), job, &raw mut inside) != 0
+            && QueryInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw mut read).cast(),
+                size,
+                ptr::null_mut(),
+            ) != 0
+    };
+    // SAFETY: the job's handle came from CreateJobObjectW and is closed once; the job lasts as
+    // long as the process in it.
+    unsafe { CloseHandle(job) };
+    holds
+        && inside != 0
+        && read.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY != 0
+        && read.ProcessMemoryLimit == limit
 }
 
 /// Hands the access list of the descriptor `access` to `apply`, and returns its answer; false
@@ -1160,6 +1215,12 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         }
         (P::MicrosoftSignedOnly, O::Confirmed) => "the signature policy reads back",
         (P::MicrosoftSignedOnly, O::Refused) => "the signature policy did not read back",
+        (P::MemoryLimited, O::Confirmed) => {
+            "a job of its own holds the process, with its memory limit read back at the size asked"
+        }
+        (P::MemoryLimited, O::Refused) => {
+            "the job, its limit or the process's place in it did not read back"
+        }
         _ => return None,
     })
 }

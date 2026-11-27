@@ -70,6 +70,28 @@ pub(crate) fn locked_role() {
     }
 }
 
+/// The `limited` role: the memory limit and the controlling terminal, as options. Both read back,
+/// and the limit holds: memory within it is given, a reservation past it refused.
+pub(crate) fn limited_role() {
+    use secret_protection_core::{Options, Outcome, Protection};
+    let isolation = Isolation::enter_with(Options::new().limit_memory(256).leave_terminal());
+    assert!(isolation.memory_limited, "{isolation:?}");
+    assert_eq!(
+        isolation.outcome(Protection::NoControllingTerminal),
+        Outcome::Confirmed
+    );
+    let mut within: Vec<u8> = Vec::new();
+    assert!(within.try_reserve_exact(64 << 20).is_ok());
+    let mut past: Vec<u8> = Vec::new();
+    assert!(past.try_reserve_exact(512 << 20).is_err());
+    // Not asked, neither is reported as asked.
+    let again = Isolation::enter();
+    assert_eq!(
+        again.outcome(Protection::MemoryLimited),
+        Outcome::NotRequested
+    );
+}
+
 /// The `forked` role: the signal rule names the process that asked for it. A child made by
 /// `fork` inherits the rule with its parent's number: it must not report the protection until
 /// it asks and gets a rule of its own, and a thread that did not ask never reports another

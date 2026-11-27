@@ -616,6 +616,75 @@ pub(super) fn forbid_core_dumps() -> bool {
     read && (limit.rlim_cur, limit.rlim_max) == (0, 0)
 }
 
+/// Sets both limits of RLIMIT_DATA to `mebibytes` MiB, which on Linux counts private mappings too,
+/// and returns whether they read back so ([`crate::Options::limit_memory`]).
+#[cfg(target_os = "linux")]
+pub(super) fn limit_data(mebibytes: u16) -> bool {
+    // Past what a 32-bit limit holds, no limit is set.
+    let Some(bytes) = libc::rlim_t::from(mebibytes).checked_mul(1 << 20) else {
+        return false;
+    };
+    let limit = libc::rlimit {
+        rlim_cur: bytes,
+        rlim_max: bytes,
+    };
+    // SAFETY: setrlimit reads the struct, which lives for the call.
+    if unsafe { libc::setrlimit(libc::RLIMIT_DATA, &limit) } != 0 {
+        return false;
+    }
+    let mut read = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes the struct, which lives for the call.
+    let got = unsafe { libc::getrlimit(libc::RLIMIT_DATA, &mut read) } == 0;
+    got && (read.rlim_cur, read.rlim_max) == (bytes, bytes)
+}
+
+/// Gives up the controlling terminal (TIOCNOTTY) and reads back that `/dev/tty` no longer opens
+/// ([`crate::Options::leave_terminal`]): `Refused` for a session leader, which keeps it untouched,
+/// as on Linux the call would hang the terminal up for the whole session, and where the call
+/// fails; `Unknown` where `/dev/tty` cannot be tried.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(super) fn give_up_terminal() -> crate::Outcome {
+    use crate::Outcome;
+    let terminal = match open_terminal() {
+        Ok(Some(terminal)) => terminal,
+        Ok(None) => return Outcome::Confirmed,
+        Err(()) => return Outcome::Unknown,
+    };
+    // SAFETY: getsid and getpid take nothing but the process number 0, which names this process.
+    let leader = unsafe { libc::getsid(0) == libc::getpid() };
+    // SAFETY: TIOCNOTTY takes no argument and acts on the process, not on memory.
+    let left = !leader && unsafe { libc::ioctl(terminal.as_raw_fd(), libc::TIOCNOTTY) } == 0;
+    drop(terminal);
+    match (left, open_terminal()) {
+        (true, Ok(None)) => Outcome::Confirmed,
+        (_, Err(())) => Outcome::Unknown,
+        _ => Outcome::Refused,
+    }
+}
+
+/// The controlling terminal opened anew, or `None` where the process has none.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn open_terminal() -> Result<Option<OwnedFd>, ()> {
+    // SAFETY: the path is a NUL-terminated literal; open takes flags only besides it.
+    let descriptor = unsafe {
+        libc::open(
+            c"/dev/tty".as_ptr(),
+            libc::O_RDONLY | libc::O_NOCTTY | libc::O_CLOEXEC,
+        )
+    };
+    if descriptor >= 0 {
+        // SAFETY: a descriptor just opened, owned by nothing else.
+        return Ok(Some(unsafe { OwnedFd::from_raw_fd(descriptor) }));
+    }
+    match io::Error::last_os_error().raw_os_error() {
+        Some(libc::ENXIO | libc::ENODEV) => Ok(None),
+        _ => Err(()),
+    }
+}
+
 /// Writes `text` to descriptor 1 with `write(2)`, again after an interruption and for what a
 /// partial write left.
 pub(crate) fn write_secret(text: &str) -> io::Result<()> {

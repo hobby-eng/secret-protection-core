@@ -242,11 +242,44 @@ fn charge_pages(mapped: *mut libc::c_void, bytes: usize) -> bool {
 /// itself, so a refusal with another number did not come from them.
 const REFUSED: i32 = libc::EACCES;
 
+/// What the options that come first did, before the filter and the namespaces, which may refuse
+/// their calls: the controlling terminal given up, the memory limited.
+#[cfg(target_os = "linux")]
+struct Early {
+    terminal: Outcome,
+    memory: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Early {
+    fn apply(options: Options) -> Self {
+        Self {
+            terminal: options
+                .leave_terminal
+                .then(super::unix::give_up_terminal)
+                .unwrap_or(Outcome::NotRequested),
+            memory: options.memory_mib > 0 && super::unix::limit_data(options.memory_mib),
+        }
+    }
+
+    fn record(self, found: &mut Findings, options: Options) {
+        found.set(Protection::NoControllingTerminal, self.terminal, true);
+        found.option(
+            Protection::MemoryLimited,
+            options.memory_mib > 0,
+            self.memory,
+            true,
+        );
+    }
+}
+
 pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder]) -> Isolation {
     use Protection as P;
     use std::os::fd::AsFd;
     let _entering = Entering::take();
     stack::note_main_stack();
+    #[cfg(target_os = "linux")]
+    let early = Early::apply(options);
     // Granted only while each is still the new, empty folder made, and only by a first layer.
     let asked = !folders.is_empty();
     let fresh: Vec<_> = if folders.iter().all(|folder| folder.still_new()) {
@@ -405,6 +438,8 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
         layer_wide,
     );
     found.set(P::MemoryLocked, memory, true);
+    #[cfg(target_os = "linux")]
+    early.record(&mut found, options);
     // This call's layer took the folders, which keeps writes beneath them, and the filter lets
     // them through in the granted forms.
     found.option(
@@ -1128,6 +1163,19 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         (P::MemoryLocked, O::Refused) => "mlockall was refused",
         (P::MemoryLocked, O::Unknown) => {
             "all memory was locked once, here or in the process this one was forked from"
+        }
+        (P::MemoryLimited, O::Confirmed) => "RLIMIT_DATA reads back at the size asked",
+        (P::MemoryLimited, O::Refused) => {
+            "RLIMIT_DATA was refused or did not read back, or the size does not fit rlim_t"
+        }
+        (P::NoControllingTerminal, O::Confirmed) => {
+            "/dev/tty no longer opens: the process has no controlling terminal"
+        }
+        (P::NoControllingTerminal, O::Refused) => {
+            "the process leads its session, which keeps its terminal, or TIOCNOTTY was refused"
+        }
+        (P::NoControllingTerminal, O::Unknown) => {
+            "/dev/tty failed to open for a reason other than having no terminal"
         }
         _ => return None,
     })

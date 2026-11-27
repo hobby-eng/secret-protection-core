@@ -355,6 +355,12 @@ pub struct Isolation {
     /// be made, written, renamed and removed beneath them, on Linux also linked, and no file
     /// changes anywhere else (Linux with Landlock, and macOS).
     pub folder_writes: bool,
+    /// The process may use no more memory for its data than [`Options::limit_memory`] set, as it
+    /// read back (Linux and Windows).
+    pub memory_limited: bool,
+    /// The process has no controlling terminal: `/dev/tty` does not open for it
+    /// ([`Options::leave_terminal`], Unix but Android and iOS).
+    pub no_controlling_terminal: bool,
     /// What became of each protection, by its place in [`Protection::ALL`].
     outcomes: [Outcome; Protection::COUNT],
     /// Which protections reach every thread of the process.
@@ -565,6 +571,8 @@ impl Findings {
             desktop_restricted: has(Protection::DesktopRestricted),
             low_integrity: has(Protection::LowIntegrity),
             folder_writes: has(Protection::FolderWrites),
+            memory_limited: has(Protection::MemoryLimited),
+            no_controlling_terminal: has(Protection::NoControllingTerminal),
             outcomes: self.outcomes,
             process_wide: self.process_wide,
         }

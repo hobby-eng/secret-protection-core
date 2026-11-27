@@ -843,6 +843,16 @@ pub(super) fn locking_all_memory_is_reported() {
     );
 }
 
+/// In a child process: the memory limit and the controlling terminal are given up as asked.
+pub(super) fn the_memory_limit_and_the_terminal_are_reported() {
+    let output = super::child("limited").wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// Starts this program again in `role` and expects it to end well.
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
