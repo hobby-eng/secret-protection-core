@@ -1,7 +1,7 @@
-//! What crosses between a worker, its parent and a window, as the fuzz targets under `fuzz/`
-//! reach it. Built only with `--cfg fuzzing`, which cargo-fuzz sets. Each function runs the
-//! crate's own reader on bytes from memory, as the program runs it on a pipe, a socket or a
-//! terminal.
+//! What crosses between a worker, its parent and a window, and the /proc files a user may shape,
+//! as the fuzz targets under `fuzz/` reach them. Built only with `--cfg fuzzing`, which cargo-fuzz
+//! sets. Each function runs the crate's own reader on bytes from memory, as the program runs it on
+//! a pipe, a socket or a terminal.
 
 use std::io;
 
@@ -139,6 +139,15 @@ fn edit(
     let mut line = SecretLine::with_capacity(capacity);
     let ended = crate::input::edit(&mut line, next);
     (ended, line.as_str().to_owned())
+}
+
+/// Where `swap_forbidden` looks for the process's group in the given /proc/self/cgroup and
+/// /proc/self/mountinfo: the cgroup2 mount's ID, the group's folder, and how many groups above it
+/// the mount shows; `None` where it answers false unread.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn cgroup_place(membership: &[u8], mounts: &[u8]) -> Option<(u64, std::path::PathBuf, usize)> {
+    crate::swap::cgroup::place(membership, mounts)
+        .map(|place| (place.mount, place.folder, place.above))
 }
 
 /// A worker's channel in memory: it reads `input` and keeps what is written.
