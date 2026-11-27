@@ -1,7 +1,7 @@
-//! What crosses between a worker, its parent and a window, as the fuzz targets under `fuzz/`
-//! reach it. Built only with `--cfg fuzzing`, which cargo-fuzz sets. Each function runs the
-//! crate's own reader on bytes from memory, as the program runs it on a pipe, a socket or a
-//! terminal.
+//! What crosses between a worker, its parent and a window, and the /proc files a user may shape,
+//! as the fuzz targets under `fuzz/` reach them. Built only with `--cfg fuzzing`, which cargo-fuzz
+//! sets. Each function runs the crate's own reader on bytes from memory, as the program runs it on
+//! a pipe, a socket or a terminal.
 
 use std::io;
 
@@ -114,16 +114,19 @@ pub fn edit_utf16(input: &[u16], capacity: usize) -> (io::Result<crate::LineEnd>
 pub const DROPPED_BYTES: usize = crate::input::DROPPED_BYTES;
 
 /// The lines that `read_secret_line` takes from a script's standard input of `input`, each into
-/// `capacity` bytes: their bytes or their refusal, until the end of the input.
+/// `capacity` bytes: their bytes or their refusal, until the end of the input or a refusal that
+/// takes no byte, which comes last.
 #[cfg(any(unix, windows))]
 pub fn secret_lines(input: &[u8], capacity: usize) -> Vec<io::Result<Option<Vec<u8>>>> {
     let mut rest = input.iter();
     let mut lines = Vec::new();
     loop {
+        let before = rest.len();
         let line = crate::input::line_of(capacity, |byte| {
             Ok(rest.next().map(|&next| *byte = next).is_some())
         });
-        let last = matches!(line, Ok(None));
+        // The end, or a refusal that took nothing, as one of memory, which would only come again.
+        let last = matches!(line, Ok(None)) || (line.is_err() && rest.len() == before);
         lines.push(line.map(|line| line.map(|line| line.as_bytes().to_vec())));
         if last {
             return lines;
@@ -139,6 +142,15 @@ fn edit(
     let mut line = SecretLine::with_capacity(capacity);
     let ended = crate::input::edit(&mut line, next);
     (ended, line.as_str().to_owned())
+}
+
+/// Where `swap_forbidden` looks for the process's group in the given /proc/self/cgroup and
+/// /proc/self/mountinfo: the cgroup2 mount's ID, the group's folder, and how many groups above it
+/// the mount shows; `None` where it answers false unread.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn cgroup_place(membership: &[u8], mounts: &[u8]) -> Option<(u64, std::path::PathBuf, usize)> {
+    crate::swap::cgroup::place(membership, mounts)
+        .map(|place| (place.mount, place.folder, place.above))
 }
 
 /// A worker's channel in memory: it reads `input` and keeps what is written.
