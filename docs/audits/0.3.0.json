@@ -10221,7 +10221,7 @@
       "fixCommits": [
         "d4dfa0f",
         "650996f",
-        "a4f06bd"
+        "14354b5"
       ],
       "verificationCommit": null,
       "evidence": "The ordinary multi-value destructor-panic test passes. Dropping a later caught payload can still skip the page wipe, and a value whose Zeroize panics misses its Drop. AUD-028-SEC007. Page wipe before later payloads in `650996f` (AUD-028-SEC007, verified); cuts and the WebAssembly backend in `a4f06bd` (AUD-029-SEC007). AUD-027 · AUD-028"
@@ -10312,7 +10312,7 @@
       },
       "fixCommits": [
         "7c94269",
-        "a4f06bd"
+        "14354b5"
       ],
       "verificationCommit": null,
       "evidence": "The new error exposes unconfirmed termination. The duplicate cleanup path can misclassify an already ended child. See AUD-029-API001. No native Windows run. One cleanup owner from `a4f06bd` (AUD-029-API001). AUD-029."
@@ -10388,7 +10388,7 @@
       },
       "fixCommits": [
         "e0c5b6d",
-        "4569e0d"
+        "5bc5a95"
       ],
       "verificationCommit": null,
       "evidence": "Readiness-slice checks and writer lifetime accounting improved. The fallback can still block inside write, which the held-output role does not establish. See AUD-029-SEC006. The copy that waited is gone in `4569e0d`: every write goes through a descriptor that does not wait (AUD-029-SEC006). AUD-029."
@@ -10419,7 +10419,7 @@
       },
       "fixCommits": [
         "e0c5b6d",
-        "4569e0d"
+        "5bc5a95"
       ],
       "verificationCommit": null,
       "evidence": "Handler quiescence and owned Windows handler copy improve restoration. Unix and Windows normal endpoints can still fall back to unstable handles. See AUD-029-SEC004. Readings own copies of every endpoint from `4569e0d` (AUD-029-SEC004). AUD-029."
@@ -10465,7 +10465,7 @@
       },
       "fixCommits": [
         "e0c5b6d",
-        "4569e0d"
+        "5bc5a95"
       ],
       "verificationCommit": null,
       "evidence": "Record extraction is now in place and a wipe is attempted. The padding contract of the new destructor remains open as AUD-029-SEC003. The wipe reads no padding from `4569e0d` (AUD-029-SEC003). AUD-029."
@@ -10473,18 +10473,18 @@
     {
       "id": "AUD-029-SEC001",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "Swap policy can be attributed to the wrong mounted object",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "c5b1333"
+        "65370ad"
       ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "The exact host fixture supports the mount and process-membership check in a shared descriptor table. The leader descriptor lookup leaves policy attribution open. See AUD-030-SEC001. AUD-030."
+      "evidence": "The exact host fixture supports the mount and process-membership check in a shared descriptor table. The leader descriptor lookup leaves policy attribution open. See AUD-030-SEC001. With AUD-030-SEC001, the calling thread's descriptor table. AUD-030."
     },
     {
       "id": "AUD-029-SEC002",
@@ -10496,7 +10496,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "c5b1333"
+        "65370ad"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -10512,7 +10512,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "4569e0d"
+        "5bc5a95"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -10530,7 +10530,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "4569e0d"
+        "5bc5a95"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -10548,7 +10548,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "4569e0d"
+        "5bc5a95"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -10557,20 +10557,20 @@
     {
       "id": "AUD-029-SEC006",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "Private-screen output can outlast cancellation and the panic cleanup budget",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "4569e0d"
+        "5bc5a95"
       ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-028-SEC004"
       ],
-      "evidence": "The Unix blocking fallback is gone. The exact prepared and isolated Linux roles passed. The deadline still has an unbounded stale-session path and a late-start path. See AUD-030-SEC002. AUD-030."
+      "evidence": "The Unix blocking fallback is gone. The exact prepared and isolated Linux roles passed. The deadline still has an unbounded stale-session path and a late-start path. See AUD-030-SEC002. With AUD-030-SEC002, every path of the hook bounded. AUD-030."
     },
     {
       "id": "AUD-029-SEC007",
@@ -10582,7 +10582,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "a4f06bd"
+        "14354b5"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [
@@ -10600,7 +10600,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "a4f06bd"
+        "14354b5"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -10611,18 +10611,18 @@
     {
       "id": "AUD-029-API002",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Unix terminal worker does not verify the terminal reopened by name",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "4569e0d"
+        "5bc5a95"
       ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "The code retains and validates a node and refuses default PTY controller paths. The exact Linux role passed. Node identity still does not identify every live terminal instance. See AUD-030-API001. AUD-030."
+      "evidence": "The code retains and validates a node and refuses default PTY controller paths. The exact Linux role passed. Node identity still does not identify every live terminal instance. See AUD-030-API001. With AUD-030-API001, controllers told by their class. AUD-030."
     },
     {
       "id": "AUD-029-API003",
@@ -10634,7 +10634,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "4569e0d"
+        "5bc5a95"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [
@@ -10652,7 +10652,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "4569e0d"
+        "5bc5a95"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [
@@ -10670,7 +10670,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "0fa1a16"
+        "4ca7a97"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -10686,7 +10686,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "c5b1333"
+        "65370ad"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [
@@ -10704,7 +10704,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "0fa1a16"
+        "4ca7a97"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -10720,7 +10720,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "0fa1a16"
+        "4ca7a97"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -10736,7 +10736,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "0fa1a16"
+        "4ca7a97"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -10745,18 +10745,18 @@
     {
       "id": "AUD-029-DOC003",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Hidden-input documentation states conflicting signal latency conditions",
       "foundIn": {
         "auditId": "AUD-029",
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "0fa1a16"
+        "4ca7a97"
       ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "The API includes the wait/read gap and different Windows behavior. Rustdoc and the technical reference retain contradictory wording. See AUD-030-DOC001. AUD-030."
+      "evidence": "The API includes the wait/read gap and different Windows behavior. Rustdoc and the technical reference retain contradictory wording. See AUD-030-DOC001. With AUD-030-DOC001, one contract per system everywhere. AUD-030."
     },
     {
       "id": "AUD-029-DOC004",
@@ -10768,7 +10768,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "0fa1a16"
+        "4ca7a97"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -10777,186 +10777,210 @@
     {
       "id": "AUD-030-SEC001",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "Swap policy uses the leader’s descriptor table",
       "foundIn": {
         "auditId": "AUD-030",
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "65370ad"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-029-SEC001"
       ],
-      "evidence": "Source and contract review. AUD-030."
+      "evidence": "Source and contract review. Descriptors resolve through `/proc/thread-self/fd` and `fdinfo`, the calling thread's table. `limits_come_only_from_the_process_own_folder` also runs the check in a thread with a table of its own (`unshare(CLONE_FILES)`); `/proc/self` in either place is killed. AUD-030."
     },
     {
       "id": "AUD-030-SEC002",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "Panic cleanup can wait without its deadline",
       "foundIn": {
         "auditId": "AUD-030",
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "5bc5a95"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-029-SEC006"
       ],
-      "evidence": "Source and contract review. AUD-030."
+      "evidence": "Source and contract review. Leaves take turns (`LEAVING`, bounded by the deadline); the hook's paths do no close; `turn_by` refuses a free turn past its deadline; the Windows deadline write checks expiry before it starts; Unix waits are clamped to the time left. `a_leave_with_a_deadline_waits_for_its_turn_no_longer` and `a_wait_for_room_ends_by_its_deadline` (a full pseudo-terminal, 5 ms left); ignoring either is killed. A Windows test of `turn_by` past its deadline runs in CI. The Windows paths and the abort-build hook are source only. AUD-030."
     },
     {
       "id": "AUD-030-SEC003",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "PrivateScreen can change input mode when Windows screen admission fails",
       "foundIn": {
         "auditId": "AUD-030",
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "5bc5a95"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "Source and contract review. AUD-030."
+      "evidence": "Source and contract review. `screen_open` asks `GetConsoleScreenBufferInfo` before any mode change; `screen_close` gives the mode back for a session let go without its leave; `shows_output` compares screen buffers, and a hidden reading needs a console input buffer (`GetNumberOfConsoleInputEvents`). Clippy for Windows GNU passed; no native run. AUD-030."
     },
     {
       "id": "AUD-030-API001",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Unix confuses a PTY multiplexer node with a terminal instance",
       "foundIn": {
         "auditId": "AUD-030",
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "5bc5a95"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-029-API002"
       ],
-      "evidence": "Source and contract review. AUD-030."
+      "evidence": "Source and contract review. A controller is no terminal in `terminal_for` and `terminal_node`: on Linux and Android by its device from `fstat`, the multiplexer (5, 2) or an old BSD controller (major 2), which the crate's filter allows; on Apple by `TIOCPTYGNAME`, any refusal but ENOTTY or EINVAL counting as a controller. `/dev/ptmx` and `/dev/pts/ptmx` stay in the name list. Unit test `a_controller_is_no_terminal` and two controllers in `one_terminal_is_told_from_another`; the `on-a-terminal` role, now with its streams piped, gives the worker `/dev/null` for a controller on standard input; dropping the device check is killed. AUD-030."
     },
     {
       "id": "AUD-030-API002",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Windows hidden input can switch without a restoration handle",
       "foundIn": {
         "auditId": "AUD-030",
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "5bc5a95"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-029-SEC004"
       ],
-      "evidence": "Source and contract review. AUD-030."
+      "evidence": "Source and contract review. A reading without its lease or the handler's copy of the input handle is refused before the switch, the claim given back. No native run. AUD-030."
     },
     {
       "id": "AUD-030-API003",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Windows worker startup can report a non-timeout error after expiry",
       "foundIn": {
         "auditId": "AUD-030",
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "14354b5"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-028-API001"
       ],
-      "evidence": "Source and contract review. AUD-030."
+      "evidence": "Source and contract review. Each preparation step, the suspended start and its cleanup, and the accept map an error past the deadline to `TimedOut`, keeping its text; the accept looks at the time before the worker's end. No native run. AUD-030."
     },
     {
       "id": "AUD-030-API004",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Overlapping Windows cleanup can send the screen exit twice",
       "foundIn": {
         "auditId": "AUD-030",
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "5bc5a95"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-028-API003"
       ],
-      "evidence": "Source and contract review. AUD-030."
+      "evidence": "Source and contract review. One leave at a time (`LEAVING`), each reading the phase in its turn and publishing CLEARED in it. The overlap needs the abort-build hook: source only. AUD-030."
     },
     {
       "id": "AUD-030-BLD001",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Cgroup fuzz accepts a different mount ID grammar from the parser",
       "foundIn": {
         "auditId": "AUD-030",
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "65370ad"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-029-BLD002"
       ],
-      "evidence": "Source and contract review. AUD-030."
+      "evidence": "Source and contract review. Mount IDs must be written as the kernel writes them; `a_group_is_read_byte_for_byte_or_not_at_all` refuses `030`, `+30` and a leading space, and a line that ends at its type; dropping either check is killed. AUD-030."
     },
     {
       "id": "AUD-030-BLD002",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Fuzz-only line helper can loop after a non-progress refusal",
       "foundIn": {
         "auditId": "AUD-030",
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "65370ad"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "Source and contract review. AUD-030."
+      "evidence": "Source and contract review. `secret_lines` ends on a refusal that takes no byte; its rustdoc and the API row say so. `lines` fuzz 30 s, exit 0; the allocation refusal itself is not exercised. AUD-030."
     },
     {
       "id": "AUD-030-DOC001",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Hidden-input latency claims still differ across references",
       "foundIn": {
         "auditId": "AUD-030",
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "4ca7a97"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-029-DOC003"
       ],
-      "evidence": "Source and contract review. AUD-030."
+      "evidence": "Source and contract review. `CtrlC::Signal` rustdoc, API.md and TECHNICAL.md give one contract per system; the unqualified 100 ms sentence is gone. AUD-030."
     },
     {
       "id": "AUD-030-DOC002",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "The API guide names an obsolete cgroup fuzz hook",
       "foundIn": {
         "auditId": "AUD-030",
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "4ca7a97"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "Source and contract review. AUD-030."
+      "evidence": "Source and contract review. The fuzz table names `cgroup_place` and its result. AUD-030."
     },
     {
       "id": "AUD-030-DOC003",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "CI documentation overstates cross-target Clippy limits",
       "foundIn": {
         "auditId": "AUD-030",
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "4ca7a97"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "Source and contract review. AUD-030."
+      "evidence": "Source and contract review. AGENTS.md and ci.yml say the two native runners lint because `rust-toolchain.toml` lists neither target, and that a cross lint and a native run are separate evidence. AUD-030."
     }
   ]
 }
