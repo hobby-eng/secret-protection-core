@@ -33,12 +33,28 @@ const FRAME_LIMIT: usize = isize::MAX.unsigned_abs() - (256 << 10);
 /// it required before sending a request. A worker must confirm [`Protection::WholeProcess`].
 /// Linux closes inherited nonstandard descriptors during spawn. Windows disables inheritance and
 /// uses a named pipe in an AppContainer without network capabilities.
+///
+/// A worker belongs to the thread that started it, which alone calls, ends and drops it: on Linux
+/// and Android another thread may have a descriptor table of its own, where the worker's numbers
+/// name other files. It is neither `Send` nor `Sync`:
+///
+/// ```compile_fail
+/// fn sent<T: Send>() {}
+/// sent::<secret_protection_core::Worker>();
+/// ```
+///
+/// ```compile_fail
+/// fn shared<T: Sync>() {}
+/// shared::<secret_protection_core::Worker>();
+/// ```
 pub struct Worker {
     process: crate::os::WorkerProcess,
     isolation: Isolation,
     broken: bool,
     /// Whether the worker ended, once it was ended.
     ended: Option<bool>,
+    /// Neither `Send` nor `Sync`.
+    bound: std::marker::PhantomData<*const ()>,
 }
 
 /// Why the parent could not admit a worker. It sent no request and attempts to clean up any
@@ -145,6 +161,7 @@ impl Worker {
                 isolation,
                 broken: false,
                 ended: None,
+                bound: std::marker::PhantomData,
             }),
             Err(error) => {
                 process.finish();
