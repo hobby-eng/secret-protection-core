@@ -111,8 +111,63 @@ impl<T: Zeroize> Drop for Typed<T> {
     fn drop(&mut self) {
         // A child of `fork` leaves its parent's values alone: they are gone there, or zeros.
         if self.pages.here() {
-            self.truncate(0);
+            // A value's own wipe or drop that panics still leaves the pages wiped whole after.
+            let dropped =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.truncate(0)));
             self.pages.wipe_any();
+            #[cfg(test)]
+            WIPED.with(|wiped| wiped.set(wiped.get() + 1));
+            if let Err(panic) = dropped {
+                std::panic::resume_unwind(panic);
+            }
         }
+    }
+}
+
+/// How many stores this thread wiped whole on their drop, for the tests.
+#[cfg(test)]
+#[cfg_attr(
+    target_os = "android",
+    expect(
+        clippy::missing_const_for_thread_local,
+        reason = "the initializer is const; clippy 1.99 misreads Android's thread_local! expansion"
+    )
+)]
+mod wiped {
+    thread_local! {
+        pub(super) static WIPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+}
+#[cfg(test)]
+use wiped::WIPED;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A value whose own drop panics, as a program's type may.
+    struct Panicking(u64);
+
+    impl Zeroize for Panicking {
+        fn zeroize(&mut self) {
+            self.0 = 0;
+        }
+    }
+
+    impl Drop for Panicking {
+        fn drop(&mut self) {
+            panic!("a value's own drop panics");
+        }
+    }
+
+    /// A value whose drop panics still leaves the pages wiped whole, and the panic goes on.
+    #[test]
+    fn a_panicking_value_still_leaves_the_pages_wiped() {
+        let before = WIPED.with(std::cell::Cell::get);
+        let mut values = Typed::try_new(4).unwrap();
+        assert!(values.push(Panicking(7)).is_ok());
+        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(values)));
+        assert!(dropped.is_err());
+        assert_eq!(WIPED.with(std::cell::Cell::get), before + 1);
     }
 }
