@@ -189,6 +189,15 @@ pub(crate) fn refuse_changes(count: u32) {
     REFUSALS.set(count);
 }
 
+/// Gives this thread a descriptor table of its own, a copy, for the tests of code that must use
+/// the calling thread's descriptors; whether it did, as a sandbox may refuse.
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+#[allow(unsafe_code, reason = "unshare is a foreign function")]
+pub(crate) fn own_descriptor_table() -> bool {
+    // SAFETY: unshare takes a flag and copies the table for this thread alone.
+    unsafe { libc::unshare(libc::CLONE_FILES) == 0 }
+}
+
 /// Whether a test asked for this change of access to be refused.
 #[cfg(all(test, unix))]
 fn refused_for_a_test() -> bool {
