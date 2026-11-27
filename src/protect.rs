@@ -65,8 +65,8 @@ pub enum SecretError {
     /// back before any byte was put in them. A lock limit, such as `RLIMIT_MEMLOCK`, is the usual
     /// reason.
     NotLocked,
-    /// The system gave no pages for a work area, or for a buffer made with [`Secret::try_zeroed`]
-    /// or [`SecretVec::try_with_capacity`].
+    /// The system gave no pages for a work area, or for a buffer made with
+    /// [`Secret::try_with_capacity`], [`Secret::try_zeroed`] or [`SecretVec::try_with_capacity`].
     NoMemory,
     /// The pages lack this guarantee, which `require` asked for.
     NotGuaranteed(Guarantee),
@@ -298,7 +298,7 @@ impl WorkArea {
 
     /// Wipes the whole area in place, with writes the compiler keeps, as its drop does: between
     /// the rounds of a computation that keeps one area, such as a password hash's memory. An area
-    /// never borrowed for writing is zero already and is left untouched, its pages uncommitted.
+    /// never borrowed for writing still holds the zeros it was made with, and is left untouched.
     pub fn wipe(&mut self) {
         if self.writable_borrowed && self.pages.here() {
             self.pages.as_mut_slice().zeroize();
