@@ -28,7 +28,7 @@ pub fn read_secret_line(capacity: usize) -> io::Result<Option<Secret>> {
     }
     // Each byte passes through the stack on its way into the line: wiped after.
     crate::stack::with_cleared(super::READING_STACK_BYTES, || {
-        line_of(capacity, crate::os::read_input_byte)
+        line_of(capacity, crate::os::input_bytes()?)
     })
 }
 

@@ -212,6 +212,206 @@ pub(crate) fn fork_guards_role() {
     );
 }
 
+/// Starts the `screen-session` role and expects it to end well.
+pub(crate) fn a_private_screen_writes_to_its_own_session_only() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .env(crate::ROLE, "screen-session")
+        .env("TERM", "xterm")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    crate::support::role_ended("screen-session", output.status, &output.stderr);
+}
+
+/// The `screen-session` role: a private screen writes to the terminal it was entered on after
+/// standard error goes elsewhere; once a handler's way out left it, it writes nothing more; and
+/// the guard of a session that was left cannot leave the next one.
+pub(crate) fn screen_session_role() {
+    let (Some((first_controller, first)), Some((second_controller, second))) =
+        (pseudo_terminal(), pseudo_terminal())
+    else {
+        crate::support::skip_role("no pseudo-terminal");
+    };
+    // SAFETY: dup and dup2 take integers; the descriptors are this process's.
+    let saved_error = unsafe {
+        let saved = libc::dup(2);
+        assert!(saved >= 0);
+        assert_eq!(libc::dup2(first.as_raw_fd(), 2), 2);
+        OwnedFd::from_raw_fd(saved)
+    };
+    let screen = PrivateScreen::enter().unwrap();
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::dup2(second.as_raw_fd(), 2) }, 2);
+    screen.write("first words").unwrap();
+    protect::restore_terminal_on_signal();
+    let after = screen
+        .write("after the way out")
+        .map_err(|error| error.kind());
+    let next = PrivateScreen::enter().unwrap();
+    drop(screen);
+    let still_up = PrivateScreen::is_up();
+    next.write("second words").unwrap();
+    let left = next.leave().map_err(|error| error.to_string());
+    // SAFETY: dup2 takes integers; standard error comes back for the checks below.
+    unsafe { libc::dup2(saved_error.as_raw_fd(), 2) };
+    let first_shown = shown(&first_controller);
+    let second_shown = shown(&second_controller);
+    assert!(first_shown.contains("first words"), "{first_shown:?}");
+    assert!(
+        first_shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"),
+        "{first_shown:?}"
+    );
+    assert!(after.is_err());
+    assert!(
+        !first_shown.contains("after the way out"),
+        "{first_shown:?}"
+    );
+    assert!(!second_shown.contains("first words"), "{second_shown:?}");
+    assert!(still_up, "the old guard left the new session");
+    assert_eq!(left, Ok(()));
+    assert!(second_shown.starts_with("\x1b[?1049h"), "{second_shown:?}");
+    assert!(second_shown.contains("second words"), "{second_shown:?}");
+    assert_eq!(
+        second_shown.matches("\x1b[?1049l").count(),
+        1,
+        "{second_shown:?}"
+    );
+}
+
+/// Starts the `screen-isolated` role and expects it to end well.
+#[cfg(target_os = "linux")]
+pub(crate) fn a_private_screen_entered_after_isolation_is_cleared() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .env(crate::ROLE, "screen-isolated")
+        .env("TERM", "xterm")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    crate::support::role_ended("screen-isolated", output.status, &output.stderr);
+}
+
+/// The `screen-isolated` role: after isolation, where Linux refuses to open the terminal again
+/// and the screen writes through a copy of standard error, a text longer than one write shows
+/// whole, and a handler's way out clears the screen and refuses what comes after.
+#[cfg(target_os = "linux")]
+pub(crate) fn screen_isolated_role() {
+    let Some((controller, terminal)) = pseudo_terminal() else {
+        crate::support::skip_role("no pseudo-terminal");
+    };
+    let mut name = [0 as libc::c_char; 256];
+    // SAFETY: ttyname_r writes a NUL-terminated name of at most the buffer's length into it.
+    let named = unsafe { libc::ttyname_r(terminal.as_raw_fd(), name.as_mut_ptr(), name.len()) };
+    assert_eq!(named, 0);
+    // SAFETY: dup and dup2 take integers; the descriptors are this process's.
+    let saved_error = unsafe {
+        let saved = libc::dup(2);
+        assert!(saved >= 0);
+        assert_eq!(libc::dup2(terminal.as_raw_fd(), 2), 2);
+        OwnedFd::from_raw_fd(saved)
+    };
+    let _isolation = protect::Isolation::enter();
+    // SAFETY: the name is NUL-terminated (above), and open only reads it.
+    let reopened = unsafe { libc::open(name.as_ptr(), libc::O_WRONLY | libc::O_NOCTTY) };
+    if reopened >= 0 {
+        // SAFETY: dup2 takes integers; standard error comes back for the message.
+        unsafe { libc::dup2(saved_error.as_raw_fd(), 2) };
+        crate::support::skip_role("isolation here does not refuse opening the terminal again");
+    }
+    let words = "isolated words ".repeat(20);
+    let screen = PrivateScreen::enter().map_err(|error| error.to_string());
+    let written = match &screen {
+        Ok(screen) => screen.write(&words).map_err(|error| error.to_string()),
+        Err(error) => Err(error.clone()),
+    };
+    protect::restore_terminal_on_signal();
+    let refused_after = screen
+        .as_ref()
+        .is_ok_and(|screen| screen.write("after the way out").is_err());
+    drop(screen);
+    // SAFETY: dup2 takes integers; standard error comes back for the checks below.
+    unsafe { libc::dup2(saved_error.as_raw_fd(), 2) };
+    let shown = shown(&controller);
+    assert_eq!(written, Ok(()), "{shown:?}");
+    assert!(refused_after);
+    assert!(shown.starts_with("\x1b[?1049h"), "{shown:?}");
+    assert!(shown.contains(&words), "{shown:?}");
+    assert!(shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{shown:?}");
+    assert!(!shown.contains("after the way out"), "{shown:?}");
+}
+
+/// Starts the `screen-held` role and expects it to end well.
+#[cfg(target_os = "linux")]
+pub(crate) fn a_clearing_the_handler_could_not_write_is_written_by_the_leave() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .env(crate::ROLE, "screen-held")
+        .env("TERM", "xterm")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    crate::support::role_ended("screen-held", output.status, &output.stderr);
+}
+
+/// The `screen-held` role: on a terminal whose output is stopped a handler's clearing does not go
+/// out; the screen stays up with its writes refused, and its leave, once output resumes, writes the
+/// clearing once.
+#[cfg(target_os = "linux")]
+pub(crate) fn screen_held_role() {
+    let Some((controller, terminal)) = pseudo_terminal() else {
+        crate::support::skip_role("no pseudo-terminal");
+    };
+    // SAFETY: dup and dup2 take integers; the descriptors are this process's.
+    let saved_error = unsafe {
+        let saved = libc::dup(2);
+        assert!(saved >= 0);
+        assert_eq!(libc::dup2(terminal.as_raw_fd(), 2), 2);
+        OwnedFd::from_raw_fd(saved)
+    };
+    let screen = PrivateScreen::enter().map_err(|error| error.to_string());
+    let written = match &screen {
+        Ok(screen) => screen
+            .write("held words")
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.clone()),
+    };
+    // SAFETY: tcflow takes a descriptor and a constant.
+    let stopped = unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOOFF) };
+    protect::restore_terminal_on_signal();
+    let up = PrivateScreen::is_up();
+    // SAFETY: as above.
+    let resumed = unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOON) };
+    let refused = screen
+        .as_ref()
+        .is_ok_and(|screen| screen.write("refused words").is_err());
+    let left = screen.map(|screen| screen.leave().map_err(|error| error.to_string()));
+    let up_after = PrivateScreen::is_up();
+    // SAFETY: dup2 takes integers; standard error comes back for the checks below.
+    unsafe { libc::dup2(saved_error.as_raw_fd(), 2) };
+    let shown = shown(&controller);
+    assert_eq!(written, Ok(()), "{shown:?}");
+    assert_eq!((stopped, resumed), (0, 0));
+    assert!(
+        up,
+        "a clearing that did not go out counted the screen as left"
+    );
+    assert!(refused);
+    assert_eq!(left, Ok(Ok(())));
+    assert!(!up_after);
+    assert!(shown.contains("held words"), "{shown:?}");
+    assert!(!shown.contains("refused words"), "{shown:?}");
+    assert_eq!(
+        shown.matches("\x1b[2J\x1b[H\x1b[?1049l").count(),
+        1,
+        "{shown:?}"
+    );
+    assert!(shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{shown:?}");
+}
+
 /// A new pseudo-terminal: its controller, and the terminal end; `None` where the system has
 /// none to give.
 pub(crate) fn pseudo_terminal() -> Option<(OwnedFd, OwnedFd)> {

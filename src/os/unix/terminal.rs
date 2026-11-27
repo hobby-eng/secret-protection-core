@@ -64,8 +64,8 @@ pub(crate) struct HiddenTerminal {
     /// as a read in line-editing mode waits for a whole line.
     draining: Option<libc::termios>,
     restored: bool,
-    /// Whether it holds the slot a signal handler restores from.
-    claimed: bool,
+    /// The generation of its claim of the slot a signal handler restores from, where it holds it.
+    lease: Option<usize>,
     /// The terminal it switched, among those [`SWITCHED`] holds.
     device: libc::dev_t,
     /// The process that switched it: a child of `fork` that drops a copy leaves the terminal alone.
@@ -155,7 +155,7 @@ impl HiddenTerminal {
             original,
             draining: None,
             restored: false,
-            claimed: HANDLER.claim(input, &original),
+            lease: HANDLER.claim(input, &original),
             device,
             switched_by: std::process::id(),
         };
@@ -192,7 +192,7 @@ impl HiddenTerminal {
     /// Whether a signal handler took up putting back the settings this terminal holds the slot
     /// for, whether or not its calls went through.
     fn cancelled_by_signal(&self) -> bool {
-        self.claimed && HANDLER.cancelled.load(Ordering::Acquire)
+        cancelled_in(self.lease)
     }
 
     /// `result`, or `Interrupted` where a signal handler has put the settings back meanwhile,
@@ -229,8 +229,8 @@ impl HiddenTerminal {
     /// Once a signal handler has put the settings back, every reading is `Interrupted`. A handler
     /// of this thread runs only while the reading waits, never between a look at its mark and a read.
     pub(crate) fn next_char(&mut self, interruptible: bool) -> io::Result<Option<char>> {
-        let (input, claimed) = (self.input, self.claimed);
-        let cancelled = move || claimed && HANDLER.cancelled.load(Ordering::Acquire);
+        let (input, lease) = (self.input, self.lease);
+        let cancelled = move || cancelled_in(lease);
         let mut first = true;
         crate::input::utf8_char(|byte| {
             loop {
@@ -310,7 +310,7 @@ impl HiddenTerminal {
         } else {
             Ok(())
         };
-        if std::mem::take(&mut self.claimed) {
+        if self.lease.take().is_some() {
             HANDLER.release();
         }
         switched_now().retain(|&device| device != self.device);
@@ -348,7 +348,10 @@ impl HiddenTerminal {
     /// flush of the input that waited and the settings. Keys typed after its restore showed, and
     /// stay for the next reader where its flush went through.
     fn put_back_after_handler(&mut self) -> io::Result<()> {
-        let flushed = HANDLER.flushed.load(Ordering::Acquire) || flush_input(self.input).is_ok();
+        let flushed = self
+            .lease
+            .is_some_and(|lease| HANDLER.flushed.load(Ordering::Acquire) == lease)
+            || flush_input(self.input).is_ok();
         self.set_original()?;
         if !flushed {
             return Err(io::Error::other(
@@ -373,26 +376,38 @@ impl HiddenTerminal {
     /// whether it reached the end of what was waiting. On Linux such a read first takes in the
     /// input still on its way to the terminal.
     fn drain(&mut self) -> bool {
-        let claimed = self.claimed;
-        drop_waiting(self.input, DRAINED, || {
-            claimed && HANDLER.cancelled.load(Ordering::Acquire)
-        })
+        let lease = self.lease;
+        drop_waiting(self.input, DRAINED, move || cancelled_in(lease))
     }
 }
 
 /// Every signal blocked on this thread while it lives, and the mask it found put back after: a
 /// handler of this thread then runs only where [`wait_readable`] unblocks them for its wait.
-struct SignalsBlocked {
-    before: libc::sigset_t,
+pub(super) struct SignalsBlocked {
+    pub(super) before: libc::sigset_t,
 }
 
 impl SignalsBlocked {
-    fn new() -> io::Result<Self> {
-        // SAFETY: all-zero sets are valid; sigfillset fills one, and pthread_sigmask reads it and
-        // writes the mask it replaces into the other, both living for the calls.
+    pub(super) fn new() -> io::Result<Self> {
+        Self::all_but(None)
+    }
+
+    /// Every signal but SIGTTOU, for a write to a terminal: a background job that writes where
+    /// `stty tostop` is set is still stopped.
+    pub(super) fn for_output() -> io::Result<Self> {
+        Self::all_but(Some(libc::SIGTTOU))
+    }
+
+    fn all_but(kept: Option<libc::c_int>) -> io::Result<Self> {
+        // SAFETY: all-zero sets are valid; sigfillset fills one and sigdelset takes one signal out,
+        // and pthread_sigmask reads it and writes the mask it replaces into the other, both living
+        // for the calls.
         unsafe {
             let mut all: libc::sigset_t = std::mem::zeroed();
             libc::sigfillset(&raw mut all);
+            if let Some(signal) = kept {
+                libc::sigdelset(&raw mut all, signal);
+            }
             let mut before: libc::sigset_t = std::mem::zeroed();
             match libc::pthread_sigmask(libc::SIG_BLOCK, &raw const all, &raw mut before) {
                 0 => Ok(Self { before }),
@@ -412,6 +427,58 @@ impl Drop for SignalsBlocked {
                 std::ptr::null_mut(),
             )
         };
+    }
+}
+
+/// The threads of this process at a step that must end before a terminal's claim or a descriptor
+/// changes hands, counted with the process's id: a child of `fork` inherits a count of threads it
+/// does not have, and leaves it aside. Atomics alone, so signal handlers count themselves too.
+pub(super) struct Busy(AtomicUsize);
+
+/// The low bits count, the others hold the process id; Linux's ids stay below 2^22. A descendant
+/// whose id comes round to that of the ancestor that left a count behind takes it for its own.
+const COUNT_BITS: u32 = if usize::BITS == 64 { 16 } else { 10 };
+const COUNT: usize = (1 << COUNT_BITS) - 1;
+
+impl Busy {
+    pub(super) const fn new() -> Self {
+        Self(AtomicUsize::new(0))
+    }
+
+    fn stamp() -> usize {
+        // getpid may be called in a handler.
+        usize::try_from(std::process::id()).unwrap_or(0) << COUNT_BITS
+    }
+
+    pub(super) fn enter(&self) {
+        let stamp = Self::stamp();
+        let _ = self
+            .0
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
+                // A full count stays full rather than carry into the id.
+                Some(if word & !COUNT != stamp {
+                    stamp | 1
+                } else if word & COUNT < COUNT {
+                    word + 1
+                } else {
+                    word
+                })
+            });
+    }
+
+    pub(super) fn leave(&self) {
+        let stamp = Self::stamp();
+        let _ = self
+            .0
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
+                (word & !COUNT == stamp && word & COUNT != 0).then(|| word - 1)
+            });
+    }
+
+    /// Whether a thread of this process is at that step now.
+    pub(super) fn busy(&self) -> bool {
+        let word = self.0.load(Ordering::SeqCst);
+        word & COUNT != 0 && word & !COUNT == Self::stamp()
     }
 }
 
@@ -477,6 +544,11 @@ fn drop_waiting(input: RawFd, budget: usize, stop: impl Fn() -> bool) -> bool {
     let mut sink = Zeroizing::new([0u8; 256]);
     let mut left = budget;
     loop {
+        // From the look at the mark through the read every signal waits: a handler of this thread
+        // runs between reads only, never puts the terminal back between the look and the read.
+        let Ok(blocked) = SignalsBlocked::new() else {
+            return false;
+        };
         if stop() {
             return false;
         }
@@ -486,10 +558,12 @@ fn drop_waiting(input: RawFd, budget: usize, stop: impl Fn() -> bool) -> bool {
         let most = sink.len().min(left);
         // SAFETY: read writes at most `most` bytes, within the buffer, which lives for the call.
         let read = unsafe { libc::read(input, sink.as_mut_ptr().cast(), most) };
+        let error = io::Error::last_os_error();
+        drop(blocked);
         match usize::try_from(read) {
             Ok(0) => return true,
             Ok(read) => left = left.saturating_sub(read),
-            Err(_) => match io::Error::last_os_error().kind() {
+            Err(_) => match error.kind() {
                 io::ErrorKind::Interrupted => {}
                 // Nothing waiting, where another program set the input not to wait.
                 io::ErrorKind::WouldBlock => return true,
@@ -570,11 +644,13 @@ struct HandlerSlot {
     /// The process that claimed it: a child of `fork` inherits the slot, and its handler leaves
     /// the parent's terminal alone.
     claimed_by: AtomicU32,
-    /// Set once a handler takes up the restore, until a terminal claims the slot again: every
-    /// reading ends there. Whether its flush and its settings went through is told apart.
-    cancelled: AtomicBool,
-    flushed: AtomicBool,
-    restored: AtomicBool,
+    /// The generation of the claim a handler took up the restore of, at which every reading of that
+    /// claim ends, and of the claim whose flush went through: a late handler's never matches a
+    /// newer claim's.
+    cancelled: AtomicUsize,
+    flushed: AtomicUsize,
+    /// Handlers of this process at work on a restore now, whom a new claim waits for.
+    acting: Busy,
     generation: AtomicUsize,
     input: AtomicI32,
     input_modes: AtomicUsize,
@@ -585,9 +661,9 @@ struct HandlerSlot {
 static HANDLER: HandlerSlot = HandlerSlot {
     claimed: AtomicBool::new(false),
     claimed_by: AtomicU32::new(0),
-    cancelled: AtomicBool::new(false),
-    flushed: AtomicBool::new(false),
-    restored: AtomicBool::new(false),
+    cancelled: AtomicUsize::new(0),
+    flushed: AtomicUsize::new(0),
+    acting: Busy::new(),
     generation: AtomicUsize::new(0),
     input: AtomicI32::new(-1),
     input_modes: AtomicUsize::new(0),
@@ -596,22 +672,25 @@ static HANDLER: HandlerSlot = HandlerSlot {
 };
 
 impl HandlerSlot {
-    /// Takes the slot for `original`, the settings of `input`; false when another terminal has it.
-    fn claim(&self, input: RawFd, original: &libc::termios) -> bool {
+    /// Takes the slot for `original`, the settings of `input`, and returns the claim's generation;
+    /// `None` when another terminal has it. A handler of this process still at work on an earlier
+    /// claim is waited for, however long, as it would put that claim's settings back over this one;
+    /// a count a `fork` left behind, of a thread the child does not have, is not.
+    fn claim(&self, input: RawFd, original: &libc::termios) -> Option<usize> {
         let (Ok(input_modes), Ok(local_modes)) = (
             usize::try_from(original.c_iflag),
             usize::try_from(original.c_lflag),
         ) else {
-            return false;
+            return None;
         };
         let free =
             (self.claimed).compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed);
         if free.is_err() {
-            return false;
+            return None;
         }
-        self.cancelled.store(false, Ordering::Release);
-        self.flushed.store(false, Ordering::Release);
-        self.restored.store(false, Ordering::Release);
+        while self.acting.busy() {
+            std::thread::yield_now();
+        }
         self.claimed_by.store(std::process::id(), Ordering::Release);
         let generation = self.generation.load(Ordering::Relaxed);
         self.generation
@@ -623,9 +702,9 @@ impl HandlerSlot {
             slot.store(original.c_cc[key], Ordering::Relaxed);
         }
         self.input.store(input, Ordering::Relaxed);
-        self.generation
-            .store(generation.wrapping_add(2), Ordering::Release);
-        true
+        let lease = generation.wrapping_add(2);
+        self.generation.store(lease, Ordering::Release);
+        Some(lease)
     }
 
     /// Gives the slot up, once the settings are back.
@@ -643,6 +722,13 @@ pub(crate) fn restore_on_signal() {
     if HANDLER.claimed_by.load(Ordering::Acquire) != std::process::id() {
         return;
     }
+    HANDLER.acting.enter();
+    restore_claim();
+    HANDLER.acting.leave();
+}
+
+/// The restore of the claim the slot holds, its marks scoped to that claim's generation.
+fn restore_claim() {
     // A few tries: a torn read means a terminal was being claimed meanwhile.
     for _ in 0..4 {
         let before = HANDLER.generation.load(Ordering::Acquire);
@@ -662,30 +748,34 @@ pub(crate) fn restore_on_signal() {
             continue;
         }
         if input >= 0 {
-            // Readings end from here on, whatever the calls below achieve.
-            HANDLER.cancelled.store(true, Ordering::Release);
-            let (flushed, restored) = put_back_from_handler(input, input_modes, local_modes, keys);
-            HANDLER.flushed.store(flushed, Ordering::Release);
-            HANDLER.restored.store(restored, Ordering::Release);
+            // Readings of this claim end from here on, whatever the calls below achieve.
+            HANDLER.cancelled.store(before, Ordering::Release);
+            if put_back_from_handler(input, input_modes, local_modes, keys) {
+                HANDLER.flushed.store(before, Ordering::Release);
+            }
         }
         return;
     }
 }
 
+/// Whether a signal handler took up the restore of the claim `lease`, where there is one.
+fn cancelled_in(lease: Option<usize>) -> bool {
+    lease.is_some_and(|lease| HANDLER.cancelled.load(Ordering::Acquire) == lease)
+}
+
 /// The modes and keys a hidden terminal changed, put back on the terminal on `input`; each call
-/// again when a signal cut it short, a few times at most. Whether the flush and the settings went
-/// through.
+/// again when a signal cut it short, a few times at most. Whether the flush went through.
 fn put_back_from_handler(
     input: RawFd,
     input_modes: usize,
     local_modes: usize,
     keys: [libc::cc_t; CHANGED_KEYS.len()],
-) -> (bool, bool) {
+) -> bool {
     let (Ok(input_modes), Ok(local_modes)) = (
         libc::tcflag_t::try_from(input_modes),
         libc::tcflag_t::try_from(local_modes),
     ) else {
-        return (false, false);
+        return false;
     };
     let interrupted = || io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
     let mut flushed = false;
@@ -701,22 +791,20 @@ fn put_back_from_handler(
     let mut now: libc::termios = unsafe { std::mem::zeroed() };
     // SAFETY: as above; tcgetattr touches nothing else.
     if unsafe { libc::tcgetattr(input, &mut now) } != 0 {
-        return (flushed, false);
+        return flushed;
     }
     now.c_iflag = input_modes;
     now.c_lflag = local_modes;
     for (&key, value) in CHANGED_KEYS.iter().zip(keys) {
         now.c_cc[key] = value;
     }
-    let mut restored = false;
     for _ in 0..4 {
         // SAFETY: a termios that lives for the call, for the terminal on `input`.
-        restored = unsafe { libc::tcsetattr(input, libc::TCSANOW, &now) } == 0;
-        if restored || !interrupted() {
+        if unsafe { libc::tcsetattr(input, libc::TCSANOW, &now) } == 0 || !interrupted() {
             break;
         }
     }
-    (flushed, restored)
+    flushed
 }
 
 /// Whether `descriptor` is a terminal open for `access`, `O_RDONLY` to read or `O_WRONLY` to
@@ -804,24 +892,7 @@ mod tests {
     use crate::input::{LineEnd, edit};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
-    /// A new pseudo-terminal: its controller, and the terminal end, which is no controlling
-    /// terminal of this process.
-    fn pseudo_terminal() -> (OwnedFd, OwnedFd) {
-        // SAFETY: posix_openpt opens a new controller, owned once here; grantpt and unlockpt take
-        // its descriptor; ptsname gives a NUL-terminated name that open reads at once.
-        unsafe {
-            let controller = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
-            assert!(controller >= 0);
-            let controller = OwnedFd::from_raw_fd(controller);
-            assert_eq!(libc::grantpt(controller.as_raw_fd()), 0);
-            assert_eq!(libc::unlockpt(controller.as_raw_fd()), 0);
-            let name = libc::ptsname(controller.as_raw_fd());
-            assert!(!name.is_null());
-            let terminal = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
-            assert!(terminal >= 0);
-            (controller, OwnedFd::from_raw_fd(terminal))
-        }
-    }
+    use crate::os::unix::pseudo_terminal;
 
     /// Switches the terminal end, its prompt going to the same terminal.
     fn hidden(terminal: &OwnedFd) -> io::Result<HiddenTerminal> {
@@ -1083,7 +1154,7 @@ mod tests {
         (0..200)
             .find_map(|_| {
                 let hidden = HiddenTerminal::on(descriptor, None, CtrlC::Signal).ok()?;
-                if hidden.claimed {
+                if hidden.lease.is_some() {
                     return Some(hidden);
                 }
                 drop(hidden);
@@ -1202,6 +1273,40 @@ mod tests {
         drop(first);
         hidden(&terminal)?.restore()
     }
+
+    /// A count left by another process reads as idle and is taken over; this process's counts
+    /// up and down, never past a full count into the id.
+    #[test]
+    fn a_busy_count_belongs_to_its_process() {
+        let other = Busy::stamp().wrapping_add(1 << COUNT_BITS);
+        let busy = Busy(AtomicUsize::new(other | 3));
+        assert!(!busy.busy());
+        busy.leave();
+        assert_eq!(busy.0.load(Ordering::SeqCst), other | 3);
+        busy.enter();
+        assert!(busy.busy());
+        busy.leave();
+        assert!(!busy.busy());
+        let full = Busy(AtomicUsize::new(Busy::stamp() | COUNT));
+        full.enter();
+        assert_eq!(full.0.load(Ordering::SeqCst), Busy::stamp() | COUNT);
+    }
+
+    /// A handler's marks name the claim it acted on: one published late, after a newer claim,
+    /// leaves the newer reading alone.
+    #[test]
+    fn a_late_handler_leaves_a_newer_claim_alone() -> io::Result<()> {
+        let (_controller, terminal) = pseudo_terminal();
+        let mut first = holding_the_slot(terminal.as_raw_fd())?;
+        let old = first.lease.unwrap();
+        first.restore()?;
+        let mut second = holding_the_slot(terminal.as_raw_fd())?;
+        HANDLER.cancelled.store(old, Ordering::Release);
+        HANDLER.flushed.store(old, Ordering::Release);
+        assert!(!second.cancelled_by_signal());
+        second.restore()
+    }
+
     /// Where a handler could not drop the input that waited, the reading's restore drops it,
     /// those keys typed after the handler included.
     #[test]
@@ -1209,7 +1314,7 @@ mod tests {
         let (controller, terminal) = pseudo_terminal();
         let mut hidden = holding_the_slot(terminal.as_raw_fd())?;
         restore_on_signal();
-        HANDLER.flushed.store(false, Ordering::Release);
+        HANDLER.flushed.store(0, Ordering::Release);
         type_keys(&controller, b"k\r");
         let mut entry = libc::pollfd {
             fd: terminal.as_raw_fd(),

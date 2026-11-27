@@ -8,16 +8,19 @@
     reason = "the console and file calls of Windows are foreign functions"
 )]
 
-use std::io;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::mem::ManuallyDrop;
+use std::os::windows::io::FromRawHandle;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_BROKEN_PIPE, ERROR_OPERATION_ABORTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-    SetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, ERROR_OPERATION_ABORTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, SetLastError,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::Console::{
     CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
     ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
@@ -50,8 +53,55 @@ static FLUSHED: AtomicBool = AtomicBool::new(false);
 /// for the one to restore, and leave the echo off after both. A process has one console.
 static SWITCHED: AtomicBool = AtomicBool::new(false);
 
-/// The mode of standard error's console before a private screen asked for control sequences.
+/// The mode of the private screen's console buffer before it asked for control sequences.
 static SCREEN_MODE: AtomicU64 = AtomicU64::new(0);
+
+/// The input's claim and release, a console handler's restore, and a look at the input that takes
+/// a record out, take turns: a handler never flushes between a look and its read, and a late one
+/// never puts its mode back over a newer claim's.
+static TURN: Mutex<()> = Mutex::new(());
+
+/// The private screen's own handle of the console buffer it was entered on, a copy of standard
+/// error's; null while no session holds one.
+static SCREEN_OUTPUT: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(ptr::null_mut());
+
+/// The session [`SCREEN_OUTPUT`] and [`SCREEN_MODE`] were opened for, 0 for none: only that
+/// session puts the mode back and closes the handle.
+static SCREEN_OWNER: AtomicUsize = AtomicUsize::new(0);
+
+/// The private screen's opening, writes, mode and closing, and a console handler's leave, take
+/// turns.
+static SCREEN_TURN: Mutex<()> = Mutex::new(());
+
+/// The turn of `lock`, whatever a panic left in it.
+fn turn_of(lock: &Mutex<()>) -> MutexGuard<'_, ()> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The turn of `lock` within a moment, for a handler, which waits no longer: `None` past it.
+fn turn_soon(lock: &Mutex<()>) -> Option<MutexGuard<'_, ()>> {
+    let start = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(turn) => return Some(turn),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock)
+                if start.elapsed() < Duration::from_millis(50) =>
+            {
+                std::thread::yield_now();
+            }
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        }
+    }
+}
+
+/// `text` as UTF-16 in a buffer that is wiped, whose room is reserved first: no smaller buffer
+/// it outgrew keeps a part of it.
+fn wide(text: &str) -> zeroize::Zeroizing<Vec<u16>> {
+    let mut wide = zeroize::Zeroizing::new(Vec::with_capacity(text.len()));
+    wide.extend(text.encode_utf16());
+    wide
+}
 
 /// A console that shows nothing typed on it until [`HiddenTerminal::restore`] or the drop.
 pub(crate) struct HiddenTerminal {
@@ -106,6 +156,7 @@ impl HiddenTerminal {
         };
         // From the moment before the switch a console handler can put the mode back. Its marks
         // are cleared first: no other reading has the console switched, so none still needs them.
+        let turn = turn_of(&TURN);
         RESTORED.store(false, Ordering::Release);
         FLUSHED.store(false, Ordering::Release);
         let claimed = (SAVED.compare_exchange(
@@ -115,6 +166,7 @@ impl HiddenTerminal {
             Ordering::Relaxed,
         ))
         .is_ok();
+        drop(turn);
         let mut console = Self {
             input,
             outputs: [STD_ERROR_HANDLE, STD_OUTPUT_HANDLE]
@@ -169,7 +221,7 @@ impl HiddenTerminal {
         use windows_sys::Win32::Foundation::{
             ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_INVALID_HANDLE,
         };
-        let wide = zeroize::Zeroizing::new(text.encode_utf16().collect::<Vec<u16>>());
+        let wide = wide(text);
         while let Some(&output) = self.outputs.first() {
             match write_wide(output, &wide) {
                 Err(error)
@@ -246,15 +298,24 @@ impl HiddenTerminal {
     }
 
     /// Whether a key that types a character waits, or comes within `wait`; other input, such as
-    /// a key let go or the window resized, is read and dropped on the way.
+    /// a key let go or the window resized, is read and dropped on the way, 64 records at a time
+    /// between looks at the time and at a console handler's restore.
     pub(crate) fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
         let deadline = Instant::now().checked_add(wait);
         loop {
             if self.claimed && RESTORED.load(Ordering::Acquire) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            if self.key_waiting()? {
-                return Ok(true);
+            match self.key_waiting(64)? {
+                Some(true) => return Ok(true),
+                // More input to look at: the time and the mark come first.
+                None => {
+                    if deadline.is_some_and(|end| Instant::now() >= end) {
+                        return Ok(false);
+                    }
+                    continue;
+                }
+                Some(false) => {}
             }
             let left = deadline.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
             if left.is_zero() {
@@ -271,10 +332,13 @@ impl HiddenTerminal {
         }
     }
 
-    /// Whether the first input waiting is a key pressed that types a character; input before it
-    /// that types none is read and dropped.
-    fn key_waiting(&mut self) -> io::Result<bool> {
-        loop {
+    /// Whether the first input waiting is a key pressed that types a character, input before it
+    /// that types none read and dropped: `Some(false)` with nothing waiting, `None` with `budget`
+    /// records dropped and more to look at. A record is taken out only in its turn, so that no
+    /// handler's flush comes between the look and the read, which would then wait.
+    fn key_waiting(&mut self, budget: usize) -> io::Result<Option<bool>> {
+        for _ in 0..budget {
+            let _turn = turn_of(&TURN);
             // SAFETY: an all-zero INPUT_RECORD is valid, and PeekConsoleInputW writes at most
             // one into it.
             let mut record: INPUT_RECORD = unsafe { std::mem::zeroed() };
@@ -284,14 +348,14 @@ impl HiddenTerminal {
                 return Err(io::Error::last_os_error());
             }
             if count == 0 {
-                return Ok(false);
+                return Ok(Some(false));
             }
             if u32::from(record.EventType) == KEY_EVENT {
                 // SAFETY: a key event's record holds a key event.
                 let key = unsafe { record.Event.KeyEvent };
                 // SAFETY: the character of a key event, as UTF-16, is a plain unit.
                 if key.bKeyDown != 0 && unsafe { key.uChar.UnicodeChar } != 0 {
-                    return Ok(true);
+                    return Ok(Some(true));
                 }
             }
             // SAFETY: as above: takes the record just looked at out of the queue.
@@ -299,6 +363,7 @@ impl HiddenTerminal {
                 return Err(io::Error::last_os_error());
             }
         }
+        Ok(None)
     }
 
     /// Puts back the mode it found, once, and gives up the mode a console handler puts back.
@@ -311,6 +376,7 @@ impl HiddenTerminal {
         }
         let restored = self.put_back();
         if std::mem::take(&mut self.claimed) {
+            let _turn = turn_of(&TURN);
             SAVED.store(0, Ordering::Release);
         }
         SWITCHED.store(false, Ordering::Release);
@@ -349,6 +415,9 @@ impl Drop for HiddenTerminal {
 /// Puts back the input mode that a hidden console changed, if one has it changed, from a console
 /// control handler, which runs in a thread of its own; the keys waiting are dropped first.
 pub(crate) fn restore_on_signal() {
+    let Some(_turn) = turn_soon(&TURN) else {
+        return;
+    };
     let saved = SAVED.load(Ordering::Acquire);
     let Ok(original) = CONSOLE_MODE::try_from(saved & !HELD) else {
         return;
@@ -424,78 +493,204 @@ fn msys_terminal(handle: HANDLE) -> bool {
     (name.starts_with("msys-") || name.starts_with("cygwin-")) && name.contains("-pty")
 }
 
-/// Reads one byte of standard input, which is no console, into `byte`; `false` at the end of the
-/// input, when there is none and when the writer of a pipe has closed it.
-pub(crate) fn read_input_byte(byte: &mut u8) -> io::Result<bool> {
+/// Standard input, which is no console, a byte at a time through a copy of its handle that the
+/// reader owns ([`owned_copy`]); `false` at the end of the input, when there is none and when the
+/// writer of a pipe has closed it.
+pub(crate) fn input_bytes() -> io::Result<impl FnMut(&mut u8) -> io::Result<bool>> {
     let input = standard(STD_INPUT_HANDLE);
-    if input.is_null() {
-        return Ok(false);
-    }
     if input == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
-    let mut read = 0;
-    // SAFETY: ReadFile writes at most one byte, into `byte`, which lives for the call.
-    if unsafe { ReadFile(input, ptr::from_mut(byte), 1, &mut read, ptr::null_mut()) } == 0 {
-        // SAFETY: reads this thread's last error, which ReadFile set.
-        if unsafe { GetLastError() } == ERROR_BROKEN_PIPE {
-            return Ok(false);
-        }
-        return Err(io::Error::last_os_error());
-    }
-    Ok(read == 1)
+    let input = if input.is_null() {
+        None
+    } else {
+        Some(owned_copy(input)?)
+    };
+    // std reads a closed pipe as its end.
+    Ok(move |byte: &mut u8| match &input {
+        None => Ok(false),
+        Some(input) => Ok(Read::read(&mut &*input, std::slice::from_mut(byte))? == 1),
+    })
 }
 
-/// Writes `bytes`, the private screen's sequences, whole to standard error; no allocation, as a
-/// console control handler may call it.
-pub(crate) fn write_screen(bytes: &[u8]) -> io::Result<()> {
-    let output = standard(STD_ERROR_HANDLE);
-    let mut rest = bytes;
-    while !rest.is_empty() {
-        let length = u32::try_from(rest.len()).unwrap_or(u32::MAX);
-        let mut written = 0;
-        // SAFETY: WriteFile reads `length` bytes of `rest`, which live for the call.
-        if unsafe { WriteFile(output, rest.as_ptr(), length, &mut written, ptr::null_mut()) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        match usize::try_from(written) {
-            Ok(0) | Err(_) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(written) => rest = rest.get(written..).unwrap_or_default(),
-        }
-    }
-    Ok(())
+/// A copy of `handle` that this process owns, as a file that closes it: `DuplicateHandle` fails on
+/// a value that names no handle. std reads and writes it with `NtReadFile` and `NtWriteFile`, waits
+/// on the handle where the call is pending, as `ReadFile` and `WriteFile` do, and ends the process
+/// where its own operation is still pending after that wait, rather than return while the kernel
+/// may still write the status block on its stack.
+pub(super) fn owned_copy(handle: HANDLE) -> io::Result<File> {
+    let copy = duplicate(handle)?;
+    // SAFETY: a handle this call made, which nothing else holds; the file closes it.
+    Ok(unsafe { File::from_raw_handle(copy) })
 }
 
-/// Asks standard error's console to carry out control sequences, and refuses unless it reads
-/// back doing so; the mode found comes back when the screen is left ([`screen_left`]).
-pub(crate) fn screen_possible() -> io::Result<()> {
-    let output = standard(STD_ERROR_HANDLE);
-    let found = mode(output)
+/// A new handle of this process for what `handle` names; fails where it names nothing.
+fn duplicate(handle: HANDLE) -> io::Result<HANDLE> {
+    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut copy = ptr::null_mut();
+    // SAFETY: copies a handle value of this process into this process, written into `copy`; a
+    // value that names no handle fails.
+    let copied = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            handle,
+            GetCurrentProcess(),
+            &raw mut copy,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    } != 0;
+    if copied {
+        Ok(copy)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// The session's own handle, as a file that is never closed, written through std as
+/// [`owned_copy`] says.
+///
+/// # Safety
+///
+/// `handle` stays open while the file is used.
+unsafe fn borrowed(handle: HANDLE) -> ManuallyDrop<File> {
+    // SAFETY: the caller keeps the handle open, and `ManuallyDrop` never closes it.
+    ManuallyDrop::new(unsafe { File::from_raw_handle(handle) })
+}
+
+/// Opens the handle the session `id` writes to, in the turn of the writes: a copy of standard
+/// error's console buffer handle, asked to carry out control sequences and refused unless it reads
+/// back doing so. The mode found comes back when the screen is left ([`screen_mode_back`]); a copy
+/// that a session a handler left still holds is closed.
+pub(crate) fn screen_open(id: usize) -> io::Result<()> {
+    let _turn = turn_of(&SCREEN_TURN);
+    let error = standard(STD_ERROR_HANDLE);
+    let found = mode(error)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "standard error is no console"))?;
+    let copy = duplicate(error)?;
     let wanted = found | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
-    // SAFETY: the console output handle of this process, and a mode.
-    let set = unsafe { SetConsoleMode(output, wanted) } != 0;
-    if !set || mode(output).is_none_or(|now| now & wanted != wanted) {
-        // SAFETY: as above, and the mode read before.
-        unsafe { SetConsoleMode(output, found) };
+    // SAFETY: the copy just made, and a mode.
+    let set = unsafe { SetConsoleMode(copy, wanted) } != 0;
+    if !set || mode(copy).is_none_or(|now| now & wanted != wanted) {
+        // SAFETY: as above, the mode read before, and the copy closed once.
+        unsafe {
+            SetConsoleMode(copy, found);
+            CloseHandle(copy);
+        }
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "the console does not carry out control sequences",
         ));
     }
     SCREEN_MODE.store(HELD | u64::from(found), Ordering::Release);
+    SCREEN_OWNER.store(id, Ordering::Release);
+    let old = SCREEN_OUTPUT.swap(copy, Ordering::AcqRel);
+    if !old.is_null() {
+        // SAFETY: a copy this module made, which nothing else holds.
+        unsafe { CloseHandle(old) };
+    }
     Ok(())
 }
 
-/// Puts back the mode standard error's console had before the private screen.
-pub(crate) fn screen_left() {
-    let saved = SCREEN_MODE.swap(0, Ordering::AcqRel);
-    if let Ok(found) = CONSOLE_MODE::try_from(saved & !HELD)
-        && saved & HELD != 0
-    {
-        // SAFETY: the console output handle of this process, and the mode read before.
-        unsafe { SetConsoleMode(standard(STD_ERROR_HANDLE), found) };
+/// Writes `bytes` whole to the session's console buffer while `session` holds, which is asked in
+/// the turn a console handler's leave waits for.
+pub(crate) fn screen_write(bytes: &[u8], session: impl Fn() -> bool) -> io::Result<()> {
+    let _turn = turn_of(&SCREEN_TURN);
+    if !session() {
+        return Err(io::Error::other("the private screen was left"));
     }
+    write_bytes(SCREEN_OUTPUT.load(Ordering::Acquire), bytes)
+}
+
+/// Writes `text` whole to the session's console buffer, as UTF-16 in a buffer that is wiped.
+pub(crate) fn screen_text(text: &str, session: impl Fn() -> bool) -> io::Result<()> {
+    let wide = wide(text);
+    let _turn = turn_of(&SCREEN_TURN);
+    if !session() {
+        return Err(io::Error::other("the private screen was left"));
+    }
+    let output = SCREEN_OUTPUT.load(Ordering::Acquire);
+    if output.is_null() {
+        return Err(io::ErrorKind::NotConnected.into());
+    }
+    write_wide(output, &wide)
+}
+
+/// For a console handler: in the turn of the writes within a moment, where the handle is the
+/// session `id`'s, `session` still holds and the console selects no text, which holds every write until the selection ends, writes the
+/// clearing `bytes` and puts the console's mode back; whether both went through. Otherwise the
+/// screen stays up for a later leave.
+pub(crate) fn screen_leave_now(bytes: &[u8], id: usize, session: impl Fn() -> bool) -> bool {
+    use windows_sys::Win32::System::Console::{
+        CONSOLE_SELECTION_IN_PROGRESS, CONSOLE_SELECTION_INFO, GetConsoleSelectionInfo,
+    };
+    let Some(_turn) = turn_soon(&SCREEN_TURN) else {
+        return false;
+    };
+    if SCREEN_OWNER.load(Ordering::Acquire) != id || !session() {
+        return false;
+    }
+    // SAFETY: an all-zero CONSOLE_SELECTION_INFO is valid, and the call writes it.
+    let mut selection: CONSOLE_SELECTION_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    let read = unsafe { GetConsoleSelectionInfo(&raw mut selection) } != 0;
+    if !read || selection.dwFlags & CONSOLE_SELECTION_IN_PROGRESS != 0 {
+        return false;
+    }
+    write_bytes(SCREEN_OUTPUT.load(Ordering::Acquire), bytes).is_ok() && mode_back()
+}
+
+/// Puts back the mode of the session `id`'s console buffer, in the turn of the writes, and whether
+/// it reads back so; nothing to put back where the mode held is another session's or none.
+pub(crate) fn screen_mode_back(id: usize) -> bool {
+    let _turn = turn_of(&SCREEN_TURN);
+    SCREEN_OWNER.load(Ordering::Acquire) != id || mode_back()
+}
+
+/// Puts back the mode the console buffer had, in the caller's turn, and whether it reads back so:
+/// the saved mode is let go only then, so that a refusal can be tried again.
+fn mode_back() -> bool {
+    let saved = SCREEN_MODE.load(Ordering::Acquire);
+    if saved & HELD == 0 {
+        return true;
+    }
+    let output = SCREEN_OUTPUT.load(Ordering::Acquire);
+    let Ok(found) = CONSOLE_MODE::try_from(saved & !HELD) else {
+        return false;
+    };
+    // SAFETY: the session's copy of the console handle, and the mode read before.
+    let back = !output.is_null()
+        && unsafe { SetConsoleMode(output, found) } != 0
+        && mode(output) == Some(found);
+    if back {
+        SCREEN_MODE.store(0, Ordering::Release);
+    }
+    back
+}
+
+/// Closes the handle of the session `id`, in the turn of the writes, where it is still that
+/// session's.
+pub(crate) fn screen_close(id: usize) {
+    let _turn = turn_of(&SCREEN_TURN);
+    let owned = SCREEN_OWNER.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Relaxed);
+    let output = SCREEN_OUTPUT.load(Ordering::Acquire);
+    if owned.is_ok() && !output.is_null() {
+        SCREEN_OUTPUT.store(ptr::null_mut(), Ordering::Release);
+        // SAFETY: a copy this module made, which nothing else holds.
+        unsafe { CloseHandle(output) };
+    }
+}
+
+/// Writes `bytes` whole to the session's `output`, in the turn of the writes; no allocation.
+fn write_bytes(output: HANDLE, bytes: &[u8]) -> io::Result<()> {
+    if output.is_null() {
+        return Err(io::ErrorKind::NotConnected.into());
+    }
+    // SAFETY: the session's copy, which `screen_close` closes only in the turn this call is in.
+    let output = unsafe { borrowed(output) };
+    (&*output).write_all(bytes)
 }
 
 /// Whether standard output and standard error are one console screen buffer: the same kernel
@@ -507,17 +702,6 @@ pub(crate) fn output_on_screen() -> bool {
     mode(output).is_some()
         && mode(error).is_some()
         && unsafe { CompareObjectHandles(output, error) } != 0
-}
-
-/// As [`write_screen`]: a console takes no flow control from a handler's point of view.
-pub(crate) fn write_screen_now(bytes: &[u8]) -> io::Result<()> {
-    write_screen(bytes)
-}
-
-/// Writes `text` whole to standard error's console, as UTF-16 in a buffer that is wiped.
-pub(crate) fn write_text(text: &str) -> io::Result<()> {
-    let wide = zeroize::Zeroizing::new(text.encode_utf16().collect::<Vec<u16>>());
-    write_wide(standard(STD_ERROR_HANDLE), &wide)
 }
 
 /// A standard handle of this process, which it keeps open; a missing one is no console.

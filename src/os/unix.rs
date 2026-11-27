@@ -25,8 +25,8 @@ mod worker;
 
 pub(crate) use inherited::close_inherited;
 pub(crate) use screen::{
-    keeping_errno, output_on_screen, screen_left, screen_possible, write_screen, write_screen_now,
-    write_text,
+    keeping_errno, output_on_screen, screen_close, screen_leave_now, screen_mode_back, screen_open,
+    screen_text, screen_write,
 };
 pub(crate) use terminal::{HiddenTerminal, restore_on_signal as restore_input_on_signal};
 pub(crate) use worker::WorkerProcess;
@@ -267,6 +267,33 @@ fn advise(start: NonNull<u8>, bytes: usize) -> (bool, bool) {
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
 fn advise(_start: NonNull<u8>, _bytes: usize) -> (bool, bool) {
     (false, false)
+}
+
+/// A new pseudo-terminal for the tests: its controller, and the terminal end, which is no
+/// controlling terminal of this process. ptsname's name lives in the C library's one buffer, so
+/// tests that run at once take turns at it.
+#[cfg(test)]
+pub(crate) fn pseudo_terminal() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    static NAMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = NAMING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: posix_openpt opens a new controller, checked, then owned once here; grantpt and
+    // unlockpt take its descriptor; ptsname gives a NUL-terminated name that open reads at once,
+    // in this turn.
+    unsafe {
+        let controller = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        assert!(controller >= 0);
+        let controller = OwnedFd::from_raw_fd(controller);
+        assert_eq!(libc::grantpt(controller.as_raw_fd()), 0);
+        assert_eq!(libc::unlockpt(controller.as_raw_fd()), 0);
+        let name = libc::ptsname(controller.as_raw_fd());
+        assert!(!name.is_null());
+        let terminal = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
+        assert!(terminal >= 0);
+        (controller, OwnedFd::from_raw_fd(terminal))
+    }
 }
 
 /// Whether `descriptor` is open.
@@ -728,9 +755,18 @@ pub(crate) fn input_is_terminal() -> bool {
     unsafe { libc::isatty(libc::STDIN_FILENO) == 1 }
 }
 
+/// Standard input a byte at a time ([`read_input_byte`]).
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Windows makes a copy of its handle first, which can fail"
+)]
+pub(crate) fn input_bytes() -> io::Result<impl FnMut(&mut u8) -> io::Result<bool>> {
+    Ok(read_input_byte)
+}
+
 /// Reads one byte of standard input into `byte`; `false` at the end of the input. Again when a
 /// signal cut the read short.
-pub(crate) fn read_input_byte(byte: &mut u8) -> io::Result<bool> {
+fn read_input_byte(byte: &mut u8) -> io::Result<bool> {
     loop {
         // SAFETY: read writes at most one byte, into `byte`, which lives for the call.
         match unsafe { libc::read(libc::STDIN_FILENO, ptr::from_mut(byte).cast(), 1) } {

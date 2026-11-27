@@ -22,7 +22,7 @@ use std::sync::Once;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_SUCCESS, GetLastError, HANDLE,
-    LocalFree, S_OK, WAIT_OBJECT_0,
+    INVALID_HANDLE_VALUE, LocalFree, S_OK, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, GetSecurityInfo,
@@ -35,7 +35,6 @@ use windows_sys::Win32::Security::{
     SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_DEFAULT_DACL, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenCapabilities, TokenDefaultDacl, TokenIntegrityLevel, TokenIsAppContainer,
 };
-use windows_sys::Win32::Storage::FileSystem::WriteFile;
 use windows_sys::Win32::System::Console::{
     GetConsoleMode, GetStdHandle, STD_OUTPUT_HANDLE, WriteConsoleW,
 };
@@ -74,9 +73,9 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::core::{PCWSTR, w};
 
 pub(crate) use console::{
-    HiddenTerminal, input_is_terminal, keeping_errno, output_on_screen, read_input_byte,
-    restore_on_signal as restore_input_on_signal, screen_left, screen_possible, write_screen,
-    write_screen_now, write_text,
+    HiddenTerminal, input_bytes, input_is_terminal, keeping_errno, output_on_screen,
+    restore_on_signal as restore_input_on_signal, screen_close, screen_leave_now, screen_mode_back,
+    screen_open, screen_text, screen_write,
 };
 pub(crate) use worker::{WorkerProcess, leave_terminal, starts_clean, worker_streams};
 
@@ -1133,7 +1132,7 @@ fn integrity_of(token: HANDLE) -> Option<u32> {
 }
 
 /// Writes `text` to standard output: on a console as UTF-16 with `WriteConsoleW`, from a
-/// [`Secret`], else as UTF-8 with `WriteFile`; again for what a partial write left.
+/// [`Secret`], else as UTF-8 through std on a copy of the handle ([`console::owned_copy`]).
 pub(crate) fn write_secret(text: &str) -> io::Result<()> {
     // SAFETY: returns the handle of standard output, which this process does not own and keeps
     // open; a missing one makes the writes below fail.
@@ -1146,10 +1145,11 @@ pub(crate) fn write_secret(text: &str) -> io::Result<()> {
         // SAFETY: reads this thread's last error, which GetConsoleMode set.
         || (unsafe { GetLastError() } == ERROR_ACCESS_DENIED && console::character_device(output));
     if !console {
-        return write_all(text.as_bytes(), 1, |bytes, length, written| {
-            // SAFETY: WriteFile reads `length` bytes of `bytes`, which live for the call.
-            unsafe { WriteFile(output, bytes.as_ptr(), length, written, ptr::null_mut()) }
-        });
+        if output.is_null() || output == INVALID_HANDLE_VALUE {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        let output = console::owned_copy(output)?;
+        return io::Write::write_all(&mut &output, text.as_bytes());
     }
     let mut wide = Secret::zeroed(2 * text.encode_utf16().count());
     let (units, _) = wide.as_mut_bytes().as_chunks_mut::<2>();
