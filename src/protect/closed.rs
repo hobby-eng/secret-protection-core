@@ -138,6 +138,18 @@ impl ClosedSecret {
     pub fn is_out_of_children(&self) -> bool {
         self.secret.is_out_of_children()
     }
+
+    /// This buffer where its pages have every guarantee in `required`, else `NotGuaranteed` with
+    /// the first one they lack, the buffer dropped and its pages wiped; ask it of a new buffer,
+    /// before any secret goes in. A closing that takes the lock away, as on Windows,
+    /// makes a later [`ClosedSecret::is_locked`] false.
+    pub fn require(self, required: &[super::Guarantee]) -> Result<Self, super::SecretError> {
+        super::guaranteed(self, required, |secret, guarantee| match guarantee {
+            super::Guarantee::Locked => secret.is_locked(),
+            super::Guarantee::OutOfDumps => secret.is_out_of_dumps(),
+            super::Guarantee::OutOfChildren => secret.is_out_of_children(),
+        })
+    }
 }
 
 impl Drop for ClosedSecret {

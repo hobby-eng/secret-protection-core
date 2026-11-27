@@ -22,7 +22,37 @@ pub use folder::WritableFolder;
 pub use options::{Missing, Options, Outcome, Protection};
 pub use vec::SecretVec;
 
+/// What a buffer's pages may be required to have before a secret goes in: `require` on
+/// [`Secret`], [`SecretVec`], [`WorkArea`] and [`ClosedSecret`] checks them in one call.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Guarantee {
+    /// Kept in memory, never in swap.
+    Locked,
+    /// Left out of the dumps the system writes of the process.
+    OutOfDumps,
+    /// Out of the processes `fork` makes: no mapping there, or zeros in its place.
+    OutOfChildren,
+}
+
+/// `value` where `has` says it holds every guarantee in `required`, else the first it lacks.
+pub(crate) fn guaranteed<T>(
+    value: T,
+    required: &[Guarantee],
+    has: impl Fn(&T, Guarantee) -> bool,
+) -> Result<T, SecretError> {
+    match required
+        .iter()
+        .copied()
+        .find(|&guarantee| !has(&value, guarantee))
+    {
+        Some(missing) => Err(SecretError::NotGuaranteed(missing)),
+        None => Ok(value),
+    }
+}
+
 /// Why bytes were not put in a [`Secret`], or a buffer was not made.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretError {
     /// The bytes do not fit: the buffer holds `capacity` bytes, or values for a [`SecretVec`], and
@@ -38,6 +68,8 @@ pub enum SecretError {
     /// The system gave no pages for a work area, or for a buffer made with [`Secret::try_zeroed`]
     /// or [`SecretVec::try_with_capacity`].
     NoMemory,
+    /// The pages lack this guarantee, which `require` asked for.
+    NotGuaranteed(Guarantee),
 }
 
 impl fmt::Display for SecretError {
@@ -49,6 +81,15 @@ impl fmt::Display for SecretError {
             ),
             Self::NotLocked => f.write_str("the system did not lock the memory for the secret"),
             Self::NoMemory => f.write_str("the system gave no memory for the secret's pages"),
+            Self::NotGuaranteed(Guarantee::Locked) => {
+                f.write_str("the secret's pages are not locked in memory, as was required")
+            }
+            Self::NotGuaranteed(Guarantee::OutOfDumps) => {
+                f.write_str("the secret's pages are not left out of dumps, as was required")
+            }
+            Self::NotGuaranteed(Guarantee::OutOfChildren) => f.write_str(
+                "the secret's pages are not kept out of child processes, as was required",
+            ),
         }
     }
 }
@@ -144,6 +185,17 @@ impl Secret {
     /// place, as the system confirmed when they were made.
     pub fn is_out_of_children(&self) -> bool {
         self.pages.is_out_of_children()
+    }
+
+    /// This buffer where its pages have every guarantee in `required`, else `NotGuaranteed` with
+    /// the first one they lack, the buffer dropped and its pages wiped; ask it of a new buffer,
+    /// before any secret goes in.
+    pub fn require(self, required: &[Guarantee]) -> Result<Self, SecretError> {
+        guaranteed(self, required, |secret, guarantee| match guarantee {
+            Guarantee::Locked => secret.is_locked(),
+            Guarantee::OutOfDumps => secret.is_out_of_dumps(),
+            Guarantee::OutOfChildren => secret.is_out_of_children(),
+        })
     }
 
     /// A buffer of `bytes` zero bytes, to be written in place through [`Secret::as_mut_bytes`].
@@ -266,6 +318,17 @@ impl WorkArea {
     /// Whether a child process gets none of the bytes, as for a [`Secret`].
     pub fn is_out_of_children(&self) -> bool {
         self.pages.is_out_of_children()
+    }
+
+    /// This buffer where its pages have every guarantee in `required`, else `NotGuaranteed` with
+    /// the first one they lack, the buffer dropped and its pages wiped; ask it of a new buffer,
+    /// before any secret goes in.
+    pub fn require(self, required: &[Guarantee]) -> Result<Self, SecretError> {
+        guaranteed(self, required, |area, guarantee| match guarantee {
+            Guarantee::Locked => area.is_locked(),
+            Guarantee::OutOfDumps => area.is_out_of_dumps(),
+            Guarantee::OutOfChildren => area.is_out_of_children(),
+        })
     }
 }
 
@@ -623,6 +686,68 @@ pub fn write_secret(text: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The first guarantee a buffer lacks, of those asked, by what it reports of itself.
+    fn first_lacking(locked: bool, dumps: bool, children: bool) -> Option<SecretError> {
+        [
+            (Guarantee::Locked, locked),
+            (Guarantee::OutOfDumps, dumps),
+            (Guarantee::OutOfChildren, children),
+        ]
+        .into_iter()
+        .find(|(_, has)| !has)
+        .map(|(guarantee, _)| SecretError::NotGuaranteed(guarantee))
+    }
+
+    /// Each buffer type answers `require` by what it reports of its pages, the first lack named;
+    /// nothing asked passes.
+    #[test]
+    fn require_asks_each_buffer_what_it_reports() {
+        let all = [
+            Guarantee::Locked,
+            Guarantee::OutOfDumps,
+            Guarantee::OutOfChildren,
+        ];
+        let secret = Secret::with_capacity(16);
+        let lack = first_lacking(
+            secret.is_locked(),
+            secret.is_out_of_dumps(),
+            secret.is_out_of_children(),
+        );
+        assert_eq!(secret.require(&all).err(), lack);
+        let values = SecretVec::<u64>::with_capacity(4);
+        let lack = first_lacking(
+            values.is_locked(),
+            values.is_out_of_dumps(),
+            values.is_out_of_children(),
+        );
+        assert_eq!(values.require(&all).err(), lack);
+        let area = WorkArea::new(4096).unwrap();
+        let lack = first_lacking(
+            area.is_locked(),
+            area.is_out_of_dumps(),
+            area.is_out_of_children(),
+        );
+        assert_eq!(area.require(&all).err(), lack);
+        let closed = ClosedSecret::with_capacity(16);
+        let lack = first_lacking(
+            closed.is_locked(),
+            closed.is_out_of_dumps(),
+            closed.is_out_of_children(),
+        );
+        assert_eq!(closed.require(&all).err(), lack);
+        assert!(Secret::with_capacity(16).require(&[]).is_ok());
+    }
+
+    /// A missing guarantee is named in words.
+    #[test]
+    fn a_missing_guarantee_is_named() {
+        assert_eq!(
+            SecretError::NotGuaranteed(Guarantee::OutOfDumps).to_string(),
+            "the secret's pages are not left out of dumps, as was required"
+        );
+    }
+
     use super::*;
 
     #[test]

@@ -2,7 +2,7 @@
 
 ## 0.3.0 (unreleased)
 
-One change breaks code built for 0.2.0: `Protection::ALL` is two entries longer, so code that names its type, `[Protection; 19]`, no longer compiles. Everything else adds to 0.2.0.
+Two changes break code built for 0.2.0: `Protection::ALL` is two entries longer, so code that names its type, `[Protection; 19]`, no longer compiles; and `SecretError` has a new variant, `NotGuaranteed`, and is `#[non_exhaustive]` from now on, so a `match` on it needs a wildcard arm. Everything else adds to 0.2.0.
 
 ### New features
 
@@ -12,7 +12,9 @@ One change breaks code built for 0.2.0: `Protection::ALL` is two entries longer,
 - `clear_stack_bytes` clears a depth of the stack the program gives, and every clearing now stops 16 KiB above the stack's end where the system names it (Linux, Android, Apple's systems, Windows, WebAssembly), so a depth past what the thread has is cut short instead of hitting its guard page.
 - `Options::limit_memory` caps the memory the process may use for its data (`RLIMIT_DATA` on Linux, a job's limit on Windows), so a runaway allocation ends the program rather than pushing secrets out to swap (`Protection::MemoryLimited`). A stricter limit the process has stays; on Windows the limit shares one job with the desktop limits, and in a job with desktop limits, which Windows nests no job in, only a limit that job has already holds. `Options::leave_terminal` gives up the controlling terminal on Unix, so code in the process cannot type into it, which macOS's sandbox does not refuse (`Protection::NoControllingTerminal`).
 - `close_inherited` closes the descriptors a program was started with, keeping on request those open only for reading, as an AppImage's runtime hands over, and reads the table back from the system's listing; without one it answers `NoTable`, and a descriptor whose state cannot be read is `Unreadable`. It is `unsafe`: it must run first in `main`, while nothing owns a descriptor.
-- `unencrypted_swap` names the swap areas that may write memory to a disk unencrypted, on Linux and Android, telling a partition by its device number.
+- `unencrypted_swap` names the swap areas that may write memory to a disk unencrypted, on Linux and Android, telling a partition by its device number, and `swap_forbidden` tells whether the process's control group lets it use no swap now (cgroup v2's `memory.swap.max` at 0), which says nothing of hibernation.
+- `require` on `Secret`, `SecretVec`, `WorkArea` and `ClosedSecret` checks in one call that a new buffer's pages have every `Guarantee` asked for, locked, out of dumps or out of children, before any secret goes in.
+- `displayable` shows as U+FFFD, in a line of outside text such as a file's name, each character a terminal would act on rather than show: every control character, line breaks and tabs included, the line and paragraph separators and the marks that turn text right to left.
 - `HiddenInput` switches the terminal as `read_hidden_line` does, for a program that edits its line itself, with Ctrl+C as a key or left a signal (`CtrlC`). `read_secret_line` reads a line of a script's standard input a byte at a time into a `Secret`. `PrivateScreen` asks the terminal for its alternate screen to show secrets, through `PrivateScreen::write` on a handle of its own taken and checked when it is entered, and clears it when it is left; `PrivateScreen::prepare` opens the terminal before isolation for the screens entered after it. `restore_terminal_on_signal` puts the terminal back and stops the screen's writes from a signal handler, with no lock and no wait, and leaves the clearing to the program's ordinary code. A terminal without an alternate screen keeps what was shown in its scrollback. A reading waits for a key with every signal blocked but during the wait, so that a handler of its thread ends it at once.
 
 ### Changes
