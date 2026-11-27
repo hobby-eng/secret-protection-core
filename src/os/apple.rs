@@ -663,3 +663,25 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         _ => return None,
     })
 }
+
+/// The lowest address of the calling thread's stack: its top less its size, as the thread's own
+/// record gives them; a record that gives none bounds a clearing below `here` to the default depth.
+pub(crate) fn stack_end(here: usize) -> Option<usize> {
+    // SAFETY: both calls only read the calling thread's own record.
+    let (top, size) = unsafe {
+        let this = libc::pthread_self();
+        (
+            libc::pthread_get_stackaddr_np(this) as usize,
+            libc::pthread_get_stacksize_np(this),
+        )
+    };
+    let Some(end) = top.checked_sub(size).filter(|_| size > 0) else {
+        return super::unread_end(here);
+    };
+    // A caller on another stack, as a coroutine's, gets nothing cleared.
+    Some(if (end..top).contains(&here) {
+        end
+    } else {
+        here
+    })
+}

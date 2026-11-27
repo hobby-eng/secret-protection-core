@@ -8,8 +8,45 @@ mod apple;
 mod linux;
 #[cfg(unix)]
 mod unix;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
 #[cfg(windows)]
 mod windows;
+
+/// The lowest address of the calling thread's stack, where the system names it: what a clearing
+/// of the stack stays above. Each takes `here`, an address in the caller's frame.
+#[cfg(target_vendor = "apple")]
+pub(crate) use apple::stack_end;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) use linux::stack_end;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use wasm::stack_end;
+#[cfg(windows)]
+pub(crate) use windows::stack_end;
+
+/// Elsewhere the system names no end, and a clearing takes what it is asked.
+#[cfg(not(any(
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "android",
+    target_arch = "wasm32",
+    windows
+)))]
+pub(crate) const fn stack_end(_here: usize) -> Option<usize> {
+    None
+}
+
+/// The end that a lookup the system failed gives: one that lets a clearing below `here` take
+/// [`crate::CLEARED_STACK_BYTES`] at most, rather than a depth nothing bounds.
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "android",
+    windows
+))]
+fn unread_end(here: usize) -> Option<usize> {
+    Some(here.saturating_sub(crate::CLEARED_STACK_BYTES + crate::stack::END_MARGIN_BYTES))
+}
 
 pub use allocator::ZeroingAllocator;
 #[cfg(target_vendor = "apple")]

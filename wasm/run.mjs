@@ -14,6 +14,7 @@ const groups = [
   ["buffers", 6],
   ["input", 4],
   ["fallbacks", 8],
+  ["stack", 2],
 ];
 
 console.log(`Node ${process.version}, V8 ${process.versions.v8}, module SHA-256 ${digest}`);

@@ -1,0 +1,427 @@
+//! How far down a clearing of the calling thread's stack may write on Linux and Android: the C
+//! library's answer for a thread it made; for the first thread the kernel's own rule, read from
+//! /proc/self/maps, and no more than a page below what that stack has reached, so that a
+//! clearing makes it grow by a page or two at most.
+
+use std::cell::Cell;
+use std::sync::OnceLock;
+
+/// The pages one mincore call asks about, a byte each in a buffer on the stack.
+const PIECE: usize = 512;
+
+/// The first thread's stack, read as isolation begins on that thread ([`note_main_stack`]).
+static MAIN: OnceLock<Stack> = OnceLock::new();
+
+/// A stack the system names, and how far down a clearing on it may write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stack {
+    /// A thread's stack as its C library mapped it, whole, from `end` up to `top`.
+    Made { end: usize, top: usize },
+    /// The first thread's, mapped from `bottom` up to `top` when it was read, which the kernel
+    /// grows down to `gap`, 256 pages above the mapping then below, and to its top less its limit:
+    /// `limited` as it was read.
+    First {
+        top: usize,
+        bottom: usize,
+        gap: usize,
+        limited: usize,
+    },
+}
+
+/// Where `here` lies: on a stack, or on memory that is no stack the system names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lookup {
+    Found(Stack),
+    Elsewhere,
+}
+
+impl Stack {
+    /// Whether `here` lies on this stack: for the first thread's, in its mapping as read, or below
+    /// it where every page from `here` up is mapped, as the stack grew since.
+    fn holds(self, here: usize) -> bool {
+        match self {
+            Self::Made { end, top } => (end..top).contains(&here),
+            Self::First { top, bottom, .. } => {
+                let page = crate::os::unix::page_size();
+                here < top
+                    && (here >= bottom || mapped(here - here % page, bottom, page) == Some(true))
+            }
+        }
+    }
+
+    /// The lowest address a clearing from `here` may write, before the margin above it. On the
+    /// first thread's stack: under the limit it has now, and a page below the lowest page the
+    /// stack has reached at most, as the pages under that never held anything.
+    fn end(self, here: usize) -> usize {
+        match self {
+            Self::Made { end, .. } => end,
+            Self::First {
+                top, gap, limited, ..
+            } => {
+                let page = crate::os::unix::page_size();
+                let limited = stack_limit().map_or(limited, |limit| limited_by(top, limit, page));
+                let end = gap.max(limited);
+                reached(end, here, page).map_or(end, |lowest| {
+                    end.max(lowest.saturating_sub(page + crate::stack::END_MARGIN_BYTES))
+                })
+            }
+        }
+    }
+}
+
+/// How far down a clearing from `here` may write, the stack found kept per thread while the
+/// caller lies on it: `here` itself, so nothing, on memory that is no stack the system names or
+/// off the thread's known stack, and the default depth where the lookup fails.
+#[cfg_attr(
+    target_os = "android",
+    expect(
+        clippy::missing_const_for_thread_local,
+        reason = "the initializer is const; clippy 1.99 misreads Android's thread_local! expansion"
+    )
+)]
+pub(crate) fn stack_end(here: usize) -> Option<usize> {
+    thread_local! {
+        static KNOWN: Cell<Option<Stack>> = const { Cell::new(None) };
+    }
+    let known = KNOWN.get();
+    let found = match known {
+        Some(stack) if stack.holds(here) => Some(Lookup::Found(stack)),
+        _ => lookup(here),
+    };
+    let stack = match found {
+        Some(Lookup::Found(stack)) => stack,
+        Some(Lookup::Elsewhere) => return Some(here),
+        // The thread's stack is known and does not hold the caller, which is on another one.
+        None if known.is_some() || (MAIN.get().is_some() && main_thread()) => return Some(here),
+        None => return crate::os::unread_end(here),
+    };
+    KNOWN.set(Some(stack));
+    Some(stack.end(here))
+}
+
+/// Notes the first thread's stack when isolation begins on that thread, before any filter or
+/// layer, so that a clearing there after isolation opens nothing.
+pub(super) fn note_main_stack() {
+    if MAIN.get().is_some() || !main_thread() {
+        return;
+    }
+    if let Some(Lookup::Found(stack)) = first(here()) {
+        MAIN.get_or_init(|| stack);
+    }
+}
+
+/// The stack `here` lies on: for the first thread the one noted, else from /proc/self/maps;
+/// `None` where neither the maps nor the C library answer.
+fn lookup(here: usize) -> Option<Lookup> {
+    if !main_thread() {
+        return made(here);
+    }
+    if let Some(&main) = MAIN.get()
+        && main.holds(here)
+    {
+        return Some(Lookup::Found(main));
+    }
+    match first(here) {
+        Some(Lookup::Found(stack)) => Some(Lookup::Found(stack)),
+        // A child of `fork` that another thread made runs on that thread's stack, which glibc
+        // names; bionic would name the first thread's again, and ends the process where it
+        // cannot read /proc for it.
+        #[cfg(target_os = "linux")]
+        _ => made(here),
+        #[cfg(target_os = "android")]
+        other => other,
+    }
+}
+
+/// The first thread's stack, from /proc/self/maps and the stack limit, where `here` lies on it.
+fn first(here: usize) -> Option<Lookup> {
+    let maps = std::fs::read("/proc/self/maps").ok()?;
+    stack_in(&maps, here, stack_limit()?, crate::os::unix::page_size())
+}
+
+/// The stack of a thread the C library made, as pthread_getattr_np gives it, where `here` lies on
+/// it; `None` where it gives nothing.
+fn made(here: usize) -> Option<Lookup> {
+    let (end, size) = read_stack()?;
+    let stack = Stack::Made {
+        end,
+        top: end.saturating_add(size),
+    };
+    Some(if stack.holds(here) {
+        Lookup::Found(stack)
+    } else {
+        Lookup::Elsewhere
+    })
+}
+
+/// An address on the calling thread's stack: that of a local.
+fn here() -> usize {
+    let here = 0_u8;
+    std::hint::black_box(&raw const here).addr()
+}
+
+/// Whether the calling thread is the process's first. A system call rather than glibc's `gettid`,
+/// which glibc 2.30 brought.
+fn main_thread() -> bool {
+    // SAFETY: gettid and getpid take nothing and touch no memory.
+    unsafe { libc::syscall(libc::SYS_gettid) == libc::c_long::from(libc::getpid()) }
+}
+
+/// The stack limit, `None` inside where there is none; the outer `None` where it cannot be read.
+fn stack_limit() -> Option<Option<usize>> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes the struct, which lives for the call.
+    if unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut limit) } != 0 {
+        return None;
+    }
+    if limit.rlim_cur == libc::RLIM_INFINITY {
+        return Some(None);
+    }
+    Some(Some(usize::try_from(limit.rlim_cur).unwrap_or(usize::MAX)))
+}
+
+/// The lowest address a stack whose top is `top` reaches under `limit`, in whole pages; 0 for none.
+fn limited_by(top: usize, limit: Option<usize>, page: usize) -> usize {
+    limit.map_or(0, |limit| top.saturating_sub(limit - limit % page))
+}
+
+/// The kernel's rule for the stack that holds `here`, by the mappings `maps` lists in their order:
+/// it grows down to its top less `limit` in whole pages, and no closer than 256 pages to the
+/// mapping below, the gap the kernel keeps by default. A mapping that is not `[stack]` is
+/// `Elsewhere`; `None` where `here` lies in no mapping or a line cannot be read.
+fn stack_in(maps: &[u8], here: usize, limit: Option<usize>, page: usize) -> Option<Lookup> {
+    let mut below: usize = 0;
+    for line in maps
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        // A file's name is the system's bytes, which need not be UTF-8: only the range is read.
+        let mut fields = line
+            .split(u8::is_ascii_whitespace)
+            .filter(|field| !field.is_empty());
+        let (from, to) = std::str::from_utf8(fields.next()?).ok()?.split_once('-')?;
+        let (from, to) = (
+            usize::from_str_radix(from, 16).ok()?,
+            usize::from_str_radix(to, 16).ok()?,
+        );
+        if (from..to).contains(&here) {
+            // After the range come the permissions, the offset, the device, the inode and the name.
+            if fields.nth(4) != Some(b"[stack]".as_slice()) {
+                return Some(Lookup::Elsewhere);
+            }
+            return Some(Lookup::Found(Stack::First {
+                top: to,
+                bottom: from,
+                gap: below.saturating_add(256 * page),
+                limited: limited_by(to, limit, page),
+            }));
+        }
+        below = to;
+    }
+    None
+}
+
+/// The lowest page at or above `end` from which every page up to `here` is mapped without a break:
+/// down a piece at a time while all of it is mapped, then halving the piece that is not.
+fn reached(end: usize, here: usize, page: usize) -> Option<usize> {
+    let end = end.checked_next_multiple_of(page)?;
+    let mut high = here - here % page;
+    while high > end {
+        let mut low = high.saturating_sub(PIECE * page).max(end);
+        if mapped(low, high, page)? {
+            high = low;
+            continue;
+        }
+        // The stack's lowest page lies in this piece; `high` stays on the stack.
+        while high - low > page {
+            let middle = low + (high - low) / page / 2 * page;
+            if mapped(middle, high, page)? {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        return Some(high);
+    }
+    Some(end)
+}
+
+/// Whether every page from `from` up to `to` is mapped, asked of mincore from the top down a piece
+/// at a time: it fails with ENOMEM for a span that holds a page no mapping holds, as the gap below
+/// the first thread's stack. `None` where it answers otherwise.
+fn mapped(from: usize, to: usize, page: usize) -> Option<bool> {
+    let mut resident = [0_u8; PIECE];
+    let mut high = to;
+    while high > from {
+        let low = high.saturating_sub(PIECE * page).max(from);
+        // SAFETY: mincore looks the pages from `low` to `high` up, a piece at most, and writes a
+        // byte for each into `resident`; it reads and writes nothing of the pages themselves.
+        let answer = unsafe {
+            libc::mincore(
+                std::ptr::without_provenance_mut(low),
+                high - low,
+                resident.as_mut_ptr(),
+            )
+        };
+        if answer != 0 {
+            let refused = std::io::Error::last_os_error().raw_os_error();
+            return (refused == Some(libc::ENOMEM)).then_some(false);
+        }
+        high = low;
+    }
+    Some(true)
+}
+
+/// The start and size of the calling thread's stack as pthread_getattr_np gives them, or `None`
+/// where it gives nothing.
+fn read_stack() -> Option<(usize, usize)> {
+    let mut attributes = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
+    // SAFETY: fills the attributes of the calling thread when it returns 0; destroyed below.
+    if unsafe { libc::pthread_getattr_np(libc::pthread_self(), attributes.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: filled by the call that just succeeded.
+    let mut attributes = unsafe { attributes.assume_init() };
+    let (mut start, mut size) = (std::ptr::null_mut(), 0);
+    // SAFETY: reads the stack's start and size out of the attributes into the two locals.
+    let read = unsafe {
+        libc::pthread_attr_getstack(&raw const attributes, &raw mut start, &raw mut size)
+    } == 0;
+    // SAFETY: the attributes pthread_getattr_np made, destroyed once.
+    unsafe { libc::pthread_attr_destroy(&raw mut attributes) };
+    (read && size > 0).then(|| (start.addr(), size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The floor of a first thread's stack that `stack_in` found, as the kernel's rule gives it.
+    fn floor(found: Option<Lookup>) -> Option<usize> {
+        match found? {
+            Lookup::Found(Stack::First { gap, limited, .. }) => Some(gap.max(limited)),
+            _ => None,
+        }
+    }
+
+    /// The stack grows down to its top less its limit, and never into the 256 pages above the
+    /// mapping below it; only `[stack]` counts, a caller on another mapping is elsewhere, and a
+    /// name that is no UTF-8 is read past.
+    #[test]
+    fn the_first_stack_grows_as_far_as_the_kernel_lets_it() {
+        let page = 4096;
+        // Addresses that fit 32-bit targets too.
+        let maps = b"10000-20000 r-xp 00000000 08:01 1 /home/u/T\xe9l\xe9chargements/tool\n\
+                     b7000000-b7100000 rw-p 00000000 00:00 0 \n\
+                     bf800000-bf821000 rw-p 00000000 00:00 0                          [stack]\n";
+        let top = 0xbf82_1000;
+        let here = top - 0x1000;
+        let below_end = 0xb710_0000 + 256 * page;
+        // An 8 MiB limit, far above the mapping below: the limit decides, in whole pages.
+        assert_eq!(
+            floor(stack_in(maps, here, Some(8 << 20), page)),
+            Some(top - (8 << 20))
+        );
+        let ragged = stack_in(maps, here, Some((8 << 20) + 100), page);
+        assert_eq!(floor(ragged), Some(top - (8 << 20)));
+        // No limit, or one past the mapping below: the gap above that mapping decides.
+        assert_eq!(floor(stack_in(maps, here, None, page)), Some(below_end));
+        let past = top - below_end + page;
+        assert_eq!(
+            floor(stack_in(maps, here, Some(past), page)),
+            Some(below_end)
+        );
+        let short = top - below_end - page;
+        assert_eq!(
+            floor(stack_in(maps, here, Some(short), page)),
+            Some(below_end + page)
+        );
+        // A caller on another mapping, as a child of fork that a thread made, is elsewhere.
+        let elsewhere = stack_in(maps, 0xb700_8000, Some(8 << 20), page);
+        assert_eq!(elsewhere, Some(Lookup::Elsewhere));
+        assert_eq!(stack_in(maps, 0x5000, Some(8 << 20), page), None);
+        assert_eq!(stack_in(b"not a map", here, None, page), None);
+    }
+
+    /// The lowest page mapped is found up from the gap below, whatever lies under the gap, and a
+    /// stack mapped down to its end gives that end; the stack holds a caller above the gap only.
+    /// In a child of fork, whose one thread no other test's mapping can race into the gap.
+    #[test]
+    fn the_lowest_page_reached_is_found_above_the_gap() {
+        let page = crate::os::unix::page_size();
+        // SAFETY: the child makes only mmap, munmap and mincore calls, then ends with _exit.
+        let child = unsafe { libc::fork() };
+        if child == 0 {
+            let found = gap_found(page);
+            // SAFETY: _exit ends the child at once.
+            unsafe { libc::_exit(i32::from(!found)) };
+        }
+        assert!(child > 0);
+        let mut status = 0;
+        // SAFETY: waitpid writes the child's status into the int, which lives for the call.
+        assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+            "{status}"
+        );
+    }
+
+    /// Over a mapping of 1,100 pages, more than two pieces, with a hole of three pages above an
+    /// island of three, as a heap grown into the gap below a stack: whether `reached` and `holds`
+    /// see the stack above the hole only.
+    fn gap_found(page: usize) -> bool {
+        let pages = 1100;
+        // SAFETY: a new private mapping, owned here.
+        let base = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                pages * page,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if base == libc::MAP_FAILED {
+            return false;
+        }
+        // SAFETY: unmaps three pages of that mapping, which nothing else uses.
+        let unmapped = unsafe { libc::munmap(base.wrapping_byte_add(3 * page), 3 * page) };
+        if unmapped != 0 {
+            return false;
+        }
+        let start = base.addr();
+        let top = start + pages * page;
+        let here = top - page + 100;
+        let stack = Stack::First {
+            top,
+            bottom: start + 8 * page,
+            gap: start,
+            limited: 0,
+        };
+        reached(start, here, page) == Some(start + 6 * page)
+            && reached(start + 3 * page, here, page) == Some(start + 6 * page)
+            && reached(start + 8 * page, here, page) == Some(start + 8 * page)
+            && stack.holds(start + 7 * page)
+            && !stack.holds(start + 4 * page)
+            && !stack.holds(start + page)
+    }
+
+    /// On a thread other than the first the C library names the stack, which holds the caller,
+    /// and memory on the heap is no stack: a clearing from there writes nothing.
+    #[test]
+    fn a_thread_finds_its_own_stack_and_nothing_on_the_heap() {
+        let here = here();
+        let end = stack_end(here).unwrap();
+        assert!(end < here);
+        if !main_thread() {
+            assert!(matches!(first(here), Some(Lookup::Elsewhere)));
+        }
+        let heap = Box::new(0_u8);
+        let heap = std::ptr::from_ref(&*heap).addr();
+        assert_eq!(stack_end(heap), Some(heap));
+    }
+}

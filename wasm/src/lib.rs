@@ -6,7 +6,8 @@ use std::{io::ErrorKind, time::Duration};
 
 use secret_protection_core::{
     ClosedSecret, Isolation, Keystroke, Options, Secret, SecretLine, StackError, StackProperties,
-    WorkArea, Worker, WorkerError, open_channels, run_on_protected_stack, with_cleared_stack,
+    WorkArea, Worker, WorkerError, clear_stack_bytes, open_channels, run_on_protected_stack,
+    with_cleared_stack,
 };
 
 /// The heap buffers: storing, refusing an overflow, truncating, work areas, closed secrets, and
@@ -63,6 +64,15 @@ pub extern "C" fn fallbacks() -> u32 {
     count(&[
         ordinary, zero, longest, terminal, stack, channels, cleared, isolation,
     ])
+}
+
+/// The clearing of the stack, which the linker's end of the stack bounds: a depth within the stack
+/// is cleared whole, one past it is cut short above its end, without a trap. Two checks.
+#[unsafe(no_mangle)]
+pub extern "C" fn stack() -> u32 {
+    let within = clear_stack_bytes(8 << 10) == 8 << 10;
+    let past = clear_stack_bytes(usize::MAX);
+    count(&[within, past > 0 && past < usize::MAX])
 }
 
 fn unsupported(started: Result<Worker, WorkerError>) -> bool {

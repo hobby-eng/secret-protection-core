@@ -28,7 +28,7 @@ pub use protect::{
     SecretError, WorkArea,
 };
 pub use stack::{
-    CLEARED_STACK_BYTES, StackError, StackProperties, StackRun, clear_stack,
+    CLEARED_STACK_BYTES, StackError, StackProperties, StackRun, clear_stack, clear_stack_bytes,
     run_on_protected_stack, with_cleared_stack,
 };
 pub use worker::{Worker, WorkerError, serve};

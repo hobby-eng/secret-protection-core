@@ -203,7 +203,7 @@ pub fn read_hidden_line(prompt: &str, line: &mut SecretLine) -> io::Result<LineE
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     line.clear();
     // Each character passes through the stack on its way into the line: wiped after.
-    let ended = crate::stack::with_cleared::<READING_STACK_BYTES, _>(|| {
+    let ended = crate::stack::with_cleared(READING_STACK_BYTES, || {
         let mut terminal = crate::os::HiddenTerminal::open()?;
         let edited = terminal
             .write(prompt)

@@ -1,6 +1,7 @@
 //! [`run_on_protected_stack`]: secret work on a thread whose stack lives in protected pages.
-//! [`with_cleared_stack`] and [`clear_stack`]: what secret work left on the calling thread's own
-//! stack, overwritten after it.
+//! [`with_cleared_stack`], [`clear_stack`] and [`clear_stack_bytes`]: what secret work left on the
+//! calling thread's own stack, overwritten after it, never past the stack's end where the system
+//! names it.
 
 use std::fmt;
 use std::io;
@@ -82,27 +83,23 @@ pub fn run_on_protected_stack<R: Send>(
 pub const CLEARED_STACK_BYTES: usize = 128 * 1024;
 
 /// Runs `work` in a frame of its own, then overwrites [`CLEARED_STACK_BYTES`] of the calling
-/// thread's stack below the caller's frame, where `work` and what it called kept their locals:
-/// copies that moves leave behind, and the state of dependencies that never wipe it, such as hash
-/// and block buffers; also when `work` panics, as the panic is caught and resumed after the
-/// clearing. A foreign exception is caught as `catch_unwind` catches one: the program aborts, or
-/// it goes on as a panic. Best effort: how deep `work` wrote is
-/// not measured, and the thread needs that much free stack. What `work` captures and returns
-/// passes through frames above, which stay as they are, and so do registers, heap copies and
-/// other threads' stacks. WebAssembly overwrites nothing (docs/API.md).
+/// thread's stack below the caller's frame, where `work` and what it called kept their locals,
+/// also when `work` panics, as the panic is caught and resumed after the clearing. Best effort:
+/// what `work` captures and returns, registers, heap copies and other threads' stacks stay as
+/// they are. It stays above the stack's end, as [`clear_stack_bytes`] does; more in docs/API.md.
 #[inline(never)]
 pub fn with_cleared_stack<T>(work: impl FnOnce() -> T) -> T {
-    with_cleared::<CLEARED_STACK_BYTES, T>(work)
+    with_cleared(CLEARED_STACK_BYTES, work)
 }
 
-/// As [`with_cleared_stack`], with `BYTES` overwritten: for shallow work on a thread that may
+/// As [`with_cleared_stack`], with `bytes` overwritten: for shallow work on a thread that may
 /// have less stack to spare. A panic is caught, and raised again once the stack is cleared: the
 /// MSVC toolchain runs the drops of an unwinding panic below the frames that panicked, where a
 /// clearing would miss them.
 #[inline(never)]
-pub(crate) fn with_cleared<const BYTES: usize, T>(work: impl FnOnce() -> T) -> T {
+pub(crate) fn with_cleared<T>(bytes: usize, work: impl FnOnce() -> T) -> T {
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| below_cushion(work)));
-    clear::<BYTES>();
+    clear_stack_bytes(bytes);
     done.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
@@ -128,24 +125,72 @@ fn run<T>(work: impl FnOnce() -> T) -> T {
 /// each thread of a pool after secret work it ran, such as the lanes of a password hash.
 #[inline(never)]
 pub fn clear_stack() {
-    clear::<CLEARED_STACK_BYTES>();
+    clear_stack_bytes(CLEARED_STACK_BYTES);
 }
 
-/// WebAssembly overwrites nothing: the stack lies in linear memory, where the crate cannot tell
-/// how much of it is left below the work. rustc puts it first, so a clearing past its start
-/// traps; another toolchain may put the program's data there instead.
+/// The stack each step of a clearing overwrites, in a frame of its own.
+const STEP_BYTES: usize = 4 << 10;
+/// What a clearing leaves unwritten above the stack's end that the system names: its guard and what
+/// the system itself writes there, such as a signal's frame.
+pub(crate) const END_MARGIN_BYTES: usize = 16 << 10;
+
+/// Overwrites up to `bytes` of the calling thread's stack below the caller's frame, in steps of
+/// 4 KiB, and returns how many it overwrote. It stops 16 KiB above the stack's end where the
+/// system names it (Linux, Android, Apple's systems, Windows, WebAssembly), and after
+/// [`CLEARED_STACK_BYTES`] where that lookup fails; elsewhere a depth past the stack ends the
+/// program at its guard page. A program passes the depth its secret work reaches.
 #[inline(never)]
-fn clear<const BYTES: usize>() {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use zeroize::Zeroize;
-        // Zeros written once in place into bytes never set before (a slice, as zeroize writes a
-        // whole `MaybeUninit` value through a zeroed copy); `black_box` keeps the array, and so
-        // the writes, where the frames were.
-        let mut stack = [const { std::mem::MaybeUninit::<u8>::uninit() }; BYTES];
-        stack.as_mut_slice().zeroize();
-        std::hint::black_box(&stack);
+pub fn clear_stack_bytes(bytes: usize) -> usize {
+    let here = 0_u8;
+    let here = std::hint::black_box(&raw const here) as usize;
+    let floor = crate::os::stack_end(here).map_or(0, |end| end.saturating_add(END_MARGIN_BYTES));
+    FLOOR.set(floor);
+    clear_steps(bytes / STEP_BYTES) * STEP_BYTES
+}
+
+/// The lowest address a step of this thread's clearing may start at, 0 where nothing bounds it.
+/// Each frame reads it here rather than taking it as an argument, so that a frame keeps no more
+/// across its call than before and stays its 4 KiB and the registers it saves: a slot of its own
+/// that it never wrote would keep what lay there, as the tests below would find. AddressSanitizer's
+/// redzones around the array are such bytes, which no write of the program reaches.
+#[cfg_attr(
+    target_os = "android",
+    expect(
+        clippy::missing_const_for_thread_local,
+        reason = "the initializer is const; clippy 1.99 misreads Android's thread_local! expansion"
+    )
+)]
+mod floor {
+    thread_local! {
+        pub(super) static FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
+}
+use floor::FLOOR;
+
+/// Overwrites up to `steps` frames of [`STEP_BYTES`], each below the one before, and returns how
+/// many it overwrote. A frame whose bytes would start below the floor writes nothing and goes no
+/// deeper: each frame looks where its own bytes lie, as a frame takes more than its bytes, more in
+/// a build without optimization or under AddressSanitizer, and a count made in advance would pass
+/// it.
+#[inline(never)]
+fn clear_steps(steps: usize) -> usize {
+    use zeroize::Zeroize;
+    if steps == 0 {
+        return 0;
+    }
+    let mut step = [const { std::mem::MaybeUninit::<u8>::uninit() }; STEP_BYTES];
+    if ((&raw const step) as usize) < FLOOR.get() {
+        return 0;
+    }
+    // Zeros written once in place into bytes never set before (a slice, as zeroize writes a whole
+    // `MaybeUninit` value through a zeroed copy); `black_box` keeps the array, and so the writes,
+    // where the frames were.
+    step.as_mut_slice().zeroize();
+    std::hint::black_box(&step);
+    let deeper = clear_steps(steps - 1);
+    // Read after the next step, this frame stays under it: no tail call reuses its bytes.
+    std::hint::black_box(&step);
+    deeper + 1
 }
 
 #[cfg(test)]
@@ -180,6 +225,35 @@ mod clearing {
         let mut words = [black_box(mark); 1024];
         black_box(&mut words);
         !words[17]
+    }
+
+    /// A depth past the thread's stack is cut short above its end, not taken past it; a depth
+    /// within it is taken whole, in its steps.
+    #[test]
+    fn a_clearing_deeper_than_the_stack_stops_above_its_end() {
+        let cleared = std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(|| clear_stack_bytes(usize::MAX))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(cleared > 0 && cleared < 256 << 10, "{cleared}");
+        assert_eq!(clear_stack_bytes(8 << 10), 8 << 10);
+        assert_eq!(clear_stack_bytes(STEP_BYTES - 1), 0);
+    }
+
+    /// On a large stack, where each frame's surplus over its 4 KiB adds up past the margin, the
+    /// clearing still stops above the end: each frame looks where it lies. Most of the stack is
+    /// cleared, less where AddressSanitizer makes the frames larger.
+    #[test]
+    fn a_clearing_of_a_large_stack_stops_above_its_end_too() {
+        let cleared = std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(|| clear_stack_bytes(usize::MAX))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(cleared > 12 << 20 && cleared < 16 << 20, "{cleared}");
     }
 
     /// `clear_stack` alone, as a thread of a pool calls it after the work it ran, clears what that

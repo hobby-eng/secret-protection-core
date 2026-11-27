@@ -89,6 +89,9 @@ pub(super) fn secret_pages(bytes: usize) -> Option<NonNull<u8>> {
 }
 
 mod mappings;
+mod stack;
+
+pub(crate) use stack::stack_end;
 
 #[cfg(target_os = "linux")]
 pub(super) use mappings::forget as forget_secret;
@@ -243,6 +246,7 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
     use Protection as P;
     use std::os::fd::AsFd;
     let _entering = Entering::take();
+    stack::note_main_stack();
     // Granted only while each is still the new, empty folder made, and only by a first layer.
     let asked = !folders.is_empty();
     let fresh: Vec<_> = if folders.iter().all(|folder| folder.still_new()) {
