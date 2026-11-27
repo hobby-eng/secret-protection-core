@@ -11,11 +11,11 @@ pub enum CtrlC {
     /// It comes as a key, U+0003, and so do Ctrl+Z and Ctrl+\: no signal ends the program
     /// meanwhile, and the program restores the terminal on its way out.
     Key,
-    /// It stays a signal, SIGINT or the Windows console's Ctrl+C event, for a program whose
-    /// handler puts the terminal back with [`crate::restore_terminal_on_signal`] and ends the
-    /// process; Ctrl+Z and Ctrl+\ come as keys. A program that reads on after the handler must
-    /// install it without `SA_RESTART` and have the signal reach the reading thread, blocked in
-    /// every other: the terminal shows every key typed while a reading elsewhere still waits.
+    /// It stays a signal, SIGINT or the Windows console's Ctrl+C event, for a handler that puts
+    /// the terminal back with [`crate::restore_terminal_on_signal`]; Ctrl+Z and Ctrl+\ come as keys.
+    /// On Unix a handler on the reading thread ends the reading at once, one on another thread
+    /// within 100 ms; on Windows `key_within` ends within 100 ms, a wait for a character at the next
+    /// key. On both a restore just between a look and its read leaves that read waiting for Enter.
     Signal,
 }
 
@@ -44,8 +44,8 @@ pub struct HiddenInput(
 
 impl HiddenInput {
     /// Switches the terminal of standard input, else of standard error, and refuses unless the
-    /// switch reads back: `ResourceBusy` where another hidden reading has it switched, an error on
-    /// Unix for an input set not to wait, `Interrupted` where a signal handler puts it back
+    /// switch reads back: `ResourceBusy` while another hidden reading of the process is open, an
+    /// error on Unix for an input set not to wait, `Interrupted` where a signal handler puts it back
     /// meanwhile. While it is open a signal handler can put it back. In a build that aborts on a
     /// panic, the first call installs a panic hook that puts the terminal back.
     pub fn open(ctrl_c: CtrlC) -> io::Result<Self> {
@@ -59,9 +59,10 @@ impl HiddenInput {
 
     /// The next character typed, `None` at the end of the input: Enter as `'\r'` or `'\n'`, an
     /// arrow or a function key as its escape sequence, a character at a time, through a buffer
-    /// that is wiped. Bytes that are no UTF-8 are an error. A signal that cuts the wait short gives
-    /// `Interrupted` where its handler was installed without `SA_RESTART` (on Windows Ctrl+Break),
-    /// and so does every reading once a signal handler has put the terminal back.
+    /// that is wiped. Bytes that are no UTF-8 are an error. A signal whose handler runs on this
+    /// thread while it waits for a character gives `Interrupted`, with `SA_RESTART` or without (on
+    /// Windows Ctrl+Break), and so does every reading once a signal handler has put the terminal
+    /// back, as [`CtrlC::Signal`] times it.
     pub fn next_char(&mut self) -> io::Result<Option<char>> {
         self.0.next_char(true)
     }
