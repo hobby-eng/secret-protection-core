@@ -110,6 +110,12 @@ fn main() {
         Ok("terminal-signal") => screen::terminal_signal_role(),
         #[cfg(unix)]
         Ok("fork-guards") => screen::fork_guards_role(),
+        #[cfg(unix)]
+        Ok("screen-session") => screen::screen_session_role(),
+        #[cfg(target_os = "linux")]
+        Ok("screen-isolated") => screen::screen_isolated_role(),
+        #[cfg(target_os = "linux")]
+        Ok("screen-held") => screen::screen_held_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("terminal-leader") => leaving::terminal_leader_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -393,6 +399,21 @@ fn started_and_terminal_checks() {
     run(
         "a child of fork leaves its parent's terminal and private screen alone",
         screen::a_child_of_fork_leaves_its_parents_terminal_alone,
+    );
+    #[cfg(unix)]
+    run(
+        "a private screen writes to its own session only",
+        screen::a_private_screen_writes_to_its_own_session_only,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a private screen entered after isolation shows its text and is cleared",
+        screen::a_private_screen_entered_after_isolation_is_cleared,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a clearing a handler could not write leaves the screen up, its writes refused",
+        screen::a_clearing_the_handler_could_not_write_is_written_by_the_leave,
     );
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     run(
