@@ -27,7 +27,8 @@ pub fn read_secret_line(capacity: usize) -> io::Result<Option<Secret>> {
 }
 
 /// The line whose bytes `read_byte` puts one at a time into `byte`, `false` from it at the end
-/// of the input, as [`read_secret_line`] describes.
+/// of the input, as [`read_secret_line`] describes; a line the system has no room for is refused
+/// before any byte is read.
 pub(crate) fn line_of(
     capacity: usize,
     mut read_byte: impl FnMut(&mut u8) -> io::Result<bool>,
@@ -75,6 +76,16 @@ pub(crate) fn line_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line the system has no room for is `OutOfMemory`, and no byte is read for it.
+    #[test]
+    fn a_line_without_room_reads_nothing() {
+        let line = line_of(usize::MAX, |_| panic!("a byte was read"));
+        assert_eq!(
+            line.err().map(|error| error.kind()),
+            Some(io::ErrorKind::OutOfMemory)
+        );
+    }
 
     /// Reads the lines of `input` as standard input would give them, with `capacity` each.
     fn lines(input: &[u8], capacity: usize) -> Vec<io::Result<Option<String>>> {
