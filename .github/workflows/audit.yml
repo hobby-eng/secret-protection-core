@@ -1,6 +1,7 @@
 name: RustSec audit
 
-# Check both the library and fuzz lockfiles against RustSec when dependencies change and once a week.
+# Check the library, fuzz and WebAssembly lockfiles against RustSec when dependencies change and
+# once a week.
 on:
   # Branches only, as for CI: a release tag adds nothing to check.
   push:
@@ -10,6 +11,8 @@ on:
       - Cargo.lock
       - fuzz/Cargo.toml
       - fuzz/Cargo.lock
+      - wasm/Cargo.toml
+      - wasm/Cargo.lock
       - .github/workflows/audit.yml
   pull_request:
     paths:
@@ -17,6 +20,8 @@ on:
       - Cargo.lock
       - fuzz/Cargo.toml
       - fuzz/Cargo.lock
+      - wasm/Cargo.toml
+      - wasm/Cargo.lock
       - .github/workflows/audit.yml
   schedule:
     - cron: "23 4 * * 1"
