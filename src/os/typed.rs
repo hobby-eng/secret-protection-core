@@ -111,13 +111,21 @@ impl<T: Zeroize> Drop for Typed<T> {
     fn drop(&mut self) {
         // A child of `fork` leaves its parent's values alone: they are gone there, or zeros.
         if self.pages.here() {
-            // A value's own wipe or drop that panics still leaves the pages wiped whole after.
-            let dropped =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.truncate(0)));
+            // Each value is wiped and dropped in turn, a panic of its own caught so that the rest
+            // are too; the pages are wiped whole after, and the first panic goes on.
+            let mut panic = None;
+            while self.len > 0 {
+                let len = self.len - 1;
+                let dropped =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.truncate(len)));
+                if let Err(caught) = dropped {
+                    panic.get_or_insert(caught);
+                }
+            }
             self.pages.wipe_any();
             #[cfg(test)]
             WIPED.with(|wiped| wiped.set(wiped.get() + 1));
-            if let Err(panic) = dropped {
+            if let Some(panic) = panic {
                 std::panic::resume_unwind(panic);
             }
         }
@@ -160,14 +168,47 @@ mod tests {
         }
     }
 
-    /// A value whose drop panics still leaves the pages wiped whole, and the panic goes on.
+    /// A value that counts its drops, and panics in its drop where told to.
+    struct Counted<'a> {
+        drops: &'a std::cell::Cell<usize>,
+        panics: bool,
+    }
+
+    impl Zeroize for Counted<'_> {
+        fn zeroize(&mut self) {}
+    }
+
+    impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+            self.drops.set(self.drops.get() + 1);
+            assert!(!self.panics, "a value's own drop panics");
+        }
+    }
+
+    /// A value whose drop panics still leaves the pages wiped whole, the panic goes on, and the
+    /// other values are dropped.
     #[test]
     fn a_panicking_value_still_leaves_the_pages_wiped() {
         let before = WIPED.with(std::cell::Cell::get);
         let mut values = Typed::try_new(4).unwrap();
         assert!(values.push(Panicking(7)).is_ok());
+        assert!(values.push(Panicking(8)).is_ok());
         let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(values)));
         assert!(dropped.is_err());
         assert_eq!(WIPED.with(std::cell::Cell::get), before + 1);
+        // The last value is dropped first: the two before it are dropped after its panic.
+        let drops = std::cell::Cell::new(0);
+        let mut counted = Typed::try_new(4).unwrap();
+        for panics in [false, false, true] {
+            let value = Counted {
+                drops: &drops,
+                panics,
+            };
+            assert!(counted.push(value).is_ok());
+        }
+        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(counted)));
+        assert!(dropped.is_err());
+        assert_eq!(drops.get(), 3);
+        assert_eq!(WIPED.with(std::cell::Cell::get), before + 2);
     }
 }
