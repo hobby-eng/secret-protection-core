@@ -241,12 +241,59 @@ fn token_label_rid(token: HANDLE) -> u32 {
     }
 }
 
-/// The `limited-windows` role: the memory limit as an option. It reads back, and holds: memory
-/// within it is given, a reservation past it refused.
+/// The job this process is in, for a failure's message: whether there is one, its desktop limits
+/// and its basic limits, each with whether it read.
+fn job_state() -> String {
+    use windows_sys::Win32::System::JobObjects::{
+        IsProcessInJob, JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_BASIC_UI_RESTRICTIONS,
+        JobObjectBasicLimitInformation, JobObjectBasicUIRestrictions, QueryInformationJobObject,
+    };
+    let mut inside = 0;
+    let mut desktop = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+        UIRestrictionsClass: 0,
+    };
+    let mut basic = JOBOBJECT_BASIC_LIMIT_INFORMATION::default();
+    // SAFETY: a null job names the one this process is in; each call writes the flag or struct it
+    // is given, whose size it is told.
+    let (in_a_job, desktop_read, basic_read) = unsafe {
+        (
+            IsProcessInJob(GetCurrentProcess(), ptr::null_mut(), &raw mut inside) != 0
+                && inside != 0,
+            QueryInformationJobObject(
+                ptr::null_mut(),
+                JobObjectBasicUIRestrictions,
+                (&raw mut desktop).cast(),
+                size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+                ptr::null_mut(),
+            ) != 0,
+            QueryInformationJobObject(
+                ptr::null_mut(),
+                JobObjectBasicLimitInformation,
+                (&raw mut basic).cast(),
+                size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>() as u32,
+                ptr::null_mut(),
+            ) != 0,
+        )
+    };
+    format!(
+        "in a job {in_a_job}; desktop limits {:#x} (read {desktop_read}); limit flags {:#x}, \
+         processes {} (read {basic_read})",
+        desktop.UIRestrictionsClass, basic.LimitFlags, basic.ActiveProcessLimit
+    )
+}
+
+/// The `limited-windows` role: the memory limit as an option, with the desktop limits beside it
+/// in one job. Both read back, and the memory limit holds: memory within it is given, a
+/// reservation past it refused.
 pub(super) fn limited_role() {
     use secret_protection_core::{Isolation, Options, Outcome, Protection};
+    let before = job_state();
     let isolation = Isolation::enter_with(Options::new().limit_memory(256));
-    assert!(isolation.memory_limited, "{isolation:?}");
+    assert!(
+        isolation.memory_limited && isolation.desktop_restricted,
+        "{isolation:?}\nbefore: {before}\nafter: {}",
+        job_state()
+    );
     let mut within: Vec<u8> = Vec::new();
     assert!(within.try_reserve_exact(64 << 20).is_ok());
     let mut past: Vec<u8> = Vec::new();

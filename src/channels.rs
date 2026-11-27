@@ -116,18 +116,24 @@ pub enum InheritedError {
     /// Windows and WebAssembly are not closed this way. On Windows a [`crate::Worker`] inherits no
     /// handle but its channel.
     Unsupported,
-    /// The system lists no descriptors and gives no limit to count them up to.
+    /// The system lists no descriptors, so the closing cannot be read back: those below the
+    /// process's limit were closed, and one above it, opened before the limit came down, may stay.
     NoTable,
     /// These were open, sorted, when the table was read back after the closing.
     StillOpen(Vec<i32>),
+    /// The state of these could not be read: open or not is unknown.
+    Unreadable(Vec<i32>),
 }
 
 impl std::fmt::Display for InheritedError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unsupported => f.write_str("this system's inherited handles are not closed here"),
-            Self::NoTable => f.write_str("the system neither lists nor counts the descriptors"),
+            Self::NoTable => f.write_str("the system does not list the descriptors to read back"),
             Self::StillOpen(open) => write!(f, "descriptors {open:?} are open after the closing"),
+            Self::Unreadable(unknown) => {
+                write!(f, "the state of descriptors {unknown:?} is unknown")
+            }
         }
     }
 }
