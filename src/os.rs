@@ -4,6 +4,7 @@
 mod allocator;
 #[cfg(target_vendor = "apple")]
 mod apple;
+mod clearing;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux;
 #[cfg(any(unix, windows))]
@@ -38,16 +39,16 @@ pub(crate) const fn stack_end(_here: usize) -> Option<usize> {
     None
 }
 
-/// The end that a lookup the system failed gives: one that lets a clearing below `here` take
-/// [`crate::CLEARED_STACK_BYTES`] at most, rather than a depth nothing bounds.
+/// The end that a lookup the system failed gives: `here`, so that the clearing writes nothing,
+/// rather than guess at a depth the stack may not have.
 #[cfg(any(
     target_vendor = "apple",
     target_os = "linux",
     target_os = "android",
     windows
 ))]
-fn unread_end(here: usize) -> Option<usize> {
-    Some(here.saturating_sub(crate::CLEARED_STACK_BYTES + crate::stack::END_MARGIN_BYTES))
+const fn unread_end(here: usize) -> Option<usize> {
+    Some(here)
 }
 
 pub use allocator::ZeroingAllocator;
@@ -55,6 +56,7 @@ pub use allocator::ZeroingAllocator;
 pub(crate) use apple::{enter_granting, evidence, shared_mappings};
 #[cfg(target_os = "macos")]
 pub(crate) use apple::{listed_access, owners_ignored};
+pub(crate) use clearing::clear_below_caller;
 #[cfg(not(any(unix, windows)))]
 pub(crate) use heap::Pages;
 #[cfg(target_os = "linux")]
