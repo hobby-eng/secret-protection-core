@@ -707,17 +707,24 @@ fn a_worker_lacking_a_protection_is_stopped() {
     assert!(missing.isolation.whole_process);
 }
 
-/// Runs `end` on a thread of its own and fails when it takes longer than `limit`: a worker that
-/// waits for its parent, which waits for it, would hang the test for ever.
-fn within(limit: Duration, end: impl FnOnce() + Send + 'static) {
-    let (done, finished) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        end();
-        let _ = done.send(());
+/// Runs `end` here, where a worker it ends belongs, and ends the process with a failure when it
+/// takes longer than `limit`: a worker that waits for its parent, which waits for it, would hang
+/// the test for ever.
+fn within(limit: Duration, end: impl FnOnce()) {
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        // A panic of `end` drops the sender, and the test fails by that panic.
+        if finished.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            #[allow(clippy::print_stderr, reason = "the test says why it ends the process")]
+            {
+                eprintln!("not done within {limit:?}");
+            }
+            std::process::exit(1);
+        }
     });
-    finished
-        .recv_timeout(limit)
-        .unwrap_or_else(|_| panic!("not done within {limit:?}"));
+    end();
+    let _ = done.send(());
+    watchdog.join().unwrap();
 }
 
 fn a_refused_answer_ends_the_worker() {
