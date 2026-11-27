@@ -1,7 +1,7 @@
 //! How far down a clearing of the calling thread's stack may write on Linux and Android: the C
 //! library's answer for a thread it made; for the first thread the kernel's own rule, read from
 //! /proc/self/maps, and no more than a page below what that stack has reached, so that a
-//! clearing makes it grow by a page or two at most.
+//! clearing makes it grow by that page and the frame that stops below it at most.
 
 use std::cell::Cell;
 use std::sync::OnceLock;
@@ -26,6 +26,17 @@ enum Stack {
         gap: usize,
         limited: usize,
     },
+}
+
+/// What bounds a clearing, as [`choose`] decides it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bound {
+    /// The stack found, kept for the thread.
+    Stack(Stack),
+    /// Nothing is cleared.
+    Nothing,
+    /// The lookup failed with no stack known: the default depth.
+    Default,
 }
 
 /// Where `here` lies: on a stack, or on memory that is no stack the system names.
@@ -83,20 +94,39 @@ pub(crate) fn stack_end(here: usize) -> Option<usize> {
     thread_local! {
         static KNOWN: Cell<Option<Stack>> = const { Cell::new(None) };
     }
-    let known = KNOWN.get();
-    let found = match known {
-        Some(stack) if stack.holds(here) => Some(Lookup::Found(stack)),
-        _ => lookup(here),
-    };
-    let stack = match found {
-        Some(Lookup::Found(stack)) => stack,
-        Some(Lookup::Elsewhere) => return Some(here),
-        // The thread's stack is known and does not hold the caller, which is on another one.
-        None if known.is_some() || (MAIN.get().is_some() && main_thread()) => return Some(here),
-        None => return crate::os::unread_end(here),
-    };
-    KNOWN.set(Some(stack));
-    Some(stack.end(here))
+    let main_known = || MAIN.get().is_some() && main_thread();
+    match choose(KNOWN.get(), here, || lookup(here), main_known) {
+        Bound::Stack(stack) => {
+            KNOWN.set(Some(stack));
+            Some(stack.end(here))
+        }
+        Bound::Nothing => Some(here),
+        Bound::Default => crate::os::unread_end(here),
+    }
+}
+
+/// The bound of a clearing from `here`: the thread's known stack decides alone, holding the caller
+/// or not, as a thread's stack does not move; else what `lookup` finds, nothing off any stack, and
+/// the default depth where it fails, unless the first thread's stack is known.
+fn choose(
+    known: Option<Stack>,
+    here: usize,
+    lookup: impl FnOnce() -> Option<Lookup>,
+    main_known: impl FnOnce() -> bool,
+) -> Bound {
+    if let Some(stack) = known {
+        return if stack.holds(here) {
+            Bound::Stack(stack)
+        } else {
+            Bound::Nothing
+        };
+    }
+    match lookup() {
+        Some(Lookup::Found(stack)) => Bound::Stack(stack),
+        Some(Lookup::Elsewhere) => Bound::Nothing,
+        None if main_known() => Bound::Nothing,
+        None => Bound::Default,
+    }
 }
 
 /// Notes the first thread's stack when isolation begins on that thread, before any filter or
@@ -402,12 +432,49 @@ mod tests {
             gap: start,
             limited: 0,
         };
+        // The floor: the kernel's rule, and a page under the lowest page reached, less the margin.
+        let rule = start.max(
+            stack_limit()
+                .flatten()
+                .map_or(0, |limit| limited_by(top, Some(limit), page)),
+        );
+        let floor = rule.max(start + 5 * page - crate::stack::END_MARGIN_BYTES);
         reached(start, here, page) == Some(start + 6 * page)
             && reached(start + 3 * page, here, page) == Some(start + 6 * page)
             && reached(start + 8 * page, here, page) == Some(start + 8 * page)
             && stack.holds(start + 7 * page)
             && !stack.holds(start + 4 * page)
             && !stack.holds(start + page)
+            && stack.end(here) == floor
+    }
+
+    /// The thread's known stack decides alone; without one, the lookup's answer, and a failed
+    /// lookup gives nothing where the first thread's stack is known, else the default depth.
+    #[test]
+    fn the_bound_comes_from_the_known_stack_first() {
+        let stack = Stack::Made {
+            end: 0x1000,
+            top: 0x9000,
+        };
+        let other = Stack::Made {
+            end: 0x1_0000,
+            top: 0x2_0000,
+        };
+        let never = || -> Option<Lookup> { panic!("no lookup while the thread's stack is known") };
+        assert_eq!(
+            choose(Some(stack), 0x2000, never, || false),
+            Bound::Stack(stack)
+        );
+        assert_eq!(
+            choose(Some(stack), 0x1_5000, never, || false),
+            Bound::Nothing
+        );
+        let found = || Some(Lookup::Found(other));
+        assert_eq!(choose(None, 0x1_5000, found, || false), Bound::Stack(other));
+        let elsewhere = || Some(Lookup::Elsewhere);
+        assert_eq!(choose(None, 0x1_5000, elsewhere, || false), Bound::Nothing);
+        assert_eq!(choose(None, 0x1_5000, || None, || true), Bound::Nothing);
+        assert_eq!(choose(None, 0x1_5000, || None, || false), Bound::Default);
     }
 
     /// On a thread other than the first the C library names the stack, which holds the caller,
