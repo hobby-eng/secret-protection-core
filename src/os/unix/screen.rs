@@ -1,55 +1,107 @@
-//! The private screen on Unix ([`crate::PrivateScreen`]): a descriptor of its own of the terminal
-//! it was entered on, the one checked, kept for the session that opened it. A signal handler
-//! writes nothing here.
+//! The private screen on Unix ([`crate::PrivateScreen`]): each session's writes are made by a
+//! thread of its own, through a descriptor of the terminal it was entered on that the thread
+//! alone holds, so that no other thread's descriptor table matters. A signal handler writes
+//! nothing here.
 #![allow(
     unsafe_code,
-    reason = "isatty, fstat, fcntl, pselect, ttyname_r, open, close and write are foreign functions"
+    reason = "isatty, fstat, fcntl, pselect, ttyname_r, open and write are foreign functions"
 )]
 
 use std::ffi::CStr;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
-use super::terminal::{Busy, SignalsBlocked};
+use super::terminal::{SignalsBlocked, multiplexer, open_output_stop, within_reach};
 
 /// A terminal's node: its file system, its inode and the device it names.
-type Node = (libc::dev_t, libc::ino_t, libc::dev_t);
+pub(super) type Node = (libc::dev_t, libc::ino_t, libc::dev_t);
 
-/// The private screen's own descriptor of the terminal it was entered on: the one prepared before
-/// isolation, or that terminal opened anew by its name, both without waiting (O_NONBLOCK), a
-/// description no other holder shares; else a copy of standard error's, which waits, as where
-/// isolation refuses the open. -1 while there is none.
-static OUTPUT: AtomicI32 = AtomicI32::new(-1);
-/// The session [`OUTPUT`] was opened for, 0 for none: only that session's leave lets it go.
-static OWNER: AtomicUsize = AtomicUsize::new(0);
-/// Whether [`OUTPUT`] is the copy that waits for room.
-static WAITS: AtomicBool = AtomicBool::new(false);
-/// Threads writing to [`OUTPUT`] now, waits included, whom a close waits for.
-static WRITING: Busy = Busy::new();
-/// The descriptor [`screen_prepare`] opened, and its node, kept for the process; and the turn of
-/// opening and closing [`OUTPUT`], which only ordinary threads take.
-static ENDPOINT: Mutex<Option<(OwnedFd, Node)>> = Mutex::new(None);
+/// The descriptor [`screen_prepare`] opened, kept for the process.
+static ENDPOINT: Mutex<Option<Prepared>> = Mutex::new(None);
 
-/// The most the copy that waits takes in one write, each after `pselect` reported room: a
-/// terminal that reports room takes that much at once unless its buffer is all but full.
-const CHUNK: usize = 64;
+/// A prepared descriptor and the thread that opened it, which alone lends a copy of it to a
+/// session's thread: in another thread's table its number may name a description of the same
+/// terminal that another holder owns and may set to wait.
+struct Prepared {
+    descriptor: OwnedFd,
+    thread: ThreadId,
+}
+
+/// The thread of the session up now, where one is.
+static LINK: Mutex<Option<Link>> = Mutex::new(None);
+
+/// A session's thread: it holds the session's descriptor, takes the writes in the order they
+/// come, and closes the descriptor and ends once its queue closes.
+struct Link {
+    owner: usize,
+    /// The process that started it: a child of `fork` has a copy of the queue and no thread.
+    pid: u32,
+    thread: ThreadId,
+    requests: mpsc::Sender<Request>,
+    handle: JoinHandle<()>,
+}
+
+/// A write for the session's thread, and where its outcome goes.
+struct Request {
+    bytes: Bytes,
+    session: Box<dyn Fn() -> bool + Send>,
+    written: Box<dyn FnOnce() + Send>,
+    deadline: Option<Instant>,
+    reply: mpsc::Sender<io::Result<()>>,
+}
+
+/// What a write sends: a control sequence, or the caller's own text, by its place. No copy is
+/// made, so the text stays where the caller keeps it, locked and wiped as it is there.
+enum Bytes {
+    Fixed(&'static [u8]),
+    Borrowed { start: *const u8, len: usize },
+}
+
+// SAFETY: a borrowed text is read only by the session's thread, through a request a [`Lent`]
+// waits on: the text outlives the request on every way out of its caller (below).
+unsafe impl Send for Bytes {}
+
+impl Bytes {
+    fn as_slice(&self) -> &[u8] {
+        match *self {
+            Self::Fixed(bytes) => bytes,
+            // SAFETY: a pointer and a length taken from one `&str`, alive while the request is
+            // ([`Lent`]).
+            Self::Borrowed { start, len } => unsafe { std::slice::from_raw_parts(start, len) },
+        }
+    }
+}
 
 /// The longest wait for room before a writer looks at its session and its time again.
 const SLICE: Duration = Duration::from_millis(100);
 
-/// Names that stand for whichever terminal a process has, not for one: opened again, they could
-/// lead elsewhere under the same node.
-const GENERIC: [&CStr; 3] = [c"/dev/tty", c"/dev/console", c"/dev/tty0"];
+/// Names that stand for whichever terminal a process has, or make a new one, not for one: opened
+/// again, they could lead elsewhere under the same node. A controller is no terminal here
+/// ([`terminal_node`]); its names stay, should that check be refused.
+const GENERIC: [&CStr; 5] = [
+    c"/dev/tty",
+    c"/dev/console",
+    c"/dev/tty0",
+    c"/dev/ptmx",
+    c"/dev/pts/ptmx",
+];
 
 /// Opens standard error's terminal anew, without waiting, for the screens entered later, and
-/// returns its number; the same one again where it was prepared already.
+/// returns its number; the same one again, on the thread that prepared it, where it was prepared
+/// already. It starts no thread.
 pub(crate) fn screen_prepare() -> io::Result<Option<i32>> {
     let mut endpoint = ENDPOINT.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((prepared, _)) = endpoint.as_ref() {
-        return Ok(Some(prepared.as_raw_fd()));
+    if let Some(prepared) = endpoint.as_ref() {
+        if prepared.thread != std::thread::current().id() {
+            return Err(io::Error::other(
+                "the prepared descriptor belongs to the thread that prepared it",
+            ));
+        }
+        return Ok(Some(prepared.descriptor.as_raw_fd()));
     }
     let (copy, node) = standard_error_copy()?;
     let prepared = open_anew(&copy, node).ok_or_else(|| {
@@ -59,69 +111,140 @@ pub(crate) fn screen_prepare() -> io::Result<Option<i32>> {
         )
     })?;
     let number = prepared.as_raw_fd();
-    *endpoint = Some((prepared, node));
+    *endpoint = Some(Prepared {
+        descriptor: prepared,
+        thread: std::thread::current().id(),
+    });
     Ok(Some(number))
+}
+
+/// A copy of `descriptor`, numbered 3 or above, which nothing else holds.
+fn copy_of(descriptor: libc::c_int) -> io::Result<OwnedFd> {
+    // SAFETY: F_DUPFD_CLOEXEC takes a descriptor and a number and makes a new descriptor.
+    let copy = unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor just made, which nothing else holds.
+    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
 }
 
 /// A copy of standard error, taken once, and the node of the terminal it is: what is checked is
 /// what is kept. Refused where it is no terminal.
 fn standard_error_copy() -> io::Result<(OwnedFd, Node)> {
-    // SAFETY: F_DUPFD_CLOEXEC takes a descriptor and a number and makes a new descriptor.
-    let copy = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_DUPFD_CLOEXEC, 3) };
-    if copy < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the descriptor just made, which nothing else holds.
-    let copy = unsafe { OwnedFd::from_raw_fd(copy) };
+    let copy = copy_of(libc::STDERR_FILENO)?;
     let node = terminal_node(copy.as_raw_fd())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "standard error is no terminal"))?;
     Ok((copy, node))
 }
 
-/// Refuses a descriptor that `pselect` cannot wait on.
-fn within_reach(descriptor: libc::c_int) -> io::Result<()> {
-    if usize::try_from(descriptor).is_ok_and(|index| index < libc::FD_SETSIZE) {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the screen's descriptor is beyond pselect's reach",
-        ))
-    }
-}
-
-/// Opens the descriptor the session `id` writes to: the prepared one where it is standard error's
-/// terminal, else that terminal opened anew, else the copy of standard error, which waits.
+/// Starts the session `id`'s thread from the calling one, whose descriptor table it shares, and
+/// returns once the thread holds its descriptor, or with the reason it could not. An earlier
+/// session's thread, let go without its close, ends first.
 pub(crate) fn screen_open(id: usize) -> io::Result<()> {
-    let (copy, node) = standard_error_copy()?;
-    let mut endpoint = ENDPOINT.lock().unwrap_or_else(PoisonError::into_inner);
-    let prepared = endpoint
-        .as_ref()
-        .filter(|(_, prepared)| *prepared == node)
-        .map(|(descriptor, _)| descriptor.as_raw_fd());
-    let (descriptor, waits) = match prepared {
-        Some(descriptor) => (descriptor, false),
-        None => match open_anew(&copy, node) {
-            Some(opened) => (opened.into_raw_fd(), false),
-            None => {
-                within_reach(copy.as_raw_fd())?;
-                (copy.into_raw_fd(), true)
-            }
-        },
+    let mut link = LINK.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(old) = link.take()
+        && old.pid == std::process::id()
+    {
+        finish(old);
+    }
+    // A copy of the prepared descriptor, taken here only by the thread that prepared it.
+    let lent = {
+        let endpoint = ENDPOINT.lock().unwrap_or_else(PoisonError::into_inner);
+        endpoint
+            .as_ref()
+            .filter(|prepared| prepared.thread == std::thread::current().id())
+            .and_then(|prepared| copy_of(prepared.descriptor.as_raw_fd()).ok())
     };
-    // The owner is named only once the descriptor is in place.
-    OWNER.store(0, Ordering::SeqCst);
-    WAITS.store(waits, Ordering::SeqCst);
-    let old = OUTPUT.swap(descriptor, Ordering::SeqCst);
-    OWNER.store(id, Ordering::SeqCst);
-    close_when_free(old, endpoint.as_mut());
+    let (opened, ready) = mpsc::channel();
+    let (requests, queue) = mpsc::channel();
+    // Every signal blocked for the thread, which keeps the mask and opens SIGTTOU itself: no
+    // handler of the program runs there but one for SIGTTOU, and a background job that writes
+    // where `stty tostop` is set still stops. Nothing is opened here meanwhile.
+    let blocked = SignalsBlocked::new()?;
+    let handle = std::thread::Builder::new()
+        .name("private-screen".into())
+        .spawn(move || serve(lent, &opened, &queue));
+    drop(blocked);
+    let handle = handle?;
+    let started = ready
+        .recv()
+        .unwrap_or_else(|_| Err(io::Error::other("the private screen's thread ended")));
+    if let Err(error) = started {
+        let _ = handle.join();
+        return Err(error);
+    }
+    *link = Some(Link {
+        owner: id,
+        pid: std::process::id(),
+        thread: handle.thread().id(),
+        requests,
+        handle,
+    });
     Ok(())
 }
 
+/// The session's thread: takes its descriptor, the prepared one's copy `lent` where it is the
+/// one to use, tells whether it could, then makes the writes asked of it, in turn, until its
+/// queue closes; the descriptor closes with it.
+fn serve(
+    lent: Option<OwnedFd>,
+    opened: &mpsc::Sender<io::Result<()>>,
+    queue: &mpsc::Receiver<Request>,
+) {
+    let output = match open_output_stop().and_then(|()| session_output(lent)) {
+        Ok(output) => output,
+        Err(error) => {
+            let _ = opened.send(Err(error));
+            return;
+        }
+    };
+    let _ = opened.send(Ok(()));
+    for request in queue {
+        let outcome = write_whole(
+            &output,
+            request.bytes.as_slice(),
+            &*request.session,
+            request.written,
+            request.deadline,
+        );
+        // A caller that gave up by its deadline has no ear for it.
+        let _ = request.reply.send(outcome);
+    }
+}
+
+/// The session's own descriptor, in this thread's table: the prepared one's copy `lent` where it
+/// is standard error's terminal open for writing alone without waiting, else that terminal opened
+/// anew. Refused where neither is there, as after isolation without [`screen_prepare`], or on
+/// another thread than the one that prepared: a copy of standard error would share its waiting
+/// writes.
+fn session_output(lent: Option<OwnedFd>) -> io::Result<OwnedFd> {
+    let (copy, node) = standard_error_copy()?;
+    let output = match lent.filter(|lent| as_opened(lent, node)) {
+        Some(copy) => copy,
+        None => open_anew(&copy, node).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "standard error's terminal cannot be opened again, as after isolation; \
+                 PrivateScreen::prepare before it opens it",
+            )
+        })?,
+    };
+    within_reach(output.as_raw_fd())?;
+    Ok(output)
+}
+
 /// Standard error's terminal, opened anew by the name its copy `copy` has, for writing without
-/// waiting, where the node opened is the very one; `None` where it cannot be, as where a sandbox
-/// refuses the open, or where the name stands for several terminals.
+/// waiting, within `pselect`'s reach.
 fn open_anew(copy: &OwnedFd, node: Node) -> Option<OwnedFd> {
+    let flags = libc::O_WRONLY | libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    reopened(copy, node, flags).filter(|opened| within_reach(opened.as_raw_fd()).is_ok())
+}
+
+/// The terminal `copy` is, whose node is `node`, opened anew with `flags` by the name it has,
+/// where the node opened is the very one; `None` where it cannot be, as where a sandbox refuses
+/// the open, or where the name stands for several terminals.
+pub(super) fn reopened(copy: &OwnedFd, node: Node, flags: libc::c_int) -> Option<OwnedFd> {
     let mut name = [0 as libc::c_char; 256];
     // SAFETY: ttyname_r writes a NUL-terminated name of at most the buffer's length into it.
     if unsafe { libc::ttyname_r(copy.as_raw_fd(), name.as_mut_ptr(), name.len()) } != 0 {
@@ -132,7 +255,6 @@ fn open_anew(copy: &OwnedFd, node: Node) -> Option<OwnedFd> {
     if GENERIC.contains(&named) {
         return None;
     }
-    let flags = libc::O_WRONLY | libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC;
     // SAFETY: the name is NUL-terminated (above), and open only reads it.
     let descriptor = unsafe { libc::open(named.as_ptr(), flags) };
     if descriptor < 0 {
@@ -140,87 +262,225 @@ fn open_anew(copy: &OwnedFd, node: Node) -> Option<OwnedFd> {
     }
     // SAFETY: the descriptor just opened, which nothing else holds.
     let opened = unsafe { OwnedFd::from_raw_fd(descriptor) };
-    (terminal_node(descriptor) == Some(node) && within_reach(descriptor).is_ok()).then_some(opened)
+    (terminal_node(descriptor) == Some(node)).then_some(opened)
 }
 
-/// Writes `bytes` whole to the session's terminal while `session` holds, by `deadline` where one is
-/// given. The session is asked before each write and after each wait, with every signal but SIGTTOU
-/// blocked from the look through the write: a handler of this thread runs only while the writer
-/// waits for room, in waits of 100 ms, so that a session stopped by any thread's handler is seen.
-pub(crate) fn screen_write(
+/// Whether `output` is the terminal `node` open for writing alone and without waiting.
+fn as_opened(output: &OwnedFd, node: Node) -> bool {
+    // SAFETY: fcntl with F_GETFL takes integers and only asks.
+    let flags = unsafe { libc::fcntl(output.as_raw_fd(), libc::F_GETFL) };
+    terminal_node(output.as_raw_fd()) == Some(node)
+        && flags != -1
+        && flags & libc::O_NONBLOCK != 0
+        && flags & libc::O_ACCMODE == libc::O_WRONLY
+}
+
+/// Writes `bytes` whole to `output` while `session` holds, by `deadline` where one is given, and
+/// runs `written` once the last byte is out. The session is looked at before each write, and the
+/// write follows at once, on this thread alone; waits for room, of 100 ms at most, look again.
+fn write_whole(
+    output: &OwnedFd,
     bytes: &[u8],
-    session: impl Fn() -> bool,
+    session: &dyn Fn() -> bool,
+    written: Box<dyn FnOnce() + Send>,
     deadline: Option<Instant>,
 ) -> io::Result<()> {
-    // Counted for the whole call, waits included, so that the descriptor stays open for it.
-    if !WRITING.enter() {
-        return Err(io::Error::other("too many writes to the private screen"));
-    }
-    let written = write_all(bytes, &session, deadline);
-    WRITING.leave();
-    written
-}
-
-/// Writes `text` whole to the session's terminal, as [`screen_write`].
-pub(crate) fn screen_text(text: &str, session: impl Fn() -> bool) -> io::Result<()> {
-    screen_write(text.as_bytes(), session, None)
-}
-
-fn write_all(
-    bytes: &[u8],
-    session: &impl Fn() -> bool,
-    deadline: Option<Instant>,
-) -> io::Result<()> {
-    let descriptor = OUTPUT.load(Ordering::SeqCst);
-    if descriptor < 0 {
-        return Err(io::ErrorKind::NotConnected.into());
-    }
-    let waits = WAITS.load(Ordering::SeqCst);
+    let descriptor = output.as_raw_fd();
+    // The thread's own mask, every signal but SIGTTOU blocked, also for the waits.
+    let blocked = SignalsBlocked::for_output()?;
     let mut rest = bytes;
-    // The copy writes only once pselect reported room.
-    let mut room = !waits;
+    let mut room = true;
     while !rest.is_empty() {
         if deadline.is_some_and(|end| Instant::now() >= end) {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        let blocked = SignalsBlocked::for_output()?;
         if !session() {
             return Err(io::Error::other("the private screen was left"));
         }
         if !room {
-            room = wait_writable(descriptor, &blocked)?;
+            room = wait_writable(descriptor, &blocked, deadline)?;
             continue;
         }
-        let length = if waits {
-            rest.len().min(CHUNK)
-        } else {
-            rest.len()
-        };
-        let chunk = rest.get(..length).unwrap_or(rest);
-        // SAFETY: write reads at most `chunk.len()` bytes of `chunk`, which lives for the call.
-        let written = unsafe { libc::write(descriptor, chunk.as_ptr().cast(), chunk.len()) };
+        #[cfg(test)]
+        pause_for_test();
+        // SAFETY: write reads at most `rest.len()` bytes of `rest`, which lives for the call; the
+        // descriptor does not wait.
+        let wrote = unsafe { libc::write(descriptor, rest.as_ptr().cast(), rest.len()) };
         let error = io::Error::last_os_error();
-        match usize::try_from(written) {
+        match usize::try_from(wrote) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(written) => {
-                rest = rest.get(written..).unwrap_or_default();
-                room = !waits;
-            }
+            Ok(wrote) => rest = rest.get(wrote..).unwrap_or_default(),
             Err(_) if error.kind() == io::ErrorKind::WouldBlock => room = false,
             Err(_) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => return Err(error),
         }
     }
+    written();
     Ok(())
 }
 
-/// Waits up to 100 ms until `descriptor` takes output, with the signals that `blocked` found
-/// unblocked for the wait alone, and whether it does.
-fn wait_writable(descriptor: libc::c_int, blocked: &SignalsBlocked) -> io::Result<bool> {
+/// Asks the session's thread to write `bytes` whole while `session` holds, as [`write_whole`],
+/// and waits for its answer, by `deadline` where one is given: the deadline covers the queue's
+/// turn and the answer. `written` runs on that thread once the last byte is out, also after the
+/// caller gave up.
+pub(crate) fn screen_write(
+    bytes: &'static [u8],
+    session: impl Fn() -> bool + Send + 'static,
+    written: impl FnOnce() + Send + 'static,
+    deadline: Option<Instant>,
+) -> io::Result<()> {
+    let (reply, answer) = mpsc::channel();
+    ask(
+        Bytes::Fixed(bytes),
+        Box::new(session),
+        Box::new(written),
+        deadline,
+        reply,
+    )?;
+    let Some(deadline) = deadline else {
+        return answer.recv().unwrap_or_else(|_| Err(ended()));
+    };
+    match answer.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(outcome) => outcome,
+        Err(RecvTimeoutError::Timeout) => Err(io::ErrorKind::TimedOut.into()),
+        Err(RecvTimeoutError::Disconnected) => Err(ended()),
+    }
+}
+
+/// Writes `text` whole to the session's terminal, as [`screen_write`], straight from where the
+/// caller keeps it, without a deadline.
+pub(crate) fn screen_text(
+    text: &str,
+    session: impl Fn() -> bool + Send + 'static,
+) -> io::Result<()> {
+    let (bytes, reply, lent) = Lent::new(text);
+    // A request refused before the queue took it is dropped unread, its answer with it.
+    ask(bytes, Box::new(session), Box::new(|| {}), None, reply)?;
+    lent.outcome()
+}
+
+/// A text lent to the session's thread for one write. It waits, in its drop too, until the
+/// thread has answered or dropped the request, which it does only after its last read of the
+/// text: no way out of the caller, a panic included, ends the borrow before that.
+struct Lent<'a> {
+    answer: mpsc::Receiver<io::Result<()>>,
+    answered: bool,
+    text: std::marker::PhantomData<&'a str>,
+}
+
+impl<'a> Lent<'a> {
+    /// The text as a request's bytes, where its answer goes, and the guard of the borrow.
+    fn new(text: &'a str) -> (Bytes, mpsc::Sender<io::Result<()>>, Self) {
+        let (reply, answer) = mpsc::channel();
+        let bytes = Bytes::Borrowed {
+            start: text.as_ptr(),
+            len: text.len(),
+        };
+        let lent = Self {
+            answer,
+            answered: false,
+            text: std::marker::PhantomData,
+        };
+        (bytes, reply, lent)
+    }
+
+    fn outcome(mut self) -> io::Result<()> {
+        let outcome = self.answer.recv().unwrap_or_else(|_| Err(ended()));
+        self.answered = true;
+        outcome
+    }
+}
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        if !self.answered {
+            // An answer, or the request dropped: either way its last read is done.
+            let _ = self.answer.recv();
+        }
+    }
+}
+
+fn ended() -> io::Error {
+    io::Error::other("the private screen's thread ended")
+}
+
+/// Puts a write in the session's queue, by `deadline` where one is given; its answer goes to
+/// `reply`.
+fn ask(
+    bytes: Bytes,
+    session: Box<dyn Fn() -> bool + Send>,
+    written: Box<dyn FnOnce() + Send>,
+    deadline: Option<Instant>,
+    reply: mpsc::Sender<io::Result<()>>,
+) -> io::Result<()> {
+    // A look first: a session left, and a child of `fork`, stop here, before the queue.
+    if !session() {
+        return Err(io::Error::other("the private screen was left"));
+    }
+    let link = lock_by(&LINK, deadline)?;
+    let link = link
+        .as_ref()
+        .filter(|link| link.pid == std::process::id())
+        .ok_or(io::ErrorKind::NotConnected)?;
+    if link.thread == std::thread::current().id() {
+        // A panic hook on that very thread: it would wait for itself.
+        return Err(io::Error::other(
+            "the private screen's thread cannot wait for itself",
+        ));
+    }
+    let request = Request {
+        bytes,
+        session,
+        written,
+        deadline,
+        reply,
+    };
+    // A refused send hands the request back, dropped here unread.
+    link.requests.send(request).map_err(|_| ended())
+}
+
+/// `lock`, by `deadline` where one is given.
+fn lock_by<T>(lock: &Mutex<T>, deadline: Option<Instant>) -> io::Result<MutexGuard<'_, T>> {
+    let Some(deadline) = deadline else {
+        return Ok(lock.lock().unwrap_or_else(PoisonError::into_inner));
+    };
+    while Instant::now() < deadline {
+        match lock.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => std::thread::yield_now(),
+        }
+    }
+    Err(io::ErrorKind::TimedOut.into())
+}
+
+/// Where a test asked for it, holds the session's thread just before its next write, until the
+/// test lets it go: 1 asked, 2 held, anything else let go.
+#[cfg(test)]
+pub(crate) static PAUSE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(test)]
+fn pause_for_test() {
+    use std::sync::atomic::Ordering::SeqCst;
+    if PAUSE.compare_exchange(1, 2, SeqCst, SeqCst).is_ok() {
+        while PAUSE.load(SeqCst) == 2 {
+            std::thread::yield_now();
+        }
+    }
+}
+
+/// Waits up to 100 ms, and no later than `deadline`, until `descriptor` takes output, with the
+/// signals that `blocked` found unblocked for the wait alone, and whether it does.
+fn wait_writable(
+    descriptor: libc::c_int,
+    blocked: &SignalsBlocked,
+    deadline: Option<Instant>,
+) -> io::Result<bool> {
     within_reach(descriptor)?;
+    let left = deadline.map_or(SLICE, |end| end.saturating_duration_since(Instant::now()));
     let slice = libc::timespec {
         tv_sec: 0,
-        tv_nsec: libc::c_long::try_from(SLICE.as_nanos()).unwrap_or(100_000_000),
+        tv_nsec: libc::c_long::try_from(left.min(SLICE).as_nanos()).unwrap_or(100_000_000),
     };
     // SAFETY: an all-zero fd_set is valid and FD_ZERO clears it again; the descriptor is between 0
     // and FD_SETSIZE (above); pselect reads and writes the set and reads the timeout and the mask,
@@ -245,33 +505,35 @@ fn wait_writable(descriptor: libc::c_int, blocked: &SignalsBlocked) -> io::Resul
 }
 
 /// Nothing to put back on Unix.
-pub(crate) const fn screen_mode_back(_id: usize) -> bool {
+pub(crate) const fn screen_mode_back(_id: usize, _deadline: Option<Instant>) -> bool {
     true
 }
 
-/// Lets go of the descriptor of the session `id`, where it is still that session's: closed, but
-/// for the prepared one, which stays for later screens.
+/// Lets go of the session `id`'s thread, where it is still that session's: its queue closes, and
+/// once the writes asked before are done it closes its descriptor and ends, which this waits for.
 pub(crate) fn screen_close(id: usize) {
-    let mut endpoint = ENDPOINT.lock().unwrap_or_else(PoisonError::into_inner);
-    if OWNER
-        .compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok()
+    let mut link = LINK.lock().unwrap_or_else(PoisonError::into_inner);
+    if link
+        .as_ref()
+        .is_some_and(|link| link.owner == id && link.pid == std::process::id())
+        && let Some(old) = link.take()
     {
-        close_when_free(OUTPUT.swap(-1, Ordering::SeqCst), endpoint.as_mut());
+        finish(old);
     }
 }
 
-/// Closes `descriptor`, where it is one and not the prepared one, once no thread of this process
-/// that may have loaded it writes to it.
-fn close_when_free(descriptor: libc::c_int, prepared: Option<&mut (OwnedFd, Node)>) {
-    if descriptor < 0 || prepared.is_some_and(|(kept, _)| kept.as_raw_fd() == descriptor) {
-        return;
+/// Closes `link`'s queue and waits for its thread to end, unless this is that thread.
+fn finish(link: Link) {
+    let Link {
+        thread,
+        requests,
+        handle,
+        ..
+    } = link;
+    drop(requests);
+    if thread != std::thread::current().id() {
+        let _ = handle.join();
     }
-    while WRITING.busy() {
-        std::thread::yield_now();
-    }
-    // SAFETY: a descriptor this module opened or copied, which nothing else holds.
-    unsafe { libc::close(descriptor) };
 }
 
 /// Whether standard output and standard error are one terminal: the same device node, by its file
@@ -286,10 +548,11 @@ fn same_terminal(one: libc::c_int, other: libc::c_int) -> bool {
     terminal_node(one).is_some_and(|node| Some(node) == terminal_node(other))
 }
 
-/// The node of the terminal on `descriptor`, or `None` when it is no terminal.
-fn terminal_node(descriptor: libc::c_int) -> Option<(libc::dev_t, libc::ino_t, libc::dev_t)> {
+/// The node of the terminal on `descriptor`, or `None` when it is no terminal or a controller of
+/// one, whose node every controller shares.
+pub(super) fn terminal_node(descriptor: libc::c_int) -> Option<Node> {
     // SAFETY: isatty takes an integer.
-    if unsafe { libc::isatty(descriptor) } != 1 {
+    if unsafe { libc::isatty(descriptor) } != 1 || multiplexer(descriptor) {
         return None;
     }
     // SAFETY: an all-zero `stat` is valid, and fstat writes it for the descriptor or fails.
@@ -356,11 +619,82 @@ mod tests {
     #[test]
     fn one_terminal_is_told_from_another() {
         use std::os::fd::AsRawFd;
-        let (_first_controller, first) = pseudo_terminal();
-        let (_second_controller, second) = pseudo_terminal();
+        let (first_controller, first) = pseudo_terminal();
+        let (second_controller, second) = pseudo_terminal();
         let again = first.try_clone().unwrap();
         assert!(same_terminal(first.as_raw_fd(), again.as_raw_fd()));
         assert!(!same_terminal(first.as_raw_fd(), second.as_raw_fd()));
+        // Two controllers share one node, and are no terminal at all.
+        let controllers = (first_controller.as_raw_fd(), second_controller.as_raw_fd());
+        assert!(!same_terminal(controllers.0, controllers.1));
+    }
+
+    /// A wait for room on a terminal that takes nothing ends by its deadline, not after a whole
+    /// slice.
+    #[test]
+    fn a_wait_for_room_ends_by_its_deadline() {
+        // A pipe nobody reads, filled: unlike a terminal, which moves its output on by itself,
+        // it never has room again.
+        let mut ends = [0; 2];
+        // SAFETY: pipe writes two new descriptors, owned once below; fcntl takes integers; write
+        // reads the buffer, which lives for the calls.
+        let (_reader, writer) = unsafe {
+            assert_eq!(libc::pipe(ends.as_mut_ptr()), 0);
+            let flags = libc::fcntl(ends[1], libc::F_GETFL);
+            libc::fcntl(ends[1], libc::F_SETFL, flags | libc::O_NONBLOCK);
+            let block = [b'x'; 4096];
+            while libc::write(ends[1], block.as_ptr().cast(), block.len()) > 0 {}
+            (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1]))
+        };
+        let descriptor = writer.as_raw_fd();
+        let blocked = SignalsBlocked::for_output().unwrap();
+        let start = Instant::now();
+        let room = wait_writable(descriptor, &blocked, Some(start + Duration::from_millis(5)));
+        assert!(!room.unwrap());
+        assert!(
+            start.elapsed() < Duration::from_millis(60),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    /// A panic of the caller, its text lent: the unwinding waits in the guard's drop until the
+    /// reader lets go, so that the text, dropped after the guard, is read whole first.
+    #[test]
+    #[allow(clippy::panic, reason = "the unwinding is what is tested")]
+    fn a_lent_text_outlives_its_reader_through_a_panic() {
+        let (readers, reader) = mpsc::channel();
+        let start = Instant::now();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let text = String::from("lent words");
+            let (bytes, reply, lent) = Lent::new(&text);
+            let reading = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                let read = bytes.as_slice().to_vec();
+                drop(reply);
+                read
+            });
+            readers.send(reading).unwrap();
+            let _lent = lent;
+            panic!("on purpose");
+        }));
+        assert!(unwound.is_err());
+        assert!(start.elapsed() >= Duration::from_millis(200));
+        assert_eq!(reader.recv().unwrap().join().unwrap(), b"lent words");
+    }
+
+    /// A request taken into a queue and dropped there unread, as when the session's thread ended:
+    /// the guard's wait ends at once, with an error.
+    #[test]
+    fn a_lent_text_is_given_back_when_its_request_is_dropped() {
+        let text = String::from("lent words");
+        let (bytes, reply, lent) = Lent::new(&text);
+        let (queue, taken) = mpsc::channel();
+        queue.send((bytes, reply)).unwrap();
+        drop(taken);
+        let start = Instant::now();
+        assert!(lent.outcome().is_err());
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     /// The work's own failure leaves `errno` as the code before it set it.

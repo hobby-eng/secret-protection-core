@@ -282,27 +282,30 @@ pub(super) fn late() -> io::Error {
 }
 
 /// This program's terminal, opened anew by its name for reading and writing, as the standard error
-/// of a worker on the terminal; not as a controlling terminal (`O_NOCTTY`). None when no standard
-/// stream is a terminal.
+/// of a worker on the terminal; not as a controlling terminal (`O_NOCTTY`). The first standard
+/// stream that is a terminal is copied and checked, and only that very node is opened: refused
+/// where it cannot be, as by a name that stands for several terminals, such as `/dev/tty`. None
+/// when no standard stream is a terminal.
 fn own_terminal() -> io::Result<Option<OwnedFd>> {
     for stream in [libc::STDIN_FILENO, libc::STDERR_FILENO, libc::STDOUT_FILENO] {
-        let mut name = [0 as libc::c_char; 128];
-        // SAFETY: ttyname_r writes a NUL-terminated name of at most the buffer's length.
-        if unsafe { libc::ttyname_r(stream, name.as_mut_ptr(), name.len()) } != 0 {
+        // SAFETY: F_DUPFD_CLOEXEC takes a descriptor and a number and makes a new descriptor.
+        let copy = unsafe { libc::fcntl(stream, libc::F_DUPFD_CLOEXEC, 3) };
+        if copy < 0 {
             continue;
         }
-        // SAFETY: open reads the NUL-terminated name, which lives for the call.
-        let opened = unsafe {
-            libc::open(
-                name.as_ptr(),
-                libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
-            )
+        // SAFETY: the descriptor just made, which nothing else holds.
+        let copy = unsafe { OwnedFd::from_raw_fd(copy) };
+        let Some(node) = super::screen::terminal_node(copy.as_raw_fd()) else {
+            continue;
         };
-        if opened < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: open returned a new descriptor that nothing else owns.
-        return above_streams(unsafe { OwnedFd::from_raw_fd(opened) }).map(Some);
+        let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+        let opened = super::screen::reopened(&copy, node, flags).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the terminal cannot be opened again by a name of its own",
+            )
+        })?;
+        return above_streams(opened).map(Some);
     }
     Ok(None)
 }
