@@ -5,9 +5,10 @@
 use std::{io::ErrorKind, time::Duration};
 
 use secret_protection_core::{
-    ClosedSecret, Isolation, Keystroke, Options, Secret, SecretLine, SecretVec, StackError,
-    StackProperties, WorkArea, Worker, WorkerError, clear_stack_bytes, open_channels,
-    run_on_protected_stack, with_cleared_stack,
+    ClosedSecret, InheritedError, Isolation, Keep, Keystroke, Options, Secret, SecretLine,
+    SecretVec, StackError, StackProperties, SwapError, WorkArea, Worker, WorkerError,
+    clear_stack_bytes, close_inherited, open_channels, run_on_protected_stack, unencrypted_swap,
+    with_cleared_stack,
 };
 
 /// The heap buffers: storing, refusing an overflow, truncating, work areas, closed secrets, the
@@ -54,8 +55,9 @@ pub extern "C" fn input() -> u32 {
 }
 
 /// What needs processes, stacks or channels answers `Unsupported` without trapping: every worker
-/// start, timed ones with a zero and the longest deadline too, protected stacks and channels.
-/// Isolation reports nothing, and a cleared stack still runs its closure. Eight checks.
+/// start, timed ones with a zero and the longest deadline too, protected stacks, channels, the
+/// closing of inherited descriptors and the swap check. Isolation reports nothing, and a cleared
+/// stack still runs its closure. Ten checks.
 #[unsafe(no_mangle)]
 pub extern "C" fn fallbacks() -> u32 {
     let options = Options::new();
@@ -68,10 +70,13 @@ pub extern "C" fn fallbacks() -> u32 {
         Err(StackError::Unsupported)
     );
     let channels = open_channels().is_err_and(|error| error.kind() == ErrorKind::Unsupported);
+    // SAFETY: WebAssembly closes nothing.
+    let inherited = unsafe { close_inherited(Keep::Nothing) } == Err(InheritedError::Unsupported);
+    let swap = unencrypted_swap() == Err(SwapError::Unsupported);
     let cleared = with_cleared_stack(|| 42_u32) == 42;
     let isolation = Isolation::enter() == Isolation::default();
     count(&[
-        ordinary, zero, longest, terminal, stack, channels, cleared, isolation,
+        ordinary, zero, longest, terminal, stack, channels, inherited, swap, cleared, isolation,
     ])
 }
 

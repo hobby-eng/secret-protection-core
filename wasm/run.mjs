@@ -13,7 +13,7 @@ const { instance } = await WebAssembly.instantiate(bytes);
 const groups = [
   ["buffers", 7],
   ["input", 4],
-  ["fallbacks", 8],
+  ["fallbacks", 10],
   ["stack", 2],
 ];
 

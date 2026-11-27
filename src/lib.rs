@@ -12,6 +12,7 @@ mod input;
 mod os;
 mod protect;
 mod stack;
+mod swap;
 mod worker;
 
 pub use channels::{
@@ -34,4 +35,5 @@ pub use stack::{
     CLEARED_STACK_BYTES, StackError, StackProperties, StackRun, clear_stack, clear_stack_bytes,
     run_on_protected_stack, with_cleared_stack,
 };
+pub use swap::{SwapError, unencrypted_swap};
 pub use worker::{Worker, WorkerError, serve};
