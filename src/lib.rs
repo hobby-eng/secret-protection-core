@@ -18,6 +18,7 @@ pub use channels::{Channel, ChannelKind, OpenChannels, SharedMapping, open_chann
 pub use input::{Keystroke, KeystrokeBytes, SecretLine};
 #[cfg(any(unix, windows))]
 pub use input::{LineEnd, read_hidden_line};
+pub use os::ZeroingAllocator;
 #[cfg(unix)]
 pub use protect::WritableFolder;
 #[cfg(not(target_arch = "wasm32"))]

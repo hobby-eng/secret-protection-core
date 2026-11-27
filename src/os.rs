@@ -1,6 +1,7 @@
 //! System calls behind [`crate::protect`], one module per system. [`Pages`] is the memory of one
 //! secret or work area; each module maps, locks and frees it, and applies the isolation.
 
+mod allocator;
 #[cfg(target_vendor = "apple")]
 mod apple;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -10,6 +11,7 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
+pub use allocator::ZeroingAllocator;
 #[cfg(target_vendor = "apple")]
 pub(crate) use apple::{enter_granting, evidence, shared_mappings};
 #[cfg(target_os = "macos")]
