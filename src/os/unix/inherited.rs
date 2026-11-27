@@ -11,8 +11,8 @@ use crate::{InheritedError, Keep};
 const FIRST: i32 = 3;
 
 /// Closes every descriptor from 3 on but those `keep` keeps, then reads the table back. Only the
-/// system's listing, or `close_range` that closed them all, proves the closing; without either the
-/// numbers below the limit are closed and the answer is [`InheritedError::NoTable`].
+/// system's listing, or `close_range` that closed them all, proves the closing; without either
+/// `close` is called on each number below the limit, unconfirmed: [`InheritedError::NoTable`].
 ///
 /// # Safety
 ///

@@ -296,10 +296,11 @@ pub(crate) fn pseudo_terminal() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) 
     }
 }
 
-/// Whether `descriptor` is open.
-fn is_open(descriptor: i32) -> bool {
+/// Whether `descriptor` is closed, as fcntl tells by EBADF alone: another error tells nothing.
+fn is_closed(descriptor: i32) -> bool {
     // SAFETY: fcntl with F_GETFD takes integers and only reads.
-    unsafe { libc::fcntl(descriptor, libc::F_GETFD) != -1 }
+    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+    flags == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF)
 }
 
 /// Where the system lists the open descriptors of the process.
@@ -350,7 +351,7 @@ static BEFORE_MAIN: extern "C" fn() = before_main;
 pub(crate) fn starts_clean() -> bool {
     // The listing's own descriptor takes the lowest free number, 3, and is gone with it.
     let alone = listed_descriptors().is_some_and(|open| open.iter().all(|&d| d <= 3));
-    alone && !is_open(3)
+    alone && is_closed(3)
 }
 
 /// Leaves the terminal the program was started on: a session of its own has no controlling
@@ -535,12 +536,13 @@ pub(crate) fn run_on_stack<R: Send, F: FnOnce() -> R + Send>(
         // The thread may still run on the stack and write to the job: neither may be given back.
         std::process::abort();
     }
+    if made != 0 {
+        // No thread ran on the stack: its pages hold nothing, and touching them could fail.
+        return Err(StackError::System(io::Error::from_raw_os_error(made)));
+    }
     // The thread has ended: nothing else reaches the stack, whose frames may hold bytes that
     // were never written.
     stack.wipe_any();
-    if made != 0 {
-        return Err(StackError::System(io::Error::from_raw_os_error(made)));
-    }
     match job.result {
         Some(Ok(value)) => Ok((value, has)),
         Some(Err(panic)) => std::panic::resume_unwind(panic),
