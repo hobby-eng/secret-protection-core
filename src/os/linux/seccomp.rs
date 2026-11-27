@@ -177,8 +177,8 @@ const FOLDER_MODE: u32 = 0o700;
 const NO_REPLACE: u32 = 1;
 
 /// A `prctl` option that no kernel has: without this crate's filter the kernel answers EINVAL,
-/// and another filter answers as it does; this crate's filter answers [`MARK`] with its
-/// options. The four bytes read "S02M", for the 0.2 line: the filter of 0.1, which a program
+/// and another filter answers as it does; this crate's filter answers [`MARK`] with its options.
+/// "S02M" names the rules of the 0.2 line, which 0.3 keeps: the filter of 0.1, which a program
 /// may hold too through another dependency, answers "SPC1" and lacks rules of this one, so its
 /// mark never counts as this filter's.
 const MARK_OPTION: u32 = 0x5330_324d;

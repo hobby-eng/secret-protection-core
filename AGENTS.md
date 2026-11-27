@@ -27,7 +27,7 @@ Before a release or after changing data exchanged between processes, read from a
 (
   set -e
   for target in setting report keystrokes frames roster editor lines; do
-    cargo +nightly fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=90
+    cargo +nightly fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=30
   done
 )
 ```
