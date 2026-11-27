@@ -580,28 +580,51 @@ fn job_limits_hold() -> bool {
 }
 
 /// The desktop limits ([`DESKTOP_LIMITS`], one process) and, where `mebibytes` is above 0, the
-/// process-memory limit, and whether each reads back. Windows lets a process that is in a job
-/// into a new one only where that has no desktop limits: a process in no job gets one job with
-/// all of them; one in a job with the desktop limits gets the memory limit in a job nested inside.
+/// process-memory limit, and whether each reads back. They go in one job, nested in the job the
+/// process is in, if any, so that the process's own job names them all: Windows nests a job with
+/// desktop limits in a job with or without them, as a test run by Cargo, whose processes it keeps
+/// in a job of its own, shows, and a query reads only the process's own job, while the limits of
+/// the jobs above it hold too.
 fn enter_jobs(mebibytes: u16) -> (bool, bool) {
     let asked = mebibytes > 0;
-    if job_limits_hold() {
-        return (true, asked && enter_memory_job(mebibytes));
+    let held = job_limits_hold();
+    // A limit the job it is in has already, at the size asked or below, holds as it is.
+    if held && (!asked || memory_limit_holds(mebibytes)) {
+        return (true, asked);
     }
-    let mut inside = 1;
-    // SAFETY: a null job asks about any job; the call writes the flag, which lives for it.
-    let in_a_job = unsafe { IsProcessInJob(GetCurrentProcess(), ptr::null_mut(), &raw mut inside) }
-        == 0
-        || inside != 0;
-    let memory = asked
+    let bytes = asked
         .then(|| usize::try_from(u64::from(mebibytes) << 20).ok())
         .flatten();
-    if in_a_job || (asked && memory.is_none()) {
-        // The desktop limits are refused here; the memory limit can still nest.
-        let desktop = enter_restricted_job(None).0;
-        return (desktop, asked && enter_memory_job(mebibytes));
+    if asked && bytes.is_none() {
+        // A size past the address space names no limit.
+        return (held || enter_restricted_job(None).0, false);
     }
-    enter_restricted_job(memory)
+    let (desktop, memory) = enter_restricted_job(bytes);
+    // Where its memory limit did not read back, a job with that limit alone may still nest; the
+    // desktop limits of a job above it hold all the same.
+    let memory = memory || (asked && enter_memory_job(mebibytes));
+    (desktop || held, memory)
+}
+
+/// Whether the job the process is in limits its memory to `mebibytes` MiB or less already.
+fn memory_limit_holds(mebibytes: u16) -> bool {
+    let Ok(limit) = usize::try_from(u64::from(mebibytes) << 20) else {
+        return false;
+    };
+    let mut read = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    // SAFETY: a null job names the one this process is in; the call writes the struct it is
+    // given, whose size it is told.
+    let got = unsafe {
+        QueryInformationJobObject(
+            ptr::null_mut(),
+            JobObjectExtendedLimitInformation,
+            (&raw mut read).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ptr::null_mut(),
+        )
+    } != 0;
+    got && read.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY != 0
+        && read.ProcessMemoryLimit <= limit
 }
 
 /// Puts the process into a job of its own with [`DESKTOP_LIMITS`] that allows only one process,

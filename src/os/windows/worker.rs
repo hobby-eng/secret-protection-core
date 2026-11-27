@@ -52,7 +52,7 @@ impl WorkerProcess {
             return Err(io::ErrorKind::Unsupported.into());
         }
         // The profile, the pipe and CreateProcessW are calls that cannot be cut short: the deadline
-        // is read before them and, in `accept`, right after.
+        // is read before them, before the worker is created and runs, and in `accept` after.
         if passed(deadline) {
             return Err(late());
         }
@@ -61,8 +61,11 @@ impl WorkerProcess {
         let container = Container::of(&path)?;
         let (pipe, name) = listen(&container)?;
         let launch_nonce = random_u128()?;
-        let (process, id) =
-            container.start(&path, &format!("{setting},{name},{launch_nonce:032x}"))?;
+        let (process, id) = container.start(
+            &path,
+            &format!("{setting},{name},{launch_nonce:032x}"),
+            deadline,
+        )?;
         let mut worker = Self {
             to: None,
             from: None,
@@ -505,29 +508,42 @@ impl Container {
     /// Starts the program at `path` in this AppContainer, without capabilities, without one
     /// handle of this process's and without standard streams, with the worker's variable and
     /// [`SYSTEM_VARIABLES`] as its environment. Returns the process and its number. It starts
-    /// suspended and runs only once its token's default list is the start-up list: a thread that
-    /// Windows starts in it before its census, such as the loader's, is as closed as the first.
-    fn start(&self, path: &[u16], setting: &str) -> io::Result<(OwnedHandle, u32)> {
+    /// suspended and runs only once its token's default list is the start-up list, its handle is
+    /// the limited one, and the deadline has not passed; otherwise it is ended, never having run.
+    fn start(
+        &self,
+        path: &[u16],
+        setting: &str,
+        deadline: Option<std::time::Instant>,
+    ) -> io::Result<(OwnedHandle, u32)> {
         use windows_sys::Win32::System::Threading::{
             CREATE_SUSPENDED, ResumeThread, TerminateProcess,
         };
-        let (process, thread, id) = self.create(path, setting, CREATE_SUSPENDED)?;
-        let resumed = self.give_start_up_list(&process).and_then(|()| {
-            // SAFETY: the first thread of the suspended worker, whose handle this call owns.
-            if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        });
-        if let Err(error) = resumed {
-            // SAFETY: the handle of the worker this call made, which never ran.
-            unsafe { TerminateProcess(process.as_raw_handle(), 1) };
-            return Err(error);
+        if passed(deadline) {
+            return Err(late());
         }
-        drop(thread);
-        let limited = limited_process(&process)?;
-        Ok((limited, id))
+        let (process, thread, id) = self.create(path, setting, CREATE_SUSPENDED)?;
+        let ready = self
+            .give_start_up_list(&process)
+            .and_then(|()| limited_process(&process))
+            .and_then(|limited| {
+                if passed(deadline) {
+                    return Err(late());
+                }
+                // SAFETY: the first thread of the suspended worker, whose handle this call owns.
+                if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(limited)
+            });
+        match ready {
+            Ok(limited) => Ok((limited, id)),
+            Err(error) => {
+                // SAFETY: the handle of the worker this call made, which never ran.
+                unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+                Err(error)
+            }
+        }
     }
 
     /// Gives the token of the suspended worker `process` the start-up list as its default list,
