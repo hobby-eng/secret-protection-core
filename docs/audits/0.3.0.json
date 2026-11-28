@@ -11358,6 +11358,1882 @@
           "maxSeconds": 28.3
         }
       }
+    },
+    {
+      "schemaVersion": 1,
+      "auditId": "AUD-032",
+      "auditNumber": 32,
+      "title": "Full release candidate re-audit of secret-protection-core 0.3.0",
+      "date": "2026-11-28",
+      "auditKind": "release",
+      "releasePhase": "candidate",
+      "verdict": "FAIL",
+      "reviewer": {
+        "name": "Codex and independent scoped reviewers",
+        "model": null,
+        "reasoningEffort": null
+      },
+      "snapshot": {
+        "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+        "tree": "76f064bcd2655f3cf1c30afca50be5b8801a5739",
+        "branch": "main",
+        "upstream": "f2148fe0ba842fb27ce01cf1d1dd688f07db31a6",
+        "previousAuditRevision": "b3ae23971a6526040580b79073bc3955ea23ee05",
+        "workingTree": "Tracked files matched the candidate before checks. Two pre-existing untracked historical audit harness directories were excluded.",
+        "sourceFingerprint": "0fc8877a0bb6f94fd5ddb362a55de7f28404a9966805d7ebdb18fecf02c7f411",
+        "startedUtc": "2026-11-28T16:28:28.448984+00:00",
+        "completedUtc": "2026-11-28T16:31:33.218854+00:00"
+      },
+      "scope": {
+        "trackedFiles": 162,
+        "productionFiles": 37,
+        "publicDeclarationLocators": 191,
+        "cfgLocators": 352,
+        "unsafeAndExternLocators": 479,
+        "targetTriples": 12,
+        "reviewScopes": [
+          "Unix terminal and screen, mode ownership and process hooks",
+          "Windows memory, input/output and worker backends",
+          "worker admission, Unix channel and child ownership",
+          "buffer lifecycle, allocator, stack, swap, cgroup, Linux and Apple isolation",
+          "tests and fuzz, WASM, documents, dependency, workflow and release evidence",
+          "independent challenge and completeness review"
+        ]
+      },
+      "checks": [
+        {
+          "name": "candidate-diff-check",
+          "command": "git diff --check b3ae23971a6526040580b79073bc3955ea23ee05 145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.490923+00:00",
+          "endedUtc": "2026-11-28T16:28:28.508168+00:00",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "log": "candidate-diff-check.log",
+          "evidence": "Local AUD-032-evidence/candidate-diff-check.log"
+        },
+        {
+          "name": "cargo-scope-admission",
+          "command": "env CARGO_HOME=/home/user/bip_tools/workingspace/cargo RUSTUP_HOME=/home/user/bip_tools/workingspace/rustup CPU_HOT=90 CPU_COOL=85 ACPI_HOT=90 ACPI_COOL=85 run-capped --mem 3G --time 60s -- /home/user/bip_tools/workingspace/cargo/bin/cargo --version",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "blocked",
+          "exitCode": 1,
+          "startedUtc": "2026-11-28T16:28:28.544731+00:00",
+          "endedUtc": "2026-11-28T16:28:28.565306+00:00",
+          "sha256": "249c30ab38704202c3a1fb5a281ad542faa0ae5b844fc5d8ad365b5bd7324a95",
+          "log": "cargo-scope-admission.log",
+          "evidence": "Local AUD-032-evidence/cargo-scope-admission.log"
+        },
+        {
+          "name": "cfg-aarch64-apple-darwin",
+          "command": "/home/user/bip_tools/workingspace/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc --print cfg --target aarch64-apple-darwin",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.775987+00:00",
+          "endedUtc": "2026-11-28T16:28:28.786784+00:00",
+          "sha256": "adcd4b01da46c1516fd65b93201d2784971bbb6e573402098d5a9234b8121cef",
+          "log": "cfg-aarch64-apple-darwin.log",
+          "evidence": "Local AUD-032-evidence/cfg-aarch64-apple-darwin.log"
+        },
+        {
+          "name": "cfg-aarch64-apple-ios-sim",
+          "command": "/home/user/bip_tools/workingspace/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc --print cfg --target aarch64-apple-ios-sim",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.800118+00:00",
+          "endedUtc": "2026-11-28T16:28:28.813553+00:00",
+          "sha256": "9ec3ed94b7d6465f4c8c340cc6901cdb290dccec40599750dce9cce0f19fa8f7",
+          "log": "cfg-aarch64-apple-ios-sim.log",
+          "evidence": "Local AUD-032-evidence/cfg-aarch64-apple-ios-sim.log"
+        },
+        {
+          "name": "cfg-aarch64-apple-ios",
+          "command": "/home/user/bip_tools/workingspace/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc --print cfg --target aarch64-apple-ios",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.786907+00:00",
+          "endedUtc": "2026-11-28T16:28:28.799935+00:00",
+          "sha256": "f29afaf5d6a00bf04145b05526402326d0c6ca1268a42b07ac5b3d0c7e4a397b",
+          "log": "cfg-aarch64-apple-ios.log",
+          "evidence": "Local AUD-032-evidence/cfg-aarch64-apple-ios.log"
+        },
+        {
+          "name": "cfg-aarch64-linux-android",
+          "command": "/home/user/bip_tools/workingspace/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc --print cfg --target aarch64-linux-android",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.813688+00:00",
+          "endedUtc": "2026-11-28T16:28:28.824907+00:00",
+          "sha256": "0e955e86c35c6445a12b694d8320a177f4256da4ce95b2a2a12809c8433c3729",
+          "log": "cfg-aarch64-linux-android.log",
+          "evidence": "Local AUD-032-evidence/cfg-aarch64-linux-android.log"
+        },
+        {
+          "name": "cfg-aarch64-unknown-linux-gnu",
+          "command": "/home/user/bip_tools/workingspace/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc --print cfg --target aarch64-unknown-linux-gnu",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.825148+00:00",
+          "endedUtc": "2026-11-28T16:28:28.836895+00:00",
+          "sha256": "bd4aec52921ce4d47d2f31784f231cb39f27e8dfdc5e0b0925a433a7e38b3ff7",
+          "log": "cfg-aarch64-unknown-linux-gnu.log",
+          "evidence": "Local AUD-032-evidence/cfg-aarch64-unknown-linux-gnu.log"
+        },
+        {
+          "name": "cfg-armv5te-unknown-linux-gnueabi",
+          "command": "/home/user/bip_tools/workingspace/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc --print cfg --target armv5te-unknown-linux-gnueabi",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.837028+00:00",
+          "endedUtc": "2026-11-28T16:28:28.848400+00:00",
+          "sha256": "0dc5a035af32440bb5fd157b5ab20a4a3f7199dfe795ec8ee45df6f91e45867d",
+          "log": "cfg-armv5te-unknown-linux-gnueabi.log",
+          "evidence": "Local AUD-032-evidence/cfg-armv5te-unknown-linux-gnueabi.log"
+        },
+        {
+          "name": "cfg-i686-unknown-linux-gnu",
+          "command": "/home/user/bip_tools/workingspace/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc --print cfg --target i686-unknown-linux-gnu",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.848598+00:00",
+          "endedUtc": "2026-11-28T16:28:28.857720+00:00",
+          "sha256": "d92d312480fa6a672d78329ee46363663412537a0c999f2c07b673ced5453203",
+          "log": "cfg-i686-unknown-linux-gnu.log",
+          "evidence": "Local AUD-032-evidence/cfg-i686-unknown-linux-gnu.log"
+        },
+        {
+          "name": "cfg-wasm32-unknown-unknown",
+          "command": "/home/user/bip_tools/workingspace/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc --print cfg --target wasm32-unknown-unknown",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.857899+00:00",
+          "endedUtc": "2026-11-28T16:28:28.871416+00:00",
+          "sha256": "97b895d31fc0f8d305d113f271007e5529e9af06d72d2e0c57a550a6aa962d39",
+          "log": "cfg-wasm32-unknown-unknown.log",
+          "evidence": "Local AUD-032-evidence/cfg-wasm32-unknown-unknown.log"
+        },
+        {
+          "name": "cfg-x86_64-apple-darwin",
+          "command": "/home/user/bip_tools/workingspace/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc --print cfg --target x86_64-apple-darwin",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.871597+00:00",
+          "endedUtc": "2026-11-28T16:28:28.885209+00:00",
+          "sha256": "e710f590a0e43f025a8f65b3dc9de11d9245752ddccf0b9137baacf3c0021dbb",
+          "log": "cfg-x86_64-apple-darwin.log",
+          "evidence": "Local AUD-032-evidence/cfg-x86_64-apple-darwin.log"
+        },
+        {
+          "name": "cfg-x86_64-pc-windows-gnu",
+          "command": "/home/user/bip_tools/workingspace/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc --print cfg --target x86_64-pc-windows-gnu",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.885455+00:00",
+          "endedUtc": "2026-11-28T16:28:28.897768+00:00",
+          "sha256": "c536533abb4f28bd3f034a92b8ede7f03f88b233b1fa60a0a3c76a8cd2edb687",
+          "log": "cfg-x86_64-pc-windows-gnu.log",
+          "evidence": "Local AUD-032-evidence/cfg-x86_64-pc-windows-gnu.log"
+        },
+        {
+          "name": "cfg-x86_64-pc-windows-msvc",
+          "command": "/home/user/bip_tools/workingspace/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc --print cfg --target x86_64-pc-windows-msvc",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.897934+00:00",
+          "endedUtc": "2026-11-28T16:28:28.908989+00:00",
+          "sha256": "dd8e35cb73a8761ddb7839fe1c7843828ce406f18c46f54b5ce0347098e2416d",
+          "log": "cfg-x86_64-pc-windows-msvc.log",
+          "evidence": "Local AUD-032-evidence/cfg-x86_64-pc-windows-msvc.log"
+        },
+        {
+          "name": "cfg-x86_64-unknown-linux-gnu",
+          "command": "/home/user/bip_tools/workingspace/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc --print cfg --target x86_64-unknown-linux-gnu",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.909190+00:00",
+          "endedUtc": "2026-11-28T16:28:28.920690+00:00",
+          "sha256": "de83cfea3c26b77e5109d1fbb7cb65187d45b7020ff6a2de1456242eadea656a",
+          "log": "cfg-x86_64-unknown-linux-gnu.log",
+          "evidence": "Local AUD-032-evidence/cfg-x86_64-unknown-linux-gnu.log"
+        },
+        {
+          "name": "cgroup-branch-observability",
+          "command": "timeout -k 2 20 target/debug/deps/secret_protection_core-64f0a2b3849d2ddb --exact swap::cgroup::tests::limits_come_only_from_the_process_own_folder --nocapture",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:29.546675+00:00",
+          "endedUtc": "2026-11-28T16:28:29.553587+00:00",
+          "sha256": "86909f0cbff2454643caad1bbf1672f523d3f12e7bb67b629e5d755873f59889",
+          "log": "cgroup-branch-observability.log",
+          "evidence": "Local AUD-032-evidence/cgroup-branch-observability.log",
+          "details": "One test passed. Uncaptured output contains no prerequisite refusal marker."
+        },
+        {
+          "name": "fetch-origin",
+          "command": "git fetch origin",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "blocked",
+          "exitCode": 128,
+          "startedUtc": "2026-11-28T16:28:28.538808+00:00",
+          "endedUtc": "2026-11-28T16:28:28.544565+00:00",
+          "sha256": "7a08cdbf86d3cd0198eebffdf0db8178cb2b36a5bb2d3c66245e1ce02a863cf0",
+          "log": "fetch-origin.log",
+          "evidence": "Local AUD-032-evidence/fetch-origin.log"
+        },
+        {
+          "name": "git-version",
+          "command": "git --version",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.529459+00:00",
+          "endedUtc": "2026-11-28T16:28:28.531898+00:00",
+          "sha256": "97452bcde974ef512f9552791fc4f6a3219a724877671fba270baca1a6075b74",
+          "log": "git-version.log",
+          "evidence": "Local AUD-032-evidence/git-version.log"
+        },
+        {
+          "name": "kernel",
+          "command": "uname -srm",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.524284+00:00",
+          "endedUtc": "2026-11-28T16:28:28.527172+00:00",
+          "sha256": "435888b6f171e0a91fdf59b0f57b0d2a968e5bd78a75431030f9f1601d5378d8",
+          "log": "kernel.log",
+          "evidence": "Local AUD-032-evidence/kernel.log"
+        },
+        {
+          "name": "native-stack-release-retained-binary",
+          "command": "timeout -k 2 25 target/release/deps/secret_protection_core-d9656bc1ae798ac4 stack:: --test-threads=1",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:29.529422+00:00",
+          "endedUtc": "2026-11-28T16:28:29.546457+00:00",
+          "sha256": "499f1264d5e68720c6444b0d1ac46543da10c206c2d538e4c972e951e1a7c406",
+          "log": "native-stack-release-retained-binary.log",
+          "evidence": "Local AUD-032-evidence/native-stack-release-retained-binary.log"
+        },
+        {
+          "name": "native-unit-retained-binary",
+          "command": "timeout -k 2 25 target/debug/deps/secret_protection_core-64f0a2b3849d2ddb --test-threads=1",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "failed",
+          "exitCode": 101,
+          "startedUtc": "2026-11-28T16:28:28.986810+00:00",
+          "endedUtc": "2026-11-28T16:28:29.527241+00:00",
+          "sha256": "ea5099502a9f02b0b64eb78f1d09c763671628a07764b81c59f3f06ceb0957b1",
+          "log": "native-unit-retained-binary.log",
+          "evidence": "Local AUD-032-evidence/native-unit-retained-binary.log",
+          "details": "The PTY readiness assertion failed. A separate UDP test stopped at fixture setup with EPERM."
+        },
+        {
+          "name": "node-version",
+          "command": "node --version",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.519660+00:00",
+          "endedUtc": "2026-11-28T16:28:28.524187+00:00",
+          "sha256": "d4b8a831ea4925f1c54be7746ec0b846cb04bbc35295b64ccdb2101bfcf5d70c",
+          "log": "node-version.log",
+          "evidence": "Local AUD-032-evidence/node-version.log"
+        },
+        {
+          "name": "node-wasm-retained-module",
+          "command": "node wasm/run.mjs wasm/target/wasm32-unknown-unknown/release/secret_protection_core_wasm_checks.wasm",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.928851+00:00",
+          "endedUtc": "2026-11-28T16:28:28.966907+00:00",
+          "sha256": "d3f8ef1a60d6c359a1df6414a6e824fbb817b231e52a8d5b155d89e1a0c04ffb",
+          "log": "node-wasm-retained-module.log",
+          "evidence": "Local AUD-032-evidence/node-wasm-retained-module.log"
+        },
+        {
+          "name": "page-size",
+          "command": "getconf PAGESIZE",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.527249+00:00",
+          "endedUtc": "2026-11-28T16:28:28.529279+00:00",
+          "sha256": "25ac87b7309b7946b51c32e824793ff48b56b735efa16875cf33e4ba67523d91",
+          "log": "page-size.log",
+          "evidence": "Local AUD-032-evidence/page-size.log"
+        },
+        {
+          "name": "pty-deadline-unit-replay-1",
+          "command": "timeout -k 1 5 target/debug/deps/secret_protection_core-64f0a2b3849d2ddb --exact os::unix::screen::tests::a_wait_for_room_ends_by_its_deadline --nocapture",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "failed",
+          "exitCode": 101,
+          "startedUtc": "2026-11-28T16:29:15.646624+00:00",
+          "endedUtc": "2026-11-28T16:29:15.657615+00:00",
+          "log": "pty-deadline-unit-replay-1.log",
+          "sha256": "5c16b36169f5a33ecef84c6dc93974600aa35167da2c3dfeb1eb4550233c3201",
+          "evidence": "Local AUD-032-evidence/pty-deadline-unit-replay-1.log"
+        },
+        {
+          "name": "pty-deadline-unit-replay-2",
+          "command": "timeout -k 1 5 target/debug/deps/secret_protection_core-64f0a2b3849d2ddb --exact os::unix::screen::tests::a_wait_for_room_ends_by_its_deadline --nocapture",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "failed",
+          "exitCode": 101,
+          "startedUtc": "2026-11-28T16:29:15.657968+00:00",
+          "endedUtc": "2026-11-28T16:29:15.668454+00:00",
+          "log": "pty-deadline-unit-replay-2.log",
+          "sha256": "bffc884ee66b2cfe9dd60fb1d8f2e2b39b6ec44a508816d72b0bdd2d475521f7",
+          "evidence": "Local AUD-032-evidence/pty-deadline-unit-replay-2.log"
+        },
+        {
+          "name": "pty-deadline-unit-replay-3",
+          "command": "timeout -k 1 5 target/debug/deps/secret_protection_core-64f0a2b3849d2ddb --exact os::unix::screen::tests::a_wait_for_room_ends_by_its_deadline --nocapture",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "failed",
+          "exitCode": 101,
+          "startedUtc": "2026-11-28T16:29:15.668784+00:00",
+          "endedUtc": "2026-11-28T16:29:15.679533+00:00",
+          "log": "pty-deadline-unit-replay-3.log",
+          "sha256": "2a0693c4daaaf4b237862404fa4de5976b4fbbf562737dea166f1b1ffc8f0878",
+          "evidence": "Local AUD-032-evidence/pty-deadline-unit-replay-3.log"
+        },
+        {
+          "name": "pty-deadline-unit-replay-4",
+          "command": "timeout -k 1 5 target/debug/deps/secret_protection_core-64f0a2b3849d2ddb --exact os::unix::screen::tests::a_wait_for_room_ends_by_its_deadline --nocapture",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "failed",
+          "exitCode": 101,
+          "startedUtc": "2026-11-28T16:29:15.679933+00:00",
+          "endedUtc": "2026-11-28T16:29:15.690658+00:00",
+          "log": "pty-deadline-unit-replay-4.log",
+          "sha256": "1b502e77814abb9adb013246da78dff432d70399ee1b0f9f33ca996258baf6ed",
+          "evidence": "Local AUD-032-evidence/pty-deadline-unit-replay-4.log"
+        },
+        {
+          "name": "pty-deadline-unit-replay-5",
+          "command": "timeout -k 1 5 target/debug/deps/secret_protection_core-64f0a2b3849d2ddb --exact os::unix::screen::tests::a_wait_for_room_ends_by_its_deadline --nocapture",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "failed",
+          "exitCode": 101,
+          "startedUtc": "2026-11-28T16:29:15.691008+00:00",
+          "endedUtc": "2026-11-28T16:29:15.696026+00:00",
+          "log": "pty-deadline-unit-replay-5.log",
+          "sha256": "3e70ae22d64cf3bbd3752f16637edfe6ec86de8dcfedc54f8905e32491fb9716",
+          "evidence": "Local AUD-032-evidence/pty-deadline-unit-replay-5.log"
+        },
+        {
+          "name": "pty-deadline-unit-replay-6",
+          "command": "timeout -k 1 5 target/debug/deps/secret_protection_core-64f0a2b3849d2ddb --exact os::unix::screen::tests::a_wait_for_room_ends_by_its_deadline --nocapture",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:29:15.696277+00:00",
+          "endedUtc": "2026-11-28T16:29:15.705834+00:00",
+          "log": "pty-deadline-unit-replay-6.log",
+          "sha256": "b7074463a94c2dd23810518a7a68c0d830bf40486400ab68b1ce248a9e8758d6",
+          "evidence": "Local AUD-032-evidence/pty-deadline-unit-replay-6.log"
+        },
+        {
+          "name": "rustc-version",
+          "command": "/home/user/bip_tools/workingspace/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc -vV",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.508318+00:00",
+          "endedUtc": "2026-11-28T16:28:28.519494+00:00",
+          "sha256": "f22d5e4e9ced367e774ce5bc140d9e6b1235c1882fec80d011044851f3ae6369",
+          "log": "rustc-version.log",
+          "evidence": "Local AUD-032-evidence/rustc-version.log"
+        },
+        {
+          "name": "rustfmt-source",
+          "command": "/home/user/bip_tools/workingspace/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustfmt --check --edition 2024 src/lib.rs tests/isolation/main.rs tests/worker.rs tests/secret_memory.rs wasm/src/lib.rs fuzz/fuzz_targets/cgroup.rs fuzz/fuzz_targets/editor.rs fuzz/fuzz_targets/frames.rs fuzz/fuzz_targets/keystrokes.rs fuzz/fuzz_targets/lines.rs fuzz/fuzz_targets/report.rs fuzz/fuzz_targets/roster.rs fuzz/fuzz_targets/setting.rs",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.565500+00:00",
+          "endedUtc": "2026-11-28T16:28:28.775555+00:00",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "log": "rustfmt-source.log",
+          "evidence": "Local AUD-032-evidence/rustfmt-source.log"
+        },
+        {
+          "name": "rustsec-fuzz",
+          "command": "/home/user/bip_tools/workingspace/cargo/bin/cargo-audit audit --no-fetch --deny warnings --file fuzz/Cargo.lock",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:29.692662+00:00",
+          "endedUtc": "2026-11-28T16:28:29.794887+00:00",
+          "sha256": "a5835a5f6feeddccbe7df4f097a23f08ecf632255b57354cdd2f02eeae723cd3",
+          "log": "rustsec-fuzz.log",
+          "evidence": "Local AUD-032-evidence/rustsec-fuzz.log"
+        },
+        {
+          "name": "rustsec-root",
+          "command": "/home/user/bip_tools/workingspace/cargo/bin/cargo-audit audit --no-fetch --deny warnings --file Cargo.lock",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:29.554121+00:00",
+          "endedUtc": "2026-11-28T16:28:29.692521+00:00",
+          "sha256": "db7989cf3afa0dffd750514212d23b1ab172619ab92da3baa55374763962eb18",
+          "log": "rustsec-root.log",
+          "evidence": "Local AUD-032-evidence/rustsec-root.log"
+        },
+        {
+          "name": "rustsec-wasm",
+          "command": "/home/user/bip_tools/workingspace/cargo/bin/cargo-audit audit --no-fetch --deny warnings --file wasm/Cargo.lock",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:29.795007+00:00",
+          "endedUtc": "2026-11-28T16:28:29.889812+00:00",
+          "sha256": "04cf7141c949b483dbf2e28bac6f9c27bcd50c81f2324e931f8fa65430b5197c",
+          "log": "rustsec-wasm.log",
+          "evidence": "Local AUD-032-evidence/rustsec-wasm.log"
+        },
+        {
+          "name": "snapshot-merge-base",
+          "command": "git merge-base 145ed8ab5833c24fab79a1df17406188fbd91f1e b3ae23971a6526040580b79073bc3955ea23ee05",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.535553+00:00",
+          "endedUtc": "2026-11-28T16:28:28.538715+00:00",
+          "sha256": "497062c215246844c42c6a3353a5304237d9d9b6c540f004b03b085055a94a3d",
+          "log": "snapshot-merge-base.log",
+          "evidence": "Local AUD-032-evidence/snapshot-merge-base.log"
+        },
+        {
+          "name": "strace-version",
+          "command": "strace --version",
+          "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "outcome": "passed",
+          "exitCode": 0,
+          "startedUtc": "2026-11-28T16:28:28.532101+00:00",
+          "endedUtc": "2026-11-28T16:28:28.535350+00:00",
+          "sha256": "ad6ab5ec84c6b4547b18865da3bd0597852266a391b21b0d6191ac0f76f19828",
+          "log": "strace-version.log",
+          "evidence": "Local AUD-032-evidence/strace-version.log"
+        }
+      ],
+      "findings": [
+        {
+          "id": "AUD-032-SEC001",
+          "category": "SEC",
+          "kind": "finding",
+          "title": "Unix terminal checks validate a device instead of the descriptor owner",
+          "severity": "medium",
+          "status": "open",
+          "releaseBlocking": true,
+          "affected": [
+            "src/os/unix/screen.rs:53",
+            "src/os/unix/screen.rs:98",
+            "src/os/unix/screen.rs:183",
+            "src/os/unix/screen.rs:245",
+            "src/os/unix/screen.rs:322",
+            "src/os/unix/terminal.rs:249",
+            "src/os/unix/terminal.rs:362",
+            "src/os/unix/terminal.rs:662",
+            "tests/isolation/screen.rs:590",
+            "docs/API.md:643"
+          ],
+          "evidence": [
+            "src/os/unix/screen.rs:53",
+            "src/os/unix/screen.rs:98",
+            "src/os/unix/screen.rs:183",
+            "src/os/unix/screen.rs:245",
+            "src/os/unix/screen.rs:322",
+            "src/os/unix/terminal.rs:249",
+            "src/os/unix/terminal.rs:362",
+            "src/os/unix/terminal.rs:662",
+            "tests/isolation/screen.rs:590",
+            "docs/API.md:643"
+          ],
+          "reproduction": "Independent static source and contract review.",
+          "observed": "The revised paths reject descriptors for different devices and check output flags. Device identity and flags can still match independently owned descriptors in different Linux file tables. An accepted slot remains externally owned while the library writes or closes it. HiddenInput checks only the device before dropping its handles. Prepare also returns the number of a matching device without confirming the expected access or ownership.",
+          "expected": "Terminal reads, writes, mode restoration and close stay on the original owned endpoint or fail before touching any other descriptor.",
+          "impact": "A separately owned handle can be closed from safe library use. Terminal confinement is also incomplete where a separately owned handle is used after a check that did not pin its ownership. The retained regression covers different nodes and different flags. Exact descriptor ownership remains untested.",
+          "recommendedFix": "Bind the terminal session and restoration to an authoritative descriptor-table owner, or confine the API to an explicitly enforced execution context. Close only positively owned handles.",
+          "requiredVerification": "Demonstrate descriptor ownership and lifetime for independent handles on the same device, in addition to the already covered different-device case.",
+          "relatedFindings": [
+            "AUD-031-SEC001",
+            "AUD-026-SEC003",
+            "AUD-027-SEC003"
+          ],
+          "releaseBlockReason": "A separately owned handle can be closed from safe library use. Terminal confinement is also incomplete where a separately owned handle is used after a check that did not pin its ownership. The retained regression covers different nodes and different flags. Exact descriptor ownership remains untested."
+        },
+        {
+          "id": "AUD-032-SEC002",
+          "category": "SEC",
+          "kind": "finding",
+          "title": "Linux Worker uses its channels and process handle from the calling file table",
+          "severity": "medium",
+          "status": "open",
+          "releaseBlocking": true,
+          "affected": [
+            "src/worker.rs:31",
+            "src/worker.rs:178",
+            "src/os/unix/worker.rs:102",
+            "src/os/unix/worker.rs:111",
+            "src/os/unix/worker.rs:130",
+            "src/os/unix/worker.rs:156",
+            "src/os/unix/child.rs:100",
+            "docs/TECHNICAL.md:153"
+          ],
+          "evidence": [
+            "src/worker.rs:31",
+            "src/worker.rs:178",
+            "src/os/unix/worker.rs:102",
+            "src/os/unix/worker.rs:111",
+            "src/os/unix/worker.rs:130",
+            "src/os/unix/worker.rs:156",
+            "src/os/unix/child.rs:100",
+            "docs/TECHNICAL.md:153"
+          ],
+          "reproduction": "Independent static source and contract review.",
+          "observed": "Worker stores File values and a Linux process descriptor. Its public methods and shutdown resolve those numbers using the current thread's descriptor table. Worker can be moved safely between threads, and its contract does not require the caller's table to be the one where the transport was created.",
+          "expected": "The parent sends framed requests only to the admitted worker and closes or terminates only the worker it owns.",
+          "impact": "With independently split Linux file tables, safe use of the API can operate on unrelated descriptors. This can compromise request confidentiality or target the wrong process reference during shutdown. Ordinary shared-table use is unaffected. The library already recognizes the split-table OS state.",
+          "recommendedFix": "Keep request I/O and shutdown bound to the owning descriptor table. Enforce any narrower caller contract before accessing or dropping the handles.",
+          "requiredVerification": "Verify owner-bound transport and shutdown with synthetic, public test data and demonstrate safe refusal in distinct descriptor tables.",
+          "relatedFindings": [
+            "AUD-031-SEC001"
+          ],
+          "releaseBlockReason": "With independently split Linux file tables, safe use of the API can operate on unrelated descriptors. This can compromise request confidentiality or target the wrong process reference during shutdown. Ordinary shared-table use is unaffected. The library already recognizes the split-table OS state."
+        },
+        {
+          "id": "AUD-032-SEC003",
+          "category": "SEC",
+          "kind": "finding",
+          "title": "An ordinary leave can reopen screen admission during a panic hook",
+          "severity": "medium",
+          "status": "open",
+          "releaseBlocking": true,
+          "affected": [
+            "src/screen.rs:108",
+            "src/screen.rs:180",
+            "src/screen.rs:220",
+            "src/screen.rs:239",
+            "src/screen.rs:289",
+            "src/screen.rs:301",
+            "src/screen.rs:319",
+            "docs/TECHNICAL.md:177"
+          ],
+          "evidence": [
+            "src/screen.rs:108",
+            "src/screen.rs:180",
+            "src/screen.rs:220",
+            "src/screen.rs:239",
+            "src/screen.rs:289",
+            "src/screen.rs:301",
+            "src/screen.rs:319",
+            "docs/TECHNICAL.md:177"
+          ],
+          "reproduction": "Independent static source and contract review.",
+          "observed": "Abort cleanup leaves the old session CLEARED while the prior panic hook runs. An ordinary leave of its guard can still end that session and return the public state to idle. Enter admits a new session from idle. Abort cleanup that initially sees idle also leaves admission open.",
+          "expected": "Once abort cleanup starts, no new private screen is admitted before process termination.",
+          "impact": "An abort-profile multicore application can admit a new screen and display secrets after the hook has already done its sole clearing. The older within-session ordering is improved and has Linux helper evidence.",
+          "recommendedFix": "Keep shutdown admission closed for the lifetime of the abort hook with state that ordinary guard cleanup cannot clear.",
+          "requiredVerification": "Check entry refusal throughout a real panic-abort lifecycle, including when normal guard cleanup finishes before the previous callback returns.",
+          "relatedFindings": [
+            "AUD-031-SEC002"
+          ],
+          "releaseBlockReason": "An abort-profile multicore application can admit a new screen and display secrets after the hook has already done its sole clearing. The older within-session ordering is improved and has Linux helper evidence."
+        },
+        {
+          "id": "AUD-032-API001",
+          "category": "API",
+          "kind": "finding",
+          "title": "Unix ordinary restore can discard input already returned to the terminal",
+          "severity": "low",
+          "status": "open",
+          "releaseBlocking": false,
+          "affected": [
+            "src/os/unix/terminal.rs:382",
+            "src/os/unix/terminal.rs:392",
+            "src/os/unix/terminal.rs:831",
+            "src/os/unix/terminal.rs:929",
+            "src/input/hidden.rs:63"
+          ],
+          "evidence": [
+            "src/os/unix/terminal.rs:382",
+            "src/os/unix/terminal.rs:392",
+            "src/os/unix/terminal.rs:831",
+            "src/os/unix/terminal.rs:929",
+            "src/input/hidden.rs:63"
+          ],
+          "reproduction": "Independent static source and contract review.",
+          "observed": "The normal path samples cancellation before it flushes. A signal handler on another thread can complete restoration in between. The normal flush can then discard newly queued input.",
+          "expected": "Keystrokes typed after handler restoration are left for the next reader.",
+          "impact": "The documented queue-retention contract can fail across concurrent restoration, even though the handler respects the cancellation lease.",
+          "recommendedFix": "Coordinate the ordinary flush decision with the async-safe handler's restoration result, or precisely describe the unsupported interleaving.",
+          "requiredVerification": "Check queue ownership across ordinary and handler restoration using a supported terminal harness.",
+          "relatedFindings": [
+            "AUD-031-API003"
+          ]
+        },
+        {
+          "id": "AUD-032-API002",
+          "category": "API",
+          "kind": "finding",
+          "title": "Foreign HiddenInput drop leaves the input claim occupied after recovery",
+          "severity": "low",
+          "status": "open",
+          "releaseBlocking": false,
+          "affected": [
+            "src/os/unix/terminal.rs:175",
+            "src/os/unix/terminal.rs:362",
+            "src/os/unix/terminal.rs:662",
+            "src/os/unix/terminal.rs:831",
+            "tests/isolation/screen.rs:646",
+            "docs/API.md:643"
+          ],
+          "evidence": [
+            "src/os/unix/terminal.rs:175",
+            "src/os/unix/terminal.rs:362",
+            "src/os/unix/terminal.rs:662",
+            "src/os/unix/terminal.rs:831",
+            "tests/isolation/screen.rs:646",
+            "docs/API.md:643"
+          ],
+          "reproduction": "Independent static source and contract review.",
+          "observed": "After a mismatch the drop preserves the owner context and its input lease. Successful handler recovery can restore the mode, but the original guard has already been destroyed and the handler does not release SWITCHED.",
+          "expected": "Recovery after an out-of-context drop has a defined path to release the claim, or the API documents a permanent refusal in that process.",
+          "impact": "Subsequent HiddenInput::open can keep returning ResourceBusy after the terminal mode is successfully restored. The existing test checks the mode, without reopening.",
+          "recommendedFix": "Define who can retire the preserved lease and handle references after successful recovery. Expose the refusal if the policy intentionally does not retire them.",
+          "requiredVerification": "Check that the effect on a later normal hidden input matches the documented recovery policy.",
+          "relatedFindings": [
+            "AUD-031-SEC001"
+          ]
+        },
+        {
+          "id": "AUD-032-API003",
+          "category": "API",
+          "kind": "finding",
+          "title": "Unix hidden prompt uses the device number as full terminal identity",
+          "severity": "low",
+          "status": "open",
+          "releaseBlocking": false,
+          "affected": [
+            "src/os/unix/terminal.rs:123",
+            "src/os/unix/screen.rs:333",
+            "docs/API.md:556"
+          ],
+          "evidence": [
+            "src/os/unix/terminal.rs:123",
+            "src/os/unix/screen.rs:333",
+            "docs/API.md:556"
+          ],
+          "reproduction": "Independent static source and contract review.",
+          "observed": "The hidden prompt prefers a stream matching only st_rdev. The screen path documents and handles the fact that distinct devpts instances can share that number.",
+          "expected": "When choosing the same terminal as the input, compare the whole terminal node identity before considering documented fallbacks.",
+          "impact": "The prompt can choose a different terminal despite an available stream for the actual input terminal.",
+          "recommendedFix": "Reuse the complete terminal identity helper for the preference comparison.",
+          "requiredVerification": "Check preference ordering where multiple terminal nodes share a device number.",
+          "relatedFindings": []
+        },
+        {
+          "id": "AUD-032-API004",
+          "category": "API",
+          "kind": "finding",
+          "title": "Windows hidden input can flush after a handler restored it during open",
+          "severity": "low",
+          "status": "open",
+          "releaseBlocking": false,
+          "affected": [
+            "src/os/windows/console.rs:210",
+            "src/os/windows/console.rs:229",
+            "src/os/windows/console.rs:239",
+            "src/os/windows/console.rs:484",
+            "docs/API.md:605"
+          ],
+          "evidence": [
+            "src/os/windows/console.rs:210",
+            "src/os/windows/console.rs:229",
+            "src/os/windows/console.rs:239",
+            "src/os/windows/console.rs:484",
+            "docs/API.md:605"
+          ],
+          "reproduction": "Independent static source and contract review.",
+          "observed": "The initial switch and flush occur outside the handler's TURN. After the open path reads back the switched mode, the handler can restore and publish before the initial flush completes.",
+          "expected": "The ordinary open path preserves input queued after successful control-handler restoration.",
+          "impact": "A valid restoration can be followed by a second flush that drops the next reader's input. The previously reported normal teardown race was separately fixed.",
+          "recommendedFix": "Serialize startup flush and mode confirmation with control-handler restoration, or transfer responsibility through one validated generation transition.",
+          "requiredVerification": "Run native Windows console coverage of an interrupted open and check observed queue state.",
+          "relatedFindings": [
+            "AUD-031-API003"
+          ]
+        },
+        {
+          "id": "AUD-032-API005",
+          "category": "API",
+          "kind": "finding",
+          "title": "Windows rollback can record a flush while leaving hidden mode active",
+          "severity": "low",
+          "status": "open",
+          "releaseBlocking": false,
+          "affected": [
+            "src/os/windows/console.rs:445",
+            "src/os/windows/console.rs:503",
+            "src/os/windows/console.rs:505"
+          ],
+          "evidence": [
+            "src/os/windows/console.rs:445",
+            "src/os/windows/console.rs:503",
+            "src/os/windows/console.rs:505"
+          ],
+          "reproduction": "Independent static source and contract review.",
+          "observed": "A successful queue flush marks FLUSHED even when restoring the original console mode fails. The later normal restore skips its flush based on that mark.",
+          "expected": "The flush marker establishes that the covered hidden-input interval has ended before normal teardown skips its own flush.",
+          "impact": "Input queued while echo is still suppressed after refusal can remain in the console's queue when normal restoration puts the original mode back.",
+          "recommendedFix": "Record queue and mode results distinctly and skip the normal final flush only after a confirmed transition.",
+          "requiredVerification": "Check native Windows refusal, later normal restoration, and the resulting queue.",
+          "relatedFindings": [
+            "AUD-026-SEC013"
+          ]
+        },
+        {
+          "id": "AUD-032-API006",
+          "category": "API",
+          "kind": "finding",
+          "title": "Windows report watchdog setup bypasses the final startup deadline classification",
+          "severity": "low",
+          "status": "open",
+          "releaseBlocking": false,
+          "affected": [
+            "src/worker.rs:80",
+            "src/worker.rs:157",
+            "src/os/windows/worker.rs:121",
+            "src/os/windows/worker.rs:255",
+            "src/os/windows/worker.rs:277"
+          ],
+          "evidence": [
+            "src/worker.rs:80",
+            "src/worker.rs:157",
+            "src/os/windows/worker.rs:121",
+            "src/os/windows/worker.rs:255",
+            "src/os/windows/worker.rs:277"
+          ],
+          "reproduction": "Independent static source and contract review.",
+          "observed": "The late preparation check for creating a process is now in place. The startup report path can still return a failed handle duplication or watchdog start directly, without the clock classification that applies after work.",
+          "expected": "The public startup deadline covers the report handshake and classifies a late failure as TimedOut with its diagnostic.",
+          "impact": "A timed start can report a different error kind after the deadline where watchdog setup failed.",
+          "recommendedFix": "Apply the deadline classification to report setup failures before returning them to the public API.",
+          "requiredVerification": "Verify expiry and diagnostic preservation on the report setup paths on Windows.",
+          "relatedFindings": [
+            "AUD-031-API002"
+          ]
+        },
+        {
+          "id": "AUD-032-BLD001",
+          "category": "BLD",
+          "kind": "finding",
+          "title": "The standard local test output hides a successful libtest skip",
+          "severity": "low",
+          "status": "open",
+          "releaseBlocking": false,
+          "affected": [
+            "src/swap.rs:387",
+            "src/swap.rs:405",
+            "AGENTS.md:16",
+            "docs/audits/TARGETS.md:40"
+          ],
+          "evidence": [
+            "src/swap.rs:387",
+            "src/swap.rs:405",
+            "AGENTS.md:16",
+            "docs/audits/TARGETS.md:40"
+          ],
+          "reproduction": "Independent static source and contract review.",
+          "observed": "The cgroup regression now fails in CI when descriptor-table isolation is unavailable and prints a skip elsewhere. The documented standard test invocation captures output from successful tests.",
+          "expected": "A retained standard local run records whether the split-table branch executed.",
+          "impact": "The CI criterion is improved. A green local run can still look the same whether the split branch exercised or skipped.",
+          "recommendedFix": "Record an observable branch outcome in the required local invocation or specify the separate uncaptured test when issuing evidence.",
+          "requiredVerification": "Verify the log distinguishes the accepted and refused prerequisites for the specific cgroup test.",
+          "relatedFindings": [
+            "AUD-031-BLD001"
+          ]
+        },
+        {
+          "id": "AUD-032-BLD002",
+          "category": "BLD",
+          "kind": "finding",
+          "title": "PTY deadline test assumes its write queue stays full",
+          "severity": "low",
+          "status": "open",
+          "releaseBlocking": false,
+          "affected": [
+            "src/os/unix/screen.rs:429",
+            "src/os/unix/screen.rs:438",
+            "src/os/unix/screen.rs:443"
+          ],
+          "evidence": [
+            "src/os/unix/screen.rs:429",
+            "src/os/unix/screen.rs:438",
+            "src/os/unix/screen.rs:443"
+          ],
+          "reproduction": "Independent static source and contract review.",
+          "observed": "After a nonblocking write stops making progress, the fixture immediately expects pselect never to report writable. The exact retained host campaign passed. Independent replay of the linked unit binary failed the !room assertion on five of six focused runs and in the complete unit replay.",
+          "expected": "The fixture guarantees that a writable event cannot occur while measuring the timeout, or checks readiness separately from the deadline bound.",
+          "impact": "The regression is unreliable on this Linux environment. A writable result is permitted when the PTY can accept output, so it does not demonstrate a timeout defect in the library.",
+          "recommendedFix": "Use a deterministic wait fixture or an injected readiness result for the deadline-bound check. Keep an independent integration test for real terminal readiness.",
+          "requiredVerification": "Repeat the deadline check on a known stable PTY fixture and verify the independent bound assertion.",
+          "relatedFindings": []
+        },
+        {
+          "id": "AUD-032-DOC001",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "WritableFolder claims a rollback that is conditional",
+          "severity": "low",
+          "status": "open",
+          "releaseBlocking": false,
+          "affected": [
+            "src/protect/folder.rs:46",
+            "src/protect/folder.rs:72",
+            "src/protect/folder.rs:96",
+            "docs/API.md:248"
+          ],
+          "evidence": [
+            "src/protect/folder.rs:46",
+            "src/protect/folder.rs:72",
+            "src/protect/folder.rs:96",
+            "docs/API.md:248"
+          ],
+          "reproduction": "Independent static source and contract review.",
+          "observed": "The function refuses a directory presented with a different owner. Cleanup removes a directory only if the expected owner and inode still match, and unlink itself is best effort.",
+          "expected": "The rustdoc names the trusted parent precondition, the refusal and the conditions under which cleanup attempts removal.",
+          "impact": "A refused call can leave the just-created directory present. The API guide already describes refusal without promising cleanup.",
+          "recommendedFix": "Align the public method's wording with the ownership check and best-effort cleanup.",
+          "requiredVerification": "Compare the documented refusal and cleanup outcomes with the actual filesystem-error branches.",
+          "relatedFindings": []
+        },
+        {
+          "id": "AUD-032-DOC002",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "Audit index omits UTC dates from a mixed-date catalogue",
+          "severity": "low",
+          "status": "open",
+          "releaseBlocking": false,
+          "affected": [
+            "docs/audits/README.md:5"
+          ],
+          "evidence": [
+            "docs/audits/README.md:5"
+          ],
+          "reproduction": "Independent static source and contract review.",
+          "observed": "The catalogue lists reviews across multiple dates without the Date (UTC) column required by the current audit standard.",
+          "expected": "Reports dated on different days have a Date (UTC) column in the audit index.",
+          "impact": "Readers need to open individual report pairs to compare audit dates.",
+          "recommendedFix": "Add the UTC-date column when synchronizing the historical catalogue.",
+          "requiredVerification": "Check all index dates against their report metadata.",
+          "relatedFindings": []
+        }
+      ],
+      "observations": [],
+      "auditNotes": [
+        "The 84 successful lines include 40 per-commit host lints, 12 cross lints of intervening fixes and 32 candidate commands. The native candidate suite counted 125 units and 82 named custom tests.",
+        "The optimized stack harness passed. Retained Linux helper and mutation evidence support the ordering of an admitted write and its own session clear. Direct hook behavior in a panic-abort build remains unexecuted.",
+        "The replay exercising the cgroup split used the same linked unit binary and uncaptured output. It passed without a refusal marker. This fixture still uses ordinary temporary files and does not exercise a real moved cgroup mount.",
+        "The host and heap unwind tests support the prior SecretVec destructor changes. Hosted Windows tests and direct WASM unwind behavior have not been observed.",
+        "The preservation tag audits/0.3.0 reaches both 9e834f2 and b3ae239 through aeacbea. This preserves identity of historical audits. Package and attestation acceptance has a separate release-tag phase."
+      ],
+      "remediation": [
+        {
+          "id": "AUD-026-SEC002",
+          "status": "open",
+          "fixCommit": "4c54700",
+          "verificationCommit": null,
+          "evidence": "The same-thread wait and lease lifetime are corrected. The documented cross-thread look-to-read interval remains. See the distinct queue issue AUD-032-API001."
+        },
+        {
+          "id": "AUD-026-SEC005",
+          "status": "fixed",
+          "fixCommit": "4c54700",
+          "verificationCommit": null,
+          "evidence": "Windows writes now publish their cleanup outcome in the output turn. The original mode/teardown paths still require native Windows console evidence."
+        },
+        {
+          "id": "AUD-026-SEC013",
+          "status": "open",
+          "fixCommit": "4c54700",
+          "verificationCommit": null,
+          "evidence": "The lease-specific flags remain. A successful Windows flush can still be published while restoring mode fails. See AUD-032-API005."
+        },
+        {
+          "id": "AUD-027-API003",
+          "status": "fixed",
+          "fixCommit": "779665c",
+          "verificationCommit": null,
+          "evidence": "Source checks precede Windows process creation and resume. The exact candidate has no native Windows run."
+        },
+        {
+          "id": "AUD-027-SEC002",
+          "status": "fixed",
+          "fixCommit": "4c54700",
+          "verificationCommit": null,
+          "evidence": "The retained Linux view verifies same-session admission order in the cleanup helper. Actual abort-profile behavior remains unexecuted. The distinct new admission defect is AUD-032-SEC003."
+        },
+        {
+          "id": "AUD-027-SEC003",
+          "status": "open",
+          "fixCommit": "4c54700",
+          "verificationCommit": null,
+          "evidence": "Partial fix. The ordinary capture and different-tty path pass. Separately held descriptions sharing a tty can still pass the identity check. See AUD-032-SEC001."
+        },
+        {
+          "id": "AUD-027-SEC005",
+          "status": "fixed",
+          "fixCommit": "4c54700",
+          "verificationCommit": null,
+          "evidence": "Callback lease accounting and retirement are in place by source. Native Windows acceptance and full descriptor-owner verification remain pending."
+        },
+        {
+          "id": "AUD-027-SEC006",
+          "status": "fixed",
+          "fixCommit": "4c54700",
+          "verificationCommit": null,
+          "evidence": "The Windows writer publishes successful completion in its ownership turn. Native Windows output mode and overlapping teardown remain unexecuted."
+        },
+        {
+          "id": "AUD-030-API003",
+          "status": "fixed",
+          "fixCommit": "779665c",
+          "verificationCommit": null,
+          "evidence": "The original late process-create diagnostic and named setup paths now map at one boundary. Native proof is pending. The startup report watchdog is separate, AUD-032-API006."
+        },
+        {
+          "id": "AUD-030-API004",
+          "status": "fixed",
+          "fixCommit": "4c54700",
+          "verificationCommit": null,
+          "evidence": "The worker of a timed screen write marks completion in its turn. The exact candidate has no native Windows runtime."
+        },
+        {
+          "id": "AUD-030-BLD002",
+          "status": "verified",
+          "fixCommit": "b538926",
+          "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Current Linux tests and the short lines fuzz run establish a controlled allocation refusal with one result and no consumed input. The oracle handles OutOfMemory. See AUD-031-BLD002."
+        },
+        {
+          "id": "AUD-031-SEC001",
+          "status": "open",
+          "fixCommit": "4c54700",
+          "verificationCommit": null,
+          "evidence": "Partial fix. Node and access checks refuse another tty and mismatched file flags. Linux role screen-tables passed. Independently owned descriptions can still satisfy the checks, including on close. See AUD-032-SEC001."
+        },
+        {
+          "id": "AUD-031-SEC002",
+          "status": "fixed",
+          "fixCommit": "4c54700",
+          "verificationCommit": null,
+          "evidence": "The retained Linux helper regression confirms an admitted write precedes clearing in its session. Source and helper evidence support that correction. The real abort build remains unexecuted. New-session admission is tracked separately in AUD-032-SEC003."
+        },
+        {
+          "id": "AUD-031-API001",
+          "status": "fixed",
+          "fixCommit": "4c54700",
+          "verificationCommit": null,
+          "evidence": "The Windows helper now publishes CLEARED within SCREEN_TURN even after the caller timed out. Native completion and overlapping restore remain unexecuted."
+        },
+        {
+          "id": "AUD-031-API002",
+          "status": "fixed",
+          "fixCommit": "779665c",
+          "verificationCommit": null,
+          "evidence": "The Windows process setup checks each named step and preserves the late failure diagnostic. Native testing remains pending. The distinct report phase is AUD-032-API006."
+        },
+        {
+          "id": "AUD-031-API003",
+          "status": "fixed",
+          "fixCommit": "4c54700",
+          "verificationCommit": null,
+          "evidence": "Normal restore now holds TURN through deciding on and performing the flush and mode change. Native testing is outstanding. The initial switch and incomplete-handler paths are AUD-032-API004 and API005."
+        },
+        {
+          "id": "AUD-031-BLD001",
+          "status": "verified",
+          "fixCommit": "b538926",
+          "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "CI now fails if the split is unavailable. The exact host test passed with uncaptured output and no refusal marker, confirming the split branch here. The normal local command hides the marker when present. See AUD-032-BLD001."
+        },
+        {
+          "id": "AUD-031-BLD002",
+          "status": "verified",
+          "fixCommit": "b538926",
+          "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "The retained lines fuzz and native no-read unit check exercise OutOfMemory as an expected single refusal. The terminal vector stops on lack of progress."
+        },
+        {
+          "id": "AUD-031-DOC001",
+          "status": "verified",
+          "fixCommit": "9fbaeb2",
+          "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Rustdoc, security policy and API guide now state the Windows 50 ms wait and the Unix signal contract separately."
+        },
+        {
+          "id": "AUD-031-DOC002",
+          "status": "verified",
+          "fixCommit": "9fbaeb2",
+          "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "The technical guide now agrees with the source and API about the Windows job nesting and existing limit branches."
+        },
+        {
+          "id": "AUD-031-DOC003",
+          "status": "verified",
+          "fixCommit": "9fbaeb2",
+          "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "WorkArea wipe rustdoc describes the zeroed contents and conditional wipe without making a portable uncommitted-storage claim."
+        }
+      ],
+      "limitations": [
+        "No exact native Windows, macOS or ARM64 Linux run. Windows MSVC and Linux ARM64 Clippy logs are missing. i686 linking was unavailable without multilib. Android, iOS, iOS simulator and ARMv5 are lint-only.",
+        "No native real Windows console, Windows nested-job success and refusal regression, macOS ACL and hardened-runtime report, real moved cgroup mount, or real abort-profile hook run on this candidate.",
+        "Retained ASan exclusions are recorded in its log. Miri covered 20 supported cases per target on x86-64, i686, and s390x. Native OS-specific guarded allocation does not run under Miri.",
+        "Each retained local fuzz target ended normally within 28.2 to 28.4 seconds. No exact hosted 90-second per-target release run or long hosted campaign.",
+        "The audit shell cannot reach the systemd user scope required by run-capped. Rustfmt, cfg queries, offline RustSec and retained-artifact replays executed independently. Remote fetch was blocked by local SSH configuration permissions.",
+        "No exact package listing, semver-checks, minimum Rust build, new line coverage report, release tag artifact, or attestation. The existing coverage document is for 0.2.0.",
+        "The recorded findings are defensive source assessments except where a failing shipped test is recorded. Static inventories and runtime gaps are kept distinct."
+      ],
+      "grants": [
+        {
+          "grant": "Owned mappings and lock, dump and fork protections",
+          "location": "src/os.rs and platform Pages",
+          "purpose": "Limit copies and exposure of buffers.",
+          "admits": "Permissions and quotas constrain guarantees. WASM host owns paging. User callbacks can unwind.",
+          "narrowestForm": "Guard only owned memory and report OS flags. Wipe before release.",
+          "whyNoNarrower": null,
+          "order": "Reserve, protect, report, use, wipe, release.",
+          "findingId": null
+        },
+        {
+          "grant": "Protected stacks",
+          "location": "src/stack.rs and OS stack backends",
+          "purpose": "Reduce computation residue.",
+          "admits": "Platform ABI and unknown bounds restrict the accessible stack.",
+          "narrowestForm": "Use measured bounds and clear no bytes on refusal.",
+          "whyNoNarrower": null,
+          "order": "Establish bound before recursion. Join a dedicated stack before its wipe.",
+          "findingId": null
+        },
+        {
+          "grant": "Linux seccomp, prctl and namespaces",
+          "location": "src/os/linux.rs and src/os/linux/seccomp.rs",
+          "purpose": "Reduce process, dump, descriptor and network authority.",
+          "admits": "Existing channels and kernel job-control operations survive some checks.",
+          "narrowestForm": "Validate prerequisites, filter architecture-specific requests and inventory channels.",
+          "whyNoNarrower": null,
+          "order": "Disable dumpability and verify required state before widening the user namespace. Then apply filters and read back.",
+          "findingId": null
+        },
+        {
+          "grant": "Writable directory grants",
+          "location": "src/protect/folder.rs, src/os/linux/landlock_layer.rs, src/os/apple.rs",
+          "purpose": "Allow explicitly needed file output.",
+          "admits": "OS write and metadata rights can exceed data writes.",
+          "narrowestForm": "Pin named directory resources and bind permissions to supported scope.",
+          "whyNoNarrower": null,
+          "order": "Validate grants before admission to Landlock or the macOS sandbox.",
+          "findingId": null
+        },
+        {
+          "grant": "Apple sandbox and debugger policy",
+          "location": "src/os/apple.rs",
+          "purpose": "Reduce same-user attach and new file/socket authority.",
+          "admits": "Entitled tools, shared logging memory and limited sandbox probes affect assurance.",
+          "narrowestForm": "Verify hardened runtime and report unknown probes. Grant only necessary tty and folder rights.",
+          "whyNoNarrower": null,
+          "order": "Apply debugger policy, then profile and probes. Worker leaves controlling terminal.",
+          "findingId": null
+        },
+        {
+          "grant": "Windows ACLs, integrity, default DACL and Job",
+          "location": "src/os/windows.rs and src/os/windows/threads.rs",
+          "purpose": "Limit process access, child creation, desktop and memory use.",
+          "admits": "Previously granted handles retain rights. Low integrity leaves some writable locations. Job nesting can be unavailable.",
+          "narrowestForm": "Use measured thread coverage and one verified job for restrictions and memory cap where required.",
+          "whyNoNarrower": null,
+          "order": "Apply creation ACLs, verify token, thread census and job; report refused conditions.",
+          "findingId": null
+        },
+        {
+          "grant": "Worker executable, app container and pipe/channel",
+          "location": "src/worker.rs, src/os/unix/worker.rs, src/os/windows/worker.rs",
+          "purpose": "Start an isolated process and authenticate a bounded private transport.",
+          "admits": "Trusted parent and early runtime are in the boundary. Local competition may block admission. Enabled tty grants grant live I/O.",
+          "narrowestForm": "Use stable executable and process identity, match the peer and protect a separate nonce, limit the retained process handle.",
+          "whyNoNarrower": null,
+          "order": "Check prerequisites, create (suspended on Windows) with narrow ACLs, reduce handles, check deadline, start, verify peer and startup report.",
+          "findingId": null
+        },
+        {
+          "grant": "Channel census and close_inherited",
+          "location": "src/channels.rs and src/os/unix/inherited.rs",
+          "purpose": "Limit resources that cross launcher boundaries.",
+          "admits": "An existing endpoint or incomplete census changes assurance. Closing an owned descriptor breaks Rust I/O safety.",
+          "narrowestForm": "Require early explicit Keep, census completeness and identity checks where needed.",
+          "whyNoNarrower": null,
+          "order": "Close inherited descriptors before creating new owners and verify the remaining inventory.",
+          "findingId": null
+        },
+        {
+          "grant": "Hidden input and prepared tty output",
+          "location": "src/screen.rs and Unix/Windows console backends",
+          "purpose": "Read without echo and show on a restricted terminal session.",
+          "admits": "Retained handles remain usable. Alias, queue and output state affect echo, timing and visible residue.",
+          "narrowestForm": "Keep exact owned endpoints, one terminal claim, separate cancellation and output, and grant only needed handles.",
+          "whyNoNarrower": null,
+          "order": "Capture, validate, claim, switch, read, revoke, restore and release the same resources.",
+          "findingId": null
+        },
+        {
+          "grant": "Proc controller and swap policy",
+          "location": "src/swap.rs",
+          "purpose": "Read effective group policy and known swap backing.",
+          "admits": "Mount topology and memory charging scope can differ from policy on a textual path.",
+          "narrowestForm": "Validate current hierarchy and identity, preserve exact path bytes and fail closed.",
+          "whyNoNarrower": null,
+          "order": "Read membership, open and pin the directory, check mount ID and membership, read bounded ancestors.",
+          "findingId": null
+        },
+        {
+          "grant": "Prepared or reopened Unix terminal endpoint",
+          "location": "src/os/unix/screen.rs:53,94,183,245,322",
+          "purpose": "Retain nonblocking alternate-screen output across isolation.",
+          "admits": "A matching device and access mode do not establish ownership of the calling table's slot.",
+          "narrowestForm": "Pin ownership to the relevant table and expose the endpoint to the channel census.",
+          "whyNoNarrower": "One isolated program may need to display output after open permission is removed.",
+          "order": "Open and validate, narrow I/O, revoke writers, clear and release.",
+          "findingId": "AUD-032-SEC001"
+        },
+        {
+          "grant": "Console and panic restoration coordination",
+          "location": "src/screen.rs:201,261,284,301",
+          "purpose": "Recover terminal mode and clear sensitive display state.",
+          "admits": "A concurrent normal cleanup can reopen screen admission during the previous panic callback.",
+          "narrowestForm": "Restrict cleanup to the session's endpoint and serialize final write publication.",
+          "whyNoNarrower": "The console API does not provide a readback of output already consumed by the terminal.",
+          "order": "Revoke new writes, settle admitted writes, clear, verify mode, release.",
+          "findingId": "AUD-032-SEC003"
+        },
+        {
+          "grant": "Linux parent IPC and child process lifetime",
+          "location": "src/os/unix/worker.rs:102,111,130,156 and src/os/unix/child.rs:100",
+          "purpose": "Exchange framed requests with one authenticated worker and monitor its lifetime.",
+          "admits": "The API resolves the stored descriptors from the calling thread's table.",
+          "narrowestForm": "Perform all channel and pidfd operations in the table owning the child resources.",
+          "whyNoNarrower": "Only the admitted worker's two channels and shutdown identity are required.",
+          "order": "Create, admit, exchange, close, then reap or terminate the same child.",
+          "findingId": "AUD-032-SEC002"
+        }
+      ],
+      "procedureHashes": {
+        "FULL_AUDIT_GUIDE_V2.md": "a1d9b30c3b6cbe0cb1bb597652993380b06c65b8bedaef5c82ce23fb73933b44",
+        "AUDIT_STANDARD.md": "fc0fec808b1a36e057603d303bfbac17d52a189a4dc7008608d94497ce8a44b6",
+        "AUDIT_TEMPLATE.md": "c7c7a0ab81398ebe4fcf945b44dc1c5af50d263b13e08c3160570443b3c0a826",
+        "audit-report.schema.json": "49360df3a7e8e39657e10270f76f47bee5a1801f8e76941536415f35c0376fe5",
+        "audit-report-rust.schema.json": "9a3c9114d1d4a2aa0eedb874b73186e583de898d712dcdb009b328287f7c3600",
+        "audit-version.schema.json": "da21b88a7fba5e9fb51343eda61b2c33c42a123166d4a72f857f07cfe5212290",
+        "TARGETS.md": "d28348db35ff7ab4103e4c3927f809666d4d5df309c4022c4b293b6b32112c87"
+      },
+      "coverageLedger": [
+        {
+          "checkId": "CHECK-SEC-001",
+          "category": "SEC",
+          "outcome": "passed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Reviewed secret ownership and application assumptions, OS read-back, thread scope and retained evidence."
+        },
+        {
+          "checkId": "CHECK-SEC-002",
+          "category": "SEC",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Native isolation and worker transport mapped. Worker descriptor-table ownership is incomplete, AUD-032-SEC002."
+        },
+        {
+          "checkId": "CHECK-SEC-003",
+          "category": "SEC",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Reviewed seccomp/Landlock, AppContainer, platform network and open channels. Native grants have matrix gaps. See AUD-032-SEC002."
+        },
+        {
+          "checkId": "CHECK-SEC-004",
+          "category": "SEC",
+          "outcome": "passed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Traced admission and OS nonce sources. No wallet encryption scheme is shipped."
+        },
+        {
+          "checkId": "CHECK-SEC-005",
+          "category": "SEC",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Reviewed owners, callback and abort lifetimes and console input. See AUD-032-SEC001 and SEC003."
+        },
+        {
+          "checkId": "CHECK-SEC-006",
+          "category": "SEC",
+          "outcome": "not-applicable",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "No browser DOM or storage code. WASM host limits reviewed separately."
+        },
+        {
+          "checkId": "CHECK-SEC-007",
+          "category": "SEC",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Checked deadlines, bounded input and failure paths. See AUD-032-API002 and API006."
+        },
+        {
+          "checkId": "CHECK-SEC-008",
+          "category": "SEC",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Reviewed each platform grant and when it is applied. Endpoint lifetime remains incomplete."
+        },
+        {
+          "checkId": "CHECK-FUN-001",
+          "category": "FUN",
+          "outcome": "not-applicable",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "No such wallet protocol, browser UI, transaction, provider or application ships with this crate."
+        },
+        {
+          "checkId": "CHECK-FUN-002",
+          "category": "FUN",
+          "outcome": "not-applicable",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "No such wallet protocol, browser UI, transaction, provider or application ships with this crate."
+        },
+        {
+          "checkId": "CHECK-FUN-003",
+          "category": "FUN",
+          "outcome": "not-applicable",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "No such wallet protocol, browser UI, transaction, provider or application ships with this crate."
+        },
+        {
+          "checkId": "CHECK-FUN-004",
+          "category": "FUN",
+          "outcome": "not-applicable",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "No such wallet protocol, browser UI, transaction, provider or application ships with this crate."
+        },
+        {
+          "checkId": "CHECK-FUN-005",
+          "category": "FUN",
+          "outcome": "not-applicable",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "No such wallet protocol, browser UI, transaction, provider or application ships with this crate."
+        },
+        {
+          "checkId": "CHECK-FUN-006",
+          "category": "FUN",
+          "outcome": "not-applicable",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "No such wallet protocol, browser UI, transaction, provider or application ships with this crate."
+        },
+        {
+          "checkId": "CHECK-FUN-007",
+          "category": "FUN",
+          "outcome": "not-applicable",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "No such wallet protocol, browser UI, transaction, provider or application ships with this crate."
+        },
+        {
+          "checkId": "CHECK-API-001",
+          "category": "API",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Reviewed actual OS and dependency contracts, including readiness and deadline handling. See AUD-032-API004–API006."
+        },
+        {
+          "checkId": "CHECK-API-002",
+          "category": "API",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Reviewed session phases, cancellation, leases and concurrent failure paths. See AUD-032-SEC003 and API001–API006."
+        },
+        {
+          "checkId": "CHECK-API-003",
+          "category": "API",
+          "outcome": "not-applicable",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "No monetary or public export schema."
+        },
+        {
+          "checkId": "CHECK-API-004",
+          "category": "API",
+          "outcome": "passed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Reviewed framing, UTF-8/UTF-16 conversion, byte-oriented cgroup parsing and fallbacks."
+        },
+        {
+          "checkId": "CHECK-BLD-001",
+          "category": "BLD",
+          "outcome": "blocked",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Source flags and lockfiles inspected. Exact declared minimum Rust build remains missing."
+        },
+        {
+          "checkId": "CHECK-BLD-002",
+          "category": "BLD",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Target inventory reconciled. Host fixture is flaky, and native runners have missing results."
+        },
+        {
+          "checkId": "CHECK-BLD-003",
+          "category": "BLD",
+          "outcome": "passed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "All three locks match prior audit graph and pass offline RustSec against the local database. Upstream lock sources unchanged since v0.2.0."
+        },
+        {
+          "checkId": "CHECK-BLD-004",
+          "category": "BLD",
+          "outcome": "passed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "WASM hash matches the retained build and 23 cases passed in independent replay. Canonical Docker is not used by this project."
+        },
+        {
+          "checkId": "CHECK-BLD-005",
+          "category": "BLD",
+          "outcome": "blocked",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Workflows and preservation tag checked. Candidate package list, minimum Rust build and semver check remain missing. Attestation is tag-phase."
+        },
+        {
+          "checkId": "CHECK-UI-001",
+          "category": "UI",
+          "outcome": "not-applicable",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "No such wallet protocol, browser UI, transaction, provider or application ships with this crate."
+        },
+        {
+          "checkId": "CHECK-UI-002",
+          "category": "UI",
+          "outcome": "not-applicable",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "No such wallet protocol, browser UI, transaction, provider or application ships with this crate."
+        },
+        {
+          "checkId": "CHECK-UI-003",
+          "category": "UI",
+          "outcome": "not-applicable",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "No such wallet protocol, browser UI, transaction, provider or application ships with this crate."
+        },
+        {
+          "checkId": "CHECK-ARC-001",
+          "category": "ARC",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Reviewed ownership boundaries, including unchanged worker implementation. See AUD-032-SEC001 and SEC002."
+        },
+        {
+          "checkId": "CHECK-ARC-002",
+          "category": "ARC",
+          "outcome": "passed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Reviewed the crate's exports, cfg branches, dependency graph and fallback implementation."
+        },
+        {
+          "checkId": "CHECK-ARC-003",
+          "category": "ARC",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Reviewed checks and skip observability. See AUD-032-BLD001 and BLD002."
+        },
+        {
+          "checkId": "CHECK-ARC-004",
+          "category": "ARC",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Current coding, testing and documentation rules applied. Remaining failures include CORE-55/56 and the evidence and docs findings."
+        },
+        {
+          "checkId": "CHECK-DOC-001",
+          "category": "DOC",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Compared lifecycle and safety statements to source. See AUD-032-SEC003 and DOC001."
+        },
+        {
+          "checkId": "CHECK-DOC-002",
+          "category": "DOC",
+          "outcome": "passed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Updated usage checks and exact target commands match source where reviewed. Current coverage remains explicitly historical."
+        },
+        {
+          "checkId": "CHECK-DOC-003",
+          "category": "DOC",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "The 0.3.0 pair, index references and preserved snapshots agree. Historical index omits UTC dates, AUD-032-DOC002."
+        },
+        {
+          "checkId": "CHECK-DOC-004",
+          "category": "DOC",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Checked Unix, Windows and WASM platform claims. The terminal descriptor and abort guarantees remain overstated."
+        },
+        {
+          "checkId": "CHECK-SEC-009",
+          "category": "SEC",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Reviewed bounds, alignment, OS lifetime and cfg/unsafe source. Static regressions AUD-032-SEC001–SEC003 are recorded. Target execution gaps remain."
+        },
+        {
+          "checkId": "CHECK-SEC-010",
+          "category": "SEC",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Reviewed worker startup, inherited channels, caller tables and shutdown. See AUD-032-SEC002."
+        },
+        {
+          "checkId": "CHECK-API-005",
+          "category": "API",
+          "outcome": "blocked",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Native Windows, macOS, ARM64 Linux, and i686 runtime evidence outstanding. Host and WASM evidence retained."
+        },
+        {
+          "checkId": "CHECK-BLD-006",
+          "category": "BLD",
+          "outcome": "failed",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Required host test fixture failed independently and non-host native rows are incomplete."
+        },
+        {
+          "checkId": "CHECK-BLD-007",
+          "category": "BLD",
+          "outcome": "blocked",
+          "snapshot": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "scope": "SPC 0.3.0",
+          "evidence": "Retained ASan, Miri, and short fuzz all passed within scope. Hosted release budget is unexecuted."
+        }
+      ],
+      "targetMatrix": [
+        {
+          "target": "x86_64-unknown-linux-gnu",
+          "package": "secret-protection-core",
+          "profile": "test (opt-level 2)",
+          "environment": "Linux x86-64, 4 KiB pages",
+          "features": "default",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "failed",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-host.log, retained. Retained campaign passed 125 unit and 82 custom cases. Independent replay passed 123 unit cases, had one blocked UDP setup and failed one PTY fixture. Focused PTY replay failed five of six. See AUD-032-BLD002."
+        },
+        {
+          "target": "x86_64-unknown-linux-gnu",
+          "package": "secret-protection-core",
+          "profile": "release stack tests",
+          "environment": "Linux x86-64, 4 KiB pages",
+          "features": "default",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-host.log, retained. Retained 15/15 and independent binary replay 15/15."
+        },
+        {
+          "target": "x86_64-unknown-linux-gnu",
+          "package": "secret-protection-core",
+          "profile": "release consumer, panic=abort",
+          "environment": "Linux x86-64, 4 KiB pages",
+          "features": "default",
+          "required": true,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-host.log, retained. Full abort-profile consumer not executed. Linux helper run uses the test harness panic profile."
+        },
+        {
+          "target": "aarch64-unknown-linux-gnu",
+          "package": "secret-protection-core",
+          "profile": "test (opt-level 2)",
+          "environment": "Native ARM64 Linux, page size to record",
+          "features": "default",
+          "required": true,
+          "clippy": "not-run",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Native CI job configured. Candidate Clippy evidence not available. Native execution and link acceptance of this candidate remain pending."
+        },
+        {
+          "target": "aarch64-unknown-linux-gnu",
+          "package": "secret-protection-core",
+          "profile": "release stack tests",
+          "environment": "Native ARM64 Linux, page size to record",
+          "features": "default",
+          "required": true,
+          "clippy": "not-run",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Native CI job configured. Candidate Clippy evidence not available. Native execution and link acceptance of this candidate remain pending."
+        },
+        {
+          "target": "i686-unknown-linux-gnu",
+          "package": "secret-protection-core",
+          "profile": "test (opt-level 2)",
+          "environment": "32-bit glibc on the x86-64 host",
+          "features": "default",
+          "required": false,
+          "clippy": "passed",
+          "link": "blocked",
+          "run": "blocked",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-i686-unknown-linux-gnu.log, retained. Native run and link blocked by missing multilib. Retained Miri 20 passed, 106 filtered."
+        },
+        {
+          "target": "i686-unknown-linux-gnu",
+          "package": "secret-protection-core",
+          "profile": "release stack tests",
+          "environment": "32-bit glibc on the x86-64 host",
+          "features": "default",
+          "required": false,
+          "clippy": "passed",
+          "link": "blocked",
+          "run": "blocked",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-i686-unknown-linux-gnu.log, retained. Native run and link blocked by missing multilib. Retained Miri 20 passed, 106 filtered."
+        },
+        {
+          "target": "armv5te-unknown-linux-gnueabi",
+          "package": "secret-protection-core",
+          "profile": "library compile",
+          "environment": "32-bit ARM compile-only configuration",
+          "features": "default",
+          "required": false,
+          "clippy": "passed",
+          "link": "not-applicable",
+          "run": "not-applicable",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-armv5te-unknown-linux-gnueabi.log, retained."
+        },
+        {
+          "target": "aarch64-apple-darwin",
+          "package": "secret-protection-core",
+          "profile": "test (opt-level 2)",
+          "environment": "Native ARM64 macOS",
+          "features": "default",
+          "required": true,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-aarch64-apple-darwin.log, retained. Native execution and link acceptance of this candidate remain pending."
+        },
+        {
+          "target": "aarch64-apple-darwin",
+          "package": "secret-protection-core",
+          "profile": "release stack tests",
+          "environment": "Native ARM64 macOS",
+          "features": "default",
+          "required": true,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-aarch64-apple-darwin.log, retained. Native execution and link acceptance of this candidate remain pending."
+        },
+        {
+          "target": "aarch64-apple-darwin",
+          "package": "secret-protection-core",
+          "profile": "test isolation/worker, ad hoc hardened runtime",
+          "environment": "Native ARM64 macOS",
+          "features": "default",
+          "required": true,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-aarch64-apple-darwin.log, retained. Native execution and link acceptance of this candidate remain pending."
+        },
+        {
+          "target": "x86_64-apple-darwin",
+          "package": "secret-protection-core",
+          "profile": "test (opt-level 2)",
+          "environment": "Native Intel macOS",
+          "features": "default",
+          "required": true,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-x86_64-apple-darwin.log, retained. Native execution and link acceptance of this candidate remain pending."
+        },
+        {
+          "target": "x86_64-apple-darwin",
+          "package": "secret-protection-core",
+          "profile": "release stack tests",
+          "environment": "Native Intel macOS",
+          "features": "default",
+          "required": true,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-x86_64-apple-darwin.log, retained. Native execution and link acceptance of this candidate remain pending."
+        },
+        {
+          "target": "x86_64-apple-darwin",
+          "package": "secret-protection-core",
+          "profile": "test isolation/worker, ad hoc hardened runtime",
+          "environment": "Native Intel macOS",
+          "features": "default",
+          "required": true,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-x86_64-apple-darwin.log, retained. Native execution and link acceptance of this candidate remain pending."
+        },
+        {
+          "target": "x86_64-pc-windows-msvc",
+          "package": "secret-protection-core",
+          "profile": "test (opt-level 2)",
+          "environment": "Windows MSVC, real console paths outstanding",
+          "features": "default",
+          "required": true,
+          "clippy": "not-run",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Native CI job configured. Candidate Clippy evidence not available. Native execution and link acceptance of this candidate remain pending."
+        },
+        {
+          "target": "x86_64-pc-windows-msvc",
+          "package": "secret-protection-core",
+          "profile": "release stack tests",
+          "environment": "Windows MSVC, real console paths outstanding",
+          "features": "default",
+          "required": true,
+          "clippy": "not-run",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Native CI job configured. Candidate Clippy evidence not available. Native execution and link acceptance of this candidate remain pending."
+        },
+        {
+          "target": "x86_64-pc-windows-gnu",
+          "package": "secret-protection-core",
+          "profile": "test (opt-level 2)",
+          "environment": "Windows GNU, real console paths outstanding",
+          "features": "default",
+          "required": true,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-x86_64-pc-windows-gnu.log, retained. Native execution and link acceptance of this candidate remain pending."
+        },
+        {
+          "target": "x86_64-pc-windows-gnu",
+          "package": "secret-protection-core",
+          "profile": "release stack tests",
+          "environment": "Windows GNU, real console paths outstanding",
+          "features": "default",
+          "required": true,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-x86_64-pc-windows-gnu.log, retained. Native execution and link acceptance of this candidate remain pending."
+        },
+        {
+          "target": "aarch64-linux-android",
+          "package": "secret-protection-core",
+          "profile": "library compile",
+          "environment": "ARM64 Android, device or emulator",
+          "features": "default",
+          "required": false,
+          "clippy": "passed",
+          "link": "not-applicable",
+          "run": "not-applicable",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-aarch64-linux-android.log, retained."
+        },
+        {
+          "target": "aarch64-apple-ios",
+          "package": "secret-protection-core",
+          "profile": "library compile",
+          "environment": "Signed app on an iOS device",
+          "features": "default",
+          "required": false,
+          "clippy": "passed",
+          "link": "not-applicable",
+          "run": "not-applicable",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-aarch64-apple-ios.log, retained."
+        },
+        {
+          "target": "aarch64-apple-ios-sim",
+          "package": "secret-protection-core",
+          "profile": "library compile",
+          "environment": "iOS simulator on Apple silicon",
+          "features": "default",
+          "required": false,
+          "clippy": "passed",
+          "link": "not-applicable",
+          "run": "not-applicable",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-aarch64-apple-ios-sim.log, retained."
+        },
+        {
+          "target": "wasm32-unknown-unknown",
+          "package": "secret-protection-core",
+          "profile": "root library compile",
+          "environment": "Cross-compiled library",
+          "features": "default",
+          "required": false,
+          "clippy": "passed",
+          "link": "not-applicable",
+          "run": "not-applicable",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-wasm32-unknown-unknown.log, retained."
+        },
+        {
+          "target": "wasm32-unknown-unknown",
+          "package": "secret-protection-core-wasm-checks",
+          "profile": "release",
+          "environment": "Node 26.13.0, V8 14.6",
+          "features": "default",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Local retained-clippy-wasm32-unknown-unknown.log, retained. Retained build and independent Node replay 23/23. Module SHA-256 81963d173dbb5c7685808c97a95e8d366b664cf82f2e23781113537b67460faa."
+        },
+        {
+          "package": "fuzz targets",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "nightly ASan",
+          "environment": "Linux x86-64 audit host",
+          "features": "default",
+          "required": false,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Eight retained sanitizer-backed campaigns. Each exited zero after 28.2–28.4 s. Required hosted release budget remains outstanding."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "s390x-unknown-linux-gnu",
+          "profile": "Miri only",
+          "environment": "Linux x86-64 audit host",
+          "features": "default",
+          "required": false,
+          "clippy": "not-applicable",
+          "link": "not-applicable",
+          "run": "passed",
+          "revision": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+          "evidence": "Retained Miri-only run. 20 passed and 105 filtered. Local retained-miri-s390x-unknown-linux-gnu.log."
+        }
+      ],
+      "artifacts": {
+        "wasmSha256": "81963d173dbb5c7685808c97a95e8d366b664cf82f2e23781113537b67460faa",
+        "retainedSummarySha256": "407fb0f3564c8efc80081d90044c1772e25493bf4d3da63bf5b1ebc0f2fca653"
+      },
+      "retainedEvidence": {
+        "kind": "exact-candidate summary and retained logs",
+        "sha256": "407fb0f3564c8efc80081d90044c1772e25493bf4d3da63bf5b1ebc0f2fca653",
+        "host": {
+          "unit": 125,
+          "isolation": 49,
+          "memory": 9,
+          "worker": 24,
+          "asan": 196,
+          "strace": 22,
+          "optimizedStack": 15
+        },
+        "miri": {
+          "x86_64": 20,
+          "i686": 20,
+          "s390x": 20
+        },
+        "fuzz": {
+          "targets": 8,
+          "minSeconds": 28.2,
+          "maxSeconds": 28.4
+        }
+      }
     }
   ],
   "register": [
@@ -11457,7 +13333,7 @@
     {
       "id": "AUD-026-SEC002",
       "severity": "medium",
-      "status": "fixed",
+      "status": "open",
       "title": "A returning Unix signal handler can restore echo before a pending read starts",
       "foundIn": {
         "auditId": "AUD-026",
@@ -11469,7 +13345,7 @@
         "4c54700"
       ],
       "verificationCommit": null,
-      "evidence": "Partial fix. Same-thread interruption and lease lifetime are covered. The API explicitly admits a cross-thread look-to-read interval. Native verification and the related endpoint lifetime issues remain outstanding. With AUD-031-SEC001, descriptors checked in the calling thread's table."
+      "evidence": "The same-thread wait and lease lifetime are corrected. The documented cross-thread look-to-read interval remains. See the distinct queue issue AUD-032-API001."
     },
     {
       "id": "AUD-026-SEC003",
@@ -11519,7 +13395,7 @@
         "4c54700"
       ],
       "verificationCommit": null,
-      "evidence": "Partial fix. Windows now attempts output mode restoration on discarded sessions. Late completion can still repeat the screen exit. See AUD-031-API001. With AUD-031-API001, the clearing marked by the thread that writes it."
+      "evidence": "Windows writes now publish their cleanup outcome in the output turn. The original mode/teardown paths still require native Windows console evidence."
     },
     {
       "id": "AUD-026-SEC006",
@@ -11630,7 +13506,7 @@
     {
       "id": "AUD-026-SEC013",
       "severity": "low",
-      "status": "fixed",
+      "status": "open",
       "title": "Signal cleanup publishes successful restoration after an unchecked attempt",
       "foundIn": {
         "auditId": "AUD-026",
@@ -11642,7 +13518,7 @@
         "4c54700"
       ],
       "verificationCommit": null,
-      "evidence": "The generation, ownership and flushed flags are separated and owned by the lease. Windows runtime evidence remains outstanding. A distinct Windows input-retention race is AUD-031-API003."
+      "evidence": "The lease-specific flags remain. A successful Windows flush can still be published while restoring mode fails. See AUD-032-API005."
     },
     {
       "id": "AUD-027-API001",
@@ -11689,7 +13565,7 @@
         "779665c"
       ],
       "verificationCommit": null,
-      "evidence": "Source checks precede CreateProcessW and resume separately. Native Windows timing is outstanding. Related preparation and diagnostic issues remain in AUD-031-API002."
+      "evidence": "Source checks precede Windows process creation and resume. The exact candidate has no native Windows run."
     },
     {
       "id": "AUD-027-API004",
@@ -11845,12 +13721,12 @@
         "4c54700"
       ],
       "verificationCommit": null,
-      "evidence": "Partial fix. Native Linux stale-session and held-output cases passed. Abort cleanup still permits already-admitted output after LEAVE. See AUD-031-SEC002. With AUD-031-SEC002, writes and the clearing in one turn."
+      "evidence": "The retained Linux view verifies same-session admission order in the cleanup helper. Actual abort-profile behavior remains unexecuted. The distinct new admission defect is AUD-032-SEC003."
     },
     {
       "id": "AUD-027-SEC003",
       "severity": "medium",
-      "status": "fixed",
+      "status": "open",
       "title": "PrivateScreen does not retain the output it validated",
       "foundIn": {
         "auditId": "AUD-027",
@@ -11862,7 +13738,7 @@
         "4c54700"
       ],
       "verificationCommit": null,
-      "evidence": "Partial fix. Ordinary capture now precedes validation. The raw endpoint fails to preserve its identity across distinct thread tables. See AUD-031-SEC001. With AUD-031-SEC001, descriptors checked in the calling thread's table."
+      "evidence": "Partial fix. The ordinary capture and different-tty path pass. Separately held descriptions sharing a tty can still pass the identity check. See AUD-032-SEC001."
     },
     {
       "id": "AUD-027-SEC004",
@@ -11894,7 +13770,7 @@
         "4c54700"
       ],
       "verificationCommit": null,
-      "evidence": "Signal handling pins the input lease through retirement and balances only enrolled callers. No Windows runtime or 32-bit native acceptance. The distinct signal table identity issue remains under AUD-031-SEC001."
+      "evidence": "Callback lease accounting and retirement are in place by source. Native Windows acceptance and full descriptor-owner verification remain pending."
     },
     {
       "id": "AUD-027-SEC006",
@@ -11911,7 +13787,7 @@
         "4c54700"
       ],
       "verificationCommit": null,
-      "evidence": "Partial fix. Ordinary rollback reads back mode restoration. Delayed abort-hook output can still repeat a completed exit. See AUD-031-API001. With AUD-031-API001, the clearing marked by the thread that writes it."
+      "evidence": "The Windows writer publishes successful completion in its ownership turn. Native Windows output mode and overlapping teardown remain unexecuted."
     },
     {
       "id": "AUD-027-SEC007",
@@ -12642,7 +14518,7 @@
       "relatedIds": [
         "AUD-028-API001"
       ],
-      "evidence": "Partial fix. Late errors are normalized on several paths. The original create diagnostic still gets lost and early preparation can start late. See AUD-031-API002. With AUD-031-API002, one mapping and a check before each step."
+      "evidence": "The original late process-create diagnostic and named setup paths now map at one boundary. Native proof is pending. The startup report watchdog is separate, AUD-032-API006."
     },
     {
       "id": "AUD-030-API004",
@@ -12660,7 +14536,7 @@
       "relatedIds": [
         "AUD-028-API003"
       ],
-      "evidence": "Partial fix. Concurrent callers take turns. A Windows helper that completes after timeout does not record the persisted clear outcome. See AUD-031-API001. With AUD-031-API001, the clearing marked by the thread that writes it."
+      "evidence": "The worker of a timed screen write marks completion in its turn. The exact candidate has no native Windows runtime."
     },
     {
       "id": "AUD-030-BLD001",
@@ -12683,7 +14559,7 @@
     {
       "id": "AUD-030-BLD002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Fuzz-only line helper can loop after a non-progress refusal",
       "foundIn": {
         "auditId": "AUD-030",
@@ -12692,9 +14568,9 @@
       "fixCommits": [
         "b538926"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [],
-      "evidence": "The input cursor check stops a refusal without progress. The candidate fuzz run passed its short budget. The oracle and dynamic refusal case remain outstanding in AUD-031-BLD002."
+      "evidence": "Current Linux tests and the short lines fuzz run establish a controlled allocation refusal with one result and no consumed input. The oracle handles OutOfMemory. See AUD-031-BLD002."
     },
     {
       "id": "AUD-030-DOC001",
@@ -12749,7 +14625,7 @@
     {
       "id": "AUD-031-SEC001",
       "severity": "medium",
-      "status": "fixed",
+      "status": "open",
       "title": "Unix private screen descriptor ownership does not follow the thread table",
       "foundIn": {
         "auditId": "AUD-031",
@@ -12764,7 +14640,7 @@
         "AUD-028-SEC002",
         "AUD-030-SEC001"
       ],
-      "evidence": "On Unix every screen write and the leave's clearing confirm in the calling thread's descriptor table that the descriptor still names the session's terminal (its node) open for writing alone without waiting; the close does so too and otherwise leaves the owner's descriptor open; the prepared descriptor is used, and returned by a second `prepare`, only where this thread's table holds it. A hidden reading checks its descriptors before each read, write and restore, and in another table its restore and drop touch nothing; a signal handler's restore compares the node by `fstat`. Role `screen-tables`, with the foreign table filled by the same terminal open to wait and by another terminal: writes refused, a foreign drop closing nothing, a screen entered there through its own descriptor, a hidden reading refused, a handler there leaving the other terminal alone, a reading dropped there left switched and put back by the owner's handler; dropping any of these checks is killed. Source review in AUD-031. src/screen.rs:79."
+      "evidence": "Partial fix. Node and access checks refuse another tty and mismatched file flags. Linux role screen-tables passed. Independently owned descriptions can still satisfy the checks, including on close. See AUD-032-SEC001."
     },
     {
       "id": "AUD-031-SEC002",
@@ -12784,7 +14660,7 @@
         "AUD-029-SEC006",
         "AUD-030-SEC002"
       ],
-      "evidence": "The Unix output is the turn of writing: a write looks at the session, confirms its descriptor and is made in one turn, and the leave's clearing is written and marked cleared in that turn, so that a write admitted before the clearing lands before it and none after; the hook waits for the turn by its deadline and past it writes nothing and returns `TimedOut`. The hook's work is `abort_cleanup`; `the_hooks_clearing_comes_after_an_admitted_write`, in a process of its own, holds a writer in its turn and shows its text before the clearing and nothing after; looking at the session outside the turn is killed. The hook leaves the session marked cleared until the abort. The abort build itself is not run. Source review in AUD-031. src/screen.rs:206."
+      "evidence": "The retained Linux helper regression confirms an admitted write precedes clearing in its session. Source and helper evidence support that correction. The real abort build remains unexecuted. New-session admission is tracked separately in AUD-032-SEC003."
     },
     {
       "id": "AUD-031-API001",
@@ -12805,7 +14681,7 @@
         "AUD-028-API003",
         "AUD-030-API004"
       ],
-      "evidence": "The thread that writes a Windows clearing marks the screen cleared in the turn, also after its caller gave up waiting; a leave writes the clearing only while the session is up and not yet cleared, looked at in the turn. No native run. Source review in AUD-031. src/screen.rs:206."
+      "evidence": "The Windows helper now publishes CLEARED within SCREEN_TURN even after the caller timed out. Native completion and overlapping restore remain unexecuted."
     },
     {
       "id": "AUD-031-API002",
@@ -12825,7 +14701,7 @@
         "AUD-028-API001",
         "AUD-030-API003"
       ],
-      "evidence": "The time is checked before each named start step; one mapping turns a late failure into `TimedOut`, keeping its text and never wrapping a `TimedOut` again; the inner mapping is gone. No native run. Source review in AUD-031. src/worker.rs:80."
+      "evidence": "The Windows process setup checks each named step and preserves the late failure diagnostic. Native testing remains pending. The distinct report phase is AUD-032-API006."
     },
     {
       "id": "AUD-031-API003",
@@ -12841,12 +14717,12 @@
       ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "A reading's restore takes the console handler's turn for its look at the handler's flush, its own flush and the mode. No native run. Source review in AUD-031. src/input/hidden.rs:63."
+      "evidence": "Normal restore now holds TURN through deciding on and performing the flush and mode change. Native testing is outstanding. The initial switch and incomplete-handler paths are AUD-032-API004 and API005."
     },
     {
       "id": "AUD-031-BLD001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Split-table cgroup test can pass without reaching the split table",
       "foundIn": {
         "auditId": "AUD-031",
@@ -12855,16 +14731,16 @@
       "fixCommits": [
         "b538926"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [
         "AUD-030-SEC001"
       ],
-      "evidence": "The split-table part says `skipped` where `unshare` is refused, and fails instead where `CI` is set. Source review in AUD-031. src/swap.rs:364."
+      "evidence": "CI now fails if the split is unavailable. The exact host test passed with uncaptured output and no refusal marker, confirming the split branch here. The normal local command hides the marker when present. See AUD-032-BLD001."
     },
     {
       "id": "AUD-031-BLD002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Line fuzz oracle rejects the intended allocation refusal",
       "foundIn": {
         "auditId": "AUD-031",
@@ -12873,16 +14749,16 @@
       "fixCommits": [
         "b538926"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [
         "AUD-030-BLD002"
       ],
-      "evidence": "The `lines` target expects the refusal of memory; the empty input checks that `secret_lines(b\"x\", usize::MAX)` gives one `OutOfMemory`; unit test `a_line_without_room_reads_nothing`, whose mutant is killed. Source review in AUD-031. src/input/piped.rs:36."
+      "evidence": "The retained lines fuzz and native no-read unit check exercise OutOfMemory as an expected single refusal. The terminal vector stops on lack of progress."
     },
     {
       "id": "AUD-031-DOC001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Windows restore waiting is described as platform-independent no-wait cleanup",
       "foundIn": {
         "auditId": "AUD-031",
@@ -12892,16 +14768,16 @@
         "4c54700",
         "9fbaeb2"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [
         "AUD-030-DOC001"
       ],
-      "evidence": "`restore_terminal_on_signal` rustdoc, SECURITY.md and CHANGELOG.md tell the Unix and Windows waits apart, as API.md does. Source review in AUD-031. SECURITY.md:23."
+      "evidence": "Rustdoc, security policy and API guide now state the Windows 50 ms wait and the Unix signal contract separately."
     },
     {
       "id": "AUD-031-DOC002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Windows memory-job guidance contradicts the charged limit policy",
       "foundIn": {
         "auditId": "AUD-031",
@@ -12910,16 +14786,16 @@
       "fixCommits": [
         "9fbaeb2"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [
         "AUD-027-API002"
       ],
-      "evidence": "TECHNICAL.md describes the nesting once, as the code does it: one job, a nested memory job without desktop limits, or in a job with them only a limit it has already. Source review in AUD-031. docs/TECHNICAL.md:104."
+      "evidence": "The technical guide now agrees with the source and API about the Windows job nesting and existing limit branches."
     },
     {
       "id": "AUD-031-DOC003",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "WorkArea wipe describes untouched storage as uncommitted on every target",
       "foundIn": {
         "auditId": "AUD-031",
@@ -12928,9 +14804,211 @@
       "fixCommits": [
         "9fbaeb2"
       ],
+      "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
+      "relatedIds": [],
+      "evidence": "WorkArea wipe rustdoc describes the zeroed contents and conditional wipe without making a portable uncommitted-storage claim."
+    },
+    {
+      "id": "AUD-032-SEC001",
+      "severity": "medium",
+      "status": "open",
+      "title": "Unix terminal checks validate a device instead of the descriptor owner",
+      "foundIn": {
+        "auditId": "AUD-032",
+        "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
+      },
+      "fixCommits": [],
+      "verificationCommit": null,
+      "relatedIds": [
+        "AUD-031-SEC001",
+        "AUD-026-SEC003",
+        "AUD-027-SEC003"
+      ],
+      "evidence": "See AUD-032. src/os/unix/screen.rs:53."
+    },
+    {
+      "id": "AUD-032-SEC002",
+      "severity": "medium",
+      "status": "open",
+      "title": "Linux Worker uses its channels and process handle from the calling file table",
+      "foundIn": {
+        "auditId": "AUD-032",
+        "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
+      },
+      "fixCommits": [],
+      "verificationCommit": null,
+      "relatedIds": [
+        "AUD-031-SEC001"
+      ],
+      "evidence": "See AUD-032. src/worker.rs:31."
+    },
+    {
+      "id": "AUD-032-SEC003",
+      "severity": "medium",
+      "status": "open",
+      "title": "An ordinary leave can reopen screen admission during a panic hook",
+      "foundIn": {
+        "auditId": "AUD-032",
+        "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
+      },
+      "fixCommits": [],
+      "verificationCommit": null,
+      "relatedIds": [
+        "AUD-031-SEC002"
+      ],
+      "evidence": "See AUD-032. src/screen.rs:108."
+    },
+    {
+      "id": "AUD-032-API001",
+      "severity": "low",
+      "status": "open",
+      "title": "Unix ordinary restore can discard input already returned to the terminal",
+      "foundIn": {
+        "auditId": "AUD-032",
+        "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
+      },
+      "fixCommits": [],
+      "verificationCommit": null,
+      "relatedIds": [
+        "AUD-031-API003"
+      ],
+      "evidence": "See AUD-032. src/os/unix/terminal.rs:382."
+    },
+    {
+      "id": "AUD-032-API002",
+      "severity": "low",
+      "status": "open",
+      "title": "Foreign HiddenInput drop leaves the input claim occupied after recovery",
+      "foundIn": {
+        "auditId": "AUD-032",
+        "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
+      },
+      "fixCommits": [],
+      "verificationCommit": null,
+      "relatedIds": [
+        "AUD-031-SEC001"
+      ],
+      "evidence": "See AUD-032. src/os/unix/terminal.rs:175."
+    },
+    {
+      "id": "AUD-032-API003",
+      "severity": "low",
+      "status": "open",
+      "title": "Unix hidden prompt uses the device number as full terminal identity",
+      "foundIn": {
+        "auditId": "AUD-032",
+        "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
+      },
+      "fixCommits": [],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "`WorkArea::wipe` speaks of the zeros an unwritten area holds, not of its pages. Source review in AUD-031. src/protect.rs:299."
+      "evidence": "See AUD-032. src/os/unix/terminal.rs:123."
+    },
+    {
+      "id": "AUD-032-API004",
+      "severity": "low",
+      "status": "open",
+      "title": "Windows hidden input can flush after a handler restored it during open",
+      "foundIn": {
+        "auditId": "AUD-032",
+        "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
+      },
+      "fixCommits": [],
+      "verificationCommit": null,
+      "relatedIds": [
+        "AUD-031-API003"
+      ],
+      "evidence": "See AUD-032. src/os/windows/console.rs:210."
+    },
+    {
+      "id": "AUD-032-API005",
+      "severity": "low",
+      "status": "open",
+      "title": "Windows rollback can record a flush while leaving hidden mode active",
+      "foundIn": {
+        "auditId": "AUD-032",
+        "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
+      },
+      "fixCommits": [],
+      "verificationCommit": null,
+      "relatedIds": [
+        "AUD-026-SEC013"
+      ],
+      "evidence": "See AUD-032. src/os/windows/console.rs:445."
+    },
+    {
+      "id": "AUD-032-API006",
+      "severity": "low",
+      "status": "open",
+      "title": "Windows report watchdog setup bypasses the final startup deadline classification",
+      "foundIn": {
+        "auditId": "AUD-032",
+        "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
+      },
+      "fixCommits": [],
+      "verificationCommit": null,
+      "relatedIds": [
+        "AUD-031-API002"
+      ],
+      "evidence": "See AUD-032. src/worker.rs:80."
+    },
+    {
+      "id": "AUD-032-BLD001",
+      "severity": "low",
+      "status": "open",
+      "title": "The standard local test output hides a successful libtest skip",
+      "foundIn": {
+        "auditId": "AUD-032",
+        "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
+      },
+      "fixCommits": [],
+      "verificationCommit": null,
+      "relatedIds": [
+        "AUD-031-BLD001"
+      ],
+      "evidence": "See AUD-032. src/swap.rs:387."
+    },
+    {
+      "id": "AUD-032-BLD002",
+      "severity": "low",
+      "status": "open",
+      "title": "PTY deadline test assumes its write queue stays full",
+      "foundIn": {
+        "auditId": "AUD-032",
+        "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
+      },
+      "fixCommits": [],
+      "verificationCommit": null,
+      "relatedIds": [],
+      "evidence": "See AUD-032. src/os/unix/screen.rs:429."
+    },
+    {
+      "id": "AUD-032-DOC001",
+      "severity": "low",
+      "status": "open",
+      "title": "WritableFolder claims a rollback that is conditional",
+      "foundIn": {
+        "auditId": "AUD-032",
+        "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
+      },
+      "fixCommits": [],
+      "verificationCommit": null,
+      "relatedIds": [],
+      "evidence": "See AUD-032. src/protect/folder.rs:46."
+    },
+    {
+      "id": "AUD-032-DOC002",
+      "severity": "low",
+      "status": "open",
+      "title": "Audit index omits UTC dates from a mixed-date catalogue",
+      "foundIn": {
+        "auditId": "AUD-032",
+        "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
+      },
+      "fixCommits": [],
+      "verificationCommit": null,
+      "relatedIds": [],
+      "evidence": "See AUD-032. docs/audits/README.md:5."
     }
   ]
 }
