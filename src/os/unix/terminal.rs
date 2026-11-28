@@ -867,8 +867,44 @@ pub(super) fn within_reach(descriptor: RawFd) -> io::Result<()> {
     }
 }
 
+/// Whether `descriptor` is the controller of a pseudo-terminal, which a program holds to see what
+/// the terminal shows: no terminal a person types on, and its name opens a new one. Where that
+/// cannot be told it counts as one.
+pub(super) fn multiplexer(descriptor: RawFd) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // By the device, which fstat gives under every filter of this crate: the multiplexer
+        // (5, 2), whichever node opened it, and the old BSD controllers, major 2.
+        device(descriptor).is_none_or(|device| {
+            let (major, minor) = (libc::major(device), libc::minor(device));
+            (major, minor) == (5, 2) || major == 2
+        })
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        let mut name = [0 as libc::c_char; 128];
+        // SAFETY: TIOCPTYGNAME writes a name of at most 128 bytes into the buffer, which lives for
+        // the call.
+        let named = unsafe {
+            libc::ioctl(
+                descriptor,
+                libc::c_ulong::from(libc::TIOCPTYGNAME),
+                name.as_mut_ptr(),
+            ) == 0
+        };
+        // A terminal end answers that it has no such name; another refusal tells nothing.
+        let error = io::Error::last_os_error().raw_os_error();
+        named || !matches!(error, Some(libc::ENOTTY | libc::EINVAL))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    {
+        let _ = descriptor;
+        false
+    }
+}
+
 /// Whether `descriptor` is a terminal open for `access`, `O_RDONLY` to read or `O_WRONLY` to
-/// write, or open for both; Linux's mode 3, for ioctls alone, is neither.
+/// write, or open for both; Linux's mode 3, for ioctls alone, is neither. A controller is none.
 fn terminal_for(descriptor: RawFd, access: libc::c_int) -> bool {
     // SAFETY: isatty and fcntl with F_GETFL take integers and only ask.
     let (terminal, flags) = unsafe {
@@ -878,7 +914,7 @@ fn terminal_for(descriptor: RawFd, access: libc::c_int) -> bool {
         )
     };
     let mode = flags & libc::O_ACCMODE;
-    terminal && flags != -1 && (mode == access || mode == libc::O_RDWR)
+    terminal && flags != -1 && (mode == access || mode == libc::O_RDWR) && !multiplexer(descriptor)
 }
 
 /// Whether two settings agree in every field a terminal keeps: the modes, but for the bits it
@@ -959,6 +995,16 @@ mod tests {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         ONE.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A pseudo-terminal's controller is no terminal to read; its terminal end is one.
+    #[test]
+    fn a_controller_is_no_terminal() {
+        let (controller, terminal) = pseudo_terminal();
+        assert!(multiplexer(controller.as_raw_fd()));
+        assert!(!multiplexer(terminal.as_raw_fd()));
+        assert!(!terminal_for(controller.as_raw_fd(), libc::O_RDONLY));
+        assert!(terminal_for(terminal.as_raw_fd(), libc::O_RDONLY));
     }
 
     /// Switches the terminal end, its prompt going to the same terminal.

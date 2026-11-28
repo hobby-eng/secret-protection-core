@@ -4,6 +4,7 @@
 
 use std::io;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 /// Switches to the alternate screen, clears it and moves to its top left.
@@ -29,6 +30,10 @@ const CLEARED: usize = 3;
 
 /// The numbers sessions get, each its own.
 static NEXT: AtomicUsize = AtomicUsize::new(1);
+
+/// The turn of leaving: an ordinary leave and the panic hook's take turns, so that the second
+/// finds the clearing out and writes none.
+static LEAVING: Mutex<()> = Mutex::new(());
 
 /// The process that entered the private screen: a child of `fork` shares the terminal and copies
 /// [`STATE`], and must not leave its parent's screen.
@@ -198,8 +203,16 @@ fn leave(id: usize, deadline: Option<Instant>) -> io::Result<()> {
     if ENTERED_BY.load(Ordering::SeqCst) != std::process::id() {
         return Ok(());
     }
+    let turn = leaving_turn(deadline).ok_or(io::ErrorKind::TimedOut)?;
+    // The panic hook, the only caller with a deadline, leaves the handle to the end of the
+    // process that comes next: a close waits for other writers without one.
+    let close = || {
+        if deadline.is_none() {
+            crate::os::screen_close(id);
+        }
+    };
     let Some(phase) = phase_of(id) else {
-        crate::os::screen_close(id);
+        close();
         return Ok(());
     };
     if phase != CLEARED {
@@ -212,13 +225,26 @@ fn leave(id: usize, deadline: Option<Instant>) -> io::Result<()> {
             "the console did not take back its output mode",
         ));
     }
-    // The panic hook, the only caller with a deadline, leaves the handle to the end of the
-    // process that comes next: a close waits for other writers without one.
-    if deadline.is_none() {
-        crate::os::screen_close(id);
-    }
+    close();
+    // A child forked once the session ended must not find the turn taken by a thread it lacks.
+    drop(turn);
     end(id);
     Ok(())
+}
+
+/// The turn of leaving, by `deadline` where one is given: `None` past it.
+fn leaving_turn(deadline: Option<Instant>) -> Option<MutexGuard<'static, ()>> {
+    let Some(deadline) = deadline else {
+        return Some(LEAVING.lock().unwrap_or_else(PoisonError::into_inner));
+    };
+    while Instant::now() < deadline {
+        match LEAVING.try_lock() {
+            Ok(turn) => return Some(turn),
+            Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    None
 }
 
 /// Puts back the terminal that a [`crate::HiddenInput`] or [`crate::read_hidden_line`] switched,
@@ -262,4 +288,28 @@ pub(crate) fn restore_on_abort() {
             previous(info);
         }));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The turn of leaving held elsewhere: a leave with a deadline gives up by it, one past it at
+    /// once, and the turn comes once it is free.
+    #[test]
+    fn a_leave_with_a_deadline_waits_for_its_turn_no_longer() {
+        let held = leaving_turn(None).unwrap();
+        let start = Instant::now();
+        let given_up = std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                let late = leaving_turn(Some(Instant::now())).is_none();
+                late && leaving_turn(Some(Instant::now() + Duration::from_millis(50))).is_none()
+            });
+            other.join().unwrap()
+        });
+        assert!(given_up);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        drop(held);
+        assert!(leaving_turn(Some(Instant::now() + Duration::from_secs(1))).is_some());
+    }
 }

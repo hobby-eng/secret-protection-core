@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::terminal::{Busy, SignalsBlocked, within_reach};
+use super::terminal::{Busy, SignalsBlocked, multiplexer, within_reach};
 
 /// A terminal's node: its file system, its inode and the device it names.
 pub(super) type Node = (libc::dev_t, libc::ino_t, libc::dev_t);
@@ -34,7 +34,8 @@ static ENDPOINT: Mutex<Option<(OwnedFd, Node)>> = Mutex::new(None);
 const SLICE: Duration = Duration::from_millis(100);
 
 /// Names that stand for whichever terminal a process has, or make a new one, not for one: opened
-/// again, they could lead elsewhere under the same node.
+/// again, they could lead elsewhere under the same node. A controller is no terminal here
+/// ([`terminal_node`]); its names stay, should that check be refused.
 const GENERIC: [&CStr; 5] = [
     c"/dev/tty",
     c"/dev/console",
@@ -181,7 +182,7 @@ fn write_all(
             return Err(io::Error::other("the private screen was left"));
         }
         if !room {
-            room = wait_writable(descriptor, &blocked)?;
+            room = wait_writable(descriptor, &blocked, deadline)?;
             continue;
         }
         // SAFETY: write reads at most `rest.len()` bytes of `rest`, which lives for the call; the
@@ -199,13 +200,18 @@ fn write_all(
     Ok(())
 }
 
-/// Waits up to 100 ms until `descriptor` takes output, with the signals that `blocked` found
-/// unblocked for the wait alone, and whether it does.
-fn wait_writable(descriptor: libc::c_int, blocked: &SignalsBlocked) -> io::Result<bool> {
+/// Waits up to 100 ms, and no later than `deadline`, until `descriptor` takes output, with the
+/// signals that `blocked` found unblocked for the wait alone, and whether it does.
+fn wait_writable(
+    descriptor: libc::c_int,
+    blocked: &SignalsBlocked,
+    deadline: Option<Instant>,
+) -> io::Result<bool> {
     within_reach(descriptor)?;
+    let left = deadline.map_or(SLICE, |end| end.saturating_duration_since(Instant::now()));
     let slice = libc::timespec {
         tv_sec: 0,
-        tv_nsec: libc::c_long::try_from(SLICE.as_nanos()).unwrap_or(100_000_000),
+        tv_nsec: libc::c_long::try_from(left.min(SLICE).as_nanos()).unwrap_or(100_000_000),
     };
     // SAFETY: an all-zero fd_set is valid and FD_ZERO clears it again; the descriptor is between 0
     // and FD_SETSIZE (above); pselect reads and writes the set and reads the timeout and the mask,
@@ -271,10 +277,11 @@ fn same_terminal(one: libc::c_int, other: libc::c_int) -> bool {
     terminal_node(one).is_some_and(|node| Some(node) == terminal_node(other))
 }
 
-/// The node of the terminal on `descriptor`, or `None` when it is no terminal.
+/// The node of the terminal on `descriptor`, or `None` when it is no terminal or a controller of
+/// one, whose node every controller shares.
 pub(super) fn terminal_node(descriptor: libc::c_int) -> Option<Node> {
     // SAFETY: isatty takes an integer.
-    if unsafe { libc::isatty(descriptor) } != 1 {
+    if unsafe { libc::isatty(descriptor) } != 1 || multiplexer(descriptor) {
         return None;
     }
     // SAFETY: an all-zero `stat` is valid, and fstat writes it for the descriptor or fails.
@@ -341,11 +348,39 @@ mod tests {
     #[test]
     fn one_terminal_is_told_from_another() {
         use std::os::fd::AsRawFd;
-        let (_first_controller, first) = pseudo_terminal();
-        let (_second_controller, second) = pseudo_terminal();
+        let (first_controller, first) = pseudo_terminal();
+        let (second_controller, second) = pseudo_terminal();
         let again = first.try_clone().unwrap();
         assert!(same_terminal(first.as_raw_fd(), again.as_raw_fd()));
         assert!(!same_terminal(first.as_raw_fd(), second.as_raw_fd()));
+        // Two controllers share one node, and are no terminal at all.
+        let controllers = (first_controller.as_raw_fd(), second_controller.as_raw_fd());
+        assert!(!same_terminal(controllers.0, controllers.1));
+    }
+
+    /// A wait for room on a terminal that takes nothing ends by its deadline, not after a whole
+    /// slice.
+    #[test]
+    fn a_wait_for_room_ends_by_its_deadline() {
+        use std::os::fd::AsRawFd;
+        let (_controller, terminal) = pseudo_terminal();
+        let descriptor = terminal.as_raw_fd();
+        // SAFETY: fcntl takes integers; write reads the buffer, which lives for the calls.
+        unsafe {
+            let flags = libc::fcntl(descriptor, libc::F_GETFL);
+            libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            let block = [b'x'; 4096];
+            while libc::write(descriptor, block.as_ptr().cast(), block.len()) > 0 {}
+        }
+        let blocked = SignalsBlocked::for_output().unwrap();
+        let start = Instant::now();
+        let room = wait_writable(descriptor, &blocked, Some(start + Duration::from_millis(5)));
+        assert!(!room.unwrap());
+        assert!(
+            start.elapsed() < Duration::from_millis(60),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     /// The work's own failure leaves `errno` as the code before it set it.

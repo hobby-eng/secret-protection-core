@@ -13,9 +13,9 @@ pub enum CtrlC {
     Key,
     /// It stays a signal, SIGINT or the Windows console's Ctrl+C event, for a handler that puts
     /// the terminal back with [`crate::restore_terminal_on_signal`]; Ctrl+Z and Ctrl+\ come as keys.
-    /// A handler on the reading thread ends the reading at once, `SA_RESTART` or not; one on
-    /// another thread within 100 ms, but in the instant between a wait and its read, which then
-    /// waits for a whole line: a program that reads on sends the signal to the reading thread.
+    /// On Unix a handler on the reading thread ends the reading at once, one on another thread
+    /// within 100 ms; on Windows `key_within` ends within 100 ms, a wait for a character at the next
+    /// key. On both a restore just between a look and its read leaves that read waiting for Enter.
     Signal,
 }
 

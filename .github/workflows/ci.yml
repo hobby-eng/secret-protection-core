@@ -108,7 +108,8 @@ jobs:
   # workflow uses; GitHub lists the Intel runners it still offers at
   # https://docs.github.com/en/actions/reference/runners/github-hosted-runners
   # On Windows both toolchains run the tests: MSVC, and GNU, which links with MinGW. Clippy runs
-  # here for the two targets the checks job cannot lint: Linux ARM64 and Windows with MSVC.
+  # here for the two targets the checks job does not lint, as rust-toolchain.toml lists neither:
+  # Linux ARM64 and Windows with MSVC.
   native:
     strategy:
       fail-fast: false

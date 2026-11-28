@@ -101,7 +101,8 @@ pub(crate) mod cgroup {
         use std::os::fd::AsRawFd;
         let on_mount = |file: &File| mount_of_file(file) == Some(place.mount);
         let folder = open(&place.folder, libc::O_DIRECTORY)?;
-        let mut up = PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd()));
+        // This thread's view: its descriptor table need not be the main thread's.
+        let mut up = PathBuf::from(format!("/proc/thread-self/fd/{}", folder.as_raw_fd()));
         let members = open(&up.join("cgroup.procs"), 0)
             .filter(on_mount)
             .and_then(read)?;
@@ -139,10 +140,10 @@ pub(crate) mod cgroup {
         Some(text)
     }
 
-    /// The ID of the mount `file` lies on, from /proc/self/fdinfo, as mountinfo numbers mounts.
+    /// The ID of the mount `file` lies on, from this thread's fdinfo, as mountinfo numbers mounts.
     pub(super) fn mount_of_file(file: &File) -> Option<u64> {
         use std::os::fd::AsRawFd;
-        let info = std::fs::read(format!("/proc/self/fdinfo/{}", file.as_raw_fd())).ok()?;
+        let info = std::fs::read(format!("/proc/thread-self/fdinfo/{}", file.as_raw_fd())).ok()?;
         let line = info
             .split(|&byte| byte == b'\n')
             .find_map(|line| line.strip_prefix(b"mnt_id:"))?;
@@ -221,20 +222,28 @@ pub(crate) mod cgroup {
 
     fn mount_of(line: &[u8]) -> Option<Mount> {
         let mut fields = line.split(|&byte| byte == b' ');
-        let id = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
+        // The ID as the kernel writes it, decimal without a sign or leading zeros.
+        let field = fields.next()?;
+        let id: u64 = std::str::from_utf8(field).ok()?.parse().ok()?;
+        if id.to_string().as_bytes() != field {
+            return None;
+        }
         let (_parent, _device) = (fields.next()?, fields.next()?);
         let (root, point) = (unescape(fields.next()?)?, unescape(fields.next()?)?);
         // The kernel writes both from the root down; another form is no line of its own.
         if !root.starts_with(b"/") || !point.starts_with(b"/") {
             return None;
         }
+        // After the separator, the type, the source and the super-options, as the kernel writes.
         let mut after = fields.skip_while(|&field| field != b"-");
         after.next()?;
+        let kind = after.next()?.to_vec();
+        let (_source, _options) = (after.next()?, after.next()?);
         Some(Mount {
             id,
             root,
             point: PathBuf::from(OsStr::from_bytes(&point)),
-            kind: after.next()?.to_vec(),
+            kind,
         })
     }
 
@@ -319,9 +328,15 @@ pub(crate) mod cgroup {
             ] {
                 assert_eq!(at(refused, MOUNTS), None, "{refused:?}");
             }
-            // A root or a mount point not from the root down is no line of the kernel's.
+            // A root or a mount point not from the root down, or an ID of another form, is no line
+            // of the kernel's.
             let relative = b"30 22 0:27  /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n";
             assert_eq!(at(b"0::/\n", relative), None);
+            assert_eq!(at(b"0::/\n", b"30 22 0:27 / /x rw - cgroup2"), None);
+            for id in [&b"030"[..], b"+30", b" 30"] {
+                let line = [id, b" 22 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n"].concat();
+                assert_eq!(at(b"0::/\n", &line), None, "{id:?}");
+            }
         }
 
         /// Swap is forbidden where the group's limit or one above it is 0; not where none is, and
@@ -368,6 +383,18 @@ pub(crate) mod cgroup {
             };
             let both = Some(vec![b"max\n".to_vec(), b"0\n".to_vec()]);
             assert_eq!(limits_at(&place(&folder, mount, 1)), both);
+            // A thread with a descriptor table of its own reads through its own descriptors.
+            let apart = std::thread::scope(|scope| {
+                let reader = scope.spawn(|| {
+                    if !crate::os::own_descriptor_table() {
+                        return both.clone();
+                    }
+                    let _taken = (0..8).map(|_| File::open(&base)).collect::<Vec<_>>();
+                    limits_at(&place(&folder, mount, 1))
+                });
+                reader.join().unwrap()
+            });
+            assert_eq!(apart, both);
             assert_eq!(
                 limits_at(&place(&folder, mount, 0)),
                 Some(vec![b"max\n".to_vec()])

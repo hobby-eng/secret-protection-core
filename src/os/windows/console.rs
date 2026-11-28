@@ -82,8 +82,7 @@ static SCREEN_OUTPUT: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(ptr::null_mu
 /// session puts the mode back and closes the handle.
 static SCREEN_OWNER: AtomicUsize = AtomicUsize::new(0);
 
-/// The private screen's opening, writes, mode and closing, and a console handler's leave, take
-/// turns.
+/// The private screen's opening, writes, mode and closing take turns.
 static SCREEN_TURN: Mutex<()> = Mutex::new(());
 
 /// The turn of `lock`, whatever a panic left in it.
@@ -96,18 +95,16 @@ fn turn_soon(lock: &Mutex<()>) -> Option<MutexGuard<'_, ()>> {
     turn_by(lock, Instant::now() + Duration::from_millis(50))
 }
 
-/// The turn of `lock` by `deadline`, or `None` past it.
+/// The turn of `lock` by `deadline`, or `None` past it, a free turn included.
 fn turn_by(lock: &Mutex<()>, deadline: Instant) -> Option<MutexGuard<'_, ()>> {
-    loop {
+    while Instant::now() < deadline {
         match lock.try_lock() {
             Ok(turn) => return Some(turn),
             Err(std::sync::TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::yield_now();
-            }
-            Err(std::sync::TryLockError::WouldBlock) => return None,
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::yield_now(),
         }
     }
+    None
 }
 
 /// `text` as UTF-16 in a buffer that is wiped, whose room is reserved first: no smaller buffer
@@ -142,8 +139,13 @@ impl HiddenTerminal {
     /// that type no character, such as the arrows, come as escape sequences where the console
     /// takes virtual-terminal input, as on Windows 10 from 1607.
     pub(crate) fn open(ctrl_c: CtrlC) -> io::Result<Self> {
+        // A console's screen buffer has a mode too, whose bits mean other things there.
         let owned = owned_handle(standard(STD_INPUT_HANDLE))
-            .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "standard input is no console"))?;
+            .ok()
+            .filter(|owned| input_buffer(owned.as_raw_handle()))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "standard input is no console")
+            })?;
         let input = owned.as_raw_handle();
         let (off, on) = match ctrl_c {
             CtrlC::Key => (SWITCHED_OFF, 0),
@@ -181,15 +183,37 @@ impl HiddenTerminal {
             )
             .is_ok()
             .then_some(lease);
-        if lease.is_some() {
-            let copy = duplicate(input).unwrap_or(ptr::null_mut());
-            let old = SAVED_INPUT.swap(copy, Ordering::AcqRel);
-            if !old.is_null() {
-                // SAFETY: a copy an earlier claim made, which nothing else holds.
-                unsafe { CloseHandle(old) };
+        // No switch that a console handler could not put back: the claim needs its lease and a
+        // copy of the input handle of its own, else it is given up and nothing changes.
+        let claimed = lease
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::ResourceBusy,
+                    "the console's restore is held by another claim; nothing was read",
+                )
+            })
+            .and_then(|lease| match duplicate(input) {
+                Ok(copy) => Ok((lease, copy)),
+                Err(error) => {
+                    SAVED.store(0, Ordering::Release);
+                    Err(error)
+                }
+            });
+        let (lease, copy) = match claimed {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                drop(turn);
+                SWITCHED.store(false, Ordering::Release);
+                return Err(error);
             }
+        };
+        let old = SAVED_INPUT.swap(copy, Ordering::AcqRel);
+        if !old.is_null() {
+            // SAFETY: a copy an earlier claim made, which nothing else holds.
+            unsafe { CloseHandle(old) };
         }
         drop(turn);
+        let lease = Some(lease);
         let mut console = Self {
             input: owned,
             outputs: [STD_ERROR_HANDLE, STD_OUTPUT_HANDLE]
@@ -658,12 +682,13 @@ pub(crate) const fn screen_prepare() -> io::Result<Option<i32>> {
 pub(crate) fn screen_open(id: usize) -> io::Result<()> {
     let _turn = turn_of(&SCREEN_TURN);
     let copy = duplicate(standard(STD_ERROR_HANDLE))?;
-    let Some(found) = mode(copy) else {
+    // A console's input handle has a mode too, whose bits mean other things there, such as echo.
+    let Some(found) = mode(copy).filter(|_| screen_buffer(copy)) else {
         // SAFETY: the copy just made, closed once.
         unsafe { CloseHandle(copy) };
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "standard error is no console",
+            "standard error is no console screen buffer",
         ));
     };
     let wanted = found | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
@@ -703,6 +728,9 @@ pub(crate) fn screen_write(
         let _turn = turn_of(&SCREEN_TURN);
         return write_in_turn(bytes, &session);
     };
+    if Instant::now() >= deadline {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
     let (sender, answer) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new().spawn(move || {
         let written = turn_by(&SCREEN_TURN, deadline).map_or_else(
@@ -782,6 +810,9 @@ pub(crate) fn screen_close(id: usize) {
     let owned = SCREEN_OWNER.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Relaxed);
     let output = SCREEN_OUTPUT.load(Ordering::Acquire);
     if owned.is_ok() && !output.is_null() {
+        // A session let go without its leave, as where the clearing could not be written, gives
+        // the mode back all the same.
+        mode_back();
         SCREEN_OUTPUT.store(ptr::null_mut(), Ordering::Release);
         // SAFETY: a copy this module made, which nothing else holds.
         unsafe { CloseHandle(output) };
@@ -804,9 +835,29 @@ pub(crate) fn output_on_screen() -> bool {
     use windows_sys::Win32::Foundation::CompareObjectHandles;
     let (output, error) = (standard(STD_OUTPUT_HANDLE), standard(STD_ERROR_HANDLE));
     // SAFETY: compares two handles of this process; an invalid one answers false.
-    mode(output).is_some()
-        && mode(error).is_some()
+    screen_buffer(output)
+        && screen_buffer(error)
         && unsafe { CompareObjectHandles(output, error) } != 0
+}
+
+/// Whether `handle` is a console's input buffer, which only it can count the input events of.
+fn input_buffer(handle: HANDLE) -> bool {
+    use windows_sys::Win32::System::Console::GetNumberOfConsoleInputEvents;
+    let mut events = 0;
+    // SAFETY: asks about a handle of this process, writing into `events`, which lives for it.
+    unsafe { GetNumberOfConsoleInputEvents(handle, &raw mut events) != 0 }
+}
+
+/// Whether `handle` is a console screen buffer, which output goes to; a console's input handle
+/// is not.
+fn screen_buffer(handle: HANDLE) -> bool {
+    use windows_sys::Win32::System::Console::{
+        CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo,
+    };
+    // SAFETY: an all-zero CONSOLE_SCREEN_BUFFER_INFO is valid; the call fills it or fails.
+    let mut info: CONSOLE_SCREEN_BUFFER_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: asks about a handle of this process, writing into `info`, which lives for the call.
+    unsafe { GetConsoleScreenBufferInfo(handle, &raw mut info) != 0 }
 }
 
 /// A standard handle of this process, which it keeps open; a missing one is no console.
@@ -845,4 +896,17 @@ fn write_wide(output: HANDLE, wide: &[u16]) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A turn past its deadline is refused, free or not; one within it comes.
+    #[test]
+    fn a_turn_past_its_deadline_is_refused_even_when_free() {
+        let lock = Mutex::new(());
+        assert!(turn_by(&lock, Instant::now()).is_none());
+        assert!(turn_by(&lock, Instant::now() + Duration::from_secs(1)).is_some());
+    }
 }

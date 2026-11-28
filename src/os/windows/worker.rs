@@ -56,16 +56,27 @@ impl WorkerProcess {
         if passed(deadline) {
             return Err(late());
         }
-        let program = std::env::current_exe()?;
+        // A step that failed after the deadline counts as late, whatever its own error, which its
+        // text keeps.
+        let late_once_passed = |error: io::Error| {
+            if passed(deadline) {
+                io::Error::new(io::ErrorKind::TimedOut, format!("{}: {error}", late()))
+            } else {
+                error
+            }
+        };
+        let program = std::env::current_exe().map_err(late_once_passed)?;
         let path: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
-        let container = Container::of(&path)?;
-        let (pipe, name) = listen(&container)?;
-        let launch_nonce = random_u128()?;
-        let (process, id) = container.start(
-            &path,
-            &format!("{setting},{name},{launch_nonce:032x}"),
-            deadline,
-        )?;
+        let container = Container::of(&path).map_err(late_once_passed)?;
+        let (pipe, name) = listen(&container).map_err(late_once_passed)?;
+        let launch_nonce = random_u128().map_err(late_once_passed)?;
+        let (process, id) = container
+            .start(
+                &path,
+                &format!("{setting},{name},{launch_nonce:032x}"),
+                deadline,
+            )
+            .map_err(late_once_passed)?;
         let mut worker = Self {
             to: None,
             from: None,
@@ -74,14 +85,14 @@ impl WorkerProcess {
             launch_nonce,
         };
         let process: HANDLE = worker.process.as_raw_handle().cast();
-        let accepted = accept(&pipe, process, id, deadline).and_then(|()| {
+        let accepted = accept(&pipe, process, id, deadline).and_then(|()| pipe.try_clone());
+        match accepted.map_err(late_once_passed).and_then(|second| {
             if passed(deadline) {
                 Err(late())
             } else {
-                Ok(())
+                Ok(second)
             }
-        });
-        match accepted.and_then(|()| pipe.try_clone()) {
+        }) {
             Ok(second) => {
                 worker.to = Some(File::from(pipe));
                 worker.from = Some(File::from(second));
@@ -394,13 +405,14 @@ fn accept(
     let pipe: HANDLE = pipe.as_raw_handle().cast();
     loop {
         // Checked on every turn, also after another process was put off: one that keeps taking
-        // the pipe holds the start no longer than the deadline or the worker's life.
+        // the pipe holds the start no longer than the deadline or the worker's life. The time
+        // comes first: a worker that ended past the deadline is a late start.
+        if passed(deadline) {
+            return Err(late());
+        }
         // SAFETY: asks, without waiting, whether the worker has ended.
         if unsafe { WaitForSingleObject(process, 0) } == WAIT_OBJECT_0 {
             return Err(io::Error::other("the worker did not open its pipe"));
-        }
-        if passed(deadline) {
-            return Err(late());
         }
         // SAFETY: the pipe does not wait, so the call returns at once; the error is its own.
         // Such a pipe answers yes only to say that it listens again after a client was put off.
