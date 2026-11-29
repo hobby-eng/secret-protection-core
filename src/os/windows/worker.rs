@@ -58,13 +58,7 @@ impl WorkerProcess {
         }
         // A step that failed after the deadline counts as late, whatever its own error, which its
         // text keeps; the one place that turns errors so. Each step starts only in time.
-        let late_once_passed = |error: io::Error| {
-            if passed(deadline) && error.kind() != io::ErrorKind::TimedOut {
-                io::Error::new(io::ErrorKind::TimedOut, format!("{}: {error}", late()))
-            } else {
-                error
-            }
-        };
+        let late_once_passed = |error: io::Error| late_past(deadline, error);
         let in_time = || {
             if passed(deadline) {
                 Err(late())
@@ -126,7 +120,7 @@ impl WorkerProcess {
         if deadline.is_none() {
             return work(self, None);
         }
-        let watched = self.process.try_clone()?;
+        let watched = (self.process.try_clone()).map_err(|error| late_past(deadline, error))?;
         within(&watched, deadline, || work(self, None))
     }
 
@@ -257,7 +251,8 @@ fn within<T>(
         return Err(late());
     }
     let state = Arc::new(AtomicU8::new(RUNNING));
-    let watched = process.try_clone()?;
+    let late_now = |error| late_past(Some(deadline), error);
+    let watched = process.try_clone().map_err(late_now)?;
     let (done, waiting) = channel::<()>();
     let watchdog = {
         let state = Arc::clone(&state);
@@ -274,7 +269,8 @@ fn within<T>(
                     // SAFETY: ends the worker through a handle this thread owns, with that right.
                     unsafe { TerminateProcess(watched.as_raw_handle().cast(), 1) };
                 }
-            })?
+            })
+            .map_err(late_now)?
     };
     let result = work();
     let in_time = state
@@ -290,6 +286,16 @@ fn within<T>(
         return Err(late());
     }
     result
+}
+
+/// `error`, as `TimedOut` keeping its text where `deadline` has passed: the one mapping of a
+/// failure past the deadline, of the start, the startup report and its watchdog alike.
+fn late_past(deadline: Option<std::time::Instant>, error: io::Error) -> io::Error {
+    if passed(deadline) && error.kind() != io::ErrorKind::TimedOut {
+        io::Error::new(io::ErrorKind::TimedOut, format!("{}: {error}", late()))
+    } else {
+        error
+    }
 }
 
 /// Ends the suspended worker `process`, which never ran, after `error` stopped its start, and

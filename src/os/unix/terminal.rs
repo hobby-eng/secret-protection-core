@@ -6,8 +6,8 @@
 //! can put the settings back too ([`restore_on_signal`]).
 #![allow(
     unsafe_code,
-    reason = "isatty, fcntl, fstat, tcgetattr, tcsetattr, tcflush, read, write, poll, pselect and \
-              pthread_sigmask are foreign functions"
+    reason = "isatty, fcntl, fstat, tcgetattr, tcsetattr, tcflush, read, write, poll, pselect, \
+              close and pthread_sigmask are foreign functions"
 )]
 
 use std::io;
@@ -62,13 +62,13 @@ pub(crate) struct HiddenTerminal {
     input: RawFd,
     /// Where the prompt goes, when a terminal is open for writing.
     output: Option<RawFd>,
-    /// The terminals those numbers named when the reading began, checked before each use: a
-    /// thread with a descriptor table of its own (Linux, `CLONE_FILES`) can hold other files there.
-    nodes: (Node, Option<Node>),
     original: libc::termios,
     /// The hidden settings with reads that do not wait, once they read back: a drain needs them,
     /// as a read in line-editing mode waits for a whole line.
     draining: Option<libc::termios>,
+    /// Whether the switch was done: before, a handler's restore can be followed by the switch's
+    /// next step, which hides the terminal again.
+    opened: bool,
     restored: bool,
     /// The generation of its claim of the slot a signal handler restores from, where it holds it.
     lease: Option<usize>,
@@ -122,7 +122,9 @@ impl HiddenTerminal {
         }
         let writable =
             |index: usize| raw(&copies[index]).filter(|&copy| terminal_for(copy, libc::O_WRONLY));
-        let same = |copy: RawFd| device(copy).is_some_and(|own| Some(own) == device(input));
+        // The whole node: two terminals of separate devpts mounts can share a device number.
+        let same =
+            |copy: RawFd| terminal_node(copy).is_some_and(|own| Some(own) == terminal_node(input));
         let chosen = [reading, 1, 2]
             .into_iter()
             .find(|&index| writable(index).is_some_and(same))
@@ -163,8 +165,7 @@ impl HiddenTerminal {
                 "the input is no terminal; nothing was read",
             )
         })?;
-        let output_node = output.map(terminal_node);
-        if output_node.is_some_and(|node| node.is_none()) {
+        if output.is_some_and(|output| terminal_node(output).is_none()) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "the prompt's output is no terminal; nothing was read",
@@ -193,9 +194,9 @@ impl HiddenTerminal {
         let mut terminal = Self {
             input,
             output,
-            nodes: (node, output_node.flatten()),
             original,
             draining: None,
+            opened: false,
             restored: false,
             lease: HANDLER.claim(input, &original, node),
             switched_by: std::process::id(),
@@ -228,6 +229,7 @@ impl HiddenTerminal {
         if terminal.cancelled_by_signal() {
             return Err(io::ErrorKind::Interrupted.into());
         }
+        terminal.opened = true;
         Ok(terminal)
     }
 
@@ -246,26 +248,11 @@ impl HiddenTerminal {
         }
     }
 
-    /// Refuses where this thread's descriptor table names other files by the reading's numbers.
-    fn here(&self) -> io::Result<()> {
-        let output = self.output.zip(self.nodes.1);
-        if terminal_node(self.input) == Some(self.nodes.0)
-            && output.is_none_or(|(output, node)| terminal_node(output) == Some(node))
-        {
-            Ok(())
-        } else {
-            Err(io::Error::other(
-                "the reading's descriptors name other files in this thread's table",
-            ))
-        }
-    }
-
     /// Writes `text` where the prompt goes, if anywhere.
     pub(crate) fn write(&mut self, text: &str) -> io::Result<()> {
         let Some(output) = self.output else {
             return Ok(());
         };
-        self.here()?;
         let mut rest = text.as_bytes();
         while !rest.is_empty() {
             // SAFETY: write reads at most `rest.len()` bytes of `rest`, which lives for the call.
@@ -286,7 +273,6 @@ impl HiddenTerminal {
     /// Once a signal handler has put the settings back, every reading is `Interrupted`. A handler
     /// of this thread runs only while the reading waits, never between a look at its mark and a read.
     pub(crate) fn next_char(&mut self, interruptible: bool) -> io::Result<Option<char>> {
-        self.here()?;
         let (input, lease) = (self.input, self.lease);
         let cancelled = move || cancelled_in(lease);
         let mut first = true;
@@ -330,7 +316,6 @@ impl HiddenTerminal {
     /// short as `Interrupted`; after a restore by a signal handler it ends `Interrupted` too, at
     /// once on the handler's thread, else within 100 ms.
     pub(crate) fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
-        self.here()?;
         let deadline = Instant::now().checked_add(wait);
         loop {
             let blocked = SignalsBlocked::new()?;
@@ -360,21 +345,18 @@ impl HiddenTerminal {
     /// does not take it. A failed drain or restore is an error, after the settings were put back
     /// as far as the terminal took them.
     pub(crate) fn restore(&mut self) -> io::Result<()> {
-        if self.restored {
+        if std::mem::replace(&mut self.restored, true) {
             return Ok(());
         }
         // A child of `fork` shares the terminal with the reading its parent may still be doing.
         let own = self.switched_by == std::process::id();
-        // In a table that names other files by its numbers nothing is touched: the terminal stays
-        // switched and claimed, for the owner's table or a handler there to put back.
-        if own {
-            self.here()?;
-        }
-        self.restored = true;
-        let restored = if own { self.put_back() } else { Ok(()) };
-        if self.lease.take().is_some() {
+        // The slot goes first: no handler acts after it, and one at work has ended, so that its
+        // restore is seen whole before the flush is decided, and keys typed after it stay.
+        if self.lease.is_some() {
             HANDLER.release();
         }
+        let restored = if own { self.put_back() } else { Ok(()) };
+        self.lease = None;
         SWITCHED.store(false, Ordering::SeqCst);
         restored
     }
@@ -410,9 +392,12 @@ impl HiddenTerminal {
     /// flush of the input that waited and the settings. Keys typed after its restore showed, and
     /// stay for the next reader where its flush went through.
     fn put_back_after_handler(&mut self) -> io::Result<()> {
-        let flushed = self
-            .lease
-            .is_some_and(|lease| HANDLER.flushed.load(Ordering::Acquire) == lease)
+        // The handler's flush stands only once the switch was done; before, keys may have come
+        // under hidden settings set again after it.
+        let flushed = self.opened
+            && self
+                .lease
+                .is_some_and(|lease| HANDLER.flushed.load(Ordering::Acquire) == lease)
             || flush_input(self.input).is_ok();
         self.set_original()?;
         if !flushed {
@@ -661,11 +646,7 @@ fn waiting(input: RawFd) -> bool {
 
 impl Drop for HiddenTerminal {
     fn drop(&mut self) {
-        // A restore refused in another table leaves the copies open in the owner's: closing them
-        // here would close other files.
-        if self.restore().is_err() && !self.restored {
-            std::mem::forget(std::mem::take(&mut self.copies));
-        }
+        let _ = self.restore();
     }
 }
 
@@ -718,6 +699,9 @@ struct HandlerSlot {
     /// newer claim's.
     cancelled: AtomicUsize,
     flushed: AtomicUsize,
+    /// The generation of the claim one handler is putting back, or put back: another that comes
+    /// meanwhile or after leaves at once.
+    taken: AtomicUsize,
     /// Handlers of this process at work on a restore now, whom a new claim waits for.
     acting: Busy,
     generation: AtomicUsize,
@@ -734,6 +718,7 @@ static HANDLER: HandlerSlot = HandlerSlot {
     claimed_by: AtomicU32::new(0),
     cancelled: AtomicUsize::new(0),
     flushed: AtomicUsize::new(0),
+    taken: AtomicUsize::new(0),
     acting: Busy::new(),
     generation: AtomicUsize::new(0),
     input: AtomicI32::new(-1),
@@ -745,9 +730,10 @@ static HANDLER: HandlerSlot = HandlerSlot {
 
 impl HandlerSlot {
     /// Takes the slot for `original`, the settings of `input`, and returns the claim's generation;
-    /// `None` where it is held, as by a reading a parent had open when it forked this process. A handler of this process still at work on an earlier
-    /// claim is waited for, however long, as it would put that claim's settings back over this one;
-    /// a count a `fork` left behind, of a thread the child does not have, is not.
+    /// `None` where it is held, as by a reading a parent had open when it forked this process. A
+    /// handler of this process still at work on an earlier claim is waited for, however long, as
+    /// it would put that claim's settings back over this one; a count a `fork` left behind, of a
+    /// thread the child does not have, is not.
     fn claim(&self, input: RawFd, original: &libc::termios, node: Node) -> Option<usize> {
         let (Ok(input_modes), Ok(local_modes)) = (
             usize::try_from(original.c_iflag),
@@ -792,8 +778,9 @@ impl HandlerSlot {
 }
 
 /// Puts back the settings that a hidden terminal changed, if one has them changed, from a signal
-/// handler: atomics, fstat, tcflush, tcgetattr and tcsetattr only, which a handler may call; no
-/// lock and no allocation. The keys waiting to be read are dropped first, as at the end of a reading.
+/// handler: atomics, fcntl, fstat, tcflush, tcgetattr, tcsetattr and close only, which a handler
+/// may call; no lock and no allocation. The keys waiting to be read are dropped first, as at the
+/// end of a reading.
 pub(crate) fn restore_on_signal() {
     // getpid may be called in a handler.
     if HANDLER.claimed_by.load(Ordering::Acquire) != std::process::id() {
@@ -803,6 +790,30 @@ pub(crate) fn restore_on_signal() {
     if HANDLER.acting.enter() {
         restore_claim();
         HANDLER.acting.leave();
+    }
+}
+
+/// Waits, by `deadline`, until no handler of this process is at work on a restore, as the panic
+/// hook does before the abort: a handler that left at once left the restore to that one.
+pub(crate) fn handlers_done(deadline: std::time::Instant) {
+    while HANDLER.acting.busy() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+}
+
+/// Opens SIGTTOU on the calling thread, which keeps it, for a thread that writes to a terminal:
+/// as a background job that writes where `stty tostop` is set, it is stopped.
+pub(super) fn open_output_stop() -> io::Result<()> {
+    // SAFETY: an all-zero set is valid; sigemptyset and sigaddset write it, and pthread_sigmask
+    // reads it, which lives for the calls.
+    unsafe {
+        let mut stop: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut stop);
+        libc::sigaddset(&raw mut stop, libc::SIGTTOU);
+        match libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const stop, std::ptr::null_mut()) {
+            0 => Ok(()),
+            error => Err(io::Error::from_raw_os_error(error)),
+        }
     }
 }
 
@@ -829,12 +840,43 @@ fn restore_claim() {
             continue;
         }
         if input >= 0 {
-            // Readings of this claim end from here on, whatever the calls below achieve. A thread
-            // whose descriptor table names another file by that number leaves it alone.
+            // Readings of this claim end from here on, whatever the calls below achieve. The calls
+            // go through a copy held for the whole restore, checked to be that terminal: a thread
+            // whose table names another file by the number, or that changes meanwhile, has no say.
             HANDLER.cancelled.store(before, Ordering::Release);
-            let here = stat_node(input).map(NodeCells::halves) == Some(node);
-            if here && put_back_from_handler(input, input_modes, local_modes, keys) {
+            // One handler a claim flushes and puts back, taken without a wait; one that comes
+            // meanwhile or after leaves at once, so that no late flush drops the keys typed since.
+            let taken = HANDLER.taken.load(Ordering::Acquire);
+            if taken == before
+                || HANDLER
+                    .taken
+                    .compare_exchange(taken, before, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+            {
+                return;
+            }
+            // The number is looked at before it is copied, the copy after: closing a copy of
+            // another file, as a thread with a table of its own names one, would drop its locks.
+            let here = |descriptor| stat_node(descriptor).map(NodeCells::halves) == Some(node);
+            let mut back = false;
+            if here(input) {
+                // SAFETY: fcntl with F_DUPFD_CLOEXEC takes integers; the copy is this call's alone.
+                let pinned = unsafe { libc::fcntl(input, libc::F_DUPFD_CLOEXEC, 3) };
+                if pinned >= 0 {
+                    back = here(pinned)
+                        && put_back_from_handler(pinned, input_modes, local_modes, keys);
+                    // SAFETY: the copy made above, which nothing else holds.
+                    unsafe { libc::close(pinned) };
+                }
+            }
+            if back {
                 HANDLER.flushed.store(before, Ordering::Release);
+            } else {
+                // Not put back: a later handler may try, as one in the owner's table.
+                let _ =
+                    HANDLER
+                        .taken
+                        .compare_exchange(before, 0, Ordering::AcqRel, Ordering::Relaxed);
             }
         }
         return;
@@ -910,8 +952,9 @@ fn cancelled_in(lease: Option<usize>) -> bool {
     lease.is_some_and(|lease| HANDLER.cancelled.load(Ordering::Acquire) == lease)
 }
 
-/// The modes and keys a hidden terminal changed, put back on the terminal on `input`; each call
-/// again when a signal cut it short, a few times at most. Whether the flush went through.
+/// The modes and keys a hidden terminal changed, put back on the terminal on `input`, after a
+/// flush of the keys waiting; each call again when a signal cut it short, a few times at most.
+/// Whether the flush went through and the settings read back as put back.
 fn put_back_from_handler(
     input: RawFd,
     input_modes: usize,
@@ -938,7 +981,7 @@ fn put_back_from_handler(
     let mut now: libc::termios = unsafe { std::mem::zeroed() };
     // SAFETY: as above; tcgetattr touches nothing else.
     if unsafe { libc::tcgetattr(input, &mut now) } != 0 {
-        return flushed;
+        return false;
     }
     now.c_iflag = input_modes;
     now.c_lflag = local_modes;
@@ -951,7 +994,21 @@ fn put_back_from_handler(
             break;
         }
     }
+    // Counted only once the settings read back: a terminal left hidden keeps taking keys that
+    // the reading's own restore must then drop.
+    // SAFETY: an all-zero termios is valid, and tcgetattr fills it or fails.
+    let mut back: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: as above; tcgetattr touches nothing else.
+    let read_back = unsafe { libc::tcgetattr(input, &mut back) } == 0;
     flushed
+        && read_back
+        && back.c_iflag == input_modes
+        // As for the reading's own restore: macOS sets PENDIN when line editing comes back.
+        && back.c_lflag & !LOCAL_STATE == local_modes & !LOCAL_STATE
+        && CHANGED_KEYS
+            .iter()
+            .zip(keys)
+            .all(|(&key, value)| back.c_cc[key] == value)
 }
 
 /// A copy of `descriptor` that the caller owns; `None` where the stream is closed.
@@ -990,7 +1047,7 @@ pub(super) fn multiplexer(descriptor: RawFd) -> bool {
     {
         // By the device, which fstat gives under every filter of this crate: the multiplexer
         // (5, 2), whichever node opened it, and the old BSD controllers, major 2.
-        device(descriptor).is_none_or(|device| {
+        stat_node(descriptor).is_none_or(|(_, _, device)| {
             let (major, minor) = (libc::major(device), libc::minor(device));
             (major, minor) == (5, 2) || major == 2
         })
@@ -1058,17 +1115,6 @@ fn stat_node(descriptor: RawFd) -> Option<Node> {
     // SAFETY: filled by the call that just succeeded.
     let status = unsafe { status.assume_init() };
     Some((status.st_dev, status.st_ino, status.st_rdev))
-}
-
-/// The device behind `descriptor`, which tells one terminal from another.
-fn device(descriptor: RawFd) -> Option<libc::dev_t> {
-    let mut status = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: fstat fills the stat when it succeeds.
-    if unsafe { libc::fstat(descriptor, status.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: filled by the call that just succeeded.
-    Some(unsafe { status.assume_init() }.st_rdev)
 }
 
 /// The settings of the terminal on `descriptor`.
@@ -1429,8 +1475,8 @@ mod tests {
         Ok(())
     }
 
-    /// After a signal handler's restore the reading's own restore drains nothing: the keys typed
-    /// since, which the terminal showed, stay for the next reader.
+    /// After a signal handler's restore neither a second signal nor the reading's own restore
+    /// drains anything: the keys typed since, which the terminal showed, stay for the next reader.
     #[test]
     fn keys_typed_after_a_handlers_restore_stay_for_the_next_reader() -> io::Result<()> {
         let _one = one_reading();
@@ -1438,6 +1484,15 @@ mod tests {
         let mut hidden = holding_the_slot(terminal.as_raw_fd())?;
         restore_on_signal();
         type_keys(&controller, b"k\r");
+        // The line reaches the terminal's reader a moment after it is typed.
+        let mut entry = libc::pollfd {
+            fd: terminal.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: poll reads and writes the one entry, which lives for the call.
+        unsafe { libc::poll(&raw mut entry, 1, 1000) };
+        restore_on_signal();
         hidden.restore()?;
         // The line reaches the terminal's reader a moment after it is typed.
         let mut entry = libc::pollfd {

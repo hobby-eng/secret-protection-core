@@ -35,6 +35,11 @@ static NEXT: AtomicUsize = AtomicUsize::new(1);
 /// finds the clearing out and writes none.
 static LEAVING: Mutex<()> = Mutex::new(());
 
+/// Set in [`STATE`] once the panic hook of a build that aborts begins, and never cleared: in the
+/// word every entry and every write looks at, so that from then on no session goes up, no write is
+/// taken but the hook's clearing, and no screen is entered until the process ends.
+const SEALED: usize = 1 << (usize::BITS - 1);
+
 /// The process that entered the private screen: a child of `fork` shares the terminal and copies
 /// [`STATE`], and must not leave its parent's screen.
 static ENTERED_BY: AtomicU32 = AtomicU32::new(0);
@@ -44,31 +49,57 @@ const fn state(id: usize, phase: usize) -> usize {
     id << 2 | phase
 }
 
-/// The phase of the session `id`, where it is up and this process entered it.
-fn phase_of(id: usize) -> Option<usize> {
-    let now = STATE.load(Ordering::SeqCst);
-    (now != 0
-        && now & !3 == state(id, 0)
+/// The phase of the session `id` in the word `now`, where it is up and this process entered it,
+/// sealed or not.
+fn phase_in(now: usize, id: usize) -> Option<usize> {
+    let session = now & !SEALED;
+    (session != 0
+        && session & !3 == state(id, 0)
         && ENTERED_BY.load(Ordering::SeqCst) == std::process::id())
-    .then_some(now & 3)
+    .then_some(session & 3)
 }
 
-/// Whether the session `id` takes writes: up, this process's, and no handler stopped it.
+/// The phase of the session `id`, as [`phase_in`] reads it now.
+fn phase_of(id: usize) -> Option<usize> {
+    phase_in(STATE.load(Ordering::SeqCst), id)
+}
+
+/// Whether the session `id` takes writes: up, this process's, no handler stopped it and no panic
+/// hook sealed it.
 fn takes_writes(id: usize) -> bool {
-    phase_of(id) == Some(UP)
+    let now = STATE.load(Ordering::SeqCst);
+    now & SEALED == 0 && phase_in(now, id) == Some(UP)
+}
+
+/// Whether the panic hook has sealed the screen, after which no hidden reading opens either.
+pub(crate) fn sealed() -> bool {
+    STATE.load(Ordering::SeqCst) & SEALED != 0
+}
+
+/// The refusal of a hidden reading once the panic hook has sealed the screen.
+pub(crate) fn ending_input() -> io::Error {
+    io::Error::other("the process is ending after a panic: no hidden reading opens")
+}
+
+/// Moves the session `id` from `from`, any phase where `None`, on to `phase`, where it is still
+/// that session; the seal stays.
+fn move_from(id: usize, from: Option<usize>, phase: usize) {
+    let _ = STATE.try_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
+        let session = now & !SEALED;
+        (session & !3 == state(id, 0) && from.is_none_or(|from| session & 3 == from))
+            .then_some(now & SEALED | state(id, phase))
+    });
 }
 
 /// Moves the session `id` on to `phase`, where it is still that session.
 fn move_on(id: usize, phase: usize) {
-    let _ = STATE.try_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
-        (now & !3 == state(id, 0)).then_some(state(id, phase))
-    });
+    move_from(id, None, phase);
 }
 
-/// Ends the session `id`, where it is still that session.
+/// Ends the session `id`, where it is still that session; the seal stays.
 fn end(id: usize) {
     let _ = STATE.try_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
-        (now & !3 == state(id, 0)).then_some(0)
+        (now & !SEALED & !3 == state(id, 0)).then_some(now & SEALED)
     });
 }
 
@@ -82,11 +113,11 @@ pub struct PrivateScreen {
 }
 
 impl PrivateScreen {
-    /// Opens standard error's terminal again, without waiting, for the private screens entered
-    /// later, as after isolation, which refuses the open; Unix only, `None` elsewhere. Call it
-    /// before isolation and name the descriptor it returns among the program's open channels.
-    /// Refuses where standard error is no terminal or only a name that stands for several
-    /// terminals, such as `/dev/tty`, leads to it. A second call returns the same descriptor.
+    /// Opens standard error's terminal again, without waiting, for the screens entered later, as
+    /// after isolation, which refuses the open; Unix only, `None` elsewhere. Call it before
+    /// isolation and name the descriptor among the program's open channels. Refused where standard
+    /// error is no terminal or reached only by a name for several, such as `/dev/tty`. Only the
+    /// thread that prepared it uses it: a second call there returns it, elsewhere it is refused.
     pub fn prepare() -> io::Result<Option<i32>> {
         crate::os::screen_prepare()
     }
@@ -105,16 +136,43 @@ impl PrivateScreen {
                 "the terminal is dumb: it has no alternate screen to switch to",
             ));
         }
-        let id = NEXT.fetch_add(1, Ordering::SeqCst);
-        if STATE
-            .compare_exchange(0, state(id, ENTERING), Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return Err(io::Error::other("a private screen is up already"));
+        let ending = || {
+            io::Error::other("the process is ending after a panic: no private screen is entered")
+        };
+        // Never 0, below the seal once shifted, and never again: refused once they run out, as
+        // a 32-bit system's do after about 2^29 screens.
+        let Ok(id) = NEXT.try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+            (next < SEALED >> 2).then_some(next + 1)
+        }) else {
+            return Err(io::Error::other(
+                "no private screen numbers are left in this process",
+            ));
+        };
+        match STATE.compare_exchange(0, state(id, ENTERING), Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => {}
+            Err(now) if now & SEALED != 0 => return Err(ending()),
+            Err(_) => return Err(io::Error::other("a private screen is up already")),
         }
         // The owner before the session is up: a handler that finds it up finds it this process's.
         ENTERED_BY.store(std::process::id(), Ordering::SeqCst);
-        STATE.store(state(id, UP), Ordering::SeqCst);
+        #[cfg(test)]
+        hold_for_test(&HOLD_ENTERING);
+        // Up only where the panic hook did not seal the word meanwhile, which this exchange would
+        // then not find; the session ends, and the seal stays.
+        if STATE
+            .compare_exchange(
+                state(id, ENTERING),
+                state(id, UP),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_err()
+        {
+            end(id);
+            return Err(ending());
+        }
+        #[cfg(test)]
+        hold_for_test(&HOLD_UP);
         if let Err(error) = crate::os::screen_open(id) {
             end(id);
             return Err(error);
@@ -136,7 +194,7 @@ impl PrivateScreen {
     /// Whether a private screen is up in this process. A child of `fork` copies the answer of
     /// its parent's screen, which only the parent leaves.
     pub fn is_up() -> bool {
-        STATE.load(Ordering::SeqCst) != 0
+        STATE.load(Ordering::SeqCst) & !SEALED != 0
     }
 
     /// Whether standard output is the very terminal of standard error: the same device node on
@@ -204,6 +262,9 @@ fn leave(id: usize, deadline: Option<Instant>) -> io::Result<()> {
     if ENTERED_BY.load(Ordering::SeqCst) != std::process::id() {
         return Ok(());
     }
+    // Writes stop first, as a handler stops them: one that waits for room gives up within its
+    // slice, and the clearing comes next.
+    move_from(id, Some(UP), STOPPED);
     let turn = leaving_turn(deadline).ok_or(io::ErrorKind::TimedOut)?;
     // The panic hook, the only caller with a deadline, leaves the handle and the session to the
     // end of the process that comes next: a close waits for the turns without a bound, and a
@@ -292,47 +353,67 @@ pub(crate) fn restore_on_abort() {
         std::panic::set_hook(Box::new(move |info| {
             let _ = abort_cleanup(Instant::now() + Duration::from_secs(1));
             previous(info);
+            // Again, for a reading switched while the program's own hook ran.
+            restore_terminal_on_signal();
+            crate::os::handlers_done(Instant::now() + Duration::from_millis(500));
         }));
     });
 }
 
-/// What the panic hook of a build that aborts does: the terminal put back, the screen's writes
-/// stopped, then the screen left by `deadline`.
+/// What the panic hook of a build that aborts does: the screen sealed, the terminal put back, the
+/// screen's writes stopped, then the screen left by `deadline`.
 fn abort_cleanup(deadline: Instant) -> io::Result<()> {
+    // Sealed first, in the one word every entry and write looks at.
+    let session = STATE.fetch_or(SEALED, Ordering::SeqCst) & !SEALED;
+    #[cfg(test)]
+    hold_for_test(&HOLD_SEALED);
     restore_terminal_on_signal();
-    let now = STATE.load(Ordering::SeqCst);
-    if now == 0 {
+    // A handler of another thread that took the restore up first ends it, by the deadline.
+    crate::os::handlers_done(deadline);
+    // None, or one still being entered, which can no longer go up: nothing written to leave.
+    if session == 0 || session & 3 == ENTERING {
         return Ok(());
     }
-    leave(now >> 2, Some(deadline))
+    leave(session >> 2, Some(deadline))
+}
+
+/// Where a test set them, hold `enter` between taking its session and putting it up, or between
+/// putting it up and opening its output, until the test lets it go: 1 asked, 2 held, anything else
+/// let go.
+#[cfg(test)]
+static HOLD_ENTERING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[cfg(test)]
+static HOLD_UP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Holds the panic hook just after its seal, before it stops a session.
+#[cfg(test)]
+static HOLD_SEALED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(test)]
+fn hold_for_test(hold: &std::sync::atomic::AtomicU8) {
+    if hold
+        .compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        while hold.load(Ordering::SeqCst) == 2 {
+            std::thread::yield_now();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A writer admitted to the screen before the panic hook's leave writes before its clearing,
-    /// and none after: the hook waits for the writer's turn, as a paused writer holds it. Run in a
-    /// process of its own, whose standard error a pseudo-terminal becomes.
+    /// A write the session's thread took before the panic hook's leave goes out before its
+    /// clearing, and none after: the clearing waits in the queue behind the paused write; no
+    /// screen is entered after the hook began. Run in a process of its own, standard error a
+    /// terminal.
     #[cfg(unix)]
     #[test]
     fn the_hooks_clearing_comes_after_an_admitted_write() {
         use std::os::fd::AsRawFd;
         use std::sync::atomic::Ordering::SeqCst;
-        const ALONE: &str = "SPC_HOOK_ORDER_ALONE";
-        if std::env::var_os(ALONE).is_none() {
-            let name = "screen::tests::the_hooks_clearing_comes_after_an_admitted_write";
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", name, "--test-threads=1"])
-                .env(ALONE, "1")
-                .env("TERM", "xterm")
-                .output()
-                .unwrap();
-            let said = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && said.contains("1 passed"),
-                "{said}"
-            );
+        if !alone("screen::tests::the_hooks_clearing_comes_after_an_admitted_write") {
             return;
         }
         let (controller, terminal) = crate::os::pseudo_terminal();
@@ -351,17 +432,197 @@ mod tests {
             let cleaned = hook.join().unwrap();
             (admitted, cleaned, screen.write("late words"))
         });
+        // The hook's own clearing is out by now.
+        let shown_by_the_hook = shown(&controller);
+        // The guard's own leave ends the session, writing nothing more; no screen is entered
+        // after the hook began.
         drop(screen);
+        let entered_after = PrivateScreen::enter().is_ok();
         drop(error);
         let shown = shown(&controller);
         assert!(
             admitted.is_ok() && cleaned.is_ok() && after.is_err(),
+            "{shown_by_the_hook:?}"
+        );
+        assert!(!entered_after, "{shown:?}");
+        let words = shown_by_the_hook.find("admitted words").unwrap();
+        let clearing = shown_by_the_hook.rfind("\x1b[?1049l").unwrap();
+        assert!(words < clearing, "{shown_by_the_hook:?}");
+        assert!(
+            shown_by_the_hook.ends_with("\x1b[2J\x1b[H\x1b[?1049l"),
+            "{shown_by_the_hook:?}"
+        );
+        assert!(shown.is_empty(), "{shown:?}");
+    }
+
+    /// A screen held between taking its session and putting it up when the panic hook begins can
+    /// no longer go up: refused, nothing written. Run in a process of its own.
+    #[cfg(unix)]
+    #[test]
+    fn the_hook_shuts_out_a_screen_still_entering() {
+        use std::os::fd::AsRawFd;
+        use std::sync::atomic::Ordering::SeqCst;
+        if !alone("screen::tests::the_hook_shuts_out_a_screen_still_entering") {
+            return;
+        }
+        let (controller, terminal) = crate::os::pseudo_terminal();
+        let error = crate::os::ErrorTo::new(terminal.as_raw_fd());
+        HOLD_ENTERING.store(1, SeqCst);
+        let (entered, cleaned) = std::thread::scope(|scope| {
+            let entering = scope.spawn(PrivateScreen::enter);
+            while HOLD_ENTERING.load(SeqCst) != 2 {
+                std::thread::yield_now();
+            }
+            let cleaned = abort_cleanup(Instant::now() + Duration::from_secs(5));
+            HOLD_ENTERING.store(3, SeqCst);
+            (entering.join().unwrap().map(drop), cleaned)
+        });
+        drop(error);
+        let shown = shown(&controller);
+        assert!(entered.is_err() && cleaned.is_ok(), "{shown:?}");
+        assert!(shown.is_empty(), "{shown:?}");
+        assert!(!PrivateScreen::is_up());
+    }
+
+    /// An ordinary leave waiting on a stopped terminal, and the panic hook beside it: the hook
+    /// gives up by its deadline, and neither meanwhile nor once the leave ends is a screen entered.
+    /// Run in a process of its own, on Linux, where a stopped pseudo-terminal takes no more output.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_hook_keeps_its_deadline_beside_a_waiting_leave() {
+        use std::os::fd::AsRawFd;
+        if !alone("screen::tests::the_hook_keeps_its_deadline_beside_a_waiting_leave") {
+            return;
+        }
+        let (controller, terminal) = crate::os::pseudo_terminal();
+        let error = crate::os::ErrorTo::new(terminal.as_raw_fd());
+        let screen = PrivateScreen::enter().unwrap();
+        screen.write("first words").unwrap();
+        crate::os::stop_output_for_test(&terminal, true);
+        let (took, cleaned, entered_meanwhile, left) = std::thread::scope(|scope| {
+            let leaving = scope.spawn(move || screen.leave());
+            std::thread::sleep(Duration::from_millis(200));
+            let start = Instant::now();
+            let cleaned = abort_cleanup(start + Duration::from_millis(300));
+            let took = start.elapsed();
+            let entered = PrivateScreen::enter().is_ok();
+            crate::os::stop_output_for_test(&terminal, false);
+            (took, cleaned, entered, leaving.join().unwrap())
+        });
+        let entered_after = PrivateScreen::enter().is_ok();
+        drop(error);
+        let shown = shown(&controller);
+        assert!(took < Duration::from_millis(600), "{took:?}");
+        assert!(cleaned.is_err() && left.is_ok(), "{shown:?}");
+        assert!(!entered_meanwhile && !entered_after, "{shown:?}");
+        assert_eq!(shown.matches("\x1b[?1049l").count(), 1, "{shown:?}");
+        assert!(shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{shown:?}");
+    }
+
+    /// A screen already up, its output not yet open, when the panic hook seals, the hook held
+    /// before it stops the session: its switch never goes out, as the seal alone refuses the
+    /// write, the entry is refused, and nothing but a clearing follows. Run in a process of its own.
+    #[cfg(unix)]
+    #[test]
+    fn the_hook_seals_a_screen_just_put_up() {
+        use std::os::fd::AsRawFd;
+        use std::sync::atomic::Ordering::SeqCst;
+        if !alone("screen::tests::the_hook_seals_a_screen_just_put_up") {
+            return;
+        }
+        let (controller, terminal) = crate::os::pseudo_terminal();
+        let error = crate::os::ErrorTo::new(terminal.as_raw_fd());
+        HOLD_UP.store(1, SeqCst);
+        HOLD_SEALED.store(1, SeqCst);
+        let entered = std::thread::scope(|scope| {
+            let entering = scope.spawn(PrivateScreen::enter);
+            while HOLD_UP.load(SeqCst) != 2 {
+                std::thread::yield_now();
+            }
+            let hook = scope.spawn(|| abort_cleanup(Instant::now() + Duration::from_secs(1)));
+            while HOLD_SEALED.load(SeqCst) != 2 {
+                std::thread::yield_now();
+            }
+            // The session up and sealed, not stopped: the entry goes on and writes its switch.
+            HOLD_UP.store(3, SeqCst);
+            let entered = entering.join().unwrap().map(drop);
+            HOLD_SEALED.store(3, SeqCst);
+            let _ = hook.join().unwrap();
+            entered
+        });
+        let entered_after = PrivateScreen::enter().is_ok();
+        // No hidden reading opens either, whatever the terminal.
+        let reading = crate::HiddenInput::open(crate::CtrlC::Key).map(drop);
+        drop(error);
+        let shown = shown(&controller);
+        assert!(entered.is_err() && !entered_after, "{shown:?}");
+        assert!(
+            shown.is_empty() || shown == "\x1b[2J\x1b[H\x1b[?1049l",
             "{shown:?}"
         );
-        let words = shown.find("admitted words").unwrap();
-        assert!(words < shown.rfind("\x1b[?1049l").unwrap(), "{shown:?}");
+        let refused = reading.err().map(|error| error.to_string());
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|why| why.contains("ending after a panic")),
+            "{refused:?}"
+        );
+    }
+
+    /// An ordinary leave that comes between the panic hook's seal and its own leave clears the
+    /// screen it showed itself, so that what was shown goes though the hook then finds no session.
+    /// Run in a process of its own.
+    #[cfg(unix)]
+    #[test]
+    fn an_ordinary_leave_after_the_seal_clears_what_it_showed() {
+        use std::os::fd::AsRawFd;
+        use std::sync::atomic::Ordering::SeqCst;
+        if !alone("screen::tests::an_ordinary_leave_after_the_seal_clears_what_it_showed") {
+            return;
+        }
+        let (controller, terminal) = crate::os::pseudo_terminal();
+        let error = crate::os::ErrorTo::new(terminal.as_raw_fd());
+        let screen = PrivateScreen::enter().unwrap();
+        screen.write("shown words").unwrap();
+        HOLD_SEALED.store(1, SeqCst);
+        let (left, cleaned) = std::thread::scope(|scope| {
+            let hook = scope.spawn(|| abort_cleanup(Instant::now() + Duration::from_secs(1)));
+            while HOLD_SEALED.load(SeqCst) != 2 {
+                std::thread::yield_now();
+            }
+            let left = screen.leave();
+            HOLD_SEALED.store(3, SeqCst);
+            (left, hook.join().unwrap())
+        });
+        drop(error);
+        let shown = shown(&controller);
+        assert!(left.is_ok() && cleaned.is_ok(), "{shown:?}");
+        assert!(shown.contains("shown words"), "{shown:?}");
+        assert_eq!(shown.matches("\x1b[?1049l").count(), 1, "{shown:?}");
         assert!(shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{shown:?}");
-        assert!(!shown.contains("late words"), "{shown:?}");
+    }
+
+    /// Whether this is the test's own process, standard error to be set by the test; else runs
+    /// the test `name` alone in a new process, as the panic hook's mark stays for the process,
+    /// and asserts it passed.
+    #[cfg(unix)]
+    fn alone(name: &str) -> bool {
+        const ALONE: &str = "SPC_SCREEN_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some() {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1"])
+            .env(ALONE, "1")
+            .env("TERM", "xterm")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("1 passed"),
+            "{said}"
+        );
+        false
     }
 
     /// What the terminal showed: all the controller can read now.

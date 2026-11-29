@@ -122,6 +122,10 @@ fn main() {
         #[cfg(target_os = "linux")]
         Ok("screen-held") => screen::screen_held_role(),
         #[cfg(target_os = "linux")]
+        Ok("screen-ctrl-c") => screen::screen_ctrl_c_role(),
+        #[cfg(target_os = "linux")]
+        Ok("screen-lent") => screen::screen_lent_role(),
+        #[cfg(target_os = "linux")]
         Ok("screen-prepared") => screen::screen_prepared_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("terminal-leader") => leaving::terminal_leader_role(),
@@ -409,8 +413,8 @@ fn started_and_terminal_checks() {
     );
     #[cfg(target_os = "linux")]
     run(
-        "a thread with a descriptor table of its own reaches neither screen nor terminal",
-        screen::a_thread_with_another_table_reaches_no_terminal,
+        "a thread with a descriptor table of its own moves no write off the screen's terminal",
+        screen::another_descriptor_table_moves_no_write,
     );
     #[cfg(unix)]
     run(
@@ -431,6 +435,21 @@ fn started_and_terminal_checks() {
     run(
         "a stopped screen stays up, its writes refused, until its leave clears it",
         screen::a_clearing_the_handler_could_not_write_is_written_by_the_leave,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "Ctrl+C on a stopped terminal is handled by a thread of its own, the main one busy",
+        screen::ctrl_c_on_a_stopped_terminal_is_handled_by_another_thread,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a prepared descriptor's copy is used only as it was opened",
+        screen::a_prepared_copy_is_used_only_as_it_was_opened,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a build that aborts on a panic puts the terminal back and leaves the screen",
+        screen::a_build_that_aborts_on_a_panic_puts_the_terminal_back,
     );
     #[cfg(target_os = "linux")]
     run(

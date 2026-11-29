@@ -43,8 +43,9 @@ pub struct WritableFolder {
 }
 
 impl WritableFolder {
-    /// Makes the folder at `path` with mode 0700, inside its parent as opened once; it must not
-    /// exist yet. Refused, and the folder removed again, when the folder made is not this
+    /// Makes the folder at `path` with mode 0700, inside its parent as opened once, which no one
+    /// else may change; it must not exist yet. Refused when the folder made is not this user's;
+    /// the folder is then removed again, best effort, where it is still the one made and this
     /// user's. A file system that keeps no Unix modes (FAT, exFAT, NTFS, many network mounts)
     /// gives it the mount's: [`WritableFolder::is_private`] says which. Isolation checks the path
     /// as given, so a relative one stops leading to it after a change of directory; a final `/`

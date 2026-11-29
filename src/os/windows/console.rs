@@ -227,36 +227,50 @@ impl HiddenTerminal {
             lease,
         };
         let hidden = (original & !off) | on;
-        // SAFETY: the console input handle of this process, and a mode; a console older than
-        // virtual-terminal input refuses that bit, and gets the mode without it.
-        let set = unsafe {
-            SetConsoleMode(input, hidden | ENABLE_VIRTUAL_TERMINAL_INPUT) != 0
-                || SetConsoleMode(input, hidden) != 0
-        };
-        if !set {
-            return Err(io::Error::last_os_error());
-        }
         // A console handler that put the mode back meanwhile ended the reading before it began.
         let handled = || cancelled(lease);
-        if mode(input).is_none_or(|now| now & off != 0 || now & on != on) {
+        // The switch, its read-back and the first flush in the turn a handler's restore takes:
+        // that restore comes before them all or after, so that keys typed after it stay.
+        let turn = turn_of(&TURN);
+        let switched = (|| {
+            // A handler that put the mode back since the claim, its turn already taken, leaves
+            // nothing to switch: the mode it put back stays.
             if handled() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            return Err(io::Error::other(
-                "the console did not turn its echo off; nothing was read",
-            ));
-        }
-        console.switched = true;
-        // The keys waiting now, which the console may have shown, or that another program put
-        // in, are no part of the line: a console that cannot drop them is refused.
-        // SAFETY: the console input handle of this process.
-        if unsafe { FlushConsoleInputBuffer(input) } == 0 {
-            let error = io::Error::last_os_error();
-            return Err(io::Error::new(
-                error.kind(),
-                format!("the input waiting before the reading could not be dropped: {error}"),
-            ));
-        }
+            // SAFETY: the console input handle of this process, and a mode; a console older than
+            // virtual-terminal input refuses that bit, and gets the mode without it.
+            let set = unsafe {
+                SetConsoleMode(input, hidden | ENABLE_VIRTUAL_TERMINAL_INPUT) != 0
+                    || SetConsoleMode(input, hidden) != 0
+            };
+            if !set {
+                return Err(io::Error::last_os_error());
+            }
+            if mode(input).is_none_or(|now| now & off != 0 || now & on != on) {
+                if handled() {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                return Err(io::Error::other(
+                    "the console did not turn its echo off; nothing was read",
+                ));
+            }
+            console.switched = true;
+            // The keys waiting now, which the console may have shown, or that another program
+            // put in, are no part of the line: a console that cannot drop them is refused.
+            // SAFETY: the console input handle of this process.
+            if unsafe { FlushConsoleInputBuffer(input) } == 0 {
+                let error = io::Error::last_os_error();
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("the input waiting before the reading could not be dropped: {error}"),
+                ));
+            }
+            Ok(())
+        })();
+        // Out of the turn before any way out: the drop's restore takes it again.
+        drop(turn);
+        switched?;
         if handled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
@@ -478,6 +492,10 @@ fn cancelled(lease: Option<u64>) -> bool {
     lease.is_some_and(|lease| CANCELLED.load(Ordering::Acquire) == lease)
 }
 
+/// Nothing to wait for on Windows: a console handler restores in the console's turn, which the
+/// panic hook's own restore takes after it.
+pub(crate) const fn handlers_done(_deadline: Instant) {}
+
 /// Puts back the input mode that a hidden console changed, if one has it changed, from a console
 /// control handler, which runs in a thread of its own; the keys waiting are dropped first. The
 /// claim's readings end from the start, even where the handler's turn does not come.
@@ -500,14 +518,17 @@ pub(crate) fn restore_on_signal() {
     if SAVED.load(Ordering::Acquire) != saved || input.is_null() {
         return;
     }
+    // Put back once: keys typed after that are the next reader's, not to be dropped.
+    if FLUSHED.load(Ordering::Acquire) == lease {
+        return;
+    }
     // SAFETY: the claim's own copy of its console input handle, and the mode read before the
     // switch.
-    let flushed = unsafe {
-        let flushed = FlushConsoleInputBuffer(input) != 0;
-        SetConsoleMode(input, original);
-        flushed
-    };
-    if flushed {
+    let flushed = unsafe { FlushConsoleInputBuffer(input) != 0 };
+    // SAFETY: as above.
+    let back = unsafe { SetConsoleMode(input, original) != 0 } && mode(input) == Some(original);
+    // Marked only once the mode is back too: the reading's own restore then skips its flush.
+    if flushed && back {
         FLUSHED.store(lease, Ordering::Release);
     }
 }

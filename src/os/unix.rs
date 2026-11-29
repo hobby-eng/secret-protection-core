@@ -30,7 +30,9 @@ pub(crate) use screen::{
     keeping_errno, output_on_screen, screen_close, screen_mode_back, screen_open, screen_prepare,
     screen_text, screen_write,
 };
-pub(crate) use terminal::{HiddenTerminal, restore_on_signal as restore_input_on_signal};
+pub(crate) use terminal::{
+    HiddenTerminal, handlers_done, restore_on_signal as restore_input_on_signal,
+};
 pub(crate) use worker::WorkerProcess;
 
 impl Pages {
@@ -337,6 +339,15 @@ pub(crate) fn set_nonblocking_for_test(file: &impl std::os::fd::AsRawFd) {
         let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
         libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
     }
+}
+
+/// Stops the output of the terminal on `terminal`, as Ctrl+S does, or lets it go on again: on
+/// Linux, where a stopped pseudo-terminal takes no more output.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn stop_output_for_test(terminal: &impl std::os::fd::AsRawFd, stopped: bool) {
+    let action = if stopped { libc::TCOOFF } else { libc::TCOON };
+    // SAFETY: tcflow takes a descriptor the caller holds, and an integer.
+    assert_eq!(unsafe { libc::tcflow(terminal.as_raw_fd(), action) }, 0);
 }
 
 /// Whether `descriptor` is closed, as fcntl tells by EBADF alone: another error tells nothing.
