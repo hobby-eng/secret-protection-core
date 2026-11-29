@@ -490,6 +490,208 @@ pub(crate) fn screen_held_role() {
     assert!(shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{shown:?}");
 }
 
+/// Starts the `screen-tables` role and expects it to end well.
+#[cfg(target_os = "linux")]
+pub(crate) fn a_thread_with_another_table_reaches_no_terminal() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .env(crate::ROLE, "screen-tables")
+        .env("TERM", "xterm")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    crate::support::role_ended("screen-tables", output.status, &output.stderr);
+}
+
+/// In a thread with a descriptor table of its own, every number from 3 on names the file `fill`
+/// names; `work` runs there. `None` where the system refuses the table.
+#[cfg(target_os = "linux")]
+fn in_another_table<T>(fill: &OwnedFd, work: impl FnOnce() -> T) -> Option<T> {
+    // SAFETY: unshare takes a flag and gives this thread a copy of the table; fcntl and dup2 take
+    // the numbers of that copy alone; `fill` lives for the call.
+    unsafe {
+        if libc::unshare(libc::CLONE_FILES) != 0 {
+            return None;
+        }
+        let source = libc::fcntl(fill.as_raw_fd(), libc::F_DUPFD, 256);
+        assert!(source >= 256);
+        for number in 3..256 {
+            assert_eq!(libc::dup2(source, number), number);
+        }
+    }
+    let done = work();
+    Some(done)
+}
+
+/// Whether every number from 3 to 255 is open in this thread's table.
+#[cfg(target_os = "linux")]
+fn all_open() -> bool {
+    // SAFETY: fcntl takes integers and only asks.
+    (3..256).all(|number| unsafe { libc::fcntl(number, libc::F_GETFD) } != -1)
+}
+
+/// The local modes of the terminal on `descriptor`.
+#[cfg(target_os = "linux")]
+fn local_modes(descriptor: &OwnedFd) -> libc::tcflag_t {
+    settings(descriptor.as_raw_fd()).c_lflag
+}
+
+/// The `screen-tables` role: a thread whose own descriptor table names other files by the
+/// numbers of a private screen and of a hidden reading writes, reads, restores and closes nothing
+/// through them, the same terminal open to wait as well as another terminal, while the thread
+/// that opened them still does; a reading dropped there leaves its terminal switched for the
+/// owner's handler, and a screen entered there through a prepared descriptor uses its own.
+#[cfg(target_os = "linux")]
+pub(crate) fn screen_tables_role() {
+    let (Some((controller, terminal)), Some((other_controller, other))) =
+        (pseudo_terminal(), pseudo_terminal())
+    else {
+        crate::support::skip_role("no pseudo-terminal");
+    };
+    let mut name = [0 as libc::c_char; 256];
+    // SAFETY: ttyname_r writes a NUL-terminated name of at most the buffer's length into it; open
+    // reads it; dup and dup2 take integers, and the descriptors are this process's.
+    let (waiting, other, saved_error) = unsafe {
+        assert_eq!(
+            libc::ttyname_r(terminal.as_raw_fd(), name.as_mut_ptr(), name.len()),
+            0
+        );
+        let waiting = libc::open(name.as_ptr(), libc::O_WRONLY | libc::O_NOCTTY);
+        assert!(waiting >= 0);
+        let flags = libc::fcntl(other.as_raw_fd(), libc::F_GETFL);
+        libc::fcntl(other.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+        // The other terminal without echo, so that a restore meant for the first one shows there.
+        let mut quiet = settings(other.as_raw_fd());
+        quiet.c_lflag &= !libc::ECHO;
+        assert_eq!(libc::tcsetattr(other.as_raw_fd(), libc::TCSANOW, &quiet), 0);
+        let saved = libc::dup(2);
+        assert!(saved >= 0);
+        assert_eq!(libc::dup2(terminal.as_raw_fd(), 2), 2);
+        assert_eq!(libc::dup2(terminal.as_raw_fd(), 0), 0);
+        (
+            OwnedFd::from_raw_fd(waiting),
+            other,
+            OwnedFd::from_raw_fd(saved),
+        )
+    };
+    // A reference the threads below take, so that the file stays with this function.
+    let other_file = &other;
+    let screen = PrivateScreen::enter().map_err(|error| error.to_string());
+    let foreign = |fill: &OwnedFd, words: &'static str| {
+        let screen = screen.as_ref().ok();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || in_another_table(fill, || screen.map(|screen| screen.write(words))))
+                .join()
+                .unwrap()
+        })
+    };
+    // The same terminal, open to wait, and another terminal that does not wait.
+    let same_waiting = foreign(&waiting, "waiting words");
+    let elsewhere = foreign(&other, "elsewhere words");
+    let written = match &screen {
+        Ok(screen) => screen.write("own words").map_err(|error| error.to_string()),
+        Err(error) => Err(error.clone()),
+    };
+    // A screen dropped there leaves the files there alone; the owner's session ends.
+    let dropped_open = std::thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                in_another_table(other_file, || {
+                    drop(screen);
+                    all_open()
+                })
+            })
+            .join()
+            .unwrap()
+    });
+    // A screen entered there, with a prepared descriptor its table names as another file, uses a
+    // descriptor of its own.
+    let prepared = PrivateScreen::prepare().map_err(|error| error.to_string());
+    let enter_there = || -> std::io::Result<()> {
+        let screen = PrivateScreen::enter()?;
+        screen.write("second words")?;
+        screen.leave()
+    };
+    let entered = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                in_another_table(other_file, || {
+                    enter_there().map_err(|error| error.to_string())
+                })
+            })
+            .join()
+            .unwrap()
+    });
+    // A hidden reading: refused there, its terminal left switched by a drop there, and put back
+    // by the owner's handler; a handler there leaves the other terminal alone.
+    let mut input = HiddenInput::open(CtrlC::Key).map_err(|error| error.to_string());
+    let hidden = local_modes(&terminal);
+    let other_before = local_modes(&other);
+    let refused_input = std::thread::scope(|scope| {
+        let input = input.as_mut().ok();
+        scope
+            .spawn(move || {
+                in_another_table(other_file, || {
+                    let waited = input.map(|input| input.key_within(Duration::ZERO));
+                    protect::restore_terminal_on_signal();
+                    waited
+                })
+            })
+            .join()
+            .unwrap()
+    });
+    let other_after = local_modes(&other);
+    let left_switched = std::thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                in_another_table(other_file, || {
+                    drop(input);
+                    all_open()
+                })
+            })
+            .join()
+            .unwrap()
+    });
+    let still_hidden = local_modes(&terminal) == hidden;
+    protect::restore_terminal_on_signal();
+    let put_back = local_modes(&terminal) != hidden;
+    // SAFETY: dup2 takes integers; standard error comes back for the checks below.
+    unsafe { libc::dup2(saved_error.as_raw_fd(), 2) };
+    let shown_elsewhere = shown(&other_controller);
+    let shown = shown(&controller);
+    let (Some(same_waiting), Some(elsewhere), Some(dropped_open), Some(entered)) =
+        (same_waiting, elsewhere, dropped_open, entered)
+    else {
+        crate::support::skip_role("no descriptor table of its own for a thread here");
+    };
+    let (Some(refused_input), Some(left_switched)) = (refused_input, left_switched) else {
+        crate::support::skip_role("no descriptor table of its own for a thread here");
+    };
+    assert!(
+        same_waiting.is_some_and(|written| written.is_err()),
+        "{shown:?}"
+    );
+    assert!(
+        elsewhere.is_some_and(|written| written.is_err()),
+        "{shown_elsewhere:?}"
+    );
+    assert_eq!(written, Ok(()), "{shown:?}");
+    assert!(dropped_open);
+    assert!(prepared.is_ok(), "{prepared:?}");
+    assert_eq!(entered, Ok(()), "{shown:?}");
+    assert!(refused_input.is_some_and(|waited| waited.is_err()));
+    assert_eq!(other_before, other_after);
+    assert!(left_switched && still_hidden && put_back);
+    assert!(
+        shown.contains("own words") && shown.contains("second words"),
+        "{shown:?}"
+    );
+    assert!(!shown.contains("waiting words"), "{shown:?}");
+    assert!(shown_elsewhere.is_empty(), "{shown_elsewhere:?}");
+}
+
 /// Starts the `hidden-reach` role and expects it to end well.
 #[cfg(unix)]
 pub(crate) fn a_reading_pselect_cannot_wait_on_is_refused() {

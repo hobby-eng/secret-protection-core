@@ -387,14 +387,25 @@ pub(crate) mod cgroup {
             let apart = std::thread::scope(|scope| {
                 let reader = scope.spawn(|| {
                     if !crate::os::own_descriptor_table() {
-                        return both.clone();
+                        return None;
                     }
                     let _taken = (0..8).map(|_| File::open(&base)).collect::<Vec<_>>();
-                    limits_at(&place(&folder, mount, 1))
+                    Some(limits_at(&place(&folder, mount, 1)))
                 });
                 reader.join().unwrap()
             });
-            assert_eq!(apart, both);
+            // Where no table of its own can be had, the case is skipped, and said so; CI must run
+            // it.
+            match apart {
+                Some(apart) => assert_eq!(apart, both),
+                None => {
+                    assert!(std::env::var_os("CI").is_none(), "unshare refused on CI");
+                    #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
+                    {
+                        eprintln!("skipped: this thread cannot have a descriptor table of its own");
+                    }
+                }
+            }
             assert_eq!(
                 limits_at(&place(&folder, mount, 0)),
                 Some(vec![b"max\n".to_vec()])

@@ -57,18 +57,28 @@ impl WorkerProcess {
             return Err(late());
         }
         // A step that failed after the deadline counts as late, whatever its own error, which its
-        // text keeps.
+        // text keeps; the one place that turns errors so. Each step starts only in time.
         let late_once_passed = |error: io::Error| {
-            if passed(deadline) {
+            if passed(deadline) && error.kind() != io::ErrorKind::TimedOut {
                 io::Error::new(io::ErrorKind::TimedOut, format!("{}: {error}", late()))
             } else {
                 error
             }
         };
+        let in_time = || {
+            if passed(deadline) {
+                Err(late())
+            } else {
+                Ok(())
+            }
+        };
         let program = std::env::current_exe().map_err(late_once_passed)?;
         let path: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
+        in_time()?;
         let container = Container::of(&path).map_err(late_once_passed)?;
+        in_time()?;
         let (pipe, name) = listen(&container).map_err(late_once_passed)?;
+        in_time()?;
         let launch_nonce = random_u128().map_err(late_once_passed)?;
         let (process, id) = container
             .start(
@@ -554,10 +564,8 @@ impl Container {
         if passed(deadline) {
             return Err(late());
         }
-        // A step of the preparation that failed after the deadline counts as late.
-        let (process, thread, id) = self
-            .create(path, setting, CREATE_SUSPENDED, deadline)
-            .map_err(|error| if passed(deadline) { late() } else { error })?;
+        // A failure past the deadline is turned late by the caller, its text kept.
+        let (process, thread, id) = self.create(path, setting, CREATE_SUSPENDED, deadline)?;
         let ready = self
             .give_start_up_list(&process)
             .and_then(|()| limited_process(&process))

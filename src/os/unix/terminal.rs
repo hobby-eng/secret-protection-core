@@ -1,3 +1,5 @@
+// long: the hidden terminal, its signal handler's slot and the waits they share, which read best
+// together.
 //! The terminal of a hidden line on Unix: its echo, its own line editing and its signal keys off,
 //! checked by reading the settings back, and the settings it had restored after. Only descriptors
 //! the process holds are used, as a worker isolated from opening files has them. A signal handler
@@ -15,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
+use super::screen::{Node, terminal_node};
 use crate::input::CtrlC;
 
 /// What a hidden line switches off in the local modes: echo, the terminal's own line editing, and
@@ -59,6 +62,9 @@ pub(crate) struct HiddenTerminal {
     input: RawFd,
     /// Where the prompt goes, when a terminal is open for writing.
     output: Option<RawFd>,
+    /// The terminals those numbers named when the reading began, checked before each use: a
+    /// thread with a descriptor table of its own (Linux, `CLONE_FILES`) can hold other files there.
+    nodes: (Node, Option<Node>),
     original: libc::termios,
     /// The hidden settings with reads that do not wait, once they read back: a drain needs them,
     /// as a read in line-editing mode waits for a whole line.
@@ -151,6 +157,19 @@ impl HiddenTerminal {
                 "the terminal input is set not to wait for keys (O_NONBLOCK); nothing was read",
             ));
         }
+        let node = terminal_node(input).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "the input is no terminal; nothing was read",
+            )
+        })?;
+        let output_node = output.map(terminal_node);
+        if output_node.is_some_and(|node| node.is_none()) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the prompt's output is no terminal; nothing was read",
+            ));
+        }
         // The terminal is claimed before its settings are read: another reading's hidden ones are
         // no settings to put back.
         if SWITCHED.swap(true, Ordering::SeqCst) {
@@ -174,10 +193,11 @@ impl HiddenTerminal {
         let mut terminal = Self {
             input,
             output,
+            nodes: (node, output_node.flatten()),
             original,
             draining: None,
             restored: false,
-            lease: HANDLER.claim(input, &original),
+            lease: HANDLER.claim(input, &original, node),
             switched_by: std::process::id(),
             copies: Vec::new(),
         };
@@ -226,11 +246,26 @@ impl HiddenTerminal {
         }
     }
 
+    /// Refuses where this thread's descriptor table names other files by the reading's numbers.
+    fn here(&self) -> io::Result<()> {
+        let output = self.output.zip(self.nodes.1);
+        if terminal_node(self.input) == Some(self.nodes.0)
+            && output.is_none_or(|(output, node)| terminal_node(output) == Some(node))
+        {
+            Ok(())
+        } else {
+            Err(io::Error::other(
+                "the reading's descriptors name other files in this thread's table",
+            ))
+        }
+    }
+
     /// Writes `text` where the prompt goes, if anywhere.
     pub(crate) fn write(&mut self, text: &str) -> io::Result<()> {
         let Some(output) = self.output else {
             return Ok(());
         };
+        self.here()?;
         let mut rest = text.as_bytes();
         while !rest.is_empty() {
             // SAFETY: write reads at most `rest.len()` bytes of `rest`, which lives for the call.
@@ -251,6 +286,7 @@ impl HiddenTerminal {
     /// Once a signal handler has put the settings back, every reading is `Interrupted`. A handler
     /// of this thread runs only while the reading waits, never between a look at its mark and a read.
     pub(crate) fn next_char(&mut self, interruptible: bool) -> io::Result<Option<char>> {
+        self.here()?;
         let (input, lease) = (self.input, self.lease);
         let cancelled = move || cancelled_in(lease);
         let mut first = true;
@@ -294,6 +330,7 @@ impl HiddenTerminal {
     /// short as `Interrupted`; after a restore by a signal handler it ends `Interrupted` too, at
     /// once on the handler's thread, else within 100 ms.
     pub(crate) fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
+        self.here()?;
         let deadline = Instant::now().checked_add(wait);
         loop {
             let blocked = SignalsBlocked::new()?;
@@ -323,15 +360,18 @@ impl HiddenTerminal {
     /// does not take it. A failed drain or restore is an error, after the settings were put back
     /// as far as the terminal took them.
     pub(crate) fn restore(&mut self) -> io::Result<()> {
-        if std::mem::replace(&mut self.restored, true) {
+        if self.restored {
             return Ok(());
         }
         // A child of `fork` shares the terminal with the reading its parent may still be doing.
-        let restored = if self.switched_by == std::process::id() {
-            self.put_back()
-        } else {
-            Ok(())
-        };
+        let own = self.switched_by == std::process::id();
+        // In a table that names other files by its numbers nothing is touched: the terminal stays
+        // switched and claimed, for the owner's table or a handler there to put back.
+        if own {
+            self.here()?;
+        }
+        self.restored = true;
+        let restored = if own { self.put_back() } else { Ok(()) };
         if self.lease.take().is_some() {
             HANDLER.release();
         }
@@ -621,7 +661,11 @@ fn waiting(input: RawFd) -> bool {
 
 impl Drop for HiddenTerminal {
     fn drop(&mut self) {
-        let _ = self.restore();
+        // A restore refused in another table leaves the copies open in the owner's: closing them
+        // here would close other files.
+        if self.restore().is_err() && !self.restored {
+            std::mem::forget(std::mem::take(&mut self.copies));
+        }
     }
 }
 
@@ -678,6 +722,8 @@ struct HandlerSlot {
     acting: Busy,
     generation: AtomicUsize,
     input: AtomicI32,
+    /// The node of the terminal on `input`, which a handler checks before it acts there.
+    node: NodeCells,
     input_modes: AtomicUsize,
     local_modes: AtomicUsize,
     keys: [AtomicU8; CHANGED_KEYS.len()],
@@ -691,6 +737,7 @@ static HANDLER: HandlerSlot = HandlerSlot {
     acting: Busy::new(),
     generation: AtomicUsize::new(0),
     input: AtomicI32::new(-1),
+    node: NodeCells::new(),
     input_modes: AtomicUsize::new(0),
     local_modes: AtomicUsize::new(0),
     keys: [const { AtomicU8::new(0) }; CHANGED_KEYS.len()],
@@ -701,7 +748,7 @@ impl HandlerSlot {
     /// `None` where it is held, as by a reading a parent had open when it forked this process. A handler of this process still at work on an earlier
     /// claim is waited for, however long, as it would put that claim's settings back over this one;
     /// a count a `fork` left behind, of a thread the child does not have, is not.
-    fn claim(&self, input: RawFd, original: &libc::termios) -> Option<usize> {
+    fn claim(&self, input: RawFd, original: &libc::termios, node: Node) -> Option<usize> {
         let (Ok(input_modes), Ok(local_modes)) = (
             usize::try_from(original.c_iflag),
             usize::try_from(original.c_lflag),
@@ -727,6 +774,7 @@ impl HandlerSlot {
             slot.store(original.c_cc[key], Ordering::Relaxed);
         }
         self.input.store(input, Ordering::Relaxed);
+        self.node.store(node);
         let lease = generation.wrapping_add(2);
         self.generation.store(lease, Ordering::Release);
         Some(lease)
@@ -744,8 +792,8 @@ impl HandlerSlot {
 }
 
 /// Puts back the settings that a hidden terminal changed, if one has them changed, from a signal
-/// handler: atomics, tcflush, tcgetattr and tcsetattr only, which a handler may call; no lock and
-/// no allocation. The keys waiting to be read are dropped first, as at the end of a reading.
+/// handler: atomics, fstat, tcflush, tcgetattr and tcsetattr only, which a handler may call; no
+/// lock and no allocation. The keys waiting to be read are dropped first, as at the end of a reading.
 pub(crate) fn restore_on_signal() {
     // getpid may be called in a handler.
     if HANDLER.claimed_by.load(Ordering::Acquire) != std::process::id() {
@@ -769,6 +817,7 @@ fn restore_claim() {
         }
         // As a release stores -1 and then looks for counted handlers.
         let input = HANDLER.input.load(Ordering::SeqCst);
+        let node = HANDLER.node.load();
         let input_modes = HANDLER.input_modes.load(Ordering::Relaxed);
         let local_modes = HANDLER.local_modes.load(Ordering::Relaxed);
         let keys = HANDLER
@@ -780,13 +829,79 @@ fn restore_claim() {
             continue;
         }
         if input >= 0 {
-            // Readings of this claim end from here on, whatever the calls below achieve.
+            // Readings of this claim end from here on, whatever the calls below achieve. A thread
+            // whose descriptor table names another file by that number leaves it alone.
             HANDLER.cancelled.store(before, Ordering::Release);
-            if put_back_from_handler(input, input_modes, local_modes, keys) {
+            let here = stat_node(input).map(NodeCells::halves) == Some(node);
+            if here && put_back_from_handler(input, input_modes, local_modes, keys) {
                 HANDLER.flushed.store(before, Ordering::Release);
             }
         }
         return;
+    }
+}
+
+/// A terminal's node in atomics of 32 bits, which every system has, written and read under the
+/// slot's generation count.
+struct NodeCells([AtomicU32; 6]);
+
+impl NodeCells {
+    const fn new() -> Self {
+        Self([const { AtomicU32::new(0) }; 6])
+    }
+
+    /// The node as six halves of its three numbers.
+    fn halves(node: Node) -> [u32; 6] {
+        let wide = |number: u64| {
+            let [a, b, c, d, e, f, g, h] = number.to_be_bytes();
+            [
+                u32::from_be_bytes([a, b, c, d]),
+                u32::from_be_bytes([e, f, g, h]),
+            ]
+        };
+        let [a, b] = wide(node.0.wide());
+        let [c, d] = wide(node.1.wide());
+        let [e, f] = wide(node.2.wide());
+        [a, b, c, d, e, f]
+    }
+
+    fn store(&self, node: Node) {
+        for (cell, half) in self.0.iter().zip(Self::halves(node)) {
+            cell.store(half, Ordering::Relaxed);
+        }
+    }
+
+    fn load(&self) -> [u32; 6] {
+        self.0.each_ref().map(|cell| cell.load(Ordering::Relaxed))
+    }
+}
+
+/// A number of a node as its 64 bits, whatever width and sign the system gives it.
+trait Wide {
+    fn wide(self) -> u64;
+}
+
+impl Wide for u32 {
+    fn wide(self) -> u64 {
+        u64::from(self)
+    }
+}
+
+impl Wide for u64 {
+    fn wide(self) -> u64 {
+        self
+    }
+}
+
+impl Wide for i32 {
+    fn wide(self) -> u64 {
+        u64::from(self.cast_unsigned())
+    }
+}
+
+impl Wide for i64 {
+    fn wide(self) -> u64 {
+        self.cast_unsigned()
     }
 }
 
@@ -930,6 +1045,19 @@ fn same(now: &libc::termios, then: &libc::termios) -> bool {
         )
     };
     kept(now) == kept(then)
+}
+
+/// The node `descriptor` names, by fstat alone, which a signal handler may call: equal to a
+/// terminal's node, whose controller it never is, it is that terminal.
+fn stat_node(descriptor: RawFd) -> Option<Node> {
+    let mut status = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: fstat fills the stat when it succeeds.
+    if unsafe { libc::fstat(descriptor, status.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: filled by the call that just succeeded.
+    let status = unsafe { status.assume_init() };
+    Some((status.st_dev, status.st_ino, status.st_rdev))
 }
 
 /// The device behind `descriptor`, which tells one terminal from another.

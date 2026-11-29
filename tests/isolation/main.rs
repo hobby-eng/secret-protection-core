@@ -111,6 +111,8 @@ fn main() {
         Ok("terminal-signal") => screen::terminal_signal_role(),
         #[cfg(unix)]
         Ok("hidden-reach") => screen::hidden_reach_role(),
+        #[cfg(target_os = "linux")]
+        Ok("screen-tables") => screen::screen_tables_role(),
         #[cfg(unix)]
         Ok("fork-guards") => screen::fork_guards_role(),
         #[cfg(unix)]
@@ -404,6 +406,11 @@ fn started_and_terminal_checks() {
     run(
         "a hidden reading pselect could not wait on is refused, the terminal untouched",
         screen::a_reading_pselect_cannot_wait_on_is_refused,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a thread with a descriptor table of its own reaches neither screen nor terminal",
+        screen::a_thread_with_another_table_reaches_no_terminal,
     );
     #[cfg(unix)]
     run(

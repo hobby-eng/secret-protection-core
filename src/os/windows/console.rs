@@ -425,9 +425,11 @@ impl HiddenTerminal {
         if std::mem::replace(&mut self.restored, true) {
             return Ok(());
         }
+        // In the turn a console handler's restore takes: its flush, and the keys typed after it,
+        // which stay for the next reader, are seen whole or not at all.
+        let turn = turn_of(&TURN);
         let restored = self.put_back();
         if self.lease.take().is_some() {
-            let _turn = turn_of(&TURN);
             SAVED.store(0, Ordering::Release);
             let copy = SAVED_INPUT.swap(ptr::null_mut(), Ordering::AcqRel);
             if !copy.is_null() {
@@ -435,6 +437,7 @@ impl HiddenTerminal {
                 unsafe { CloseHandle(copy) };
             }
         }
+        drop(turn);
         SWITCHED.store(false, Ordering::Release);
         restored
     }
@@ -722,22 +725,25 @@ pub(crate) fn screen_open(id: usize) -> io::Result<()> {
 pub(crate) fn screen_write(
     bytes: &'static [u8],
     session: impl Fn() -> bool + Send + 'static,
+    written: impl FnOnce() + Send + 'static,
     deadline: Option<Instant>,
 ) -> io::Result<()> {
     let Some(deadline) = deadline else {
         let _turn = turn_of(&SCREEN_TURN);
-        return write_in_turn(bytes, &session);
+        return write_in_turn(bytes, &session, written);
     };
     if Instant::now() >= deadline {
         return Err(io::ErrorKind::TimedOut.into());
     }
     let (sender, answer) = std::sync::mpsc::sync_channel(1);
+    // The thread that makes the write records its success itself, in the turn, even after the
+    // caller gave up waiting for it.
     std::thread::Builder::new().spawn(move || {
-        let written = turn_by(&SCREEN_TURN, deadline).map_or_else(
+        let result = turn_by(&SCREEN_TURN, deadline).map_or_else(
             || Err(io::ErrorKind::TimedOut.into()),
-            |_turn| write_in_turn(bytes, &session),
+            |_turn| write_in_turn(bytes, &session, written),
         );
-        let _ = sender.send(written);
+        let _ = sender.send(result);
     })?;
     answer
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -749,12 +755,19 @@ pub(crate) fn screen_write(
         })
 }
 
-/// Writes `bytes` to the session's console buffer where `session` holds, in the caller's turn.
-fn write_in_turn(bytes: &[u8], session: &impl Fn() -> bool) -> io::Result<()> {
+/// Writes `bytes` to the session's console buffer where `session` holds, in the caller's turn,
+/// and runs `written` there once they went out.
+fn write_in_turn(
+    bytes: &[u8],
+    session: &impl Fn() -> bool,
+    written: impl FnOnce(),
+) -> io::Result<()> {
     if !session() {
         return Err(io::Error::other("the private screen was left"));
     }
-    write_bytes(SCREEN_OUTPUT.load(Ordering::Acquire), bytes)
+    write_bytes(SCREEN_OUTPUT.load(Ordering::Acquire), bytes)?;
+    written();
+    Ok(())
 }
 
 /// Writes `text` whole to the session's console buffer, as UTF-16 in a buffer that is wiped.

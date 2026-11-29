@@ -298,7 +298,7 @@ impl WorkArea {
 
     /// Wipes the whole area in place, with writes the compiler keeps, as its drop does: between
     /// the rounds of a computation that keeps one area, such as a password hash's memory. An area
-    /// never borrowed for writing is zero already and is left untouched, its pages uncommitted.
+    /// never borrowed for writing still holds the zeros it was made with, and is left untouched.
     pub fn wipe(&mut self) {
         if self.writable_borrowed && self.pages.here() {
             self.pages.as_mut_slice().zeroize();
