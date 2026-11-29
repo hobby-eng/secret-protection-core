@@ -16926,7 +16926,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -16960,7 +16960,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -16976,7 +16976,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -16992,7 +16992,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -17008,7 +17008,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -17024,7 +17024,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -17198,7 +17198,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": "b3ae23971a6526040580b79073bc3955ea23ee05",
       "relatedIds": [
@@ -17216,7 +17216,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": "b3ae23971a6526040580b79073bc3955ea23ee05",
       "relatedIds": [],
@@ -17232,7 +17232,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": "b3ae23971a6526040580b79073bc3955ea23ee05",
       "relatedIds": [],
@@ -17382,7 +17382,7 @@
       },
       "fixCommits": [
         "ff3664c",
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [
@@ -17400,7 +17400,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [
@@ -17418,7 +17418,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [],
@@ -17596,7 +17596,7 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": "96e4fdb",
       "relatedIds": [
@@ -17630,7 +17630,7 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": "96e4fdb",
       "relatedIds": [],
@@ -17646,7 +17646,7 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "425ff15"
+        "9aa41f3"
       ],
       "verificationCommit": "96e4fdb",
       "relatedIds": [],
@@ -17663,7 +17663,7 @@
       },
       "fixCommits": [
         "ff3664c",
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": "ed00ea9",
       "relatedIds": [
@@ -17700,8 +17700,8 @@
       },
       "fixCommits": [
         "ff3664c",
-        "1aaa24a",
-        "96e4fdb"
+        "e89bc9d",
+        "6ab6f87"
       ],
       "verificationCommit": "ed00ea9",
       "relatedIds": [
@@ -17719,7 +17719,7 @@
         "commit": "ed00ea9ba1471169d46eeaa3e9710cd3cdb2d213"
       },
       "fixCommits": [
-        "1aaa24a"
+        "e89bc9d"
       ],
       "verificationCommit": "96e4fdb",
       "relatedIds": [
@@ -17736,7 +17736,9 @@
         "auditId": "AUD-034",
         "commit": "96e4fdb9a6ede3b6236a05aebf01f4d485c99782"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "e89bc9d"
+      ],
       "verificationCommit": "working tree over 96e4fdb, diff SHA-256 22764f5edd5d48bac85006090b3dda018a07939c16d6ea71307567d028bca697",
       "relatedIds": [],
       "evidence": "Pre-existing uncommitted documentation edit verified by AUD-035: docs/COVERAGE.md and README.md now agree on 93.19%, 7,377/7,916 lines, 29 files and 221 checks. Retained AUD-034 llvm-cov output has the same totals."
@@ -17750,7 +17752,9 @@
         "auditId": "AUD-034",
         "commit": "96e4fdb9a6ede3b6236a05aebf01f4d485c99782"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "5fce902"
+      ],
       "verificationCommit": "working tree over 96e4fdb, diff SHA-256 22764f5edd5d48bac85006090b3dda018a07939c16d6ea71307567d028bca697",
       "relatedIds": [],
       "evidence": "Pre-existing uncommitted documentation edit verified by AUD-035: AUD-033 has a Markdown round, JSON round, index entry and four register rows."
@@ -17764,10 +17768,12 @@
         "auditId": "AUD-035",
         "commit": "96e4fdb + dirty diff 22764f5e"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "e89bc9d"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "Fixed in the working tree, not yet committed: docs/TECHNICAL.md says that sendto with an address and sendmmsg are always refused, and that sendmsg, whose address the filter cannot read, reaches any address through a socket opened before unless refuse_sendmsg refuses it. Verification pending."
+      "evidence": "Fixed in e89bc9d: docs/TECHNICAL.md says that sendto with an address and sendmmsg are always refused, and that sendmsg, whose address the filter cannot read, reaches any address through a socket opened before unless refuse_sendmsg refuses it. Verification pending."
     }
   ]
 }
