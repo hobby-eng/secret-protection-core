@@ -1,20 +1,20 @@
 # Test coverage
 
-The Linux x86-64 run on 2026-11-26 covered **94.38%** (4,051 of 4,292 measured source lines). All 131 checks passed (63 unit tests, 34 isolation checks, 9 secret-memory checks and 25 worker checks).
+The Linux x86-64 run on 2026-11-29 covered **93.19%** (7,377 of 7,916 measured source lines), 93.20% of the regions and 93.72% of the functions. All 221 checks that ran passed (132 unit tests, 51 isolation checks, 9 secret-memory checks, 25 worker checks and 4 documentation tests).
 
 ## Measurement
 
-Rust 1.99.1 and cargo-llvm-cov 0.9.1 measured the source of version 0.2.0 as it is released, with two test threads. The SHA-256 of its measured input manifest is `9a5066ae5c67e3a4c654552e2bec8753a714c8d10efc0d71eeb03196900caa81` (40 files). The run reported no profile mismatches.
+Rust 1.99.1 and cargo-llvm-cov 0.9.1 measured the source of version 0.3.0, with two test threads. The SHA-256 of its measured input manifest is `8d652c20a32e2b62de32137184e94fdcc6eec4053ad67870289efc88cde9a579` (55 files). The run reported no profile mismatches. One isolation check did not run: the one that aborts a release build of `examples/abort_on_panic.rs` on a panic needs that build (`SECRET_PROTECTION_CORE_ABORT_EXAMPLE`), which CI makes and runs in a step of its own.
 
 ## Scope and exclusions
 
-The Linux x86-64 measurement includes unit tests for buffer bounds, guard pages, wiping, page permissions, protected stacks and isolation reports. It also includes child processes started by three integration suites.
+The Linux x86-64 measurement includes unit tests for buffer bounds, guard pages, wiping, page permissions, protected stacks, isolation reports, the hidden input and the private screen. It also includes child processes started by three integration suites.
 
-| Suite                                      | What it checks                                                                                          |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| [Isolation](../tests/isolation/main.rs)    | OS restrictions, thread scope and the effects of entering isolation more than once.                     |
-| [Secret memory](../tests/secret_memory.rs) | Page locking, dump exclusion, fork behavior and allocation failures.                                    |
-| [Worker](../tests/worker.rs)               | Process identity, startup checks, request and reply limits, and collection of the child after shutdown. |
+| Suite                                      | What it checks                                                                                               |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| [Isolation](../tests/isolation/main.rs)    | OS restrictions, thread scope, repeated entry, and the hidden input and private screen on a pseudo-terminal. |
+| [Secret memory](../tests/secret_memory.rs) | Page locking, dump exclusion, fork behavior and allocation failures.                                         |
+| [Worker](../tests/worker.rs)               | Process identity, startup checks, request and reply limits, and collection of the child after shutdown.      |
 
 The nested PID-namespace check can report a skip if the host refuses `mlockall` or creation of a second PID namespace. A pass for the enclosing test alone does not establish that this branch ran. [Skip conditions](../tests/isolation/linux/roles.rs)
 
@@ -45,21 +45,32 @@ For the source fingerprint, hash each Rust file under `src/` and `tests/`, plus 
 
 | File                             | Covered lines | Measured lines | Coverage |
 | -------------------------------- | ------------: | -------------: | -------: |
-| `src/channels.rs`                |            54 |             54 |  100.00% |
-| `src/input.rs`                   |           374 |            377 |   99.20% |
-| `src/os.rs`                      |            89 |             89 |  100.00% |
-| `src/os/linux.rs`                |           595 |            615 |   96.75% |
+| `src/channels.rs`                |            57 |             65 |   87.69% |
+| `src/display.rs`                 |            36 |             36 |  100.00% |
+| `src/input.rs`                   |           377 |            382 |   98.69% |
+| `src/input/hidden.rs`            |            14 |             24 |   58.33% |
+| `src/input/piped.rs`             |           108 |            113 |   95.58% |
+| `src/os.rs`                      |           112 |            118 |   94.92% |
+| `src/os/allocator.rs`            |            58 |             58 |  100.00% |
+| `src/os/linux.rs`                |           617 |            637 |   96.86% |
 | `src/os/linux/landlock_layer.rs` |            49 |             49 |  100.00% |
 | `src/os/linux/mappings.rs`       |            70 |             71 |   98.59% |
 | `src/os/linux/seccomp.rs`        |           276 |            279 |   98.92% |
-| `src/os/unix.rs`                 |           314 |            348 |   90.23% |
+| `src/os/linux/stack.rs`          |           329 |            347 |   94.81% |
+| `src/os/typed.rs`                |           153 |            155 |   98.71% |
+| `src/os/unix.rs`                 |           413 |            461 |   89.59% |
 | `src/os/unix/child.rs`           |           125 |            146 |   85.62% |
 | `src/os/unix/forks.rs`           |            23 |             23 |  100.00% |
-| `src/os/unix/terminal.rs`        |           328 |            371 |   88.41% |
-| `src/os/unix/worker.rs`          |           362 |            415 |   87.23% |
-| `src/protect.rs`                 |           458 |            459 |   99.78% |
-| `src/protect/closed.rs`          |           135 |            138 |   97.83% |
+| `src/os/unix/inherited.rs`       |            97 |            106 |   91.51% |
+| `src/os/unix/screen.rs`          |           411 |            449 |   91.54% |
+| `src/os/unix/terminal.rs`        |         1,043 |          1,168 |   89.30% |
+| `src/os/unix/worker.rs`          |           360 |            418 |   86.12% |
+| `src/protect.rs`                 |           578 |            584 |   98.97% |
+| `src/protect/closed.rs`          |           143 |            146 |   97.95% |
 | `src/protect/folder.rs`          |           136 |            166 |   81.93% |
-| `src/protect/options.rs`         |           148 |            148 |  100.00% |
-| `src/stack.rs`                   |           175 |            175 |  100.00% |
-| `src/worker.rs`                  |           340 |            369 |   92.14% |
+| `src/protect/options.rs`         |           170 |            170 |  100.00% |
+| `src/protect/vec.rs`             |           201 |            230 |   87.39% |
+| `src/screen.rs`                  |           407 |            446 |   91.26% |
+| `src/stack.rs`                   |           218 |            218 |  100.00% |
+| `src/swap.rs`                    |           455 |            481 |   94.59% |
+| `src/worker.rs`                  |           341 |            370 |   92.16% |
