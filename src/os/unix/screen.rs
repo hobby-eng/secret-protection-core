@@ -41,6 +41,8 @@ struct Link {
     /// The process that started it: a child of `fork` has a copy of the queue and no thread.
     pid: u32,
     thread: ThreadId,
+    /// The thread's number in the kernel, on Linux; 0 elsewhere.
+    task: u64,
     requests: mpsc::Sender<Request>,
     handle: JoinHandle<()>,
 }
@@ -167,17 +169,22 @@ pub(crate) fn screen_open(id: usize) -> io::Result<()> {
         .spawn(move || serve(lent, &opened, &queue));
     drop(blocked);
     let handle = handle?;
-    let started = ready
-        .recv()
-        .unwrap_or_else(|_| Err(io::Error::other("the private screen's thread ended")));
+    let (task, started) = ready.recv().unwrap_or_else(|_| {
+        (
+            0,
+            Err(io::Error::other("the private screen's thread ended")),
+        )
+    });
     if let Err(error) = started {
         let _ = handle.join();
+        task_gone(task);
         return Err(error);
     }
     *link = Some(Link {
         owner: id,
         pid: std::process::id(),
         thread: handle.thread().id(),
+        task,
         requests,
         handle,
     });
@@ -185,21 +192,21 @@ pub(crate) fn screen_open(id: usize) -> io::Result<()> {
 }
 
 /// The session's thread: takes its descriptor, the prepared one's copy `lent` where it is the
-/// one to use, tells whether it could, then makes the writes asked of it, in turn, until its
-/// queue closes; the descriptor closes with it.
+/// one to use, tells whether it could and its own number, then makes the writes asked of it, in
+/// turn, until its queue closes; the descriptor closes with it.
 fn serve(
     lent: Option<OwnedFd>,
-    opened: &mpsc::Sender<io::Result<()>>,
+    opened: &mpsc::Sender<(u64, io::Result<()>)>,
     queue: &mpsc::Receiver<Request>,
 ) {
     let output = match open_output_stop().and_then(|()| session_output(lent)) {
         Ok(output) => output,
         Err(error) => {
-            let _ = opened.send(Err(error));
+            let _ = opened.send((own_task(), Err(error)));
             return;
         }
     };
-    let _ = opened.send(Ok(()));
+    let _ = opened.send((own_task(), Ok(())));
     for request in queue {
         let outcome = write_whole(
             &output,
@@ -534,6 +541,7 @@ pub(crate) fn screen_close(id: usize) {
 fn finish(link: Link) {
     let Link {
         thread,
+        task,
         requests,
         handle,
         ..
@@ -541,7 +549,37 @@ fn finish(link: Link) {
     drop(requests);
     if thread != std::thread::current().id() {
         let _ = handle.join();
+        task_gone(task);
     }
+}
+
+/// The calling thread's number in the kernel, on Linux; 0 elsewhere.
+fn own_task() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: gettid only reads the caller's own number.
+        let task = unsafe { libc::gettid() };
+        u64::try_from(task).unwrap_or(0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    0
+}
+
+/// Waits, 100 ms at most, until the kernel no longer counts the joined thread `task`: Linux lets
+/// a join return once the thread's number is cleared, before it takes the thread off the
+/// process's count, so a program that left its screen and then isolated itself could be told it
+/// has two threads. Where `/proc` cannot be read, as after isolation, it waits for nothing.
+fn task_gone(task: u64) {
+    #[cfg(target_os = "linux")]
+    {
+        let entry = format!("/proc/self/task/{task}");
+        let until = Instant::now() + Duration::from_millis(100);
+        while task != 0 && std::path::Path::new(&entry).exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = task;
 }
 
 /// Whether standard output and standard error are one terminal: the same device node, by its file

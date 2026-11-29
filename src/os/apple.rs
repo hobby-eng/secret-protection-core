@@ -691,7 +691,9 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
 }
 
 /// The lowest address of the calling thread's stack: its top less its size, as the thread's own
-/// record gives them; a record that gives none leaves a clearing below `here` nothing to write.
+/// record gives them, raised by a page; a record that gives none leaves a clearing below `here`
+/// nothing to write. The page: on macOS on Apple silicon, whose pages are 16 KiB, a clearing of
+/// the main thread that went 12 KiB above the record's end hit the guard page.
 pub(crate) fn stack_end(here: usize) -> Option<usize> {
     // SAFETY: both calls only read the calling thread's own record.
     let (top, size) = unsafe {
@@ -706,7 +708,7 @@ pub(crate) fn stack_end(here: usize) -> Option<usize> {
     };
     // A caller on another stack, as a coroutine's, gets nothing cleared.
     Some(if (end..top).contains(&here) {
-        end
+        end.saturating_add(super::unix::page_size()).min(here)
     } else {
         here
     })

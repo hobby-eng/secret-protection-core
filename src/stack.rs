@@ -123,13 +123,13 @@ fn run<T>(work: impl FnOnce() -> T) -> T {
 
 /// Overwrites [`CLEARED_STACK_BYTES`] of the calling thread's stack below the caller's frame: on
 /// each thread of a pool after secret work it ran, such as the lanes of a password hash.
-#[inline(never)]
+#[inline(always)]
 pub fn clear_stack() {
     clear_stack_bytes(CLEARED_STACK_BYTES);
 }
 
-/// The stack each step of a clearing overwrites, in a frame of its own.
-const STEP_BYTES: usize = 4 << 10;
+/// The stack a clearing overwrites in each of its steps: a clearing is a number of them.
+pub(crate) const STEP_BYTES: usize = 4 << 10;
 /// What a clearing leaves unwritten above the stack's end that the system names: its guard and what
 /// the system itself writes there, such as a signal's frame.
 pub(crate) const END_MARGIN_BYTES: usize = 16 << 10;
@@ -138,9 +138,17 @@ pub(crate) const END_MARGIN_BYTES: usize = 16 << 10;
 /// 4 KiB, and returns how many it overwrote. It stops 16 KiB above the stack's end where the
 /// system names it (Linux, Android, Apple's systems, Windows, WebAssembly), and clears nothing
 /// where that lookup fails; elsewhere a depth past the stack ends the program at its guard page. A
-/// program passes the depth its secret work reaches.
-#[inline(never)]
+/// program passes the depth its secret work reaches. On x86-64, 32-bit x86 and AArch64 the zeros
+/// go in one pass, every byte from the caller's frame down; elsewhere in frames of 4 KiB.
+#[inline(always)]
 pub fn clear_stack_bytes(bytes: usize) -> usize {
+    crate::os::clear_below_caller(bytes).unwrap_or_else(|| clear_in_frames(bytes))
+}
+
+/// The clearing where no machine code writes it: frames of [`STEP_BYTES`], each below the one
+/// before, whose arrays take the zeros.
+#[inline(never)]
+fn clear_in_frames(bytes: usize) -> usize {
     let here = 0_u8;
     let here = std::hint::black_box(&raw const here) as usize;
     let floor = crate::os::stack_end(here).map_or(0, |end| end.saturating_add(END_MARGIN_BYTES));
@@ -161,9 +169,10 @@ pub fn clear_stack_bytes(bytes: usize) -> usize {
 /// redzones around the array are such bytes, which no write of the program reaches.
 #[cfg_attr(
     target_os = "android",
-    expect(
+    allow(
         clippy::missing_const_for_thread_local,
-        reason = "the initializer is const; clippy 1.99 misreads Android's thread_local! expansion"
+        reason = "the initializer is const; clippy 1.99 reports Android's thread_local! expansion \
+                  in one installation and not in another, so no expectation can hold"
     )
 )]
 mod floor {

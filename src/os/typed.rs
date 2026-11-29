@@ -149,9 +149,10 @@ impl<T: Zeroize> Drop for Typed<T> {
 #[cfg(test)]
 #[cfg_attr(
     target_os = "android",
-    expect(
+    allow(
         clippy::missing_const_for_thread_local,
-        reason = "the initializer is const; clippy 1.99 misreads Android's thread_local! expansion"
+        reason = "the initializer is const; clippy 1.99 reports Android's thread_local! expansion \
+                  in one installation and not in another, so no expectation can hold"
     )
 )]
 mod wiped {

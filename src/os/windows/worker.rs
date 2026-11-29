@@ -739,8 +739,8 @@ impl Drop for Container {
 /// that was initialized. The worker gets its AppContainer, of the less privileged kind, without
 /// ALL APPLICATION PACKAGES, and from its creation the mitigation policies it would otherwise set
 /// on itself after its start-up code: no child process, no extension points, no unknown image.
-/// Its job it still makes itself: Windows nests no job with desktop limits in another, so one
-/// given at creation would fail the start of a launcher that runs in any job.
+/// Its job it still makes itself, as the isolation of any process does, which reads the job's
+/// limits back.
 struct Attributes {
     list: windows_sys::Win32::System::Threading::LPPROC_THREAD_ATTRIBUTE_LIST,
     _memory: Vec<u64>,
