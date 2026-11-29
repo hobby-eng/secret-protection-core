@@ -95,14 +95,19 @@ fn turn_soon(lock: &Mutex<()>) -> Option<MutexGuard<'_, ()>> {
     turn_by(lock, Instant::now() + Duration::from_millis(50))
 }
 
-/// The turn of `lock` by `deadline`, or `None` past it, a free turn included.
+/// The turn of `lock` by `deadline`, or `None` past it, a free turn included, and a turn taken
+/// just as it passed: the work it would let begin is late.
 fn turn_by(lock: &Mutex<()>, deadline: Instant) -> Option<MutexGuard<'_, ()>> {
     while Instant::now() < deadline {
-        match lock.try_lock() {
-            Ok(turn) => return Some(turn),
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => std::thread::yield_now(),
-        }
+        let turn = match lock.try_lock() {
+            Ok(turn) => turn,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::yield_now();
+                continue;
+            }
+        };
+        return (Instant::now() < deadline).then_some(turn);
     }
     None
 }
@@ -226,6 +231,10 @@ impl HiddenTerminal {
             switched: false,
             lease,
         };
+        // Looked at once the claim is up, which a panic hook that seals later finds and puts back.
+        if crate::screen::sealed() {
+            return Err(crate::screen::ending_input());
+        }
         let hidden = (original & !off) | on;
         // A console handler that put the mode back meanwhile ended the reading before it began.
         let handled = || cancelled(lease);
@@ -495,6 +504,34 @@ fn cancelled(lease: Option<u64>) -> bool {
 /// Nothing to wait for on Windows: a console handler restores in the console's turn, which the
 /// panic hook's own restore takes after it.
 pub(crate) const fn handlers_done(_deadline: Instant) {}
+
+/// The panic hook's last pass, once the program's own hook has run: the mode of a claim still
+/// held put back once more, whatever handler put it back before, in the console's turn by
+/// 50 ms; the keys typed meanwhile dropped where it was hidden again, kept where it was back. A
+/// reading still switching may hide it again after: a best effort.
+pub(crate) fn restore_input_finally() {
+    let saved = SAVED.load(Ordering::Acquire);
+    if saved & HELD == 0 {
+        return;
+    }
+    CANCELLED.fetch_max(saved >> LEASE_SHIFT, Ordering::AcqRel);
+    let Some(_turn) = turn_soon(&TURN) else {
+        return;
+    };
+    let input = SAVED_INPUT.load(Ordering::Acquire);
+    let Ok(original) = CONSOLE_MODE::try_from(saved & u64::from(u32::MAX)) else {
+        return;
+    };
+    if SAVED.load(Ordering::Acquire) != saved || input.is_null() || mode(input) == Some(original) {
+        return;
+    }
+    // SAFETY: the claim's own copy of its console input handle, and the mode read before the
+    // switch.
+    unsafe {
+        FlushConsoleInputBuffer(input);
+        SetConsoleMode(input, original);
+    }
+}
 
 /// Puts back the input mode that a hidden console changed, if one has it changed, from a console
 /// control handler, which runs in a thread of its own; the keys waiting are dropped first. The

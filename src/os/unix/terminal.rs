@@ -202,7 +202,15 @@ impl HiddenTerminal {
             switched_by: std::process::id(),
             copies: Vec::new(),
         };
+        // Looked at once the claim is up, which a panic hook that seals later finds and puts back.
+        if crate::screen::sealed() {
+            return Err(crate::screen::ending_input());
+        }
         let mut hidden = hidden_from(&original, ctrl_c);
+        // Each switch only before a handler took the restore up: none hides the terminal again.
+        if terminal.cancelled_by_signal() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         set(input, &hidden)?;
         // tcsetattr succeeds when any one of the changes was made: what reads back decides.
         terminal.unless_cancelled(switched(input, &hidden))?;
@@ -224,6 +232,9 @@ impl HiddenTerminal {
         }
         terminal.draining = Some(hidden);
         hidden.c_cc[libc::VMIN] = 1;
+        if terminal.cancelled_by_signal() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         set(input, &hidden)?;
         terminal.unless_cancelled(switched(input, &hidden))?;
         if terminal.cancelled_by_signal() {
@@ -788,7 +799,21 @@ pub(crate) fn restore_on_signal() {
     }
     // Not counted, it does not act: a new claim or a release would not wait for it.
     if HANDLER.acting.enter() {
-        restore_claim();
+        restore_claim(false);
+        HANDLER.acting.leave();
+    }
+}
+
+/// The panic hook's last pass, once the program's own hook has run: the settings of a claim still
+/// held put back once more, whatever handler did before, the keys typed meanwhile dropped where
+/// they were hidden again, kept where they were back. A reading still switching may hide the
+/// terminal again after it: a best effort, no promise.
+pub(crate) fn restore_input_finally() {
+    if HANDLER.claimed_by.load(Ordering::Acquire) != std::process::id() {
+        return;
+    }
+    if HANDLER.acting.enter() {
+        restore_claim(true);
         HANDLER.acting.leave();
     }
 }
@@ -817,8 +842,20 @@ pub(super) fn open_output_stop() -> io::Result<()> {
     }
 }
 
-/// The restore of the claim the slot holds, its marks scoped to that claim's generation.
-fn restore_claim() {
+/// Takes the restore of the claim `generation` up, without a wait: false where another handler
+/// has it, or has put it back.
+fn take_up(generation: usize) -> bool {
+    let taken = HANDLER.taken.load(Ordering::Acquire);
+    taken != generation
+        && HANDLER
+            .taken
+            .compare_exchange(taken, generation, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+}
+
+/// The restore of the claim the slot holds, its marks scoped to that claim's generation; where it
+/// is the `last` pass, without a mark or a turn, and a terminal already back left as it is.
+fn restore_claim(last: bool) {
     // A few tries: a torn read means a terminal was being claimed meanwhile.
     for _ in 0..4 {
         let before = HANDLER.generation.load(Ordering::Acquire);
@@ -846,13 +883,7 @@ fn restore_claim() {
             HANDLER.cancelled.store(before, Ordering::Release);
             // One handler a claim flushes and puts back, taken without a wait; one that comes
             // meanwhile or after leaves at once, so that no late flush drops the keys typed since.
-            let taken = HANDLER.taken.load(Ordering::Acquire);
-            if taken == before
-                || HANDLER
-                    .taken
-                    .compare_exchange(taken, before, Ordering::AcqRel, Ordering::Acquire)
-                    .is_err()
-            {
+            if !last && !take_up(before) {
                 return;
             }
             // The number is looked at before it is copied, the copy after: closing a copy of
@@ -863,11 +894,17 @@ fn restore_claim() {
                 // SAFETY: fcntl with F_DUPFD_CLOEXEC takes integers; the copy is this call's alone.
                 let pinned = unsafe { libc::fcntl(input, libc::F_DUPFD_CLOEXEC, 3) };
                 if pinned >= 0 {
+                    // The last pass leaves a terminal already back, and its queue, as they are;
+                    // one hidden again loses the keys typed meanwhile, as a reading's end would.
                     back = here(pinned)
-                        && put_back_from_handler(pinned, input_modes, local_modes, keys);
+                        && (last && reads_back(pinned, input_modes, local_modes, keys)
+                            || put_back_from_handler(pinned, input_modes, local_modes, keys));
                     // SAFETY: the copy made above, which nothing else holds.
                     unsafe { libc::close(pinned) };
                 }
+            }
+            if last {
+                return;
             }
             if back {
                 HANDLER.flushed.store(before, Ordering::Release);
@@ -996,19 +1033,38 @@ fn put_back_from_handler(
     }
     // Counted only once the settings read back: a terminal left hidden keeps taking keys that
     // the reading's own restore must then drop.
+    flushed && reads_back(input, usize_of(input_modes), usize_of(local_modes), keys)
+}
+
+/// A mode word as the slot keeps it.
+fn usize_of(modes: libc::tcflag_t) -> usize {
+    usize::try_from(modes).unwrap_or(usize::MAX)
+}
+
+/// Whether the terminal on `input` has the modes and keys a hidden terminal changed as they were,
+/// `PENDIN` and `FLUSHO` aside, which macOS sets by itself when line editing comes back.
+fn reads_back(
+    input: RawFd,
+    input_modes: usize,
+    local_modes: usize,
+    keys: [libc::cc_t; CHANGED_KEYS.len()],
+) -> bool {
+    let (Ok(input_modes), Ok(local_modes)) = (
+        libc::tcflag_t::try_from(input_modes),
+        libc::tcflag_t::try_from(local_modes),
+    ) else {
+        return false;
+    };
     // SAFETY: an all-zero termios is valid, and tcgetattr fills it or fails.
-    let mut back: libc::termios = unsafe { std::mem::zeroed() };
+    let mut now: libc::termios = unsafe { std::mem::zeroed() };
     // SAFETY: as above; tcgetattr touches nothing else.
-    let read_back = unsafe { libc::tcgetattr(input, &mut back) } == 0;
-    flushed
-        && read_back
-        && back.c_iflag == input_modes
-        // As for the reading's own restore: macOS sets PENDIN when line editing comes back.
-        && back.c_lflag & !LOCAL_STATE == local_modes & !LOCAL_STATE
+    let read = unsafe { libc::tcgetattr(input, &mut now) } == 0;
+    read && now.c_iflag == input_modes
+        && now.c_lflag & !LOCAL_STATE == local_modes & !LOCAL_STATE
         && CHANGED_KEYS
             .iter()
             .zip(keys)
-            .all(|(&key, value)| back.c_cc[key] == value)
+            .all(|(&key, value)| now.c_cc[key] == value)
 }
 
 /// A copy of `descriptor` that the caller owns; `None` where the stream is closed.
@@ -1472,6 +1528,45 @@ mod tests {
         assert!(same(&settings(descriptor)?, &before));
         hidden.restore()?;
         assert!(same(&settings(descriptor)?, &before));
+        Ok(())
+    }
+
+    /// The panic hook's last pass leaves a terminal already put back, and the keys typed on it,
+    /// alone; a switch that hid it again after a handler, which a second handler leaves alone, it
+    /// puts back, the keys typed meanwhile dropped.
+    #[test]
+    fn the_last_pass_puts_back_what_a_late_switch_hid() -> io::Result<()> {
+        let _one = one_reading();
+        let (controller, terminal) = pseudo_terminal();
+        let descriptor = terminal.as_raw_fd();
+        let before = settings(descriptor)?;
+        let mut hidden = holding_the_slot(descriptor)?;
+        let hidden_settings = settings(descriptor)?;
+        restore_on_signal();
+        assert!(same(&settings(descriptor)?, &before));
+        let arrived = || {
+            let mut entry = libc::pollfd {
+                fd: descriptor,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: poll reads and writes the one entry, which lives for the call.
+            unsafe { libc::poll(&raw mut entry, 1, 1000) };
+        };
+        type_keys(&controller, b"k\r");
+        arrived();
+        restore_input_finally();
+        let kept = waiting(&terminal) == 2;
+        set(descriptor, &hidden_settings)?;
+        type_keys(&controller, b"x");
+        arrived();
+        restore_on_signal();
+        let still_hidden = same(&settings(descriptor)?, &hidden_settings);
+        restore_input_finally();
+        let back = same(&settings(descriptor)?, &before);
+        let dropped = waiting(&terminal) == 0;
+        hidden.restore()?;
+        assert!(kept && still_hidden && back && dropped);
         Ok(())
     }
 

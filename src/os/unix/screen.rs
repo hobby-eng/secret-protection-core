@@ -445,11 +445,19 @@ fn lock_by<T>(lock: &Mutex<T>, deadline: Option<Instant>) -> io::Result<MutexGua
         return Ok(lock.lock().unwrap_or_else(PoisonError::into_inner));
     };
     while Instant::now() < deadline {
-        match lock.try_lock() {
-            Ok(guard) => return Ok(guard),
-            Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
-            Err(TryLockError::WouldBlock) => std::thread::yield_now(),
+        let guard = match lock.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                std::thread::yield_now();
+                continue;
+            }
+        };
+        // Taken just as the deadline passed, it lets no late work begin.
+        if Instant::now() < deadline {
+            return Ok(guard);
         }
+        break;
     }
     Err(io::ErrorKind::TimedOut.into())
 }

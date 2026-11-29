@@ -13342,7 +13342,7 @@
       "fixCommits": [
         "68f743a",
         "e0c5b6d",
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "evidence": "The same-thread wait and lease lifetime are corrected. The documented cross-thread look-to-read interval remains. See the distinct queue issue AUD-032-API001. With AUD-032-API001: the slot given up before the flush, one restore a claim."
@@ -13392,7 +13392,7 @@
       "fixCommits": [
         "68f743a",
         "e0c5b6d",
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "evidence": "Windows writes now publish their cleanup outcome in the output turn. The original mode/teardown paths still require native Windows console evidence."
@@ -13515,7 +13515,7 @@
       "fixCommits": [
         "68f743a",
         "e0c5b6d",
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "evidence": "The lease-specific flags remain. A successful Windows flush can still be published while restoring mode fails. See AUD-032-API005. With AUD-032-API005: a flush counted only once the settings read back, on Unix and Windows."
@@ -13562,7 +13562,7 @@
       "fixCommits": [
         "480b2a3",
         "7c94269",
-        "b8204c9"
+        "59c77a9"
       ],
       "verificationCommit": null,
       "evidence": "Source checks precede Windows process creation and resume. The exact candidate has no native Windows run."
@@ -13718,7 +13718,7 @@
       "fixCommits": [
         "b5f0ac9",
         "e0c5b6d",
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "evidence": "The retained Linux view verifies same-session admission order in the cleanup helper. Actual abort-profile behavior remains unexecuted. The distinct new admission defect is AUD-032-SEC003."
@@ -13735,7 +13735,7 @@
       "fixCommits": [
         "b5f0ac9",
         "e0c5b6d",
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "evidence": "Partial fix. The ordinary capture and different-tty path pass. Separately held descriptions sharing a tty can still pass the identity check. See AUD-032-SEC001. With AUD-032-SEC001: the session's descriptor held by the session's own thread."
@@ -13767,7 +13767,7 @@
       "fixCommits": [
         "b5f0ac9",
         "e0c5b6d",
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "evidence": "Callback lease accounting and retirement are in place by source. Native Windows acceptance and full descriptor-owner verification remain pending."
@@ -13784,7 +13784,7 @@
       "fixCommits": [
         "b5f0ac9",
         "e0c5b6d",
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "evidence": "The Windows writer publishes successful completion in its ownership turn. Native Windows output mode and overlapping teardown remain unexecuted."
@@ -13861,7 +13861,7 @@
       "fixCommits": [
         "d4dfa0f",
         "650996f",
-        "b8204c9"
+        "59c77a9"
       ],
       "verificationCommit": null,
       "evidence": "The ordinary multi-value destructor-panic test passes. Dropping a later caught payload can still skip the page wipe, and a value whose Zeroize panics misses its Drop. AUD-028-SEC007. Page wipe before later payloads in `650996f` (AUD-028-SEC007, verified); cuts and the WebAssembly backend in `a4f06bd` (AUD-029-SEC007). AUD-027 · AUD-028"
@@ -13952,7 +13952,7 @@
       },
       "fixCommits": [
         "7c94269",
-        "b8204c9"
+        "59c77a9"
       ],
       "verificationCommit": null,
       "evidence": "The new error exposes unconfirmed termination. The duplicate cleanup path can misclassify an already ended child. See AUD-029-API001. No native Windows run. One cleanup owner from `a4f06bd` (AUD-029-API001). AUD-029."
@@ -14028,7 +14028,7 @@
       },
       "fixCommits": [
         "e0c5b6d",
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "evidence": "Readiness-slice checks and writer lifetime accounting improved. The fallback can still block inside write, which the held-output role does not establish. See AUD-029-SEC006. The copy that waited is gone in `4569e0d`: every write goes through a descriptor that does not wait (AUD-029-SEC006). AUD-029."
@@ -14059,7 +14059,7 @@
       },
       "fixCommits": [
         "e0c5b6d",
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "evidence": "Handler quiescence and owned Windows handler copy improve restoration. Unix and Windows normal endpoints can still fall back to unstable handles. See AUD-029-SEC004. Readings own copies of every endpoint from `4569e0d` (AUD-029-SEC004). AUD-029."
@@ -14105,7 +14105,7 @@
       },
       "fixCommits": [
         "e0c5b6d",
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "evidence": "Record extraction is now in place and a wipe is attempted. The padding contract of the new destructor remains open as AUD-029-SEC003. The wipe reads no padding from `4569e0d` (AUD-029-SEC003). AUD-029."
@@ -14120,7 +14120,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "bc6ff77"
+        "a92b47a"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -14136,7 +14136,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "bc6ff77"
+        "a92b47a"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -14152,7 +14152,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14170,7 +14170,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14188,7 +14188,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -14204,7 +14204,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14222,7 +14222,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "b8204c9"
+        "59c77a9"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [
@@ -14240,7 +14240,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "b8204c9"
+        "59c77a9"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14258,7 +14258,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -14274,7 +14274,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [
@@ -14292,7 +14292,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [
@@ -14310,7 +14310,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "e817114"
+        "ead8eed"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -14326,7 +14326,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "bc6ff77"
+        "a92b47a"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [
@@ -14344,7 +14344,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "e817114"
+        "ead8eed"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -14360,7 +14360,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "e817114"
+        "ead8eed"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -14376,7 +14376,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "e817114"
+        "ead8eed"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -14392,7 +14392,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "e817114"
+        "ead8eed"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -14408,7 +14408,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "e817114"
+        "ead8eed"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -14424,7 +14424,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "bc6ff77"
+        "a92b47a"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14442,7 +14442,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14460,7 +14460,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -14476,7 +14476,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14494,7 +14494,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14512,7 +14512,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "b8204c9"
+        "59c77a9"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14530,7 +14530,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14548,7 +14548,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "bc6ff77"
+        "a92b47a"
       ],
       "verificationCommit": "b3ae23971a6526040580b79073bc3955ea23ee05",
       "relatedIds": [
@@ -14566,7 +14566,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "bc6ff77"
+        "a92b47a"
       ],
       "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [],
@@ -14582,7 +14582,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "e817114"
+        "ead8eed"
       ],
       "verificationCommit": "b3ae23971a6526040580b79073bc3955ea23ee05",
       "relatedIds": [
@@ -14600,7 +14600,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "e817114"
+        "ead8eed"
       ],
       "verificationCommit": "b3ae23971a6526040580b79073bc3955ea23ee05",
       "relatedIds": [],
@@ -14616,7 +14616,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "e817114"
+        "ead8eed"
       ],
       "verificationCommit": "b3ae23971a6526040580b79073bc3955ea23ee05",
       "relatedIds": [],
@@ -14632,7 +14632,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14652,7 +14652,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14672,7 +14672,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14693,7 +14693,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "b8204c9"
+        "59c77a9"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14713,7 +14713,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -14729,7 +14729,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "bc6ff77"
+        "a92b47a"
       ],
       "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [
@@ -14747,7 +14747,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "bc6ff77"
+        "a92b47a"
       ],
       "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [
@@ -14765,8 +14765,8 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "7a9af50",
-        "e817114"
+        "ff3664c",
+        "ead8eed"
       ],
       "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [
@@ -14784,7 +14784,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "e817114"
+        "ead8eed"
       ],
       "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [
@@ -14802,7 +14802,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "e817114"
+        "ead8eed"
       ],
       "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [],
@@ -14818,7 +14818,7 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14838,7 +14838,7 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "b8204c9"
+        "59c77a9"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14856,13 +14856,13 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-031-SEC002"
       ],
-      "evidence": "The panic hook seals the session word itself (`SEALED`, one `fetch_or`), which every entry's compare-exchange from ENTERING to UP and every write's look read: from then on no session goes up, no write is taken but a leave's clearing, no screen is entered and no hidden reading opens; an ordinary leave still clears what it showed, and so does an entry whose switch the seal cut short, in part or whole, as any entry whose switch cannot be written, the hook waits by its deadline for a signal handler at work and puts the terminal back once more after the program's own hook, and session numbers are refused once they run out. Tests in processes of their own: `the_hook_shuts_out_a_screen_still_entering`, `the_hook_seals_a_screen_just_put_up` (the entry held after UP and the hook held just after its seal), `an_ordinary_leave_after_the_seal_clears_what_it_showed` (the hook held after its seal, the ordinary leave first), `the_hook_keeps_its_deadline_beside_a_waiting_leave` (Linux), `the_hooks_clearing_comes_after_an_admitted_write`; the release-profile example (`panic = \"abort\"`) on a pseudo-terminal in three modes, `reenter` reporting through a file that the owner's ordinary leave went through and its new screen was refused, `stopped` ending without the abort where its writer did not wait. Mutants of the seal, the write's seal check, a skipped clearing of an ordinary leave once sealed, the reading's refusal once sealed and the hook's own leave are killed. See AUD-032. src/screen.rs:108."
+      "evidence": "The panic hook seals the session word itself (`SEALED`, one `fetch_or`), which every entry's compare-exchange from ENTERING to UP and every write's look read: from then on no session goes up, no write is taken but a leave's clearing, no screen is entered and no hidden reading opens, which looks at the seal once its claim is up and before each step of its switch at the handler's mark, `read_hidden_line` refusing before it waits for a reading at work; the hook's last pass, once the program's own hook has run, puts a terminal hidden again back, the keys typed meanwhile dropped, and leaves one already back with its keys, a best effort for a switch begun before the seal (`the_last_pass_puts_back_what_a_late_switch_hid`); an ordinary leave still clears what it showed, and so does an entry whose switch the seal cut short, in part or whole, as any entry whose switch cannot be written, the hook waits by its deadline for a signal handler at work and puts the terminal back once more after the program's own hook, and session numbers are refused once they run out. Tests in processes of their own: `the_hook_shuts_out_a_screen_still_entering`, `the_hook_seals_a_screen_just_put_up` (the entry held after UP and the hook held just after its seal), `an_ordinary_leave_after_the_seal_clears_what_it_showed` (the hook held after its seal, the ordinary leave first), `the_hook_keeps_its_deadline_beside_a_waiting_leave` (Linux), `the_hooks_clearing_comes_after_an_admitted_write`; the release-profile example (`panic = \"abort\"`) on a pseudo-terminal in three modes, `reenter` reporting through a file that the owner's ordinary leave went through and its new screen was refused, `stopped` ending without the abort where its writer did not wait. Mutants of the seal, the write's seal check, a skipped clearing of an ordinary leave once sealed, the reading's refusal once sealed and the hook's own leave are killed. See AUD-032. src/screen.rs:108."
     },
     {
       "id": "AUD-032-API001",
@@ -14874,7 +14874,7 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14892,7 +14892,7 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14910,11 +14910,11 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "The prompt goes only to a stream that is the reading's terminal by its node (`terminal_node`), not its device number. See AUD-032. src/os/unix/terminal.rs:123."
+      "evidence": "The prompt goes first to a stream that is the reading's very terminal, told by its node (`terminal_node`), not its device number, and only where none is to another terminal open for writing, as API.md says; `one_terminal_is_told_from_another` checks the node comparison, not the whole order. See AUD-032. src/os/unix/terminal.rs:123."
     },
     {
       "id": "AUD-032-API004",
@@ -14926,7 +14926,7 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14944,7 +14944,7 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14962,7 +14962,7 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "b8204c9"
+        "59c77a9"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14980,7 +14980,7 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "e817114"
+        "ead8eed"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14998,7 +14998,7 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "7a9af50"
+        "ff3664c"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -15014,7 +15014,7 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "e817114"
+        "ead8eed"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -15030,7 +15030,7 @@
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
       "fixCommits": [
-        "227df4a"
+        "219bb3d"
       ],
       "verificationCommit": null,
       "relatedIds": [],

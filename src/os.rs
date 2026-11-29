@@ -70,9 +70,9 @@ pub(crate) use unix::{ErrorTo, PAUSE, pseudo_terminal, set_nonblocking_for_test}
 #[cfg(unix)]
 pub(crate) use unix::{
     HiddenTerminal, WorkerProcess, close_inherited, handlers_done, input_bytes, keeping_errno,
-    leave_terminal, open_channels, output_on_screen, restore_input_on_signal, run_on_stack,
-    screen_close, screen_mode_back, screen_open, screen_prepare, screen_text, screen_write,
-    starts_clean, worker_streams, write_secret,
+    leave_terminal, open_channels, output_on_screen, restore_input_finally,
+    restore_input_on_signal, run_on_stack, screen_close, screen_mode_back, screen_open,
+    screen_prepare, screen_text, screen_write, starts_clean, worker_streams, write_secret,
 };
 #[cfg(not(any(unix, windows)))]
 pub(crate) use unsupported::{
@@ -81,9 +81,9 @@ pub(crate) use unsupported::{
 #[cfg(windows)]
 pub(crate) use windows::{
     HiddenTerminal, WorkerProcess, enter, evidence, handlers_done, input_bytes, keeping_errno,
-    leave_terminal, open_channels, output_on_screen, restore_input_on_signal, run_on_stack,
-    screen_close, screen_mode_back, screen_open, screen_prepare, screen_text, screen_write,
-    starts_clean, worker_streams, write_secret,
+    leave_terminal, open_channels, output_on_screen, restore_input_finally,
+    restore_input_on_signal, run_on_stack, screen_close, screen_mode_back, screen_open,
+    screen_prepare, screen_text, screen_write, starts_clean, worker_streams, write_secret,
 };
 
 /// Lets the panics `caught` while values were wiped or dropped go: the first goes on unwinding;

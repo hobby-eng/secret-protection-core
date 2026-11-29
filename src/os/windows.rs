@@ -74,8 +74,8 @@ use windows_sys::core::{PCWSTR, w};
 
 pub(crate) use console::{
     HiddenTerminal, handlers_done, input_bytes, keeping_errno, output_on_screen,
-    restore_on_signal as restore_input_on_signal, screen_close, screen_mode_back, screen_open,
-    screen_prepare, screen_text, screen_write,
+    restore_input_finally, restore_on_signal as restore_input_on_signal, screen_close,
+    screen_mode_back, screen_open, screen_prepare, screen_text, screen_write,
 };
 pub(crate) use worker::{WorkerProcess, leave_terminal, starts_clean, worker_streams};
 

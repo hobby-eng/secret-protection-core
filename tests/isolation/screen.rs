@@ -78,7 +78,7 @@ extern "C" fn on_interrupt(_: libc::c_int) {
 /// in the ordinary code after it, clears the screen.
 pub(crate) fn terminal_signal_role() {
     let Some((controller, terminal)) = pseudo_terminal() else {
-        crate::support::skip_role("no pseudo-terminal");
+        crate::support::skip_role_off_ci("no pseudo-terminal");
     };
     // SAFETY: dup, dup2, setsid, signal and ioctl take integers; the descriptors are this
     // process's.
@@ -161,7 +161,7 @@ pub(crate) fn a_child_of_fork_leaves_its_parents_terminal_alone() {
 /// parent's screen stays up and its terminal switched, until the parent leaves and restores.
 pub(crate) fn fork_guards_role() {
     let Some((controller, terminal)) = pseudo_terminal() else {
-        crate::support::skip_role("no pseudo-terminal");
+        crate::support::skip_role_off_ci("no pseudo-terminal");
     };
     // SAFETY: dup and dup2 take integers; the descriptors are this process's.
     let saved_error = unsafe {
@@ -238,7 +238,7 @@ pub(crate) fn screen_session_role() {
     let (Some((first_controller, first)), Some((second_controller, second))) =
         (pseudo_terminal(), pseudo_terminal())
     else {
-        crate::support::skip_role("no pseudo-terminal");
+        crate::support::skip_role_off_ci("no pseudo-terminal");
     };
     // SAFETY: dup and dup2 take integers; the descriptors are this process's.
     let saved_error = unsafe {
@@ -312,7 +312,7 @@ pub(crate) fn ctrl_c_on_a_stopped_terminal_is_handled_by_another_thread() {
 pub(crate) fn screen_ctrl_c_role() {
     use std::sync::Mutex;
     let Some((controller, terminal)) = pseudo_terminal() else {
-        crate::support::skip_role("no pseudo-terminal");
+        crate::support::skip_role_off_ci("no pseudo-terminal");
     };
     // SAFETY: setsid and ioctl take integers; sigemptyset, sigaddset and pthread_sigmask write and
     // read a set that lives for the calls; dup and dup2 take this process's descriptors.
@@ -523,7 +523,7 @@ pub(crate) fn screen_lent_role() {
     let (Some((controller, terminal)), Some((other_controller, other))) =
         (pseudo_terminal(), pseudo_terminal())
     else {
-        crate::support::skip_role("no pseudo-terminal");
+        crate::support::skip_role_off_ci("no pseudo-terminal");
     };
     // SAFETY: alarm, dup and dup2 take integers; the descriptors are this process's.
     let saved_error = unsafe {
@@ -595,7 +595,7 @@ pub(crate) fn a_screen_prepared_before_isolation_writes_without_waiting() {
 #[cfg(target_os = "linux")]
 pub(crate) fn screen_prepared_role() {
     let Some((controller, terminal)) = pseudo_terminal() else {
-        crate::support::skip_role("no pseudo-terminal");
+        crate::support::skip_role_off_ci("no pseudo-terminal");
     };
     // SAFETY: dup and dup2 take integers; the descriptors are this process's.
     let saved_error = unsafe {
@@ -733,7 +733,7 @@ pub(crate) fn a_private_screen_not_prepared_is_refused_after_isolation() {
 #[cfg(target_os = "linux")]
 pub(crate) fn screen_isolated_role() {
     let Some((controller, terminal)) = pseudo_terminal() else {
-        crate::support::skip_role("no pseudo-terminal");
+        crate::support::skip_role_off_ci("no pseudo-terminal");
     };
     let mut name = [0 as libc::c_char; 256];
     // SAFETY: ttyname_r writes a NUL-terminated name of at most the buffer's length into it.
@@ -813,7 +813,7 @@ pub(crate) fn a_clearing_the_handler_could_not_write_is_written_by_the_leave() {
 #[cfg(target_os = "linux")]
 pub(crate) fn screen_held_role() {
     let Some((controller, terminal)) = pseudo_terminal() else {
-        crate::support::skip_role("no pseudo-terminal");
+        crate::support::skip_role_off_ci("no pseudo-terminal");
     };
     // SAFETY: dup and dup2 take integers; the descriptors are this process's.
     let saved_error = unsafe {
@@ -1011,7 +1011,7 @@ pub(crate) fn screen_tables_role() {
     let (Some((controller, terminal)), Some((other_controller, other))) =
         (pseudo_terminal(), pseudo_terminal())
     else {
-        crate::support::skip_role("no pseudo-terminal");
+        crate::support::skip_role_off_ci("no pseudo-terminal");
     };
     let mut name = [0 as libc::c_char; 256];
     // SAFETY: ttyname_r writes a NUL-terminated name of at most the buffer's length into it; open
@@ -1182,7 +1182,7 @@ pub(crate) fn a_reading_pselect_cannot_wait_on_is_refused() {
 #[cfg(unix)]
 pub(crate) fn hidden_reach_role() {
     let Some((_controller, terminal)) = pseudo_terminal() else {
-        crate::support::skip_role("no pseudo-terminal");
+        crate::support::skip_role_off_ci("no pseudo-terminal");
     };
     let wanted = libc::rlim_t::try_from(libc::FD_SETSIZE + 16).unwrap();
     let mut limit = libc::rlimit {

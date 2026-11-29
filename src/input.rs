@@ -209,6 +209,13 @@ pub enum LineEnd {
 /// panic hook that puts the terminal back. Keys, errors and which terminal: docs/API.md.
 #[cfg(any(unix, windows))]
 pub fn read_hidden_line(prompt: &str, line: &mut SecretLine) -> io::Result<LineEnd> {
+    // Refused at once once a panic hook sealed, with no wait for a reading at work; the switch
+    // looks again once its claim is up.
+    crate::screen::restore_on_abort();
+    if crate::screen::sealed() {
+        line.clear();
+        return Err(crate::screen::ending_input());
+    }
     // One reading at a time: a second would take the first's hidden settings for the ones to
     // restore.
     static READING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -216,10 +223,6 @@ pub fn read_hidden_line(prompt: &str, line: &mut SecretLine) -> io::Result<LineE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     line.clear();
-    crate::screen::restore_on_abort();
-    if crate::screen::sealed() {
-        return Err(crate::screen::ending_input());
-    }
     // Each character passes through the stack on its way into the line: wiped after.
     let ended = crate::stack::with_cleared(READING_STACK_BYTES, || {
         let mut terminal = crate::os::HiddenTerminal::open(CtrlC::Key)?;

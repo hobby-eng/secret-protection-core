@@ -310,11 +310,16 @@ fn leaving_turn(deadline: Option<Instant>) -> Option<MutexGuard<'static, ()>> {
         return Some(LEAVING.lock().unwrap_or_else(PoisonError::into_inner));
     };
     while Instant::now() < deadline {
-        match LEAVING.try_lock() {
-            Ok(turn) => return Some(turn),
-            Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
-        }
+        let turn = match LEAVING.try_lock() {
+            Ok(turn) => turn,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+        };
+        // A turn taken just as the deadline passed lets no late work begin.
+        return (Instant::now() < deadline).then_some(turn);
     }
     None
 }
@@ -353,9 +358,10 @@ pub(crate) fn restore_on_abort() {
         std::panic::set_hook(Box::new(move |info| {
             let _ = abort_cleanup(Instant::now() + Duration::from_secs(1));
             previous(info);
-            // Again, for a reading switched while the program's own hook ran.
-            restore_terminal_on_signal();
+            // Once a handler at work is done, the settings once more, for a reading that switched
+            // while the program's own hook ran: a best effort.
             crate::os::handlers_done(Instant::now() + Duration::from_millis(500));
+            crate::os::restore_input_finally();
         }));
     });
 }
@@ -551,8 +557,18 @@ mod tests {
             entered
         });
         let entered_after = PrivateScreen::enter().is_ok();
-        // No hidden reading opens either, whatever the terminal.
+        // No hidden reading opens either, whatever the terminal, and the switch itself refuses
+        // once its claim is up.
         let reading = crate::HiddenInput::open(crate::CtrlC::Key).map(drop);
+        let switch = crate::os::HiddenTerminal::on(
+            terminal.as_raw_fd(),
+            Some(terminal.as_raw_fd()),
+            crate::CtrlC::Key,
+        )
+        .map(drop)
+        .map_err(|error| error.to_string());
+        let mut line = crate::SecretLine::with_capacity(8);
+        let line_read = crate::read_hidden_line("", &mut line).map_err(|error| error.to_string());
         drop(error);
         let shown = shown(&controller);
         assert!(entered.is_err() && !entered_after, "{shown:?}");
@@ -566,6 +582,18 @@ mod tests {
                 .as_deref()
                 .is_some_and(|why| why.contains("ending after a panic")),
             "{refused:?}"
+        );
+        assert!(
+            switch
+                .as_ref()
+                .is_err_and(|why| why.contains("ending after a panic")),
+            "{switch:?}"
+        );
+        assert!(
+            line_read
+                .as_ref()
+                .is_err_and(|why| why.contains("ending after a panic")),
+            "{line_read:?}"
         );
     }
 
