@@ -13333,7 +13333,7 @@
     {
       "id": "AUD-026-SEC002",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "A returning Unix signal handler can restore echo before a pending read starts",
       "foundIn": {
         "auditId": "AUD-026",
@@ -13342,10 +13342,10 @@
       "fixCommits": [
         "68f743a",
         "e0c5b6d",
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
-      "evidence": "The same-thread wait and lease lifetime are corrected. The documented cross-thread look-to-read interval remains. See the distinct queue issue AUD-032-API001."
+      "evidence": "The same-thread wait and lease lifetime are corrected. The documented cross-thread look-to-read interval remains. See the distinct queue issue AUD-032-API001. With AUD-032-API001: the slot given up before the flush, one restore a claim."
     },
     {
       "id": "AUD-026-SEC003",
@@ -13392,7 +13392,7 @@
       "fixCommits": [
         "68f743a",
         "e0c5b6d",
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "evidence": "Windows writes now publish their cleanup outcome in the output turn. The original mode/teardown paths still require native Windows console evidence."
@@ -13506,7 +13506,7 @@
     {
       "id": "AUD-026-SEC013",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Signal cleanup publishes successful restoration after an unchecked attempt",
       "foundIn": {
         "auditId": "AUD-026",
@@ -13515,10 +13515,10 @@
       "fixCommits": [
         "68f743a",
         "e0c5b6d",
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
-      "evidence": "The lease-specific flags remain. A successful Windows flush can still be published while restoring mode fails. See AUD-032-API005."
+      "evidence": "The lease-specific flags remain. A successful Windows flush can still be published while restoring mode fails. See AUD-032-API005. With AUD-032-API005: a flush counted only once the settings read back, on Unix and Windows."
     },
     {
       "id": "AUD-027-API001",
@@ -13562,7 +13562,7 @@
       "fixCommits": [
         "480b2a3",
         "7c94269",
-        "779665c"
+        "b8204c9"
       ],
       "verificationCommit": null,
       "evidence": "Source checks precede Windows process creation and resume. The exact candidate has no native Windows run."
@@ -13718,7 +13718,7 @@
       "fixCommits": [
         "b5f0ac9",
         "e0c5b6d",
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "evidence": "The retained Linux view verifies same-session admission order in the cleanup helper. Actual abort-profile behavior remains unexecuted. The distinct new admission defect is AUD-032-SEC003."
@@ -13726,7 +13726,7 @@
     {
       "id": "AUD-027-SEC003",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "PrivateScreen does not retain the output it validated",
       "foundIn": {
         "auditId": "AUD-027",
@@ -13735,10 +13735,10 @@
       "fixCommits": [
         "b5f0ac9",
         "e0c5b6d",
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
-      "evidence": "Partial fix. The ordinary capture and different-tty path pass. Separately held descriptions sharing a tty can still pass the identity check. See AUD-032-SEC001."
+      "evidence": "Partial fix. The ordinary capture and different-tty path pass. Separately held descriptions sharing a tty can still pass the identity check. See AUD-032-SEC001. With AUD-032-SEC001: the session's descriptor held by the session's own thread."
     },
     {
       "id": "AUD-027-SEC004",
@@ -13767,7 +13767,7 @@
       "fixCommits": [
         "b5f0ac9",
         "e0c5b6d",
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "evidence": "Callback lease accounting and retirement are in place by source. Native Windows acceptance and full descriptor-owner verification remain pending."
@@ -13784,7 +13784,7 @@
       "fixCommits": [
         "b5f0ac9",
         "e0c5b6d",
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "evidence": "The Windows writer publishes successful completion in its ownership turn. Native Windows output mode and overlapping teardown remain unexecuted."
@@ -13861,7 +13861,7 @@
       "fixCommits": [
         "d4dfa0f",
         "650996f",
-        "779665c"
+        "b8204c9"
       ],
       "verificationCommit": null,
       "evidence": "The ordinary multi-value destructor-panic test passes. Dropping a later caught payload can still skip the page wipe, and a value whose Zeroize panics misses its Drop. AUD-028-SEC007. Page wipe before later payloads in `650996f` (AUD-028-SEC007, verified); cuts and the WebAssembly backend in `a4f06bd` (AUD-029-SEC007). AUD-027 · AUD-028"
@@ -13952,7 +13952,7 @@
       },
       "fixCommits": [
         "7c94269",
-        "779665c"
+        "b8204c9"
       ],
       "verificationCommit": null,
       "evidence": "The new error exposes unconfirmed termination. The duplicate cleanup path can misclassify an already ended child. See AUD-029-API001. No native Windows run. One cleanup owner from `a4f06bd` (AUD-029-API001). AUD-029."
@@ -14028,7 +14028,7 @@
       },
       "fixCommits": [
         "e0c5b6d",
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "evidence": "Readiness-slice checks and writer lifetime accounting improved. The fallback can still block inside write, which the held-output role does not establish. See AUD-029-SEC006. The copy that waited is gone in `4569e0d`: every write goes through a descriptor that does not wait (AUD-029-SEC006). AUD-029."
@@ -14059,7 +14059,7 @@
       },
       "fixCommits": [
         "e0c5b6d",
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "evidence": "Handler quiescence and owned Windows handler copy improve restoration. Unix and Windows normal endpoints can still fall back to unstable handles. See AUD-029-SEC004. Readings own copies of every endpoint from `4569e0d` (AUD-029-SEC004). AUD-029."
@@ -14105,7 +14105,7 @@
       },
       "fixCommits": [
         "e0c5b6d",
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "evidence": "Record extraction is now in place and a wipe is attempted. The padding contract of the new destructor remains open as AUD-029-SEC003. The wipe reads no padding from `4569e0d` (AUD-029-SEC003). AUD-029."
@@ -14120,7 +14120,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "b538926"
+        "bc6ff77"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -14136,7 +14136,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "b538926"
+        "bc6ff77"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -14152,7 +14152,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14170,7 +14170,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14188,7 +14188,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -14204,7 +14204,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14222,7 +14222,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "779665c"
+        "b8204c9"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [
@@ -14240,7 +14240,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "779665c"
+        "b8204c9"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14258,7 +14258,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -14274,7 +14274,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [
@@ -14292,7 +14292,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [
@@ -14310,7 +14310,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "9fbaeb2"
+        "e817114"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -14326,7 +14326,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "b538926"
+        "bc6ff77"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [
@@ -14344,7 +14344,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "9fbaeb2"
+        "e817114"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -14360,7 +14360,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "9fbaeb2"
+        "e817114"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -14376,7 +14376,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "9fbaeb2"
+        "e817114"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -14392,7 +14392,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "9fbaeb2"
+        "e817114"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -14408,7 +14408,7 @@
         "commit": "9966e1663bf275a12c3d60b7270dc7ceef4b99aa"
       },
       "fixCommits": [
-        "9fbaeb2"
+        "e817114"
       ],
       "verificationCommit": "9e834f23adc6939fc5a0edd26100cadd23f466b4",
       "relatedIds": [],
@@ -14424,7 +14424,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "b538926"
+        "bc6ff77"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14442,7 +14442,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14460,7 +14460,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -14476,7 +14476,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14494,7 +14494,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14512,7 +14512,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "779665c"
+        "b8204c9"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14530,7 +14530,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14548,7 +14548,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "b538926"
+        "bc6ff77"
       ],
       "verificationCommit": "b3ae23971a6526040580b79073bc3955ea23ee05",
       "relatedIds": [
@@ -14566,7 +14566,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "b538926"
+        "bc6ff77"
       ],
       "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [],
@@ -14582,7 +14582,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "9fbaeb2"
+        "e817114"
       ],
       "verificationCommit": "b3ae23971a6526040580b79073bc3955ea23ee05",
       "relatedIds": [
@@ -14600,7 +14600,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "9fbaeb2"
+        "e817114"
       ],
       "verificationCommit": "b3ae23971a6526040580b79073bc3955ea23ee05",
       "relatedIds": [],
@@ -14616,7 +14616,7 @@
         "commit": "9e834f23adc6939fc5a0edd26100cadd23f466b4"
       },
       "fixCommits": [
-        "9fbaeb2"
+        "e817114"
       ],
       "verificationCommit": "b3ae23971a6526040580b79073bc3955ea23ee05",
       "relatedIds": [],
@@ -14625,14 +14625,14 @@
     {
       "id": "AUD-031-SEC001",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "Unix private screen descriptor ownership does not follow the thread table",
       "foundIn": {
         "auditId": "AUD-031",
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14640,7 +14640,7 @@
         "AUD-028-SEC002",
         "AUD-030-SEC001"
       ],
-      "evidence": "Partial fix. Node and access checks refuse another tty and mismatched file flags. Linux role screen-tables passed. Independently owned descriptions can still satisfy the checks, including on close. See AUD-032-SEC001."
+      "evidence": "Partial fix. Node and access checks refuse another tty and mismatched file flags. Linux role screen-tables passed. Independently owned descriptions can still satisfy the checks, including on close. See AUD-032-SEC001. With AUD-032-SEC001: the session's descriptor held by the session's own thread."
     },
     {
       "id": "AUD-031-SEC002",
@@ -14652,7 +14652,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14672,7 +14672,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14693,7 +14693,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "779665c"
+        "b8204c9"
       ],
       "verificationCommit": null,
       "relatedIds": [
@@ -14713,7 +14713,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "4c54700"
+        "7a9af50"
       ],
       "verificationCommit": null,
       "relatedIds": [],
@@ -14729,7 +14729,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "b538926"
+        "bc6ff77"
       ],
       "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [
@@ -14747,7 +14747,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "b538926"
+        "bc6ff77"
       ],
       "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [
@@ -14765,8 +14765,8 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "4c54700",
-        "9fbaeb2"
+        "7a9af50",
+        "e817114"
       ],
       "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [
@@ -14784,7 +14784,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "9fbaeb2"
+        "e817114"
       ],
       "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [
@@ -14802,7 +14802,7 @@
         "commit": "b3ae23971a6526040580b79073bc3955ea23ee05"
       },
       "fixCommits": [
-        "9fbaeb2"
+        "e817114"
       ],
       "verificationCommit": "145ed8ab5833c24fab79a1df17406188fbd91f1e",
       "relatedIds": [],
@@ -14811,204 +14811,230 @@
     {
       "id": "AUD-032-SEC001",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "Unix terminal checks validate a device instead of the descriptor owner",
       "foundIn": {
         "auditId": "AUD-032",
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "7a9af50"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-031-SEC001",
         "AUD-026-SEC003",
         "AUD-027-SEC003"
       ],
-      "evidence": "See AUD-032. src/os/unix/screen.rs:53."
+      "evidence": "HiddenInput is neither Send nor Sync (a compile_fail doctest for each), so its descriptors are used in the table it was opened in. On Unix each private screen session has a thread of its own, started by `enter` from the entering thread and ended, joined, by the leave or the drop; it takes a copy (`F_DUPFD_CLOEXEC`) of the prepared descriptor, lent only by the thread that prepared it, and uses the copy only where it is that terminal open for writing alone without waiting, else opens the terminal anew; a second `prepare` on another thread is refused; makes every write in order and closes its descriptor in its own table. `prepare` starts no thread. Role `screen-tables`, the foreign table filled by the same terminal open to wait and by another terminal: writes from there reach the screen's terminal only, a drop there closes nothing, screens entered there use descriptors of their own, also where the numbers name the same terminal open without waiting by another holder who then sets it to wait (a write still gives up once stopped), `prepare` on another thread is refused, a handler there leaves both terminals alone, and under `CI` the role fails where no table of its own can be had; role `screen-lent`: with standard error moved to another terminal the screen goes there, and with the prepared descriptor set to wait the terminal is opened anew; role `screen-prepared`: a screen left before isolation leaves no thread, `whole_process` holds, and the screen thread started after isolation has the main thread's Seccomp, Seccomp_filters and NoNewPrivs and blocks every signal but SIGTTOU. The thread starts with every signal blocked and opens SIGTTOU itself, so that SIGTTOU is open there even where the entering thread blocked it, and the entering thread's mask never opens meanwhile. Mutants of the handler's node check, the lent copy's check, the lender's thread check, the second `prepare`'s thread check and the thread's mask are killed. See AUD-032. src/os/unix/screen.rs:53."
     },
     {
       "id": "AUD-032-SEC002",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "Linux Worker uses its channels and process handle from the calling file table",
       "foundIn": {
         "auditId": "AUD-032",
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "b8204c9"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-031-SEC001"
       ],
-      "evidence": "See AUD-032. src/worker.rs:31."
+      "evidence": "Worker is neither Send nor Sync (a compile_fail doctest for each): the thread that started it alone calls, ends and drops it, in the table its channels and process descriptor were made in. See AUD-032. src/worker.rs:31."
     },
     {
       "id": "AUD-032-SEC003",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "title": "An ordinary leave can reopen screen admission during a panic hook",
       "foundIn": {
         "auditId": "AUD-032",
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "7a9af50"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-031-SEC002"
       ],
-      "evidence": "See AUD-032. src/screen.rs:108."
+      "evidence": "The panic hook seals the session word itself (`SEALED`, one `fetch_or`), which every entry's compare-exchange from ENTERING to UP and every write's look read: from then on no session goes up, no write is taken but a leave's clearing, no screen is entered and no hidden reading opens; an ordinary leave still clears what it showed, and so does an entry whose switch the seal cut short, in part or whole, as any entry whose switch cannot be written, the hook waits by its deadline for a signal handler at work and puts the terminal back once more after the program's own hook, and session numbers are refused once they run out. Tests in processes of their own: `the_hook_shuts_out_a_screen_still_entering`, `the_hook_seals_a_screen_just_put_up` (the entry held after UP and the hook held just after its seal), `an_ordinary_leave_after_the_seal_clears_what_it_showed` (the hook held after its seal, the ordinary leave first), `the_hook_keeps_its_deadline_beside_a_waiting_leave` (Linux), `the_hooks_clearing_comes_after_an_admitted_write`; the release-profile example (`panic = \"abort\"`) on a pseudo-terminal in three modes, `reenter` reporting through a file that the owner's ordinary leave went through and its new screen was refused, `stopped` ending without the abort where its writer did not wait. Mutants of the seal, the write's seal check, a skipped clearing of an ordinary leave once sealed, the reading's refusal once sealed and the hook's own leave are killed. See AUD-032. src/screen.rs:108."
     },
     {
       "id": "AUD-032-API001",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Unix ordinary restore can discard input already returned to the terminal",
       "foundIn": {
         "auditId": "AUD-032",
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "7a9af50"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-031-API003"
       ],
-      "evidence": "See AUD-032. src/os/unix/terminal.rs:382."
+      "evidence": "A reading's restore gives the handler's slot up before its flush; one handler a claim acts, taken by a compare-exchange without a wait, one that comes meanwhile or after leaving at once, so a second signal keeps the keys typed after the first restore; the panic hook waits by its deadline for the one at work (`keys_typed_after_a_handlers_restore_stay_for_the_next_reader`, its mutant killed), and counts its flush only once the settings read back, `PENDIN` and `FLUSHO` aside, which macOS sets by itself. The handler looks at the number by `fstat` before it copies it. See AUD-032. src/os/unix/terminal.rs:382."
     },
     {
       "id": "AUD-032-API002",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Foreign HiddenInput drop leaves the input claim occupied after recovery",
       "foundIn": {
         "auditId": "AUD-032",
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "7a9af50"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-031-SEC001"
       ],
-      "evidence": "See AUD-032. src/os/unix/terminal.rs:175."
+      "evidence": "A HiddenInput cannot be dropped on another thread: it is neither Send nor Sync, and the foreign-drop path is gone. See AUD-032. src/os/unix/terminal.rs:175."
     },
     {
       "id": "AUD-032-API003",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Unix hidden prompt uses the device number as full terminal identity",
       "foundIn": {
         "auditId": "AUD-032",
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "7a9af50"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "See AUD-032. src/os/unix/terminal.rs:123."
+      "evidence": "The prompt goes only to a stream that is the reading's terminal by its node (`terminal_node`), not its device number. See AUD-032. src/os/unix/terminal.rs:123."
     },
     {
       "id": "AUD-032-API004",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Windows hidden input can flush after a handler restored it during open",
       "foundIn": {
         "auditId": "AUD-032",
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "7a9af50"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-031-API003"
       ],
-      "evidence": "See AUD-032. src/os/windows/console.rs:210."
+      "evidence": "The Windows switch looks at the handler's mark in the console's turn before `SetConsoleMode` and ends `Interrupted` without switching; a handler restores a claim once. No native run. See AUD-032. src/os/windows/console.rs:210."
     },
     {
       "id": "AUD-032-API005",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Windows rollback can record a flush while leaving hidden mode active",
       "foundIn": {
         "auditId": "AUD-032",
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "7a9af50"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-026-SEC013"
       ],
-      "evidence": "See AUD-032. src/os/windows/console.rs:445."
+      "evidence": "A Windows handler marks its flush only once `SetConsoleMode` succeeded and the mode reads back; the Unix handler likewise reads its settings back. No native run for Windows. See AUD-032. src/os/windows/console.rs:445."
     },
     {
       "id": "AUD-032-API006",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Windows report watchdog setup bypasses the final startup deadline classification",
       "foundIn": {
         "auditId": "AUD-032",
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "b8204c9"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-031-API002"
       ],
-      "evidence": "See AUD-032. src/worker.rs:80."
+      "evidence": "The startup report's watchdog setup (`try_clone`, the watchdog thread) maps a failure past the deadline through the one `late_past` mapping. No native run. See AUD-032. src/worker.rs:80."
     },
     {
       "id": "AUD-032-BLD001",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "The standard local test output hides a successful libtest skip",
       "foundIn": {
         "auditId": "AUD-032",
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "e817114"
+      ],
       "verificationCommit": null,
       "relatedIds": [
         "AUD-031-BLD001"
       ],
-      "evidence": "See AUD-032. src/swap.rs:387."
+      "evidence": "AGENTS.md runs the split-table test with `--nocapture`, where a skip shows; where `CI` is set the test fails instead of skipping, and so does the `screen-tables` role. See AUD-032. src/swap.rs:387."
     },
     {
       "id": "AUD-032-BLD002",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "PTY deadline test assumes its write queue stays full",
       "foundIn": {
         "auditId": "AUD-032",
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "7a9af50"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "See AUD-032. src/os/unix/screen.rs:429."
+      "evidence": "`a_wait_for_room_ends_by_its_deadline` waits on a filled pipe nobody reads, which never drains. See AUD-032. src/os/unix/screen.rs:429."
     },
     {
       "id": "AUD-032-DOC001",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "WritableFolder claims a rollback that is conditional",
       "foundIn": {
         "auditId": "AUD-032",
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "e817114"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "See AUD-032. src/protect/folder.rs:46."
+      "evidence": "WritableFolder's rustdoc describes the rollback as conditional. See AUD-032. src/protect/folder.rs:46."
     },
     {
       "id": "AUD-032-DOC002",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "title": "Audit index omits UTC dates from a mixed-date catalogue",
       "foundIn": {
         "auditId": "AUD-032",
         "commit": "145ed8ab5833c24fab79a1df17406188fbd91f1e"
       },
-      "fixCommits": [],
+      "fixCommits": [
+        "227df4a"
+      ],
       "verificationCommit": null,
       "relatedIds": [],
-      "evidence": "See AUD-032. docs/audits/README.md:5."
+      "evidence": "The audit index gives each report's date in UTC. See AUD-032. docs/audits/README.md:5."
     }
   ]
 }
