@@ -1279,7 +1279,7 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
 }
 
 /// The lowest address of the calling thread's stack, its reservation's, guard pages included.
-pub(crate) fn stack_end(here: usize) -> Option<usize> {
+pub(crate) fn stack_end(here: usize, _step: usize) -> Option<super::StackEnd> {
     use windows_sys::Win32::System::Threading::{
         GetCurrentThreadStackLimits, SetThreadStackGuarantee,
     };
@@ -1296,12 +1296,12 @@ pub(crate) fn stack_end(here: usize) -> Option<usize> {
     // A caller on a stack that the thread's limits do not name, as a coroutine's, gets nothing
     // cleared.
     if !(low..high).contains(&here) {
-        return Some(here);
+        return Some(super::StackEnd::at(here));
     }
     // A touch below the guarantee that Rust's threads keep for a stack overflow (20 KiB), the
     // guard page above it and the reservation's last page, never committed, is an overflow.
     let reserved = usize::try_from(guarantee)
         .ok()?
         .checked_add(2 * page_size())?;
-    low.checked_add(reserved)
+    low.checked_add(reserved).map(super::StackEnd::at)
 }

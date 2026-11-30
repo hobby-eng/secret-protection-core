@@ -1,10 +1,12 @@
 //! How far down a clearing of the calling thread's stack may write on Linux and Android: the C
 //! library's answer for a thread it made; for the first thread the kernel's own rule, read from
-//! /proc/self/maps, and no more than a page below what that stack has reached, so that a
-//! clearing makes it grow by that page and the frame that stops below it at most.
+//! /proc/self/maps, and no more than a page or a step, the larger, below what that stack has
+//! reached, so that a clearing makes it grow by that, a step and the frame that stops at most.
 
 use std::cell::Cell;
 use std::sync::OnceLock;
+
+use crate::os::StackEnd;
 
 /// The pages one mincore call asks about, a byte each in a buffer on the stack.
 const PIECE: usize = 512;
@@ -60,17 +62,21 @@ impl Stack {
         }
     }
 
-    /// The lowest address a clearing from `here` may write, before the margin above it. On the
-    /// first thread's stack: under the limit it has now, and a page below the lowest page the
-    /// stack has reached at most, as the pages under that never held anything; where mincore does
-    /// not answer, a page below the stack's start as it was read.
-    fn end(self, here: usize) -> usize {
+    /// Where a clearing from `here` in steps of `step` bytes stops. On the first thread's stack:
+    /// the end under the limit it has now, and apart from it, whatever the margin, a page or the
+    /// step, the larger, below the lowest page the stack has reached, as the pages under that
+    /// never held anything; where mincore does not answer, below the stack's start as it was read.
+    fn end(self, here: usize, step: usize) -> StackEnd {
         match self {
             // A stack the C library made has no limit to read.
-            Self::Made { end, .. } => end,
-            Self::First { .. } => {
-                self.end_with(here, stack_limit(), crate::os::unix::page_size(), reached)
-            }
+            Self::Made { end, .. } => StackEnd::at(end),
+            Self::First { .. } => self.end_with(
+                here,
+                step,
+                stack_limit(),
+                crate::os::unix::page_size(),
+                reached,
+            ),
         }
     }
 
@@ -78,12 +84,13 @@ impl Stack {
     fn end_with(
         self,
         here: usize,
+        step: usize,
         limit: Option<Option<usize>>,
         page: usize,
         reached: impl FnOnce(usize, usize, usize) -> Option<usize>,
-    ) -> usize {
+    ) -> StackEnd {
         match self {
-            Self::Made { end, .. } => end,
+            Self::Made { end, .. } => StackEnd::at(end),
             Self::First {
                 top,
                 bottom,
@@ -93,7 +100,10 @@ impl Stack {
                 let limited = limit.map_or(limited, |limit| limited_by(top, limit, page));
                 let end = gap.max(limited);
                 let lowest = reached(end, here, page).unwrap_or_else(|| bottom.max(end));
-                end.max(lowest.saturating_sub(page + crate::stack::END_MARGIN_BYTES))
+                StackEnd {
+                    end,
+                    reached: lowest.saturating_sub(page.max(step)),
+                }
             }
         }
     }
@@ -110,7 +120,7 @@ impl Stack {
                   in one installation and not in another, so no expectation can hold"
     )
 )]
-pub(crate) fn stack_end(here: usize) -> Option<usize> {
+pub(crate) fn stack_end(here: usize, step: usize) -> Option<StackEnd> {
     thread_local! {
         static KNOWN: Cell<Option<Stack>> = const { Cell::new(None) };
     }
@@ -118,9 +128,9 @@ pub(crate) fn stack_end(here: usize) -> Option<usize> {
     match choose(KNOWN.get(), here, || lookup(here), main_known) {
         Bound::Stack(stack) => {
             KNOWN.set(Some(stack));
-            Some(stack.end(here))
+            Some(stack.end(here, step))
         }
-        Bound::Nothing => Some(here),
+        Bound::Nothing => Some(StackEnd::at(here)),
         Bound::Default => crate::os::unread_end(here),
     }
 }
@@ -452,57 +462,70 @@ mod tests {
             gap: start,
             limited: 0,
         };
-        // The floor: the kernel's rule, and a page under the lowest page reached, less the margin.
+        // The end: the kernel's rule; apart from it, a page under the lowest page reached, for a
+        // step of a page or less.
         let rule = start.max(
             stack_limit()
                 .flatten()
                 .map_or(0, |limit| limited_by(top, Some(limit), page)),
         );
-        let floor = rule.max(start + 5 * page - crate::stack::END_MARGIN_BYTES);
+        let floor = StackEnd {
+            end: rule,
+            reached: start + 5 * page,
+        };
         reached(start, here, page) == Some(start + 6 * page)
             && reached(start + 3 * page, here, page) == Some(start + 6 * page)
             && reached(start + 8 * page, here, page) == Some(start + 8 * page)
             && stack.holds(start + 7 * page)
             && !stack.holds(start + 4 * page)
             && !stack.holds(start + page)
-            && stack.end(here) == floor
+            && stack.end(here, 1024) == floor
     }
 
     /// Where the lookup fails and no stack is known, a clearing writes nothing.
     #[test]
     fn an_unknown_end_clears_nothing() {
         assert_eq!(choose(None, 0x5000, || None, || false), Bound::Default);
-        assert_eq!(crate::os::unread_end(0x5000), Some(0x5000));
+        assert_eq!(crate::os::unread_end(0x5000), Some(StackEnd::at(0x5000)));
     }
 
     /// Where mincore gives no answer, a clearing on the first thread's stack stops a page below the
-    /// stack as it was read, or at the kernel's end where a limit puts that higher.
+    /// stack as it was read, or at the kernel's end where a limit puts that higher; a step larger
+    /// than a page stops that step below what was reached, and the end stays the kernel's.
     #[test]
     fn a_refused_mincore_stops_below_the_stack_as_read() {
         let page = 0x1000;
-        let below = page + crate::stack::END_MARGIN_BYTES;
         let first = Stack::First {
             top: 0x100_0000,
             bottom: 0xf0_0000,
             gap: 0x10_0000,
             limited: 0x80_0000,
         };
+        let stops = |end, reached| StackEnd { end, reached };
         let refused = |_: usize, _: usize, _: usize| -> Option<usize> { None };
         let limit = Some(Some(0x80_0000));
+        let below_read = stops(0x80_0000, 0xf0_0000 - page);
         assert_eq!(
-            first.end_with(0xf8_0000, limit, page, refused),
-            0xf0_0000 - below
+            first.end_with(0xf8_0000, page, limit, page, refused),
+            below_read
         );
         assert_eq!(
-            first.end_with(0xf8_0000, None, page, refused),
-            0xf0_0000 - below
+            first.end_with(0xf8_0000, 1024, None, page, refused),
+            below_read
         );
         let tight = Some(Some(0x8_0000));
-        assert_eq!(first.end_with(0xf9_0000, tight, page, refused), 0xf8_0000);
+        assert_eq!(
+            first.end_with(0xf9_0000, page, tight, page, refused),
+            stops(0xf8_0000, 0xf8_0000 - page)
+        );
         let found = |_: usize, _: usize, _: usize| -> Option<usize> { Some(0xe0_0000) };
         assert_eq!(
-            first.end_with(0xf8_0000, limit, page, found),
-            0xe0_0000 - below
+            first.end_with(0xf8_0000, page, limit, page, found),
+            stops(0x80_0000, 0xe0_0000 - page)
+        );
+        assert_eq!(
+            first.end_with(0xf8_0000, 0x4000, limit, page, found),
+            stops(0x80_0000, 0xe0_0000 - 0x4000)
         );
     }
 
@@ -540,13 +563,13 @@ mod tests {
     #[test]
     fn a_thread_finds_its_own_stack_and_nothing_on_the_heap() {
         let here = here();
-        let end = stack_end(here).unwrap();
-        assert!(end < here);
+        let end = stack_end(here, 4096).unwrap();
+        assert!(end.end < here && end.reached < here, "{end:?}");
         if !main_thread() {
             assert!(matches!(first(here), Some(Lookup::Elsewhere)));
         }
         let heap = Box::new(0_u8);
         let heap = std::ptr::from_ref(&*heap).addr();
-        assert_eq!(stack_end(heap), Some(heap));
+        assert_eq!(stack_end(heap, 4096), Some(StackEnd::at(heap)));
     }
 }

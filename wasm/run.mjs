@@ -14,7 +14,7 @@ const groups = [
   ["buffers", 7],
   ["input", 4],
   ["fallbacks", 10],
-  ["stack", 2],
+  ["stack", 3],
 ];
 
 console.log(`Node ${process.version}, V8 ${process.versions.v8}, module SHA-256 ${digest}`);
@@ -24,4 +24,86 @@ for (const [name, expected] of groups) {
   if (passed !== expected) {
     process.exitCode = 1;
   }
+}
+
+// What a clearing leaves below the caller: the stack is painted, cleared, and searched for any
+// byte that is neither the paint nor zero, such as the address of a frame of the clearing itself,
+// and for paint between the lowest zero and the caller, bytes neither pass wrote. Steps of each
+// size, and work that `with_cleared_stack` clears, whose mark must be gone too.
+const PAINT = 0xa5;
+const PAINTED = 512 * 1024;
+const CLEARED = 128 * 1024;
+const MARK = 0x5ec2e7;
+const exports = instance.exports;
+
+function leftovers(call) {
+  const memory = new Uint8Array(exports.memory.buffer);
+  const top = exports.stack_here();
+  memory.fill(PAINT, top - PAINTED, top);
+  call();
+  const below = new Uint8Array(exports.memory.buffer).subarray(top - PAINTED, top);
+  let left = 0;
+  for (const byte of below) {
+    if (byte !== PAINT && byte !== 0) {
+      left += 1;
+    }
+  }
+  let zeros = 0;
+  for (let at = 0; at < below.length; at += 1) {
+    if (below[at] === 0) {
+      zeros = below.length - at;
+      break;
+    }
+  }
+  let skipped = 0;
+  for (let at = below.length - zeros; at < below.length; at += 1) {
+    if (below[at] === PAINT) {
+      skipped += 1;
+    }
+  }
+  return { left, zeros, skipped };
+}
+
+const LEAST = exports.least_margin();
+const clearings = [1, 2, 4, 8, 16].map((kib) => [
+  `steps of ${kib} KiB`,
+  () => exports.clear_in_steps(kib, CLEARED, LEAST),
+]);
+clearings.push(["work cleared by with_cleared_stack", () => exports.cleared_work(MARK)]);
+let clean = 0;
+for (const [name, call] of clearings) {
+  const { left, zeros, skipped } = leftovers(call);
+  const passed = left === 0 && skipped === 0 && zeros >= CLEARED;
+  clean += passed ? 1 : 0;
+  console.log(
+    `  ${name}: zeros ${zeros} bytes down, ${left} other bytes left, ${skipped} painted among them`,
+  );
+}
+console.log(`leftovers: ${clean} of ${clearings.length} checks passed`);
+if (clean !== clearings.length) {
+  process.exitCode = 1;
+}
+
+// A clearing as deep as the stack goes with the least margin, at every offset of its frames from
+// the floor, for every step: it starts a step and 4 KiB more deep, in 16 bytes. Nothing lies below
+// the stack's start, so a frame past it traps; a trap is counted and the instance made again.
+let current = instance;
+let walked = 0;
+let failed = 0;
+for (const kib of [1, 2, 4, 8, 16]) {
+  for (let levels = 0; levels < (kib * 1024 + 4096) / 16; levels += 1) {
+    walked += 1;
+    try {
+      if (current.exports.clear_below(kib, levels) === 0) {
+        failed += 1;
+      }
+    } catch {
+      failed += 1;
+      current = (await WebAssembly.instantiate(bytes)).instance;
+    }
+  }
+}
+console.log(`floor walk: ${walked - failed} of ${walked} clearings stayed above the stack's start`);
+if (failed !== 0) {
+  process.exitCode = 1;
 }

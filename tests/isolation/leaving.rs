@@ -1,6 +1,7 @@
 //! Giving up a real controlling terminal, as `Options::leave_terminal` asks, by a session leader
-//! and by a member of its session; a clearing of the main thread's stack deeper than it is; and a
-//! clearing in a child of `fork` that another thread made.
+//! and by a member of its session; a clearing of the main thread's stack deeper than it is, with
+//! the least margin and a raised one; and a clearing in a child of `fork` that another thread
+//! made.
 
 use std::process::{Command, Stdio};
 
@@ -102,31 +103,35 @@ const MAIN_STACK: usize = 32 << 20;
 
 /// Starts the `deep-clearing` role, on Unix with a main-thread stack of [`MAIN_STACK`].
 pub(crate) fn a_clearing_of_the_main_stack_stops_above_its_end() {
-    role_ends_well("deep-clearing", |command| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            // SAFETY: between fork and exec the child calls only getrlimit and setrlimit, which
-            // may be called there, on structs of its own stack.
-            unsafe {
-                command.pre_exec(|| {
-                    let mut limit = libc::rlimit {
-                        rlim_cur: 0,
-                        rlim_max: 0,
-                    };
-                    libc::getrlimit(libc::RLIMIT_STACK, &mut limit);
-                    let wanted = MAIN_STACK as libc::rlim_t;
-                    if limit.rlim_max == libc::RLIM_INFINITY || limit.rlim_max >= wanted {
-                        limit.rlim_cur = wanted;
-                        libc::setrlimit(libc::RLIMIT_STACK, &limit);
-                    }
-                    Ok(())
-                });
-            }
+    role_ends_well("deep-clearing", with_main_stack);
+}
+
+/// Gives the process that `command` starts a main-thread stack of [`MAIN_STACK`] on Unix, where
+/// the hard limit allows it.
+fn with_main_stack(command: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: between fork and exec the child calls only getrlimit and setrlimit, which may be
+        // called there, on structs of its own stack.
+        unsafe {
+            command.pre_exec(|| {
+                let mut limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                libc::getrlimit(libc::RLIMIT_STACK, &mut limit);
+                let wanted = MAIN_STACK as libc::rlim_t;
+                if limit.rlim_max == libc::RLIM_INFINITY || limit.rlim_max >= wanted {
+                    limit.rlim_cur = wanted;
+                    libc::setrlimit(libc::RLIMIT_STACK, &limit);
+                }
+                Ok(())
+            });
         }
-        #[cfg(not(unix))]
-        let _ = command;
-    });
+    }
+    #[cfg(not(unix))]
+    let _ = command;
 }
 
 /// The `deep-clearing` role. On Linux and Android, isolated and left no descriptor to open, so
@@ -199,24 +204,98 @@ pub(crate) fn deep_clearing_role() {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const MARK: u8 = 0xA5;
 
-/// Starts the `stack-marks` role.
+/// Starts the `stack-marks` role, with a main-thread stack of [`MAIN_STACK`].
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn a_clearing_of_the_main_stack_leaves_none_of_its_work() {
-    role_ends_well("stack-marks", |_| {});
+    role_ends_well("stack-marks", with_main_stack);
 }
 
 /// The `stack-marks` role, on Linux and Android: work that took the main thread's stack 4 MiB
 /// deep filled its frames with a mark, and a clearing deeper than that leaves none of it, in the
-/// lowest page the stack reached too. AddressSanitizer's redzones keep marks: that build leaves the
-/// role out.
+/// lowest page the stack reached too: in the short form, with a margin of 1 MiB, whose bound lies
+/// far below what the work reached, and in steps of 16 KiB. Then shallow work at the deepest
+/// point the stack has reached, whose floor lies a page or a step below that point: steps of
+/// 16 KiB and of 8 KiB, and the short form right after the work, clear it too. AddressSanitizer's
+/// redzones keep marks: that build leaves the role out.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn stack_marks_role() {
-    use std::os::unix::fs::FileExt;
+    use protect::{CLEARED_STACK_BYTES, CLEARING_CUSHION_BYTES, STACK_END_MARGIN_BYTES};
     deepen(4 << 20, MARK);
     // Steps of 4 KiB in frames a little larger: the count stays under the depth it covers.
     let cleared = protect::clear_stack_bytes(usize::MAX);
-    assert!(cleared > 3 << 20, "{cleared}");
     let here = std::hint::black_box(&raw const cleared).addr();
+    assert!(cleared > 3 << 20, "{cleared}");
+    no_marks_below(here, "the short form");
+    deepen(4 << 20, MARK);
+    let cleared = protect::clear_stack_steps::<protect::Step4K>(usize::MAX, 1 << 20);
+    assert!(cleared > 3 << 20, "{cleared}");
+    no_marks_below(here, "a margin of 1 MiB");
+    deepen(4 << 20, MARK);
+    let cleared =
+        protect::clear_stack_steps::<protect::Step16K>(usize::MAX, STACK_END_MARGIN_BYTES);
+    assert!(cleared > 3 << 20, "{cleared}");
+    no_marks_below(here, "steps of 16 KiB");
+    at_depth(5 << 20, &|| {
+        let done = protect::with_cleared_stack_steps::<protect::Step16K, CLEARING_CUSHION_BYTES, _>(
+            CLEARED_STACK_BYTES,
+            STACK_END_MARGIN_BYTES,
+            marked::<{ 8 << 10 }>,
+        );
+        let here = std::hint::black_box(&raw const done).addr();
+        assert_eq!(done, !MARK);
+        no_marks_below(here, "8 KiB of work at the deepest point, steps of 16 KiB");
+    });
+    at_depth(6 << 20, &|| {
+        let done = protect::with_cleared_stack_steps::<protect::Step8K, CLEARING_CUSHION_BYTES, _>(
+            CLEARED_STACK_BYTES,
+            STACK_END_MARGIN_BYTES,
+            marked::<{ 2 << 10 }>,
+        );
+        let here = std::hint::black_box(&raw const done).addr();
+        assert_eq!(done, !MARK);
+        no_marks_below(here, "2 KiB of work at the deepest point, steps of 8 KiB");
+    });
+    at_depth(7 << 20, &|| {
+        assert_eq!(marked::<{ 2 << 10 }>(), !MARK);
+        let cleared = protect::clear_stack_bytes(usize::MAX);
+        let here = std::hint::black_box(&raw const cleared).addr();
+        assert!(cleared > 0);
+        no_marks_below(
+            here,
+            "2 KiB of work at the deepest point, the short form after it",
+        );
+    });
+}
+
+/// Goes `bytes` deeper in frames of 64 KiB of zeros, and runs `work` at the bottom.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[inline(never)]
+fn at_depth(bytes: usize, work: &dyn Fn()) {
+    let mut frame = [0_u8; 64 << 10];
+    std::hint::black_box(&mut frame);
+    if bytes > 64 << 10 {
+        at_depth(bytes - (64 << 10), work);
+    } else {
+        work();
+    }
+    std::hint::black_box(&mut frame);
+}
+
+/// Work that fills a frame of `N` bytes with the mark, and returns its complement.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[inline(never)]
+fn marked<const N: usize>() -> u8 {
+    let mut frame = [MARK; N];
+    std::hint::black_box(&mut frame);
+    !frame[N / 2]
+}
+
+/// Expects a `clearing` to have left none of the work's marks between the bottom of the
+/// `[stack]` mapping and `here`, an address in the frame that called it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[inline(never)]
+fn no_marks_below(here: usize, clearing: &str) {
+    use std::os::unix::fs::FileExt;
     let maps = std::fs::read("/proc/self/maps").unwrap();
     let bottom = String::from_utf8_lossy(&maps)
         .lines()
@@ -234,7 +313,7 @@ pub(crate) fn stack_marks_role() {
         .position(|bytes| bytes.iter().all(|&byte| byte == MARK));
     assert_eq!(
         marked, None,
-        "work's marks left at {bottom:#x} + the offset"
+        "{clearing}: work's marks left at {bottom:#x} + the offset"
     );
 }
 

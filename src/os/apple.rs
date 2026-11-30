@@ -694,7 +694,7 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
 /// record gives them, raised by a page; a record that gives none leaves a clearing below `here`
 /// nothing to write. The page: on macOS on Apple silicon, whose pages are 16 KiB, a clearing of
 /// the main thread that went 12 KiB above the record's end hit the guard page.
-pub(crate) fn stack_end(here: usize) -> Option<usize> {
+pub(crate) fn stack_end(here: usize, _step: usize) -> Option<super::StackEnd> {
     // SAFETY: both calls only read the calling thread's own record.
     let (top, size) = unsafe {
         let this = libc::pthread_self();
@@ -707,9 +707,9 @@ pub(crate) fn stack_end(here: usize) -> Option<usize> {
         return super::unread_end(here);
     };
     // A caller on another stack, as a coroutine's, gets nothing cleared.
-    Some(if (end..top).contains(&here) {
+    Some(super::StackEnd::at(if (end..top).contains(&here) {
         end.saturating_add(super::unix::page_size()).min(here)
     } else {
         here
-    })
+    }))
 }

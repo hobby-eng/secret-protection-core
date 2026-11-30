@@ -15,8 +15,8 @@ mod wasm;
 #[cfg(windows)]
 mod windows;
 
-/// The lowest address of the calling thread's stack, where the system names it: what a clearing
-/// of the stack stays above. Each takes `here`, an address in the caller's frame.
+/// Where a clearing of the calling thread's stack in steps of `step` bytes stops, where the system
+/// names that stack. Each takes `here`, an address in the caller's frame.
 #[cfg(target_vendor = "apple")]
 pub(crate) use apple::stack_end;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -34,8 +34,33 @@ pub(crate) use windows::stack_end;
     target_arch = "wasm32",
     windows
 )))]
-pub(crate) const fn stack_end(_here: usize) -> Option<usize> {
+pub(crate) const fn stack_end(_here: usize, _step: usize) -> Option<StackEnd> {
     None
+}
+
+/// Where a clearing of the stack stops, as [`stack_end`] gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StackEnd {
+    /// The stack's lowest address: the clearing's margin and a step lie above it.
+    pub(crate) end: usize,
+    /// The lowest address a step may start at, whatever the margin; 0 where `end` alone bounds the
+    /// clearing. On the first thread of Linux and Android: below the lowest page the stack has
+    /// reached by a page or by the step, the larger, as nothing lies under that page.
+    pub(crate) reached: usize,
+}
+
+impl StackEnd {
+    /// An end with nothing else bounding the clearing.
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "android",
+        target_arch = "wasm32",
+        windows
+    ))]
+    pub(crate) const fn at(end: usize) -> Self {
+        Self { end, reached: 0 }
+    }
 }
 
 /// The end that a lookup the system failed gives: `here`, so that the clearing writes nothing,
@@ -46,8 +71,8 @@ pub(crate) const fn stack_end(_here: usize) -> Option<usize> {
     target_os = "android",
     windows
 ))]
-const fn unread_end(here: usize) -> Option<usize> {
-    Some(here)
+const fn unread_end(here: usize) -> Option<StackEnd> {
+    Some(StackEnd::at(here))
 }
 
 pub use allocator::ZeroingAllocator;
