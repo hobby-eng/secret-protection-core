@@ -4,7 +4,7 @@ The Linux x86-64 run on 2026-11-30 covered **93.16%** (7,427 of 7,972 measured s
 
 ## Measurement
 
-Rust 1.99.1 and cargo-llvm-cov 0.9.1 measured the source of version 0.3.0, with two test threads. The SHA-256 of its measured input manifest is `5ec908fba643931a242307a944419cb2d87dc93d864d07c17c1a20b61e290d0f` (56 files), which names that source exactly. The run reported no profile mismatches. One isolation check did not run: the one that aborts a release build of `examples/abort_on_panic.rs` on a panic needs that build (`SECRET_PROTECTION_CORE_ABORT_EXAMPLE`), which CI makes and runs in a step of its own.
+Rust 1.99.1 and cargo-llvm-cov 0.9.1 measured the source of version 0.3.0, with two test threads. The SHA-256 of its measured input manifest is `ec5db07445b6357fdccf1d156a8b57ee0c4b6866569a6c1bcf1f21847f711fc4` (56 files), which names that source exactly. The run reported no profile mismatches. One isolation check did not run: the one that aborts a release build of `examples/abort_on_panic.rs` on a panic needs that build (`SECRET_PROTECTION_CORE_ABORT_EXAMPLE`), which CI makes and runs in a step of its own.
 
 ## Scope and exclusions
 

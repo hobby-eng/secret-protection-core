@@ -301,8 +301,9 @@ mod clearing {
         assert!(cleared > 12 << 20 && cleared < 16 << 20, "{cleared}");
     }
 
-    /// A clearing of a depth covers it and goes at most half a step past it: work it covers
-    /// leaves nothing, and work about 40 KiB down, past 16 KiB and the half step, stays.
+    /// A clearing of 16 KiB covers that depth and stops well short of 40 KiB: work within the
+    /// depth leaves nothing, and work about 40 KiB down stays. The half step and each frame's own
+    /// bytes take it a little past 16 KiB, which this test does not measure.
     #[test]
     fn a_clearing_covers_its_depth_and_little_more() {
         const NEAR: u64 = 0x5350_435f_4e45_4121; // "SPC_NEA!"
