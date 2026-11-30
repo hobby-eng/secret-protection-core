@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1 (unreleased)
+## 0.3.1 (2026-11-30)
 
 Buffers of any size, as a program that keeps large data in `Secret` has them. Nothing changes for code built for 0.3.0.
 

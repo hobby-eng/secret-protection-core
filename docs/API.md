@@ -17,27 +17,27 @@ All application-facing types and functions are exported from the crate root, `se
 
 ## Add the dependency
 
-This guide follows the source on `main`, version 0.3.1 before its release. The commands in this section install and verify the published 0.3.0, whose own [API guide](https://github.com/hobby-eng/secret-protection-core/blob/v0.3.0/docs/API.md) describes that version; the [changelog](../CHANGELOG.md) names what changed since.
+This guide describes version 0.3.1. The [changelog](../CHANGELOG.md) names what changed since 0.3.0, whose own [API guide](https://github.com/hobby-eng/secret-protection-core/blob/v0.3.0/docs/API.md) describes that version.
 
 The crate is published on crates.io. It requires Rust 1.99 or newer and uses the 2024 edition. Its dependencies take compatible version ranges, so a program may resolve newer patch or minor releases than the versions in the repository's `Cargo.lock`, which are the ones the crate is tested with; keep the program's own lockfile.
 
 ```toml
 [dependencies]
-secret-protection-core = "0.3.0"
+secret-protection-core = "0.3.1"
 ```
 
-The signed release tag works as a source too: `secret-protection-core = { git = "https://github.com/hobby-eng/secret-protection-core", tag = "v0.3.0" }`.
+The signed release tag works as a source too: `secret-protection-core = { git = "https://github.com/hobby-eng/secret-protection-core", tag = "v0.3.1" }`.
 
 For a local checkout, use `secret-protection-core = { path = "../secret-protection-core" }` in the same table. Import types and functions with `use secret_protection_core::{...};`.
 
-To verify a downloaded release package against the tag, run the following command in the directory containing the file. [Download v0.3.0](https://github.com/hobby-eng/secret-protection-core/releases/tag/v0.3.0) The package on crates.io is the same file, so its SHA-256 matches the release's. The source digest is the commit of the signed tag, which `git verify-tag v0.3.0` checks and `git rev-parse 'v0.3.0^{commit}'` prints in a clone.
+To verify a downloaded release package against the tag, run the following command in a clone of the repository where `git verify-tag v0.3.1` passes, with the file in its folder. [Download v0.3.1](https://github.com/hobby-eng/secret-protection-core/releases/tag/v0.3.1) The source digest is the commit of that signed tag, so the package is tied to the very source the tag names. The package on crates.io is meant to be the same file: compare its SHA-256 with the release's.
 
 ```sh
-gh attestation verify secret-protection-core-0.3.0.crate \
+gh attestation verify secret-protection-core-0.3.1.crate \
   --repo hobby-eng/secret-protection-core \
   --signer-workflow hobby-eng/secret-protection-core/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.0 \
-  --source-digest 8a70420109dd605e39f8fafc1a868b6ff5860cad
+  --source-ref refs/tags/v0.3.1 \
+  --source-digest "$(git rev-parse 'v0.3.1^{commit}')"
 ```
 
 ## Choose a buffer
