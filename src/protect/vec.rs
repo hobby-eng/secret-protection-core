@@ -16,8 +16,8 @@ use heap::Typed as Storage;
 
 /// Secret values of a type in pages of their own, as a [`crate::Secret`]'s bytes: locked, out of
 /// core dumps and child processes where the system allows, between guard pages, never grown. On
-/// drop each value is wiped and dropped in place, then the pages whole, a value's panic caught till
-/// then. Memory a value owns elsewhere, as a `String`'s, needs a protected owner too. WebAssembly
+/// drop each value is wiped and dropped in place, then the pages whole if they ever held a value, a
+/// value's panic caught till then. Memory a value owns elsewhere, as a `String`'s, needs a protected owner too. WebAssembly
 /// keeps the values on the heap, wiped on drop. A child of `fork` must leave them alone.
 pub struct SecretVec<T: Zeroize>(Storage<T>);
 
@@ -112,7 +112,7 @@ impl<T: Zeroize> SecretVec<T> {
     }
 
     /// This buffer where its pages have every guarantee in `required`, else `NotGuaranteed` with
-    /// the first one they lack, the buffer dropped and its pages wiped; ask it of a new buffer,
+    /// the first one they lack, and the buffer dropped, nothing yet written; ask it of a new buffer,
     /// before any secret goes in.
     pub fn require(self, required: &[super::Guarantee]) -> Result<Self, SecretError> {
         super::guaranteed(self, required, |values, guarantee| match guarantee {
@@ -233,6 +233,8 @@ mod heap {
                 }));
                 caught.extend(dropped.err());
             }
+            // The whole allocation, spare room included, also when no value was put in: heap
+            // memory may still hold what lay there before.
             self.values.zeroize();
             crate::os::resume_first_panic(caught);
         }

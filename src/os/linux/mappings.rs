@@ -6,9 +6,9 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Where this crate's secret memory starts, in slots that a `fork` can copy at any moment, as it
-/// cannot a lock another thread holds. A secret past the last slot is not left out: the check
-/// names it, which fails closed.
-static OWN: [AtomicUsize; 256] = [const { AtomicUsize::new(0) }; 256];
+/// cannot a lock another thread holds. Twice the 2,048 mappings of one page each that a lock limit
+/// of 8 MiB holds; a secret that finds no free slot takes ordinary pages instead (`remember`).
+static OWN: [AtomicUsize; 4096] = [const { AtomicUsize::new(0) }; 4096];
 
 /// The process the slots belong to, by its mark: a child of `fork` inherits them without the
 /// secrets, which it does not map, and so has none of its own until it makes one.
@@ -18,8 +18,10 @@ static OWNER: crate::os::unix::forks::AtomicMark = crate::os::unix::forks::Atomi
 /// and at a remembered start, as a child of `fork` may map other memory where a secret was.
 const SECRET_NAME: &str = "/secretmem (deleted)";
 
+/// Whether a slot took `start`. Without one the check would name the secret a shared mapping, and
+/// `OpenChannels::only` would refuse: the caller gives the secret memory back instead.
 #[cfg(target_os = "linux")]
-pub(in crate::os) fn remember(start: NonNull<u8>) {
+pub(in crate::os) fn remember(start: NonNull<u8>) -> bool {
     let start = start.as_ptr() as usize;
     let own = crate::os::unix::forks::mark();
     // The inherited slots are emptied before the owner names this process, so that no check in
@@ -35,9 +37,10 @@ pub(in crate::os) fn remember(start: NonNull<u8>) {
             .compare_exchange(0, start, Ordering::AcqRel, Ordering::Relaxed)
             .is_ok()
         {
-            return;
+            return true;
         }
     }
+    false
 }
 
 #[cfg(target_os = "linux")]
@@ -117,5 +120,26 @@ mod tests {
         );
         assert_eq!(header("Size:                  8 kB"), None);
         assert_eq!(header("VmFlags: rd wr sh mr mw me"), None);
+    }
+
+    /// Once every slot is taken `remember` answers false, so that its caller gives the secret
+    /// memory back for ordinary pages; a start forgotten frees its slot again.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_full_table_takes_no_more_starts() {
+        let start = |index: usize| {
+            NonNull::new(std::ptr::without_provenance_mut::<u8>((index + 1) << 12)).unwrap()
+        };
+        // Other tests' secrets may hold slots meanwhile: count what this one took.
+        let taken = (0..=OWN.len())
+            .take_while(|&index| remember(start(index)))
+            .count();
+        assert!(taken <= OWN.len());
+        assert!(!remember(start(OWN.len() + 1)));
+        forget(start(0));
+        assert!(taken == 0 || remember(start(0)));
+        for index in 0..taken {
+            forget(start(index));
+        }
     }
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1 (unreleased)
+
+Buffers of any size, as a program that keeps large data in `Secret` has them. Nothing changes for code built for 0.3.0.
+
+- A `Secret` or a `ClosedSecret` never written to nor lent for writing, and on Unix and Windows a `SecretVec` that never held a value, are given back untouched on drop, as a `WorkArea` never borrowed for writing is: their pages are still the zeros the system made. A large buffer let go on a failure, a refusal for want of a lock included, no longer makes all its pages resident to wipe them. One written to is wiped whole, as before.
+- On Windows every `Secret`, `ClosedSecret` and `SecretVec` grows the working set by its own whole pages and gives them back on drop, as a `WorkArea` does, so that buffers beyond a mebibyte in all are locked too. They shared one raise of a mebibyte before.
+- On Linux the crate keeps track of 4,096 of its own mappings of secret memory, where it kept 256, and a secret that finds no room in that list takes ordinary pages: more secrets than the list held were named shared mappings, which made `OpenChannels::only` refuse.
+
 ## 0.3.0 (2026-11-30)
 
 Three changes break code built for 0.2.0: `Protection::ALL` is two entries longer, so code that names its type, `[Protection; 19]`, no longer compiles; `SecretError` has a new variant, `NotGuaranteed`, and is `#[non_exhaustive]` from now on, so a `match` on it needs a wildcard arm; and `Worker` is neither `Send` nor `Sync` any more, so code that moves a worker to another thread or shares it no longer compiles: the thread that started it calls, ends and drops it, as on Linux and Android another thread may have a descriptor table of its own, where the worker's numbers name other files. Everything else adds to 0.2.0.

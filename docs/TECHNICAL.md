@@ -4,7 +4,7 @@ This document describes how each OS backend allocates pages, installs restrictio
 
 ## A secret's pages
 
-Storage is wiped across the allocation, including unused capacity. Debug formatting hides the contents.
+Storage written to, or lent for writing, is wiped across the allocation, including unused capacity; storage never written is given back as the system made it. Debug formatting hides the contents.
 
 Native allocations have an inaccessible guard page on either side of the usable pages. A guard catches access beyond a page boundary. The last usable page can extend beyond the requested capacity. The WebAssembly implementation uses a fixed-size allocation in linear memory.
 
@@ -36,17 +36,17 @@ Leave pre-fork byte references unused in the child. If a `ClosedSecret` callback
 
 ### Values of other types
 
-`SecretVec<T>` places values in pages of the same kind as a `Secret`'s and writes them in place through a pointer to the first page's start, which must be aligned for `T`; a type that needs more alignment than a page start gives is refused as no memory. A value that is cut off, or one still held when the owner is dropped, is wiped with its own `Zeroize` and dropped in place. Then the pages are wiped whole as bytes of unknown content, so the padding inside and between the values, which no typed write reaches, goes too. On WebAssembly the values lie in a heap vector, wiped on drop. [SecretVec API](API.md#secretvec)
+`SecretVec<T>` places values in pages of the same kind as a `Secret`'s and writes them in place through a pointer to the first page's start, which must be aligned for `T`; a type that needs more alignment than a page start gives is refused as no memory. A value that is cut off, or one still held when the owner is dropped, is wiped with its own `Zeroize` and dropped in place. Then the pages, if they ever held a value, are wiped whole as bytes of unknown content, so the padding inside and between the values, which no typed write reaches, goes too. On WebAssembly the values lie in a heap vector, wiped on drop. [SecretVec API](API.md#secretvec)
 
 ## A closed secret
 
 The page guard tracks the last permissions the OS granted. Each operation borrows the owner mutably, so safe Rust cannot overlap two callbacks on the same owner. The guard requests closure during normal return and unwinding. If the OS refuses to reopen pages, the guard checks whether the existing permissions allow the operation before creating a reference.
 
-On Windows a lock and a closure exclude each other. Making a locked page inaccessible unlocks it: the call answers `STATUS_WAS_UNLOCKED`, the page leaves the working set for the modified list, and the page file can take it. `ClosedSecret::locked` therefore keeps its pages locked and open, and `is_closed()` is false. `ClosedSecret::with_capacity` closes them, and `is_locked()` is false from the first closing; opened again, the pages stay unlocked. [ClosedSecret API](API.md#closedsecret)
+On Windows a process may lock little more than its minimum working set, so each buffer grows the working set by its whole pages when it is made and gives them back when it is dropped, a `Secret` as a `WorkArea`, two calls that one lock of the process keeps in order; a lock that Windows still refuses shows in `is_locked()`. On Windows a lock and a closure exclude each other. Making a locked page inaccessible unlocks it: the call answers `STATUS_WAS_UNLOCKED`, the page leaves the working set for the modified list, and the page file can take it. `ClosedSecret::locked` therefore keeps its pages locked and open, and `is_closed()` is false. `ClosedSecret::with_capacity` closes them, and `is_locked()` is false from the first closing; opened again, the pages stay unlocked. [ClosedSecret API](API.md#closedsecret)
 
 ## The work area
 
-Native work areas use guarded pages. Linux always uses anonymous memory for these allocations so large scratch buffers can use transparent huge pages. WebAssembly uses a fallible heap allocation. A work area is wiped on drop once it was lent for writing; one never lent is still the zeros the system made, and is given back untouched, as filling it in would bring a large unused reservation into memory. `WorkArea::wipe` does the same in place, between the rounds of a computation that keeps one area. [WorkArea API](API.md#workarea)
+Native work areas use guarded pages. Linux always uses anonymous memory for these allocations so large scratch buffers can use transparent huge pages. WebAssembly uses a fallible heap allocation. A work area is wiped on drop once it was lent for writing; one never lent is still the zeros the system made, and is given back untouched, as filling it in would bring a large unused reservation into memory. A `Secret` or a `ClosedSecret` never written to nor lent for writing, and on Unix and Windows a `SecretVec` that never held a value, are given back untouched the same way, whatever their size; one written to is wiped whole. A `ClosedSecret` never written to is not opened again for its drop either. `WorkArea::wipe` does the same in place, between the rounds of a computation that keeps one area. [WorkArea API](API.md#workarea)
 
 ## The zeroing allocator
 

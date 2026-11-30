@@ -1,6 +1,6 @@
 //! [`Typed`]: values of one type placed in [`Pages`] of their own, for [`crate::SecretVec`]. They
-//! are written into the pages in place, wiped and dropped there, and the pages are wiped whole,
-//! the padding between the values included, before they are given back.
+//! are written into the pages in place, wiped and dropped there, and pages that ever held a value
+//! are wiped whole, the padding between the values included, before they are given back.
 
 #![allow(
     unsafe_code,
@@ -20,6 +20,8 @@ pub(crate) struct Typed<T: Zeroize> {
     pages: Pages,
     capacity: usize,
     len: usize,
+    /// Whether a value was ever put in: pages that never held one are left untouched.
+    used: bool,
     values: PhantomData<T>,
 }
 
@@ -36,6 +38,7 @@ impl<T: Zeroize> Typed<T> {
             pages,
             capacity,
             len: 0,
+            used: false,
             values: PhantomData,
         })
     }
@@ -50,6 +53,7 @@ impl<T: Zeroize> Typed<T> {
         if self.len == self.capacity {
             return Err(value);
         }
+        self.used = true;
         // SAFETY: `len` is below `capacity`, so the slot lies within the pages, aligned and holding
         // no value; a zero-sized `T` takes no bytes.
         unsafe { self.first().add(self.len).write(value) };
@@ -138,9 +142,11 @@ impl<T: Zeroize> Drop for Typed<T> {
             }));
             caught.extend(dropped.err());
         }
-        self.pages.wipe_any();
-        #[cfg(test)]
-        WIPED.with(|wiped| wiped.set(wiped.get() + 1));
+        if self.used {
+            self.pages.wipe_any();
+            #[cfg(test)]
+            WIPED.with(|wiped| wiped.set(wiped.get() + 1));
+        }
         crate::os::resume_first_panic(caught);
     }
 }
@@ -197,6 +203,20 @@ mod tests {
             self.drops.set(self.drops.get() + 1);
             assert!(!self.panics, "a value's own drop panics");
         }
+    }
+
+    /// Pages that never held a value are left as the system gave them, and pages that held one
+    /// are wiped whole, after a truncation too.
+    #[test]
+    fn only_pages_that_held_a_value_are_wiped() {
+        let before = WIPED.with(std::cell::Cell::get);
+        drop(Typed::<u64>::try_new(4).unwrap());
+        assert_eq!(WIPED.with(std::cell::Cell::get), before);
+        let mut values = Typed::<u64>::try_new(4).unwrap();
+        assert!(values.push(7).is_ok());
+        values.truncate(0);
+        drop(values);
+        assert_eq!(WIPED.with(std::cell::Cell::get), before + 1);
     }
 
     /// A value whose drop panics still leaves the pages wiped whole, the panic goes on, and the

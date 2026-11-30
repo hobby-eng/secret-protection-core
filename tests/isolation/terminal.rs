@@ -167,8 +167,12 @@ pub(crate) fn fork_guards_role() {
     let screen = PrivateScreen::enter().unwrap();
     let input = HiddenInput::open(CtrlC::Signal).unwrap();
     let switched = settings(0);
-    // SAFETY: fork copies this process of one thread; the child ends with _exit, running nothing
-    // of the parent's on its way out.
+    // SAFETY: the process forks with a second thread, the screen's writer, which the child does
+    // not have. Until `_exit` the child calls `restore_terminal_on_signal`, made for a signal
+    // handler, and drops the two values: in a child of `fork` their drops leave the parent's
+    // screen and terminal alone and take no lock of the crate's, and they free memory and close
+    // descriptors, which the C library keeps usable after a fork with its own handlers (glibc,
+    // Apple's libc and Bionic, where this check runs). `_exit` runs nothing of the parent's.
     let child = unsafe { libc::fork() };
     if child == 0 {
         protect::restore_terminal_on_signal();

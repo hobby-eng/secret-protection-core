@@ -140,7 +140,7 @@ impl ClosedSecret {
     }
 
     /// This buffer where its pages have every guarantee in `required`, else `NotGuaranteed` with
-    /// the first one they lack, the buffer dropped and its pages wiped; ask it of a new buffer,
+    /// the first one they lack, and the buffer dropped, nothing yet written; ask it of a new buffer,
     /// before any secret goes in. A closing that takes the lock away, as on Windows,
     /// makes a later [`ClosedSecret::is_locked`] false.
     pub fn require(self, required: &[super::Guarantee]) -> Result<Self, super::SecretError> {
@@ -161,13 +161,15 @@ impl Drop for ClosedSecret {
         }
         // Open for the wipe in the drop of the secret that follows; pages that stay closed to
         // writing end the process rather than keep the bytes unwiped. A child of `fork` leaves
-        // its parent's pages alone.
-        if self.secret.pages.here() {
+        // its parent's pages alone, and pages never written need no wipe.
+        if self.secret.written && self.secret.pages.here() {
             open(
                 self.secret.pages.region(),
                 Access::ReadWrite,
                 &mut self.state,
             );
+            #[cfg(test)]
+            REOPENED.with(|reopened| reopened.set(reopened.get() + 1));
         }
     }
 }
@@ -226,9 +228,40 @@ impl Drop for Open<'_> {
     }
 }
 
+/// How many drops on this thread opened their pages again for the wipe, for the tests.
+#[cfg(test)]
+#[cfg_attr(
+    target_os = "android",
+    allow(
+        clippy::missing_const_for_thread_local,
+        reason = "the initializer is const; clippy 1.99 reports Android's thread_local! expansion \
+                  in one installation and not in another, so no expectation can hold"
+    )
+)]
+mod reopened {
+    std::thread_local! {
+        pub(super) static REOPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+}
+#[cfg(test)]
+use reopened::REOPENED;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A closed secret never written to is given back closed, with no opening for a wipe it does
+    /// not need; one written to is opened and wiped.
+    #[test]
+    fn only_a_closed_secret_written_to_is_opened_for_its_wipe() {
+        let before = REOPENED.with(std::cell::Cell::get);
+        drop(ClosedSecret::with_capacity(16));
+        assert_eq!(REOPENED.with(std::cell::Cell::get), before);
+        let mut written = ClosedSecret::with_capacity(16);
+        written.push(b"public").unwrap();
+        drop(written);
+        assert_eq!(REOPENED.with(std::cell::Cell::get), before + 1);
+    }
 
     /// What a use may rely on after every answer of the system, from every state of the pages.
     #[test]
