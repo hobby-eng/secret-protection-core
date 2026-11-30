@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-11-30)
 
 Three changes break code built for 0.2.0: `Protection::ALL` is two entries longer, so code that names its type, `[Protection; 19]`, no longer compiles; `SecretError` has a new variant, `NotGuaranteed`, and is `#[non_exhaustive]` from now on, so a `match` on it needs a wildcard arm; and `Worker` is neither `Send` nor `Sync` any more, so code that moves a worker to another thread or shares it no longer compiles: the thread that started it calls, ends and drops it, as on Linux and Android another thread may have a descriptor table of its own, where the worker's numbers name other files. Everything else adds to 0.2.0.
 
