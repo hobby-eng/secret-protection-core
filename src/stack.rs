@@ -139,8 +139,10 @@ pub(crate) const END_MARGIN_BYTES: usize = 16 << 10;
 /// end where the system names it (Linux, Android, Apple's systems, Windows, WebAssembly), and
 /// clears nothing where that lookup fails; elsewhere a depth past the stack ends the program at its
 /// guard page. A program passes the depth its secret work reaches. The zeros go into frames of the
-/// clearing's own, each below the one before, in two passes, the second half a step lower and so
-/// up to 2 KiB deeper than the depth it returns.
+/// clearing's own, each below the one before, in two passes, the second half a step lower. The
+/// depth returned counts the zeros' arrays; the stack the clearing takes runs past it by the half
+/// step and each frame's own bytes, about 3 KiB for 128 KiB in an optimized x86-64 build and more
+/// without optimization, and a frame that stops at the floor is entered before it looks.
 #[inline(always)]
 pub fn clear_stack_bytes(bytes: usize) -> usize {
     // Each pass is called from the caller's own frame, after the one before has returned: the

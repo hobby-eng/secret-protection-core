@@ -108,15 +108,15 @@ fn main() {
         #[cfg(unix)]
         Ok("inherited") => inherited::inherited_role(),
         #[cfg(unix)]
-        Ok("secret-line") => screen::secret_line_role(),
+        Ok("secret-line") => terminal::secret_line_role(),
         #[cfg(unix)]
-        Ok("terminal-signal") => screen::terminal_signal_role(),
+        Ok("terminal-signal") => terminal::terminal_signal_role(),
         #[cfg(unix)]
-        Ok("hidden-reach") => screen::hidden_reach_role(),
+        Ok("hidden-reach") => terminal::hidden_reach_role(),
         #[cfg(target_os = "linux")]
         Ok("screen-tables") => screen::screen_tables_role(),
         #[cfg(unix)]
-        Ok("fork-guards") => screen::fork_guards_role(),
+        Ok("fork-guards") => terminal::fork_guards_role(),
         #[cfg(unix)]
         Ok("screen-session") => screen::screen_session_role(),
         #[cfg(target_os = "linux")]
@@ -126,7 +126,7 @@ fn main() {
         #[cfg(target_os = "linux")]
         Ok("screen-held") => screen::screen_held_role(),
         #[cfg(target_os = "linux")]
-        Ok("screen-ctrl-c") => screen::screen_ctrl_c_role(),
+        Ok("screen-ctrl-c") => terminal::screen_ctrl_c_role(),
         #[cfg(target_os = "linux")]
         Ok("screen-lent") => screen::screen_lent_role(),
         #[cfg(target_os = "linux")]
@@ -411,17 +411,17 @@ fn started_and_terminal_checks() {
     #[cfg(unix)]
     run(
         "secret lines come from standard input one at a time, nothing read past them",
-        screen::secret_lines_come_from_standard_input_one_at_a_time,
+        terminal::secret_lines_come_from_standard_input_one_at_a_time,
     );
     #[cfg(unix)]
     run(
         "a signal handler puts the terminal and the private screen back",
-        screen::a_signal_handler_puts_the_terminal_and_the_screen_back,
+        terminal::a_signal_handler_puts_the_terminal_and_the_screen_back,
     );
     #[cfg(unix)]
     run(
         "a hidden reading pselect could not wait on is refused, the terminal untouched",
-        screen::a_reading_pselect_cannot_wait_on_is_refused,
+        terminal::a_reading_pselect_cannot_wait_on_is_refused,
     );
     #[cfg(target_os = "linux")]
     run(
@@ -431,7 +431,7 @@ fn started_and_terminal_checks() {
     #[cfg(unix)]
     run(
         "a child of fork leaves its parent's terminal and private screen alone",
-        screen::a_child_of_fork_leaves_its_parents_terminal_alone,
+        terminal::a_child_of_fork_leaves_its_parents_terminal_alone,
     );
     #[cfg(unix)]
     run(
@@ -456,7 +456,7 @@ fn started_and_terminal_checks() {
     #[cfg(target_os = "linux")]
     run(
         "Ctrl+C on a stopped terminal is handled by a thread of its own, the main one busy",
-        screen::ctrl_c_on_a_stopped_terminal_is_handled_by_another_thread,
+        terminal::ctrl_c_on_a_stopped_terminal_is_handled_by_another_thread,
     );
     #[cfg(target_os = "linux")]
     run(
@@ -953,6 +953,8 @@ mod leaving;
 mod linux;
 #[cfg(unix)]
 mod screen;
+#[cfg(unix)]
+mod terminal;
 
 #[cfg(windows)]
 mod windows;
