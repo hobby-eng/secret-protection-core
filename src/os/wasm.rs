@@ -17,11 +17,11 @@ unsafe extern "C" {
 /// elsewhere, as threads that share memory have theirs in the heap with no guard below, gets
 /// `here` itself, so a clearing there writes nothing. The symbols' addresses are taken as integers,
 /// with no unsafe block, as nothing is read through them: in rustc's layout `__stack_low` is 0.
-pub(crate) fn stack_end(here: usize) -> Option<usize> {
+pub(crate) fn stack_end(here: usize, _step: usize) -> Option<super::StackEnd> {
     let main = ((&raw const __stack_low) as usize)..((&raw const __stack_high) as usize);
-    Some(if main.contains(&here) {
+    Some(super::StackEnd::at(if main.contains(&here) {
         main.start
     } else {
         here
-    })
+    }))
 }

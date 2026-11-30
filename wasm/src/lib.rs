@@ -5,10 +5,10 @@
 use std::{io::ErrorKind, time::Duration};
 
 use secret_protection_core::{
-    ClosedSecret, InheritedError, Isolation, Keep, Keystroke, Options, Secret, SecretLine,
-    SecretVec, StackError, StackProperties, SwapError, WorkArea, Worker, WorkerError,
-    clear_stack_bytes, close_inherited, open_channels, run_on_protected_stack, unencrypted_swap,
-    with_cleared_stack,
+    ClosedSecret, InheritedError, Isolation, Keep, Keystroke, Options, STACK_END_MARGIN_BYTES,
+    Secret, SecretLine, SecretVec, StackError, StackProperties, Step1K, Step2K, Step4K, Step8K,
+    Step16K, SwapError, WorkArea, Worker, WorkerError, clear_stack_bytes, clear_stack_steps,
+    close_inherited, open_channels, run_on_protected_stack, unencrypted_swap, with_cleared_stack,
 };
 
 /// The heap buffers: storing, refusing an overflow, truncating, work areas, closed secrets, the
@@ -81,12 +81,76 @@ pub extern "C" fn fallbacks() -> u32 {
 }
 
 /// The clearing of the stack, which the linker's end of the stack bounds: a depth within the stack
-/// is cleared whole, one past it is cut short above its end, without a trap. Two checks.
+/// is cleared whole, rounded up to whole steps, one past it is cut short above its end, without a
+/// trap. Three checks.
 #[unsafe(no_mangle)]
 pub extern "C" fn stack() -> u32 {
     let within = clear_stack_bytes(8 << 10) == 8 << 10;
+    let rounded = clear_stack_bytes(10 << 10) == 12 << 10;
     let past = clear_stack_bytes(usize::MAX);
-    count(&[within, past > 0 && past < usize::MAX])
+    count(&[within, rounded, past > 0 && past < usize::MAX])
+}
+
+/// An address in the caller's frame, about the stack pointer: `run.mjs` paints the stack below it.
+#[unsafe(no_mangle)]
+pub extern "C" fn stack_here() -> u32 {
+    let here = 0_u8;
+    std::hint::black_box(&raw const here) as u32
+}
+
+/// The least margin a clearing keeps above the stack's start.
+#[unsafe(no_mangle)]
+pub extern "C" fn least_margin() -> u32 {
+    STACK_END_MARGIN_BYTES as u32
+}
+
+/// Clears as deep as the stack goes in steps of `kib` KiB with the least margin, from `levels`
+/// frames of 16 bytes below this one: `run.mjs` walks the depth, so that the clearing's frames
+/// stop at every offset from the floor.
+#[unsafe(no_mangle)]
+pub extern "C" fn clear_below(kib: u32, levels: u32) -> u32 {
+    if levels == 0 {
+        return clear_in_steps(kib, u32::MAX, least_margin());
+    }
+    let pad = [0_u8; 16];
+    std::hint::black_box(&pad);
+    let cleared = clear_below(kib, levels - 1);
+    std::hint::black_box(&pad);
+    cleared
+}
+
+/// Clears `bytes` in steps of `kib` KiB, 1 to 16, with `margin` above the stack's start, and
+/// returns the depth covered; 0 for another size. `run.mjs` looks at what the clearing leaves.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub extern "C" fn clear_in_steps(kib: u32, bytes: u32, margin: u32) -> u32 {
+    let (bytes, margin) = (bytes as usize, margin as usize);
+    let cleared = match kib {
+        1 => clear_stack_steps::<Step1K>(bytes, margin),
+        2 => clear_stack_steps::<Step2K>(bytes, margin),
+        4 => clear_stack_steps::<Step4K>(bytes, margin),
+        8 => clear_stack_steps::<Step8K>(bytes, margin),
+        16 => clear_stack_steps::<Step16K>(bytes, margin),
+        _ => 0,
+    };
+    cleared as u32
+}
+
+/// Work that fills frames some 40 KiB deep with `mark`, run by `with_cleared_stack`; `run.mjs`
+/// looks for the mark and for anything else left below.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub extern "C" fn cleared_work(mark: u32) -> u32 {
+    with_cleared_stack(|| deep(mark, 10))
+}
+
+#[inline(never)]
+fn deep(mark: u32, level: u32) -> u32 {
+    let mut room = [mark; 1024];
+    std::hint::black_box(&mut room);
+    let below = if level > 0 { deep(mark, level - 1) } else { 0 };
+    std::hint::black_box(&room);
+    below.wrapping_add(room[7] & 1)
 }
 
 fn unsupported(started: Result<Worker, WorkerError>) -> bool {
