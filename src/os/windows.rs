@@ -18,7 +18,6 @@ use std::mem::size_of;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{self, NonNull};
 use std::slice;
-use std::sync::Once;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_SUCCESS, GetLastError, HANDLE,
@@ -83,13 +82,8 @@ use super::{Access, Pages, Region};
 use crate::protect::{Findings, Isolation, Options, Secret};
 use crate::{Outcome, Protection};
 
-/// What the working set grows by, once, so that the secrets of a process fit into what Windows
-/// lets it lock: a process may lock little more than its minimum working set.
-const WORKING_SET_RAISE: usize = 1 << 20;
 /// The largest block one registration leaves out of error reports: its size is a 32-bit value.
 const REPORT_BLOCK: usize = u32::MAX as usize;
-
-static WORKING_SET_RAISED: Once = Once::new();
 
 impl Pages {
     /// `bytes` bytes, at least one, in pages of their own.
@@ -100,33 +94,24 @@ impl Pages {
     /// Like [`Pages::new`], or `None` where Windows commits no pages, where `new` ends the
     /// process.
     pub(crate) fn try_new(bytes: usize) -> Option<Self> {
-        let start = commit(bytes)?;
-        WORKING_SET_RAISED.call_once(|| {
-            move_working_set(WORKING_SET_RAISE.cast_signed());
-        });
-        // SAFETY: VirtualLock only changes how Windows keeps the pages of the region just made.
-        let locked = unsafe { VirtualLock(start.as_ptr().cast(), bytes) } != 0;
-        Some(Self {
-            start,
-            bytes,
-            locked,
-            excluded: exclude_from_reports(start, bytes),
-            raised: 0,
-        })
+        Self::work_area(bytes)
     }
 
-    /// Commits pages and attempts to grow the working set. `VirtualLock` determines whether
-    /// the pages are locked, even if the working set could not grow. Dump exclusion is checked
-    /// separately through Windows Error Reporting registrations.
+    /// Commits pages and grows the working set by their whole pages, given back on drop: a
+    /// process may lock little more than its minimum working set, so every buffer of any size
+    /// brings its own room. `VirtualLock` determines whether the pages are locked, even if the
+    /// working set could not grow. Dump exclusion is checked separately through Windows Error
+    /// Reporting registrations.
     pub(crate) fn work_area(bytes: usize) -> Option<Self> {
         let start = commit(bytes)?;
-        let raised = if isize::try_from(bytes).is_ok_and(move_working_set) {
-            bytes
+        let whole = bytes.next_multiple_of(page_size());
+        let raised = if isize::try_from(whole).is_ok_and(move_working_set) {
+            whole
         } else {
             0
         };
         // The working set as it is may hold the pages even when it could not grow.
-        // SAFETY: as in `new`.
+        // SAFETY: VirtualLock only changes how Windows keeps the pages of the region just made.
         let locked = unsafe { VirtualLock(start.as_ptr().cast(), bytes) } != 0;
         Some(Self {
             start,

@@ -84,7 +84,10 @@ pub(super) fn secret_pages(bytes: usize) -> Option<NonNull<u8>> {
         super::unix::release(start, bytes);
         return None;
     }
-    mappings::remember(start);
+    if !mappings::remember(start) {
+        super::unix::release(start, bytes);
+        return None;
+    }
     Some(start)
 }
 

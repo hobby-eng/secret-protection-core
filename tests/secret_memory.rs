@@ -45,6 +45,7 @@ fn main() {
         Ok("forks") => return linux::secrets_made_during_forks(),
         Ok("late") => return linux::first_secret_among_threads(),
         Ok("gated") => return linux::a_secret_under_a_fork_handlers_lock(),
+        Ok("unwritten") => return linux::buffers_let_go_unwritten(),
         _ => {}
     }
     // WebAssembly has no pages of its own to give a secret: it is a heap buffer there.
@@ -77,6 +78,21 @@ fn main() {
     run(
         "the work area lies on pages of its own, locked where the limit allows",
         the_work_area_lies_on_pages_of_its_own,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a large buffer let go unwritten makes none of its pages resident",
+        || linux::role_ends_well("unwritten"),
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "six hundred secrets in secret memory stay out of the channel check",
+        linux::many_secrets_stay_out_of_the_channel_check,
+    );
+    #[cfg(windows)]
+    run(
+        "eight secrets of 512 KiB are each locked",
+        eight_secrets_of_512_kib_are_each_locked,
     );
     run(
         "six hundred secrets made one after another each report their core-dump exclusion",
@@ -257,6 +273,17 @@ fn the_work_area_lies_on_pages_of_its_own() {
     linux::work_area_is_marked(&before, &area);
 }
 
+/// Each secret grows the working set by its own pages, as a work area does, so that more than the
+/// mebibyte it once grew by in all stays locked.
+#[cfg(windows)]
+fn eight_secrets_of_512_kib_are_each_locked() {
+    let secrets: Vec<Secret> = (0..8).map(|_| Secret::with_capacity(512 << 10)).collect();
+    for (index, secret) in secrets.iter().enumerate() {
+        assert!(secret.is_locked(), "secret {index} is not locked");
+        assert!(windows::locked(secret.as_bytes().as_ptr()));
+    }
+}
+
 #[cfg(unix)]
 fn page_size() -> usize {
     // SAFETY: sysconf takes an integer and only reports the process page size.
@@ -295,10 +322,113 @@ mod linux {
     use std::ops::Range;
     use std::process::Command;
 
-    use secret_protection_core::{ClosedSecret, Secret, SecretError, WorkArea};
+    use secret_protection_core::{ClosedSecret, Secret, SecretError, SecretVec, WorkArea};
 
     /// The variable that starts this program as the child of the lock-limit test.
     pub(super) const ROLE: &str = "SECRET_PROTECTION_CORE_TEST_LOCK_LIMITS";
+
+    /// The highest resident memory of the process since the last reset, in KiB.
+    fn peak_kib() -> u64 {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .unwrap();
+        line.trim().trim_end_matches("kB").trim().parse().unwrap()
+    }
+
+    /// How much the peak of resident memory grew while `work` ran.
+    fn peak_growth_kib(work: impl FnOnce()) -> u64 {
+        // 5 resets the peak to what the process holds now (proc(5), clear_refs).
+        std::fs::write("/proc/self/clear_refs", "5").unwrap();
+        let before = peak_kib();
+        work();
+        peak_kib() - before
+    }
+
+    /// Whether the process may lock memory without limit (`CAP_IPC_LOCK`, bit 14 of `CapEff`).
+    fn may_lock_without_limit() -> bool {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let effective = status
+            .lines()
+            .find_map(|line| line.strip_prefix("CapEff:"))
+            .unwrap();
+        u64::from_str_radix(effective.trim(), 16).unwrap() & (1 << 14) != 0
+    }
+
+    /// The `unwritten` role, under a lock limit of 8 MiB: a buffer let go with no byte written
+    /// leaves its pages as the system gave them, as a wipe would first make all of them resident,
+    /// on a failure that drops a buffer too large to lock too. Secret memory is charged page by
+    /// page when it is made, at most the lock limit; a process that may lock without limit locks
+    /// every page when it makes it, and so cannot show this.
+    #[allow(
+        clippy::useless_conversion,
+        reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ARM"
+    )]
+    pub(super) fn buffers_let_go_unwritten() {
+        const BYTES: usize = 256 << 20;
+        if may_lock_without_limit() {
+            crate::support::skip_role("the process may lock memory without limit (CAP_IPC_LOCK)");
+        }
+        let limit = libc::rlimit {
+            rlim_cur: HIGHEST_LOCK_LIMIT.try_into().unwrap(),
+            rlim_max: HIGHEST_LOCK_LIMIT.try_into().unwrap(),
+        };
+        // SAFETY: setrlimit reads the struct, which lives for the call.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) }, 0);
+        let allowed = 2 * (HIGHEST_LOCK_LIMIT >> 10);
+        let grown = [
+            (
+                "zeroed",
+                peak_growth_kib(|| drop(Secret::try_zeroed(BYTES).unwrap())),
+            ),
+            (
+                "empty",
+                peak_growth_kib(|| drop(Secret::try_with_capacity(BYTES).unwrap())),
+            ),
+            (
+                "closed",
+                peak_growth_kib(|| drop(ClosedSecret::with_capacity(BYTES))),
+            ),
+            (
+                "values",
+                peak_growth_kib(|| drop(SecretVec::<u64>::try_with_capacity(BYTES / 8).unwrap())),
+            ),
+        ];
+        for (name, grew) in grown {
+            assert!(grew < allowed, "{name}: the peak grew by {grew} KiB");
+        }
+    }
+
+    /// More secrets in secret memory than the 256 this crate once kept track of: none of them is
+    /// named a shared mapping, which would make `OpenChannels::only` refuse.
+    pub(super) fn many_secrets_stay_out_of_the_channel_check() {
+        let secrets: Vec<Secret> = (0..600)
+            .map(|_| {
+                let mut secret = Secret::with_capacity(1);
+                secret.push(b"x").unwrap();
+                secret
+            })
+            .collect();
+        let in_secret_memory = mappings()
+            .iter()
+            .filter(|mapping| mapping.name.starts_with("/secretmem"))
+            .count();
+        if in_secret_memory <= 256 {
+            crate::support::skip(&format!(
+                "only {in_secret_memory} of the 600 secrets lie in secret memory"
+            ));
+            return;
+        }
+        let channels = secret_protection_core::open_channels().unwrap();
+        let named = channels
+            .shared_mappings
+            .iter()
+            .filter(|mapping| mapping.name == "/secretmem (deleted)")
+            .count();
+        assert_eq!(named, 0, "secret memory named a shared mapping");
+        drop(secrets);
+    }
 
     /// The highest lock limit tried, Linux's default: a higher one, or none, only makes the way
     /// down longer.

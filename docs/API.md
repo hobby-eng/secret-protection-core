@@ -17,7 +17,7 @@ All application-facing types and functions are exported from the crate root, `se
 
 ## Add the dependency
 
-This guide describes version 0.3.0. The [changelog](../CHANGELOG.md) names what changed since 0.2.0, whose own [API guide](https://github.com/hobby-eng/secret-protection-core/blob/v0.2.0/docs/API.md) describes that version.
+This guide follows the source on `main`, version 0.3.1 before its release. The commands in this section install and verify the published 0.3.0, whose own [API guide](https://github.com/hobby-eng/secret-protection-core/blob/v0.3.0/docs/API.md) describes that version; the [changelog](../CHANGELOG.md) names what changed since.
 
 The crate is published on crates.io. It requires Rust 1.99 or newer and uses the 2024 edition. Its dependencies take compatible version ranges, so a program may resolve newer patch or minor releases than the versions in the repository's `Cargo.lock`, which are the ones the crate is tested with; keep the program's own lockfile.
 
@@ -42,7 +42,7 @@ gh attestation verify secret-protection-core-0.3.0.crate \
 
 ## Choose a buffer
 
-Use `Secret` for bytes of variable length up to a fixed capacity, `ClosedSecret` to restrict access between operations, `SecretVec` for values of another type, such as dates or the numbers of words, and `WorkArea` for a computation that needs a fixed-size mutable slice. On normal drop in the owning process, each wipes its storage. A work area never borrowed for writing stays zero, so dropping it does not fill in its pages. Their `Debug` implementations hide the contents. Callers own any copies they make. Abrupt termination can bypass destructors.
+Use `Secret` for bytes of variable length up to a fixed capacity, `ClosedSecret` to restrict access between operations, `SecretVec` for values of another type, such as dates or the numbers of words, and `WorkArea` for a computation that needs a fixed-size mutable slice. On normal drop in the owning process, each wipes its storage. A buffer never written to, or a work area never borrowed for writing, stays zero, so dropping it does not fill in its pages. Their `Debug` implementations hide the contents. Callers own any copies they make. Abrupt termination can bypass destructors.
 
 ### Secret
 

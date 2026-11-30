@@ -161,8 +161,8 @@ impl Drop for ClosedSecret {
         }
         // Open for the wipe in the drop of the secret that follows; pages that stay closed to
         // writing end the process rather than keep the bytes unwiped. A child of `fork` leaves
-        // its parent's pages alone.
-        if self.secret.pages.here() {
+        // its parent's pages alone, and pages never written need no wipe.
+        if self.secret.written && self.secret.pages.here() {
             open(
                 self.secret.pages.region(),
                 Access::ReadWrite,

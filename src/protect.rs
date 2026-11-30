@@ -105,6 +105,9 @@ pub struct Secret {
     pages: Pages,
     capacity: usize,
     len: usize,
+    /// Whether a byte could have been written. Pages never written still hold the zeros they came
+    /// with, and are left untouched, so that a large buffer let go on a failure commits no memory.
+    written: bool,
 }
 
 impl Secret {
@@ -116,6 +119,7 @@ impl Secret {
             pages: Pages::new(bytes.max(1)),
             capacity: bytes,
             len: 0,
+            written: false,
         }
     }
 
@@ -142,6 +146,7 @@ impl Secret {
             .checked_add(bytes.len())
             .filter(|&end| end <= self.capacity)
             .ok_or(full)?;
+        self.written |= !bytes.is_empty();
         self.pages.as_mut_slice()[self.len..end].copy_from_slice(bytes);
         self.len = end;
         Ok(())
@@ -151,7 +156,9 @@ impl Secret {
     /// nothing.
     pub fn truncate(&mut self, len: usize) {
         if len < self.len {
-            self.pages.as_mut_slice()[len..self.len].zeroize();
+            if self.written {
+                self.pages.as_mut_slice()[len..self.len].zeroize();
+            }
             self.len = len;
         }
     }
@@ -214,6 +221,7 @@ impl Secret {
             pages,
             capacity: bytes,
             len: 0,
+            written: false,
         })
     }
 
@@ -226,11 +234,13 @@ impl Secret {
             pages,
             capacity: bytes,
             len: bytes,
+            written: false,
         })
     }
 
     /// The bytes pushed so far, to change in place; as a slice, they cannot outgrow the buffer.
     pub fn as_mut_bytes(&mut self) -> &mut [u8] {
+        self.written = true;
         &mut self.pages.as_mut_slice()[..self.len]
     }
 }
@@ -239,7 +249,7 @@ impl Drop for Secret {
     fn drop(&mut self) {
         // zeroize's writes, which the compiler keeps although nothing reads the bytes again. A
         // child of `fork` leaves its parent's pages alone: they are gone there, or zeros.
-        if self.pages.here() {
+        if self.written && self.pages.here() {
             self.pages.as_mut_slice().zeroize();
         }
     }
