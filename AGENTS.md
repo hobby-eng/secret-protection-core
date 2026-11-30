@@ -4,7 +4,7 @@ Read the workspace `AGENTS.md` and the coding guides it names before changing th
 
 ## Where to work
 
-The public buffer and isolation APIs live in `src/protect.rs` and its submodules. The worker protocol is in `src/worker.rs`. The page abstraction lives in `src/os.rs`, and the platform calls are in the modules under `src/os/`. Keep unsafe production code in the OS modules, with a `SAFETY` comment for each unsafe block.
+The public buffer and isolation APIs live in `src/protect.rs` and its submodules. The worker protocol is in `src/worker.rs`. The page abstraction lives in `src/os.rs`, and the platform calls are in the modules under `src/os/`. Keep unsafe production code in the OS modules, and in `src/protect/folder.rs` for its directory calls, with a `SAFETY` comment for each unsafe block.
 
 Secret owners use fixed-capacity storage, wipe it on normal destruction in its owning process, and keep the contents out of debug output. Best-effort APIs report the protections the OS granted. Strict calls return errors when required properties are missing. Check the [platform contracts](docs/TECHNICAL.md) when changing an allocation, worker or isolation guarantee. Update the [API description](docs/API.md) if the change affects a caller, and the [security policy](SECURITY.md) if it changes what an application can protect.
 
@@ -36,4 +36,4 @@ Before a release or after changing data exchanged between processes, read from a
 )
 ```
 
-The setting and report targets use `--cfg fuzzing` to reach their parsers through `src/fuzzing.rs`. The keystrokes target calls the public input API. Follow [the coverage procedure](docs/COVERAGE.md) to include the worker and isolated subprocesses in a Linux line-coverage measurement.
+Every target but keystrokes uses `--cfg fuzzing` to reach its reader through `src/fuzzing.rs`; the keystrokes target calls the public input API. Follow [the coverage procedure](docs/COVERAGE.md) to include the worker and isolated subprocesses in a Linux line-coverage measurement.

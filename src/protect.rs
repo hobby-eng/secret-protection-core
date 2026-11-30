@@ -444,7 +444,7 @@ pub struct Isolation {
     /// read back (Linux and Windows).
     pub memory_limited: bool,
     /// The process has no controlling terminal: `/dev/tty` does not open for it
-    /// ([`Options::leave_terminal`], Unix but Android and iOS).
+    /// ([`Options::leave_terminal`], Linux and macOS).
     pub no_controlling_terminal: bool,
     /// What became of each protection, by its place in [`Protection::ALL`].
     outcomes: [Outcome; Protection::COUNT],

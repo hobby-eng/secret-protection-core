@@ -64,8 +64,8 @@ pub enum WorkerError {
     /// Launch, transport or startup protocol failed before admission.
     Start(io::Error),
     /// The worker's start was not clean: it holds a descriptor besides its standard streams,
-    /// inherited or opened by the program before `serve`, could not list its descriptors, or
-    /// could not leave its parent's session.
+    /// inherited or opened by the program before `serve`, could not list its descriptors, could
+    /// not leave its parent's session, or on Linux had another thread at its start.
     Unclean,
     /// Protections the parent required are not confirmed in the worker.
     Missing(Missing),
@@ -423,7 +423,8 @@ pub(crate) fn windows_channel(terminal: bool, rest: Option<&str>) -> bool {
 
 /// Handles worker requests of at most `most` bytes with `answer`. Call this at the beginning
 /// of `main`, before starting other threads. A recognized worker applies isolation and sends
-/// its report before taking requests. Unix checks descriptors still open above standard error.
+/// its report before taking requests. Unix checks descriptors still open above standard error,
+/// and Linux that the worker has no other thread.
 /// Windows does not enumerate handles the worker has opened. Returns true after handling a
 /// worker setting, including a failed worker startup, and false outside worker mode or on a
 /// later invocation after the worker role was claimed.

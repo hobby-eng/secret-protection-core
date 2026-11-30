@@ -116,7 +116,7 @@ impl Options {
         self
     }
 
-    /// Linux, macOS and other Unix systems but Android and iOS: gives up the controlling terminal
+    /// Linux and macOS, elsewhere `Unsupported`: gives up the controlling terminal
     /// (`TIOCNOTTY`) first, so that code in the process cannot type commands into it (`TIOCSTI`);
     /// checked by `/dev/tty` no longer opening. The standard streams keep the terminal. A session
     /// leader keeps it, and job control no longer stops the process: for a program that stays in

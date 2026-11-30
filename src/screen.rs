@@ -198,7 +198,7 @@ impl PrivateScreen {
     }
 
     /// Whether standard output is the very terminal of standard error: the same device node on
-    /// Unix, the same console handle on Windows. Where that cannot be told it is false.
+    /// Unix, the same console screen buffer on Windows. Where that cannot be told it is false.
     pub fn shows_output() -> bool {
         crate::os::output_on_screen()
     }
