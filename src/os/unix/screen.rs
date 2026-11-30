@@ -41,7 +41,7 @@ struct Link {
     /// The process that started it: a child of `fork` has a copy of the queue and no thread.
     pid: u32,
     thread: ThreadId,
-    /// The thread's number in the kernel, on Linux; 0 elsewhere.
+    /// The thread's number as `/proc` names it, on Linux; 0 elsewhere or where it cannot be read.
     task: u64,
     requests: mpsc::Sender<Request>,
     handle: JoinHandle<()>,
@@ -553,14 +553,15 @@ fn finish(link: Link) {
     }
 }
 
-/// The calling thread's number in the kernel, on Linux; 0 elsewhere.
+/// The calling thread's number as `/proc` names it, on Linux, through `/proc/thread-self`
+/// (`<process>/task/<thread>`): the view that [`task_gone`] reads, which `gettid` does not give
+/// where `/proc` belongs to another PID namespace. 0 elsewhere, or where it cannot be read.
 fn own_task() -> u64 {
     #[cfg(target_os = "linux")]
-    {
-        // SAFETY: gettid only reads the caller's own number.
-        let task = unsafe { libc::gettid() };
-        u64::try_from(task).unwrap_or(0)
-    }
+    return std::fs::read_link("/proc/thread-self")
+        .ok()
+        .and_then(|link| link.to_str()?.rsplit('/').next()?.parse().ok())
+        .unwrap_or(0);
     #[cfg(not(target_os = "linux"))]
     0
 }
@@ -568,7 +569,8 @@ fn own_task() -> u64 {
 /// Waits, 100 ms at most, until the kernel no longer counts the joined thread `task`: Linux lets
 /// a join return once the thread's number is cleared, before it takes the thread off the
 /// process's count, so a program that left its screen and then isolated itself could be told it
-/// has two threads. Where `/proc` cannot be read, as after isolation, it waits for nothing.
+/// has two threads. Where `/proc` cannot be read, as after isolation, or the thread could not
+/// read its own number there, it waits for nothing.
 fn task_gone(task: u64) {
     #[cfg(target_os = "linux")]
     {

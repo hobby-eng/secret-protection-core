@@ -4,7 +4,6 @@
 mod allocator;
 #[cfg(target_vendor = "apple")]
 mod apple;
-mod clearing;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux;
 #[cfg(any(unix, windows))]
@@ -56,7 +55,6 @@ pub use allocator::ZeroingAllocator;
 pub(crate) use apple::{enter_granting, evidence, shared_mappings};
 #[cfg(target_os = "macos")]
 pub(crate) use apple::{listed_access, owners_ignored};
-pub(crate) use clearing::clear_below_caller;
 #[cfg(not(any(unix, windows)))]
 pub(crate) use heap::Pages;
 #[cfg(target_os = "linux")]

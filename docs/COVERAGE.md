@@ -1,10 +1,10 @@
 # Test coverage
 
-The Linux x86-64 run on 2026-11-29 covered **93.19%** (7,377 of 7,916 measured source lines), 93.20% of the regions and 93.72% of the functions. All 221 checks that ran passed (132 unit tests, 51 isolation checks, 9 secret-memory checks, 25 worker checks and 4 documentation tests).
+The Linux x86-64 run on 2026-11-30 covered **93.15%** (7,421 of 7,967 measured source lines), 93.20% of the regions and 93.76% of the functions. All 223 checks that ran passed (133 unit tests, 52 isolation checks, 9 secret-memory checks, 25 worker checks and 4 documentation tests).
 
 ## Measurement
 
-Rust 1.99.1 and cargo-llvm-cov 0.9.1 measured the source of version 0.3.0, with two test threads. The SHA-256 of its measured input manifest is `8d652c20a32e2b62de32137184e94fdcc6eec4053ad67870289efc88cde9a579` (55 files). The run reported no profile mismatches. One isolation check did not run: the one that aborts a release build of `examples/abort_on_panic.rs` on a panic needs that build (`SECRET_PROTECTION_CORE_ABORT_EXAMPLE`), which CI makes and runs in a step of its own.
+Rust 1.99.1 and cargo-llvm-cov 0.9.1 measured the source of version 0.3.0, with two test threads. The SHA-256 of its measured input manifest is `ef95611624824822d499dc8a9190d32a61ea5e34c3913b05031b5ba7ac57baf0` (55 files), which names that source exactly. The run reported no profile mismatches. One isolation check did not run: the one that aborts a release build of `examples/abort_on_panic.rs` on a panic needs that build (`SECRET_PROTECTION_CORE_ABORT_EXAMPLE`), which CI makes and runs in a step of its own.
 
 ## Scope and exclusions
 
@@ -52,7 +52,7 @@ For the source fingerprint, hash each Rust file under `src/` and `tests/`, plus 
 | `src/input/piped.rs`             |           108 |            113 |   95.58% |
 | `src/os.rs`                      |           112 |            118 |   94.92% |
 | `src/os/allocator.rs`            |            58 |             58 |  100.00% |
-| `src/os/linux.rs`                |           617 |            637 |   96.86% |
+| `src/os/linux.rs`                |           616 |            637 |   96.70% |
 | `src/os/linux/landlock_layer.rs` |            49 |             49 |  100.00% |
 | `src/os/linux/mappings.rs`       |            70 |             71 |   98.59% |
 | `src/os/linux/seccomp.rs`        |           276 |            279 |   98.92% |
@@ -62,7 +62,7 @@ For the source fingerprint, hash each Rust file under `src/` and `tests/`, plus 
 | `src/os/unix/child.rs`           |           125 |            146 |   85.62% |
 | `src/os/unix/forks.rs`           |            23 |             23 |  100.00% |
 | `src/os/unix/inherited.rs`       |            97 |            106 |   91.51% |
-| `src/os/unix/screen.rs`          |           411 |            449 |   91.54% |
+| `src/os/unix/screen.rs`          |           427 |            470 |   90.85% |
 | `src/os/unix/terminal.rs`        |         1,043 |          1,168 |   89.30% |
 | `src/os/unix/worker.rs`          |           360 |            418 |   86.12% |
 | `src/protect.rs`                 |           578 |            584 |   98.97% |
@@ -71,6 +71,6 @@ For the source fingerprint, hash each Rust file under `src/` and `tests/`, plus 
 | `src/protect/options.rs`         |           170 |            170 |  100.00% |
 | `src/protect/vec.rs`             |           201 |            230 |   87.39% |
 | `src/screen.rs`                  |           407 |            446 |   91.26% |
-| `src/stack.rs`                   |           218 |            218 |  100.00% |
+| `src/stack.rs`                   |           247 |            248 |   99.60% |
 | `src/swap.rs`                    |           455 |            481 |   94.59% |
 | `src/worker.rs`                  |           341 |            370 |   92.16% |

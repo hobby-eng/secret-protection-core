@@ -89,6 +89,8 @@ fn main() {
         Ok("impersonating-sibling") => windows::an_impersonating_sibling_keeps_its_own_integrity(),
         #[cfg(windows)]
         Ok("limited-windows") => windows::limited_role(),
+        #[cfg(windows)]
+        Ok("limited-later-windows") => windows::limited_later_role(),
         #[cfg(target_os = "linux")]
         Ok("traced") => linux::traced_role(false),
         #[cfg(target_os = "linux")]
@@ -119,6 +121,8 @@ fn main() {
         Ok("screen-session") => screen::screen_session_role(),
         #[cfg(target_os = "linux")]
         Ok("screen-isolated") => screen::screen_isolated_role(),
+        #[cfg(target_os = "linux")]
+        Ok("screen-namespace") => screen::screen_namespace_role(),
         #[cfg(target_os = "linux")]
         Ok("screen-held") => screen::screen_held_role(),
         #[cfg(target_os = "linux")]
@@ -270,6 +274,14 @@ fn checks() {
         || {
             let output = child("limited-windows").wait_with_output().unwrap();
             support::role_ended("limited-windows", output.status, &output.stderr);
+        },
+    );
+    #[cfg(windows)]
+    run(
+        "the memory limit asked after a first isolation nests in its job",
+        || {
+            let output = child("limited-later-windows").wait_with_output().unwrap();
+            support::role_ended("limited-later-windows", output.status, &output.stderr);
         },
     );
     #[cfg(target_os = "linux")]
@@ -430,6 +442,11 @@ fn started_and_terminal_checks() {
     run(
         "a private screen not prepared is refused after isolation",
         screen::a_private_screen_not_prepared_is_refused_after_isolation,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a screen left in a PID namespace of its own leaves one thread",
+        screen::a_left_screen_leaves_one_thread_in_a_pid_namespace_of_its_own,
     );
     #[cfg(target_os = "linux")]
     run(

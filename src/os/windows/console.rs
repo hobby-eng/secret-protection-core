@@ -177,26 +177,30 @@ impl HiddenTerminal {
         // From the moment before the switch a console handler can put the mode back, under a
         // lease of the claim's own, which no earlier handler's mark names.
         let turn = turn_of(&TURN);
-        // 31 bits of lease, never 0.
-        let lease = (LEASES.fetch_add(1, Ordering::AcqRel) % ((1 << 31) - 1)) + 1;
-        let lease = SAVED
-            .compare_exchange(
-                0,
-                lease << LEASE_SHIFT | HELD | u64::from(original),
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            )
-            .is_ok()
-            .then_some(lease);
-        // No switch that a console handler could not put back: the claim needs its lease and a
-        // copy of the input handle of its own, else it is given up and nothing changes.
-        let claimed = lease
+        let claimed = next_lease(&LEASES)
             .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::ResourceBusy,
-                    "the console's restore is held by another claim; nothing was read",
+                io::Error::other(
+                    "the console's claims of this process are used up; nothing was read",
                 )
             })
+            .and_then(|lease| {
+                SAVED
+                    .compare_exchange(
+                        0,
+                        lease << LEASE_SHIFT | HELD | u64::from(original),
+                        Ordering::AcqRel,
+                        Ordering::Relaxed,
+                    )
+                    .map(|_| lease)
+                    .map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::ResourceBusy,
+                            "the console's restore is held by another claim; nothing was read",
+                        )
+                    })
+            })
+            // No switch that a console handler could not put back: the claim needs its lease and
+            // a copy of the input handle of its own, else it is given up and nothing changes.
             .and_then(|lease| match duplicate(input) {
                 Ok(copy) => Ok((lease, copy)),
                 Err(error) => {
@@ -412,6 +416,10 @@ impl HiddenTerminal {
         let input = self.input.as_raw_handle();
         for _ in 0..budget {
             let _turn = turn_of(&TURN);
+            // A handler that restored the console before this turn took its queue with it.
+            if cancelled(self.lease) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             let mut record = Record::new();
             let mut count = 0;
             // SAFETY: room for one record, which lives for the call.
@@ -494,6 +502,17 @@ impl Drop for HiddenTerminal {
     fn drop(&mut self) {
         let _ = self.restore();
     }
+}
+
+/// The next claim's lease from `counter`: 31 bits, never 0 and never given twice; none once they
+/// are used up, as a handler's mark only grows and a lease that wrapped would miss it.
+fn next_lease(counter: &AtomicU64) -> Option<u64> {
+    counter
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            count.checked_add(1).filter(|&next| next < 1 << 31)
+        })
+        .ok()
+        .map(|count| count + 1)
 }
 
 /// Whether a console handler took up the restore of the claim `lease`, where there is one.
@@ -979,5 +998,17 @@ mod tests {
         let lock = Mutex::new(());
         assert!(turn_by(&lock, Instant::now()).is_none());
         assert!(turn_by(&lock, Instant::now() + Duration::from_secs(1)).is_some());
+    }
+
+    /// Leases run from 1 to the last of 31 bits and then end: none is given twice, so a
+    /// handler's mark of an earlier claim never matches a later one.
+    #[test]
+    fn leases_end_rather_than_wrap() {
+        let counter = AtomicU64::new(0);
+        assert_eq!(next_lease(&counter), Some(1));
+        counter.store((1 << 31) - 2, Ordering::Release);
+        assert_eq!(next_lease(&counter), Some((1 << 31) - 1));
+        assert_eq!(next_lease(&counter), None);
+        assert_eq!(next_lease(&counter), None);
     }
 }

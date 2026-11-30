@@ -713,6 +713,81 @@ fn blocked_mask(thread: &str) -> u64 {
     u64::from_str_radix(line.unwrap().trim(), 16).unwrap()
 }
 
+/// Starts the `screen-namespace` role and expects it to end well.
+#[cfg(target_os = "linux")]
+pub(crate) fn a_left_screen_leaves_one_thread_in_a_pid_namespace_of_its_own() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .env(crate::ROLE, "screen-namespace")
+        .env("TERM", "xterm")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    crate::support::role_ended("screen-namespace", output.status, &output.stderr);
+}
+
+/// The `screen-namespace` role: in a PID namespace of its own whose `/proc` is still its
+/// parent's, as in a container that mounted none, a thread's number from `gettid` is not the one
+/// `/proc` shows. A screen entered and left fifty times there leaves one thread each time, as the
+/// kernel counts them, so that an isolation right after it covers the whole process.
+#[cfg(target_os = "linux")]
+pub(crate) fn screen_namespace_role() {
+    let Some((_controller, terminal)) = pseudo_terminal() else {
+        crate::support::skip_role_off_ci("no pseudo-terminal");
+    };
+    // SAFETY: unshare takes flags only.
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWPID) } != 0 {
+        crate::support::skip_role(
+            "this system allows no user namespace: the PID namespace is not checked",
+        );
+    }
+    // SAFETY: the process has one thread, so the child may go on as any process.
+    let child = unsafe { libc::fork() };
+    assert!(child >= 0, "fork: {}", io::Error::last_os_error());
+    if child == 0 {
+        // SAFETY: dup2 takes integers; standard error becomes the terminal the screen uses.
+        unsafe { libc::dup2(terminal.as_raw_fd(), 2) };
+        let code = (|| {
+            // SAFETY: getpid only reads; the child is the first process of its namespace.
+            if unsafe { libc::getpid() } != 1 {
+                return 4;
+            }
+            for _ in 0..50 {
+                let Ok(screen) = PrivateScreen::enter() else {
+                    return 2;
+                };
+                if screen.leave().is_err() {
+                    return 3;
+                }
+                if threads_counted() != Some(1) {
+                    return 1;
+                }
+            }
+            0
+        })();
+        // SAFETY: ends the child at once, without the parent's exit handlers.
+        unsafe { libc::_exit(code) };
+    }
+    let mut status = 0;
+    // SAFETY: waits for the child it made and writes its status.
+    assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);
+    assert!(libc::WIFEXITED(status), "{status:#x}");
+    assert_eq!(libc::WEXITSTATUS(status), 0, "1: two threads after a leave");
+}
+
+/// How many threads the kernel counts in this process ("Threads:" of `/proc/self/status`).
+#[cfg(target_os = "linux")]
+fn threads_counted() -> Option<usize> {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("Threads:"))?
+        .trim()
+        .parse()
+        .ok()
+}
+
 /// Starts the `screen-isolated` role and expects it to end well.
 #[cfg(target_os = "linux")]
 pub(crate) fn a_private_screen_not_prepared_is_refused_after_isolation() {
