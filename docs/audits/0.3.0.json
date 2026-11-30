@@ -14569,6 +14569,12 @@
         "Rust 1.99.1 verified compilation and tests locally; an exact Rust 1.99.0 toolchain for Cargo.toml's rust-version = \"1.99\" is not installed on the offline audit host, and 32-bit i686 native linking requires CI multilib.",
         "Android, iOS, iOS simulator, and 32-bit ARMv5 Linux remain compile-and-Clippy-only targets."
       ],
+      "normalization": {
+        "date": "2026-11-30",
+        "by": "Claude (claude-opus-5-5)",
+        "kind": "documentation-only correction",
+        "note": "Checked on 2026-11-30 against 96e4fdb and the retained logs, the names, paths, hashes and counts of this report hold, but for four: the isolation suite ignored one check, not four; ASan passed 25 worker checks, not 24; strace shows TCFLSH, not TIOCFLUSH; and the note on the preservation tag is at docs/audits/0.3.0.md:19, not :23. The report's text is kept as written."
+      },
       "grants": [
         {
           "grant": "Owned mappings and lock, dump and fork protections",
