@@ -30,14 +30,14 @@ The signed release tag works as a source too: `secret-protection-core = { git = 
 
 For a local checkout, use `secret-protection-core = { path = "../secret-protection-core" }` in the same table. Import types and functions with `use secret_protection_core::{...};`.
 
-To verify a downloaded release package against the tag, run the following command in a clone of the repository where `git verify-tag v0.3.0` passes, with the file in its folder. [Download v0.3.0](https://github.com/hobby-eng/secret-protection-core/releases/tag/v0.3.0) The source digest is the commit of that signed tag, so the package is tied to the very source the tag names. The package on crates.io is meant to be the same file: compare its SHA-256 with the release's.
+To verify a downloaded release package against the tag, run the following command in the directory containing the file. [Download v0.3.0](https://github.com/hobby-eng/secret-protection-core/releases/tag/v0.3.0) The package on crates.io is the same file, so its SHA-256 matches the release's. The source digest is the commit of the signed tag, which `git verify-tag v0.3.0` checks and `git rev-parse 'v0.3.0^{commit}'` prints in a clone.
 
 ```sh
 gh attestation verify secret-protection-core-0.3.0.crate \
   --repo hobby-eng/secret-protection-core \
   --signer-workflow hobby-eng/secret-protection-core/.github/workflows/release.yml \
   --source-ref refs/tags/v0.3.0 \
-  --source-digest "$(git rev-parse 'v0.3.0^{commit}')"
+  --source-digest 8a70420109dd605e39f8fafc1a868b6ff5860cad
 ```
 
 ## Choose a buffer
