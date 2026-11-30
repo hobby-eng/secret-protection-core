@@ -4,7 +4,7 @@ This document describes how each OS backend allocates pages, installs restrictio
 
 ## A secret's pages
 
-Storage written to, or lent for writing, is wiped across the allocation, including unused capacity; storage never written is given back as the system made it. Debug formatting hides the contents.
+Storage written to, or lent for writing, is wiped across the allocation, including unused capacity; storage never written is given back as the system made it, except a `SecretVec` on WebAssembly, which wipes its whole heap allocation in any case. Debug formatting hides the contents.
 
 Native allocations have an inaccessible guard page on either side of the usable pages. A guard catches access beyond a page boundary. The last usable page can extend beyond the requested capacity. The WebAssembly implementation uses a fixed-size allocation in linear memory.
 
