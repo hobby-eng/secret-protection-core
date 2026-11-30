@@ -66389,6 +66389,491 @@
         "checks": "Read-only source/evidence/schema/history/hash reconciliation; no new product build or test execution in final report review.",
         "recordBoundary": "The reviewed diff precedes addition of this review record. Final report bytes are bound by the local report-validation.json and final-report-diff.json."
       }
+    },
+    {
+      "schemaVersion": 1,
+      "auditId": "AUD-040",
+      "auditNumber": 40,
+      "title": "Kimi full security audit of secret-protection-core 0.3.0",
+      "date": "2026-11-30",
+      "auditKind": "release",
+      "releasePhase": "candidate",
+      "verdict": "INCOMPLETE",
+      "reviewer": {
+        "name": "Kimi",
+        "model": null,
+        "reasoningEffort": null
+      },
+      "snapshot": {
+        "commit": "90fa1d8159ceee68482289093587e815ca903311",
+        "commitComplete": true,
+        "tree": "088aff2583539fe56103a186ca73402de139d2e8",
+        "branch": "main",
+        "workingTree": "Tracked tree matched 90fa1d8 at entry; pre-existing untracked AUD-019-harnesses and AUD-022-harnesses were excluded. Concurrent later differences are documentation/history only; production code, tests, manifests and workflows remain identical.",
+        "sourceFingerprint": "dc0058c9f2ea328dbbc5bbe26bf5cffb555508600b1861a966a40228257654b5",
+        "startedUtc": "2026-11-30T01:30:10Z",
+        "completedUtc": "2026-11-30T11:15:11Z"
+      },
+      "scope": {
+        "trackedFiles": 169,
+        "productionFiles": 37,
+        "testFiles": 16,
+        "targetTriples": 12,
+        "reviewScopes": [
+          "All production and test Rust modules, including the complete 1,893-line diff from the prior full source review",
+          "Secret ownership, protected stacks, worker framing and shutdown, terminal and screen ownership, open-channel and swap parsers",
+          "Linux seccomp, Landlock and namespaces; Apple sandbox and region inventory; Windows ACLs, jobs, AppContainer and console paths",
+          "Fuzz and WASM adapters, workflows, package contents, dependencies, public guides and AUD-035 through AUD-039 remediations"
+        ]
+      },
+      "procedureHashes": {
+        "FULL_AUDIT_GUIDE_V2.md": "a1d9b30c3b6cbe0cb1bb597652993380b06c65b8bedaef5c82ce23fb73933b44",
+        "AUDIT_STANDARD.md": "fc0fec808b1a36e057603d303bfbac17d52a189a4dc7008608d94497ce8a44b6",
+        "AUDIT_TEMPLATE.md": "c7c7a0ab81398ebe4fcf945b44dc1c5af50d263b13e08c3160570443b3c0a826",
+        "audit-report.schema.json": "49360df3a7e8e39657e10270f76f47bee5a1801f8e76941536415f35c0376fe5",
+        "audit-report-rust.schema.json": "9a3c9114d1d4a2aa0eedb874b73186e583de898d712dcdb009b328287f7c3600",
+        "audit-version.schema.json": "da21b88a7fba5e9fb51343eda61b2c33c42a123166d4a72f857f07cfe5212290",
+        "docs/audits/TARGETS.md": "17ef87c7cdbec1ccc37d4927e01d8f13724dc872257f8b3f98f5213a162548c8"
+      },
+      "checks": [
+        {
+          "name": "baseline-static-and-debug",
+          "outcome": "passed",
+          "exitCode": 0,
+          "sha256": "ee5a4769e35cac18fbe7e9a3bfe5bd0b5e9c9bd60f2aff764539bdc8be1d9889",
+          "evidence": "rustfmt, dprint, rustdoc, host and all 12 target Clippy runs, fuzz and WASM Clippy, and the debug native suite passed."
+        },
+        {
+          "name": "release-tests-package-rustsec",
+          "outcome": "passed",
+          "exitCode": 0,
+          "sha256": "c9211ecf610a81bfd6aa401e66bcf2fc48addf2630fe7a3524ebbbc4918ce602",
+          "evidence": "133 unit tests and all integration/doctest suites passed; 132 files packaged and verified; all three RustSec scans were clean across 1,590 advisories."
+        },
+        {
+          "name": "required-special-checks",
+          "outcome": "passed",
+          "exitCode": 0,
+          "sha256": "159be1d45a8c6ff5df8726dae4a7634807898bcab7f7d590f5f89dc7038d3ac4",
+          "evidence": "Split-table had no skip; actual abort PTY passed; 16 release stack tests and 23 terminal tests passed; 23 TCFLSH calls and no waiting output-mode change."
+        },
+        {
+          "name": "fuzz-eight-targets",
+          "outcome": "passed",
+          "exitCode": 0,
+          "sha256": "985fa8131890f6a895dc4efd71530972f66968953bab39e616597d9e48de0ca8",
+          "evidence": "setting, report, keystrokes, frames, roster, editor, lines and cgroup each exited 0 after 28 seconds with an outer 30-second cap."
+        },
+        {
+          "name": "wasm-and-surface",
+          "outcome": "passed",
+          "exitCode": 0,
+          "sha256": "b1ef4a41867d388286d3309da0af2a3b6496b8f471ab2316bf2c30e8ad03624f",
+          "evidence": "23 checks passed; zero imports and five exports. Module SHA-256 e460dcadf020fbdda7cf7061a7378c153d992738cbd2e5796b2fc8dbab19f1aa."
+        },
+        {
+          "name": "miri-three-targets",
+          "outcome": "passed",
+          "exitCode": 0,
+          "sha256": "4865dab563c85e111fe5c268b59c6dac1c5fe9096f344bfc8b4402d09b351985",
+          "evidence": "22 compatible tests passed on x86_64; sibling logs 99a2aa1514cfac068b8032eafd6b7f8b4be223e789d8d94864ac03be5cd9dc32 and 2bed84fe92794d72e1fbe064c421b8d70d70d2530b36309268566e8af04615fe record 22 each on i686 and s390x."
+        },
+        {
+          "name": "asan-initial-secret-memory",
+          "outcome": "blocked-mlock-interceptor-mismatch",
+          "exitCode": 101,
+          "sha256": "db9c5d0dc4585076cc346e73f623c396016d5596f8583fe2bafa7c53421ffd12",
+          "evidence": "One lock-limit assertion failed because ASan reports mlock success without the kernel lo flag. This was not counted as a passing or product-failing result."
+        },
+        {
+          "name": "asan-final-selected-suite",
+          "outcome": "passed",
+          "exitCode": 0,
+          "sha256": "5ccc2d1d4a4b523b458e0ec72eef957dd2ddc93e909cb9a0d783eb39fd10aabf",
+          "evidence": "128 unit tests passed with documented exclusions; integration runs passed 48 isolation, 7 secret-memory and 25 worker checks plus 4 doctests, with no sanitizer diagnostic. Secret-memory scoped log: 327fc20107458a417426e6f70974d48f0422123292dcde4ddd79e11fcb523304."
+        },
+        {
+          "name": "worker-request-tail-boundary",
+          "outcome": "passed",
+          "exitCode": 0,
+          "sha256": "da1f250ad026ff4885da33a2f60581a51a1ae9862a5864c3de0818390ebc19b4",
+          "evidence": "The existing public Worker/serve long-then-short request probe found no earlier request tail."
+        },
+        {
+          "name": "msrv-semver-pins-notices",
+          "outcome": "passed",
+          "exitCode": 0,
+          "sha256": "26fecba6888a565384e4abbcb877384899cfbe3bc0b5d79bd79ef6bab086d629",
+          "evidence": "Exact Rust 1.99.0 all-targets check passed. cargo-semver-checks exited 0 with 0 checks and 260 skips. All eight action pins and dependency notices matched."
+        },
+        {
+          "name": "fresh-coverage",
+          "outcome": "passed",
+          "exitCode": 0,
+          "sha256": "f684406c7bf9f514dfb49d2c2e0c06df1abbc45ae763ff5b130765b86fc7690e",
+          "evidence": "7,426/7,972 lines (93.15%), 93.20% regions and 93.76% functions; 56-file input fingerprint d2abeaefe8fa8a1045e2e57fccd261f39ab9d7d4b70c1d91090ead3e986f9729."
+        },
+        {
+          "name": "package-artifact",
+          "outcome": "passed",
+          "exitCode": 0,
+          "sha256": "e0ca100c86458d7ff3b084b9f34492ad344025921a17b97fa72c6b50fdca4142",
+          "evidence": "Local candidate secret-protection-core-0.3.0.crate, 132 files; not a tagged or attested release artifact."
+        }
+      ],
+      "targetMatrix": [
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "debug and release tests",
+          "features": "default",
+          "environment": "Native Linux x86-64, kernel 7.0.0-44-generic, 4 KiB pages, Rust 1.99.1",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "revision": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "Baseline debug/release suites and package verification passed."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "release stack and panic-abort PTY",
+          "features": "default",
+          "environment": "Native Linux x86-64",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "revision": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "16 stack tests passed and the actual abort on a pseudo-terminal reported ok."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "AddressSanitizer with documented exclusions",
+          "features": "default",
+          "environment": "Pinned nightly, native Linux x86-64",
+          "required": true,
+          "clippy": "not-applicable",
+          "link": "passed",
+          "run": "passed",
+          "revision": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "Final selected 212 checks passed with no sanitizer diagnostic; the mlock-interceptor mismatch is preserved separately."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-unknown-linux-gnu",
+          "profile": "tests and release stack",
+          "features": "default",
+          "environment": "Native ARM64 Linux runner pending",
+          "required": true,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "Cross Clippy only; exact native CI required."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "i686-unknown-linux-gnu",
+          "profile": "native tests",
+          "features": "default",
+          "environment": "32-bit native linker unavailable; Miri available",
+          "required": false,
+          "clippy": "passed",
+          "link": "blocked",
+          "run": "not-run",
+          "revision": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "Cross Clippy and 22 Miri tests passed; native linking requires CI multilib."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "armv5te-unknown-linux-gnueabi",
+          "profile": "compile-only",
+          "features": "default",
+          "environment": "Cross target",
+          "required": false,
+          "clippy": "passed",
+          "link": "not-applicable",
+          "run": "not-applicable",
+          "revision": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "Cross Clippy only."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-darwin",
+          "profile": "tests, hardened runtime and release stack",
+          "features": "default",
+          "environment": "Native Apple silicon macOS runner pending",
+          "required": true,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "Native CI required."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-apple-darwin",
+          "profile": "tests, hardened runtime and release stack",
+          "features": "default",
+          "environment": "Native Intel macOS runner pending",
+          "required": true,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "Native CI required."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-pc-windows-msvc",
+          "profile": "tests and release stack",
+          "features": "default",
+          "environment": "Native Windows MSVC runner pending",
+          "required": true,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "Native Windows CI required."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-pc-windows-gnu",
+          "profile": "tests and release stack",
+          "features": "default",
+          "environment": "Native Windows GNU runner pending",
+          "required": true,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "revision": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "Native Windows CI required."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-linux-android",
+          "profile": "compile-only",
+          "features": "default",
+          "environment": "No runtime runner",
+          "required": false,
+          "clippy": "passed",
+          "link": "not-applicable",
+          "run": "not-applicable",
+          "revision": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "Permanent runner gap."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-ios and aarch64-apple-ios-sim",
+          "profile": "compile-only",
+          "features": "default",
+          "environment": "No runtime runner",
+          "required": false,
+          "clippy": "passed",
+          "link": "not-applicable",
+          "run": "not-applicable",
+          "revision": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "Both targets cross-linted; permanent runner gap."
+        },
+        {
+          "package": "secret-protection-core-wasm-checks",
+          "target": "wasm32-unknown-unknown",
+          "profile": "release Node",
+          "features": "default",
+          "environment": "Node 26.13.0 on Linux x86-64",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "revision": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "23 checks passed with zero imports and five exports."
+        },
+        {
+          "package": "all eight fuzz targets",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "local ordinary audit and hosted release gate",
+          "features": "default",
+          "environment": "Local sanitizer-backed libFuzzer; hosted release runner pending",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "blocked",
+          "revision": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "All eight local 28-second runs passed; hosted 90-second and 30-minute campaigns remain pending."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "s390x-unknown-linux-gnu",
+          "profile": "big-endian Miri",
+          "features": "default",
+          "environment": "Miri on Linux x86-64 host",
+          "required": false,
+          "clippy": "not-applicable",
+          "link": "not-applicable",
+          "run": "passed",
+          "revision": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "22 compatible tests passed."
+        }
+      ],
+      "findings": [],
+      "observations": [],
+      "remediation": [
+        {
+          "id": "AUD-035-DOC001",
+          "status": "verified",
+          "fixCommit": "a9c9080",
+          "verificationCommit": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "Current TECHNICAL.md distinguishes always-refused addressed sendto and sendmmsg from the optional sendmsg restriction, matching seccomp and the native default-options UDP check."
+        },
+        {
+          "id": "AUD-036-API002",
+          "status": "verified",
+          "fixCommit": "fe8b971",
+          "verificationCommit": "90fa1d8159ceee68482289093587e815ca903311",
+          "evidence": "The /proc/thread-self identity and the 50-cycle namespace/procfs screen role passed on this host."
+        }
+      ],
+      "grants": [
+        {
+          "location": "src/os.rs and platform Pages implementations",
+          "grant": "Owned guarded mappings, locks and dump/fork controls",
+          "purpose": "Limit copies and exposure of secret buffers",
+          "admits": "OS quotas and fork/abort behavior limit guarantees",
+          "narrowestForm": "Guard only owned pages, read back properties and wipe before release",
+          "whyNoNarrower": "The host OS owns paging and crash behavior",
+          "order": "Reserve, protect, verify, use, wipe and release",
+          "findingId": null
+        },
+        {
+          "location": "src/os/linux.rs, seccomp.rs and landlock_layer.rs",
+          "grant": "Linux process/thread restrictions and optional folder writes",
+          "purpose": "Reduce new network, program, file and process authority",
+          "admits": "Existing channels and explicitly granted folder operations remain",
+          "narrowestForm": "Architecture-specific argument filters plus Landlock path rules",
+          "whyNoNarrower": "Seccomp cannot inspect pointed-to paths or message contents",
+          "order": "Clear dumpability before user namespace, apply layer and filter, probe and record reach",
+          "findingId": null
+        },
+        {
+          "location": "src/os/apple.rs",
+          "grant": "Apple debugger restriction, sandbox, terminal and folder rules",
+          "purpose": "Reduce same-user memory access and egress",
+          "admits": "Own terminal, system reads and explicit folder writes",
+          "narrowestForm": "Hardened-runtime evidence and path-limited sandbox rules",
+          "whyNoNarrower": "Sandbox ioctl and path grants cannot express every desired distinction",
+          "order": "Debugger policy before sandbox; probe only with this crate's profile",
+          "findingId": null
+        },
+        {
+          "location": "src/os/windows.rs and windows/worker.rs",
+          "grant": "Windows ACLs, integrity, mitigations, jobs and AppContainer worker",
+          "purpose": "Restrict memory access, child processes, desktop and network capability",
+          "admits": "Existing handles, low-label writes and worker pipe access remain",
+          "narrowestForm": "Creation-time ACLs, no capabilities and retained wait/terminate handle only",
+          "whyNoNarrower": "Windows cannot enumerate every inherited handle through a plain API",
+          "order": "Create suspended with restrictions, reduce handle, verify censuses and admission",
+          "findingId": null
+        },
+        {
+          "location": "src/worker.rs and OS worker backends",
+          "grant": "Framed parent-worker transport",
+          "purpose": "Run secret work in an admitted isolated process",
+          "admits": "Trusted launcher, bounded requests/replies and terminal mode where selected",
+          "narrowestForm": "Peer identity, launch nonce, frame bounds, clean report and mandatory process scope",
+          "whyNoNarrower": "The application must exchange its chosen secret work",
+          "order": "Authenticate and isolate before report; first request only after admission; bounded shutdown",
+          "findingId": null
+        },
+        {
+          "location": "src/stack.rs and OS stack backends",
+          "grant": "Stack callbacks and clearing frames",
+          "purpose": "Erase retired secret-work stack storage without touching guard pages or live frames",
+          "admits": "Compiler, ABI and kernel-specific frame geometry",
+          "narrowestForm": "Owned active storage, two passes and measured platform floors",
+          "whyNoNarrower": "No compiler-independent physical depth or universal frame layout exists",
+          "order": "Establish bounds, run, move the pointer before writing, clear in two passes and return logical depth",
+          "findingId": null
+        },
+        {
+          "location": "src/input.rs, screen.rs and platform terminal backends",
+          "grant": "Hidden input and private-screen terminal access",
+          "purpose": "Read without echo and clear displayed secrets",
+          "admits": "Owned terminal descriptors and limited control sequences",
+          "narrowestForm": "Captured endpoints, one claim/session, thread confinement and bounded abort cleanup",
+          "whyNoNarrower": "Terminal settings and output capabilities are host-controlled",
+          "order": "Capture, validate, claim, switch, operate, revoke, restore and release",
+          "findingId": null
+        },
+        {
+          "location": "src/swap.rs and proc/sys diagnostics",
+          "grant": "Swap and cgroup policy inspection",
+          "purpose": "Identify possible unencrypted persistence and swap-free policy",
+          "admits": "Read-only proc/sys observations",
+          "narrowestForm": "Calling-table identity, mount and membership validation with conservative unknowns",
+          "whyNoNarrower": "Point-in-time policy cannot prove past or future memory placement",
+          "order": "Parse, pin the current group and mount, verify membership, then read limits",
+          "findingId": null
+        },
+        {
+          "location": ".github/workflows and package/attestation steps",
+          "grant": "CI, package and provenance authority",
+          "purpose": "Bind release bytes to tested source",
+          "admits": "Pinned actions, restricted ordinary permissions and release-only attestation permissions",
+          "narrowestForm": "No persisted checkout credentials; exact tag, package bytes and workflow/ref acceptance",
+          "whyNoNarrower": "Tests and package generation are separate from later tag acceptance",
+          "order": "Native CI and fuzz, package, then signed-tag and attestation verification",
+          "findingId": null
+        }
+      ],
+      "coverageLedger": {
+        "CHECK-SEC-001": "passed",
+        "CHECK-SEC-002": "passed",
+        "CHECK-SEC-003": "passed",
+        "CHECK-SEC-004": "passed",
+        "CHECK-SEC-005": "passed",
+        "CHECK-SEC-006": "not-applicable",
+        "CHECK-SEC-007": "passed",
+        "CHECK-SEC-008": "passed",
+        "CHECK-SEC-009": "blocked-native-targets",
+        "CHECK-SEC-010": "blocked-native-targets",
+        "CHECK-FUN-001..007": "not-applicable",
+        "CHECK-API-001": "passed",
+        "CHECK-API-002": "passed",
+        "CHECK-API-003": "not-applicable",
+        "CHECK-API-004": "passed",
+        "CHECK-API-005": "passed",
+        "CHECK-BLD-001": "passed",
+        "CHECK-BLD-002": "blocked-native-targets",
+        "CHECK-BLD-003": "passed",
+        "CHECK-BLD-004": "passed",
+        "CHECK-BLD-005": "blocked-tag-and-attestation",
+        "CHECK-BLD-006": "blocked-native-targets",
+        "CHECK-BLD-007": "blocked-hosted-fuzz-budgets",
+        "CHECK-UI-001..003": "not-applicable",
+        "CHECK-ARC-001..004": "passed",
+        "CHECK-DOC-001": "passed",
+        "CHECK-DOC-002": "passed",
+        "CHECK-DOC-003": "passed",
+        "CHECK-DOC-004": "passed"
+      },
+      "limitations": [
+        "Native ARM64 Linux, Apple silicon and Intel macOS, Windows MSVC and Windows GNU runs have not executed on 90fa1d8; earlier CI at a10f5de is not evidence for this commit.",
+        "The hosted 90-second release fuzz gate and 30-minute post-tag campaign have not run; each local target was limited to at most 30 seconds.",
+        "The signed v0.3.0 tag, final tagged package and build-provenance attestation do not exist.",
+        "The nested second PID namespace was refused, so nested lock ownership was not exercised.",
+        "ASan's mlock interceptor caused an initial lock-limit mismatch; the scoped final run uses documented exclusions and reports no sanitizer diagnostic.",
+        "Android, iOS and other permanent gaps in docs/audits/TARGETS.md remain; real Windows console races, Linux 4.19 and every ABI unwind path remain outside this execution evidence.",
+        "cargo-semver-checks reported 0 checks and 260 skips for 0.2 to 0.3, which is not a backward-compatibility proof."
+      ],
+      "normalization": {
+        "date": "2026-11-30",
+        "by": "Claude (claude-opus-5-5)",
+        "kind": "documentation-only correction",
+        "note": "Checked on 2026-11-30 against 90fa1d8 and the retained logs, the names, paths, hashes and counts of this report hold, but for one: the secret-memory ASan run passed 6 checks, with 3 excluded, not 7, so the selected ASan runs passed 211 checks, not 212. The report's text is kept as written."
+      }
     }
   ],
   "register": [
