@@ -448,30 +448,42 @@ mod linux {
         role_ends_well("forks");
     }
 
-    /// Starts this program again in `role` and expects it to end well, within a minute: a role
-    /// that hangs is ended.
+    /// Starts this program again in `role` and expects it to end well within two minutes of the
+    /// time this test runs: a role that hangs is ended, and what it wrote is shown. The time is
+    /// counted in polls of 5 ms, which stop while the whole test is paused, as a thermal guard
+    /// freezes it, so a pause is not taken for a hang.
     pub(super) fn role_ends_well(role: &str) {
+        const POLL: std::time::Duration = std::time::Duration::from_millis(5);
+        const POLLS: u32 = 24_000;
         let mut process = Command::new(std::env::current_exe().unwrap())
             .env(ROLE, role)
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut polls = 0;
         let status = loop {
             if let Some(status) = process.try_wait().unwrap() {
-                break status;
+                break Some(status);
             }
-            let late = std::time::Instant::now() >= deadline;
-            if late {
+            if polls == POLLS {
                 process.kill().unwrap();
+                process.wait().unwrap();
+                break None;
             }
-            assert!(!late, "{role}: not done within a minute");
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            polls += 1;
+            std::thread::sleep(POLL);
         };
         // The messages of a role are a few lines, which the pipe holds until it is read.
         let mut said = Vec::new();
         std::io::Read::read_to_end(&mut process.stderr.take().unwrap(), &mut said).unwrap();
-        crate::support::role_ended(role, status, &said);
+        assert!(
+            status.is_some(),
+            "{role}: not done within two minutes of running time; it wrote: {}",
+            String::from_utf8_lossy(&said)
+        );
+        if let Some(status) = status {
+            crate::support::role_ended(role, status, &said);
+        }
     }
 
     /// The mapping a secret lies in; its name is `/secretmem` for secret memory.
@@ -615,7 +627,11 @@ mod linux {
             made
         });
         let mut inherited = 0;
-        for _ in 0..2000 {
+        for round in 1..=2000 {
+            // How far it got, for a failure's message: a slow run from a hung one.
+            if round % 250 == 0 {
+                eprintln!("forks: {round} of 2000");
+            }
             // SAFETY: the child makes only calls that a signal handler may make.
             let child = unsafe { libc::fork() };
             assert!(child >= 0, "fork failed");
