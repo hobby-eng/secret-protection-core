@@ -1,10 +1,10 @@
 # Test coverage
 
-The Linux x86-64 run on 2026-11-30 covered **93.16%** (7,427 of 7,972 measured source lines), 93.21% of the regions and 93.76% of the functions. All 223 checks that ran passed (133 unit tests, 52 isolation checks, 9 secret-memory checks, 25 worker checks and 4 documentation tests).
+The Linux x86-64 run on 2026-11-30 covered **93.18%** (7,428 of 7,972 measured source lines), 93.22% of the regions and 93.76% of the functions. All 223 checks that ran passed (133 unit tests, 52 isolation checks, 9 secret-memory checks, 25 worker checks and 4 documentation tests).
 
 ## Measurement
 
-Rust 1.99.1 and cargo-llvm-cov 0.9.1 measured the source of version 0.3.0, with two test threads. The SHA-256 of its measured input manifest is `ec5db07445b6357fdccf1d156a8b57ee0c4b6866569a6c1bcf1f21847f711fc4` (56 files), which names that source exactly. The run reported no profile mismatches. One isolation check did not run: the one that aborts a release build of `examples/abort_on_panic.rs` on a panic needs that build (`SECRET_PROTECTION_CORE_ABORT_EXAMPLE`), which CI makes and runs in a step of its own.
+Rust 1.99.1 and cargo-llvm-cov 0.9.1 measured the source of version 0.3.0, with two test threads. The SHA-256 of its measured input manifest is `d2abeaefe8fa8a1045e2e57fccd261f39ab9d7d4b70c1d91090ead3e986f9729` (56 files), which names that source exactly. The run reported no profile mismatches. One isolation check did not run: the one that aborts a release build of `examples/abort_on_panic.rs` on a panic needs that build (`SECRET_PROTECTION_CORE_ABORT_EXAMPLE`), which CI makes and runs in a step of its own.
 
 ## Scope and exclusions
 
@@ -56,7 +56,7 @@ git ls-files -- 'src/*.rs' 'tests/*.rs' Cargo.toml Cargo.lock rust-toolchain.tom
 | `src/input/piped.rs`             |           108 |            113 |   95.58% |
 | `src/os.rs`                      |           112 |            118 |   94.92% |
 | `src/os/allocator.rs`            |            58 |             58 |  100.00% |
-| `src/os/linux.rs`                |           617 |            637 |   96.86% |
+| `src/os/linux.rs`                |           619 |            637 |   97.17% |
 | `src/os/linux/landlock_layer.rs` |            49 |             49 |  100.00% |
 | `src/os/linux/mappings.rs`       |            70 |             71 |   98.59% |
 | `src/os/linux/seccomp.rs`        |           276 |            279 |   98.92% |
@@ -67,7 +67,7 @@ git ls-files -- 'src/*.rs' 'tests/*.rs' Cargo.toml Cargo.lock rust-toolchain.tom
 | `src/os/unix/forks.rs`           |            23 |             23 |  100.00% |
 | `src/os/unix/inherited.rs`       |            97 |            106 |   91.51% |
 | `src/os/unix/screen.rs`          |           427 |            470 |   90.85% |
-| `src/os/unix/terminal.rs`        |         1,043 |          1,168 |   89.30% |
+| `src/os/unix/terminal.rs`        |         1,042 |          1,168 |   89.21% |
 | `src/os/unix/worker.rs`          |           360 |            418 |   86.12% |
 | `src/protect.rs`                 |           578 |            584 |   98.97% |
 | `src/protect/closed.rs`          |           143 |            146 |   97.95% |
