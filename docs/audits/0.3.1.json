@@ -36958,13 +36958,192 @@
           "counting": "Leading C0 bytes from the synthetic malformed-worker-setting case removed only for counting; original log unchanged. Overlapping commands are not summed."
         }
       }
+    },
+    {
+      "schemaVersion": 1,
+      "auditId": "AUD-042",
+      "auditNumber": 42,
+      "date": "2026-11-30",
+      "title": "Full ordinary V2 audit of secret-protection-core 0.3.1 at 2ccf030",
+      "auditKind": "ordinary",
+      "releasePhase": null,
+      "verdict": "INCOMPLETE",
+      "verdictReason": "One non-blocking Low documentation finding is open. All eight fuzz targets were deliberately excluded, so the required dynamic-analysis evidence is incomplete. No Critical, High, Medium, memory-safety, secret-disclosure, or isolation-bypass defect was confirmed.",
+      "reviewer": {
+        "name": "Kimi Code coordinator; no subagent results are claimed",
+        "model": null,
+        "reasoningEffort": null
+      },
+      "snapshot": {
+        "commit": "2ccf030b914126d48d9cef118c5a473420ece48f",
+        "commitComplete": true,
+        "workingTree": "Execution checkout 7e57b518ad3193f88ba195b20e3d6440c2b34a7d has byte-identical source, tests, manifests, lockfiles and workflows; only release documents and audit records differ. Pre-existing untracked AUD-019/AUD-022 harnesses were excluded and untouched.",
+        "sourceFingerprint": "6f61b547db18a9bb87e0b615d8f4d3317c0d748c5dd94bf9b94bd6471c33021b",
+        "tree": "64d2d65dc5d01a5ed2df1a8fcfd80db7206e59f0",
+        "trackedFiles": 169,
+        "executionHead": "7e57b518ad3193f88ba195b20e3d6440c2b34a7d",
+        "nativeCiRun": 46462038811,
+        "nativeCiHead": "7e57b518ad3193f88ba195b20e3d6440c2b34a7d",
+        "rustsecCiRun": 46462038983
+      },
+      "scope": {
+        "included": "All tracked files reconciled; every changed implementation/test/document read, with exact-byte retained whole-source review for unchanged files; public buffers, OS pages, fork, panic, terminal, worker, build and release boundaries",
+        "excluded": "All eight fuzz targets were deliberately not built or run; pre-existing untracked historical harnesses were not executed",
+        "environment": "Linux 7.0.0-44-generic x86-64, 4 KiB pages, Rust/Cargo 1.99.1, nightly 2026-11-13, Node 26.13.0, V8 14.6.202.34-node.40"
+      },
+      "artifacts": {
+        "nodeWasm": "ad03da4e90291400fab0922fd0fad6af1053e580102f6261bfc49767677541c0"
+      },
+      "checks": [
+        {"checkId":"CHECK-SEC-001","outcome":"passed","evidence":"Secret owners, protection boundaries and caller copies traced."},
+        {"checkId":"CHECK-SEC-002","outcome":"passed","evidence":"OS sandbox and worker boundaries reviewed; no Secret Vault integration."},
+        {"checkId":"CHECK-SEC-003","outcome":"passed","evidence":"No network client; socket restrictions and existing-channel limits reviewed."},
+        {"checkId":"CHECK-SEC-004","outcome":"passed","evidence":"No new cryptographic construction; worker nonce/channel contracts retained."},
+        {"checkId":"CHECK-SEC-005","outcome":"passed","evidence":"Wiping, pristine owners, panic, fork, abort and late failures checked; DOC001 records summaries."},
+        {"checkId":"CHECK-SEC-006","outcome":"not-applicable","evidence":"No DOM, browser persistence or frontend injection surface."},
+        {"checkId":"CHECK-SEC-007","outcome":"passed","evidence":"Read-only inputs, bounds, refusal and cleanup paths reviewed."},
+        {"checkId":"CHECK-SEC-008","outcome":"passed","evidence":"Memory, working-set, mapping, process and workflow grants recorded."},
+        {"checkId":"CHECK-FUN-001","outcome":"not-applicable","evidence":"No BIP39/entropy/seed interpretation."},
+        {"checkId":"CHECK-FUN-002","outcome":"not-applicable","evidence":"No HD derivation or coin profile."},
+        {"checkId":"CHECK-FUN-003","outcome":"not-applicable","evidence":"No BIP85/BIP38/messages/Silent Payments."},
+        {"checkId":"CHECK-FUN-004","outcome":"not-applicable","evidence":"No scripts, descriptors, Miniscript or multisig."},
+        {"checkId":"CHECK-FUN-005","outcome":"not-applicable","evidence":"No transaction or PSBT surface."},
+        {"checkId":"CHECK-FUN-006","outcome":"not-applicable","evidence":"No wallet recovery format."},
+        {"checkId":"CHECK-FUN-007","outcome":"not-applicable","evidence":"No provider, discovery or accounting surface."},
+        {"checkId":"CHECK-API-001","outcome":"passed","evidence":"Public buffer, terminal, worker and fallback contracts traced."},
+        {"checkId":"CHECK-API-002","outcome":"passed","evidence":"Worker deadlines, completion, fork ownership and terminal state reviewed."},
+        {"checkId":"CHECK-API-003","outcome":"not-applicable","evidence":"No monetary or JSON/CSV export schema."},
+        {"checkId":"CHECK-API-004","outcome":"passed","evidence":"Worker framing, terminal encodings and size limits checked."},
+        {"checkId":"CHECK-BLD-001","outcome":"passed","evidence":"Manifest, targets, formatting, lints and package verification passed."},
+        {"checkId":"CHECK-BLD-002","outcome":"passed","evidence":"Native CI plus local host/WASM covers required runtime rows."},
+        {"checkId":"CHECK-BLD-003","outcome":"passed","evidence":"Three lockfiles, advisories, bans, sources, notices and action pins checked."},
+        {"checkId":"CHECK-BLD-004","outcome":"passed","evidence":"WASM has 23 counted checks, zero imports and recorded digest; no Docker artifact."},
+        {"checkId":"CHECK-BLD-005","outcome":"passed","evidence":"Release graph and permissions reviewed; no new attestation claimed."},
+        {"checkId":"CHECK-UI-001","outcome":"not-applicable","evidence":"No graphical UI."},
+        {"checkId":"CHECK-UI-002","outcome":"not-applicable","evidence":"No graphical UI."},
+        {"checkId":"CHECK-UI-003","outcome":"not-applicable","evidence":"No graphical UI; terminal visibility remains in SEC/API scope."},
+        {"checkId":"CHECK-ARC-001","outcome":"passed","evidence":"Ownership and OS-module composition remain separated."},
+        {"checkId":"CHECK-ARC-002","outcome":"passed","evidence":"No duplicate cleanup or working-set implementation found."},
+        {"checkId":"CHECK-ARC-003","outcome":"passed","evidence":"New regression tests exercise full table, pristine owners and Windows locking."},
+        {"checkId":"CHECK-ARC-004","outcome":"passed","evidence":"Current coding gates pass; DOC001 is a bounded documentation exception."},
+        {"checkId":"CHECK-DOC-001","outcome":"failed","evidence":"AUD-042-DOC001: two short summaries omit the pristine exception."},
+        {"checkId":"CHECK-DOC-002","outcome":"passed","evidence":"Commands, metadata, links and legal notices checked."},
+        {"checkId":"CHECK-DOC-003","outcome":"passed","evidence":"Source and execution revisions distinguished; setup failures retained."},
+        {"checkId":"CHECK-DOC-004","outcome":"failed","evidence":"Public Secret rustdoc and technical opening overstate cleanup."},
+        {"checkId":"CHECK-SEC-009","outcome":"passed","evidence":"Unsafe ledger, layout bounds and Miri models reviewed; no production unsoundness confirmed."},
+        {"checkId":"CHECK-SEC-010","outcome":"passed","evidence":"Process, IPC, fork and same-user boundaries reviewed; no new endpoint."},
+        {"checkId":"CHECK-API-005","outcome":"passed","evidence":"Native CI covers fallbacks; local and unsupported WASM calls passed."},
+        {"checkId":"CHECK-BLD-006","outcome":"passed","evidence":"Required native and WASM rows have local or equivalent-code native CI evidence."},
+        {"checkId":"CHECK-BLD-007","outcome":"blocked","evidence":"Miri passed; all eight fuzz targets deliberately not run."}
+      ],
+      "commands": {
+        "baseline": {"command":"run-capped -- cargo fmt/clippy/doc/test --locked --offline; exact target sequence is in the Markdown report","outcome":"passed","evidence":"local AUD-042-evidence/baseline.log","counts":"Debug: 136 unit, 53 isolation, 11 memory, 25 worker, 4 doctests; release components passed with the canonical abort rerun"},
+        "abortCanonical": {"command":"cargo build --locked --offline --release --example abort_on_panic && SECRET_PROTECTION_CORE_ABORT_EXAMPLE=<example> cargo test --locked --offline --release --test isolation","outcome":"passed","evidence":"local AUD-042-evidence/abort-corrected.log","counts":"53 isolation checks"},
+        "abortInitial": {"command":"cargo test --locked --offline --release --no-fail-fast with SECRET_PROTECTION_CORE_ABORT_EXAMPLE set","outcome":"failed","evidence":"local AUD-042-evidence/baseline.log and abort-retry.log","detail":"The combined invocation produced exit 101 instead of SIGABRT for the example; rebuilding it and running the documented isolation-only command passed. Original failure retained without claiming a production defect."},
+        "cgroup": {"command":"cargo test --locked --offline --lib limits_come_only_from_the_process_own_folder -- --nocapture","outcome":"passed","evidence":"local AUD-042-evidence/final-gates.log","counts":"1 passed, no hidden skipped line"},
+        "unwrittenLimits": {"command":"prlimit --memlock=<0|65536|8388608> env SECRET_PROTECTION_CORE_TEST_LOCK_LIMITS=unwritten <secret_memory>","outcome":"passed","evidence":"local AUD-042-evidence/unwritten-{0,65536,8388608}.log","counts":"3 passed"},
+        "miri": {"command":"cargo +nightly-2026-11-13 miri test --locked --offline --lib --target <x86_64|i686|s390x> -- <22 portable filters>","outcome":"passed","evidence":"local AUD-042-evidence/miri-{target}.log and miri-tree.log","counts":"22 passed in each of four runs; unsupported initial filter retained separately"},
+        "wasm": {"command":"cargo build --locked --offline --release --manifest-path wasm/Cargo.toml --target wasm32-unknown-unknown && node wasm/run.mjs <module>","outcome":"passed","evidence":"local AUD-042-evidence/wasm.log and wasm-surface.json","counts":"23/23 checks, zero imports, five expected exports"},
+        "package": {"command":"cargo package --locked --offline --list && cargo package --locked --offline","outcome":"passed","evidence":"local AUD-042-evidence/final-gates.log","counts":"134 files; verification build passed at execution checkout"},
+        "supplyChain": {"command":"cargo audit --no-fetch --file <each lockfile> --json; cargo deny --locked --offline check advisories bans sources <each graph>","outcome":"passed","evidence":"local AUD-042-evidence/audit-* and deny-*","counts":"Zero vulnerabilities and zero cargo-audit warnings; duplicate syn build-time entries reviewed"},
+        "pins": {"command":"node .github/scripts/verify-action-pins.mjs","outcome":"passed","evidence":"local AUD-042-evidence/action-pins.log","counts":"All eight pins match"},
+        "coverage": {"command":"Recompute the documented 56-file input manifest","outcome":"passed","evidence":"local AUD-042-evidence/coverage-fingerprint.txt","counts":"999ea639109d1575640ac68aa0df30cbfd5a0aeab2519c1810ad3088d2b5a22c matches; retained 93.16% lines, 7478/8027, 228 checks with abort excluded"},
+        "fuzz": {"command":"none","outcome":"not-run","evidence":"All eight targets deliberately excluded"}
+      },
+      "findings": [
+        {
+          "id": "AUD-042-DOC001",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "Pristine-buffer summaries still promise an unconditional wipe",
+          "severity": "low",
+          "status": "open",
+          "releaseBlocking": false,
+          "locations": ["src/protect.rs:99-103", "docs/TECHNICAL.md:7"],
+          "evidence": "Compare src/protect.rs:248-255 and src/os/typed.rs:114-151 with docs/API.md:45,119 and docs/TECHNICAL.md:39,49 at 2ccf030.",
+          "reproduction": "Secret rustdoc says wiped on drop without qualification. TECHNICAL.md opens with storage never written being returned untouched without the WebAssembly SecretVec exception. Code skips pristine native writes but wipes heap SecretVec capacity.",
+          "expected": "Public cleanup summaries state the pristine exception or point to it, consistently with DOC-06 and DOC-07.",
+          "observed": "Two short summaries omit the exception that the implementation and detailed documentation contain.",
+          "impact": "Readers can infer the wrong write behavior by owner and platform. No written secret is left unwiped; the implementation remains conservative where required.",
+          "recommendedFix": "Qualify the Secret rustdoc and technical opening with the detailed lifecycle rule, including heap SecretVec.",
+          "requiredVerification": "Review every public pristine/drop summary; run cargo doc, rustfmt/dprint and the memory tests.",
+          "relatedFindings": ["AUD-041-DOC001"]
+        }
+      ],
+      "observations": [],
+      "notes": [
+        "The three AUD-041 fixes are verified; no production security regression was found.",
+        "Heap SecretVec intentionally wipes spare capacity even when pristine.",
+        "The signed v0.3.1 tag names 7e57b51. No new GitHub release, crates.io package or attestation was verified by this ordinary audit."
+      ],
+      "remediation": [
+        {"id":"AUD-041-ARC001","status":"verified","fixCommit":"2ccf030","verificationCommit":"2ccf030","evidence":"The unwritten role passed at hard limits 0, 64 KiB and 8 MiB."},
+        {"id":"AUD-041-ARC002","status":"verified","fixCommit":"2ccf030","verificationCommit":"2ccf030","evidence":"Revised post-fork rationale reviewed; Linux role and macOS CI passed."},
+        {"id":"AUD-041-DOC001","status":"verified","fixCommit":"2ccf030","verificationCommit":"2ccf030","evidence":"Detailed owner/backend documentation agrees; residual summaries are AUD-042-DOC001."},
+        {"id":"AUD-042-DOC001","status":"open","fixCommit":null,"verificationCommit":null,"evidence":"Original source/document reproduction."}
+      ],
+      "limitations": [
+        "No fuzzing was performed; all eight target rows remain not-run and the verdict is INCOMPLETE.",
+        "Android, iOS and ARMv5 have no runtime evidence.",
+        "Miri covers selected portable tests, not OS-backed protected pages.",
+        "Coverage is retained and fingerprint-verified, not rerun.",
+        "Local i686 linking lacks the C runtime; the equivalent-code native CI job passed.",
+        "No independent human certification or proof that all defects are absent is claimed."
+      ],
+      "grants": [
+        {"location":"src/protect.rs and src/protect/closed.rs","grant":"Pristine/written lifecycle flags","purpose":"Avoid committing untouched pages during cleanup","admits":"Mutable access conservatively marks storage written; written storage is wiped across its allocation.","narrowestForm":"Set on append or mutable access, never clear on truncation, check owning process before wipe.","whyNoNarrower":"The flag is the minimum lifecycle state needed for the optimization.","order":"Mark, use, wipe when written, release.","findingId":null},
+        {"location":"src/os/typed.rs and src/protect/vec.rs","grant":"Typed used state and panic collection","purpose":"Wipe native pages only after values existed","admits":"Panics are collected while values/pages are cleaned; heap storage wipes spare capacity.","narrowestForm":"Set before placement, wipe values, drop values, wipe used pages, resume first panic.","whyNoNarrower":"The state preserves cleanup across truncation and panics.","order":"Place, wipe, drop, page wipe, unwind.","findingId":null},
+        {"location":"src/os/windows.rs:100-162,238-263","grant":"Windows working-set adjustment","purpose":"Fit each allocation before VirtualLock","admits":"Changes process working-set limits; failure leaves lock false; drop reverses a successful raise.","narrowestForm":"Whole-page rounding, one process-wide Mutex, unlock/free then reverse raise.","whyNoNarrower":"Windows locking needs the corresponding working-set room.","order":"Commit, locked adjustment, VirtualLock; unlock/free and reverse on drop.","findingId":null},
+        {"location":"src/os/linux.rs and src/os/linux/mappings.rs","grant":"Linux secret-memory address table","purpose":"Distinguish owned memfd_secret mappings from shared channels","admits":"A full table falls back to ordinary protected pages.","narrowestForm":"Atomic insertion, release on refusal, forget on release, process mark checked.","whyNoNarrower":"The channel census must recognize owned mappings without accepting others.","order":"Map, charge, remember or release; forget before unmap.","findingId":null},
+        {"location":"src/os and src/worker.rs","grant":"Process, worker and terminal mechanisms","purpose":"Isolate processes, channels and secret input","admits":"Existing handles, launchers and host privileges remain outside the guarantee.","narrowestForm":"Existing narrow filters, stable process handles and typed admission retained.","whyNoNarrower":"The API's stated process boundary requires these mechanisms.","order":"Existing admission and cleanup order unchanged.","findingId":null},
+        {"location":".github/workflows","grant":"CI and release permissions","purpose":"Test, package and attest candidates","admits":"Candidate code executes on runners; only attestation receives OIDC/attestation writes.","narrowestForm":"Read-only default, no persisted credentials, full pins, package gated on checks/audit/fuzz.","whyNoNarrower":"Each job receives only its required rights.","order":"Checks, audit and fuzz precede package and attestation.","findingId":null}
+      ],
+      "procedureHashes": {
+        "FULL_AUDIT_GUIDE_V2.md": "a1d9b30c3b6cbe0cb1bb597652993380b06c65b8bedaef5c82ce23fb73933b44",
+        "AUDIT_STANDARD.md": "fc0fec808b1a36e057603d303bfbac17d52a189a4dc7008608d94497ce8a44b6",
+        "AUDIT_TEMPLATE.md": "c7c7a0ab81398ebe4fcf945b44dc1c5af50d263b13e08c3160570443b3c0a826",
+        "audit-report.schema.json": "49360df3a7e8e39657e10270f76f47bee5a1801f8e76941536415f35c0376fe5",
+        "audit-report-rust.schema.json": "9a3c9114d1d4a2aa0eedb874b73186e583de898d712dcdb009b328287f7c3600",
+        "audit-version.schema.json": "da21b88a7fba5e9fb51343eda61b2c33c42a123166d4a72f857f07cfe5212290",
+        "docs/audits/TARGETS.md": "17ef87c7cdbec1ccc37d4927e01d8f13724dc872257f8b3f98f5213a162548c8"
+      },
+      "targetsFileSha256": "17ef87c7cdbec1ccc37d4927e01d8f13724dc872257f8b3f98f5213a162548c8",
+      "targetMatrix": [
+        {"package":"secret-protection-core","target":"x86_64-unknown-linux-gnu","profile":"debug","features":"default","environment":"native Linux","required":true,"revision":"2ccf030","clippy":"passed","link":"passed","run":"passed","runner":"local","checks":"229 checks","evidence":"baseline.log"},
+        {"package":"secret-protection-core","target":"x86_64-unknown-linux-gnu","profile":"release","features":"default","environment":"native Linux","required":true,"revision":"2ccf030","clippy":"passed","link":"passed","run":"passed","runner":"local","checks":"Release components and canonical 53-role abort rerun passed","evidence":"baseline.log; abort-corrected.log"},
+        {"package":"secret-protection-core","target":"aarch64-unknown-linux-gnu","profile":"debug","features":"default","environment":"AArch64 Linux","required":true,"revision":"2ccf030 / CI 7e57b51","clippy":"passed","link":"passed","run":"passed","runner":"GitHub native","checks":"Native CI passed","evidence":"CI 46462038811; executable inputs identical"},
+        {"package":"secret-protection-core","target":"i686-unknown-linux-gnu","profile":"debug","features":"default","environment":"32-bit Linux","required":true,"revision":"2ccf030 / CI 7e57b51","clippy":"passed","link":"passed","run":"passed","runner":"GitHub native","checks":"Native CI passed; local C runtime missing","evidence":"CI 46462038811; i686.log"},
+        {"package":"secret-protection-core","target":"armv5te-unknown-linux-gnueabi","profile":"dev","features":"default","environment":"Linux without seccomp filter","required":false,"revision":"2ccf030","clippy":"passed","link":"not-run","run":"not-run","runner":null,"checks":"Optional lint only","evidence":"baseline.log"},
+        {"package":"secret-protection-core","target":"aarch64-apple-darwin","profile":"debug","features":"default","environment":"Apple silicon macOS","required":true,"revision":"2ccf030 / CI 7e57b51","clippy":"passed","link":"passed","run":"passed","runner":"GitHub native","checks":"Native and hardened-runtime CI passed","evidence":"CI 46462038811"},
+        {"package":"secret-protection-core","target":"x86_64-apple-darwin","profile":"debug","features":"default","environment":"Intel macOS","required":true,"revision":"2ccf030 / CI 7e57b51","clippy":"passed","link":"passed","run":"passed","runner":"GitHub native","checks":"Native and hardened-runtime CI passed","evidence":"CI 46462038811"},
+        {"package":"secret-protection-core","target":"x86_64-pc-windows-msvc","profile":"debug","features":"default","environment":"Windows MSVC","required":true,"revision":"2ccf030 / CI 7e57b51","clippy":"passed","link":"passed","run":"passed","runner":"GitHub native","checks":"Native CI and working-set regression passed","evidence":"CI 46462038811"},
+        {"package":"secret-protection-core","target":"x86_64-pc-windows-gnu","profile":"debug","features":"default","environment":"Windows GNU","required":true,"revision":"2ccf030 / CI 7e57b51","clippy":"passed","link":"passed","run":"passed","runner":"GitHub native","checks":"Native MinGW CI passed","evidence":"CI 46462038811"},
+        {"package":"secret-protection-core","target":"aarch64-linux-android","profile":"dev","features":"default","environment":"Android","required":false,"revision":"2ccf030","clippy":"passed","link":"not-run","run":"not-run","runner":null,"checks":"Lint only","evidence":"Documented runner gap"},
+        {"package":"secret-protection-core","target":"aarch64-apple-ios","profile":"dev","features":"default","environment":"iOS device","required":false,"revision":"2ccf030","clippy":"passed","link":"not-run","run":"not-run","runner":null,"checks":"Lint only","evidence":"Documented runner gap"},
+        {"package":"secret-protection-core","target":"aarch64-apple-ios-sim","profile":"dev","features":"default","environment":"iOS simulator","required":false,"revision":"2ccf030","clippy":"passed","link":"not-run","run":"not-run","runner":null,"checks":"Lint only","evidence":"Documented runner gap"},
+        {"package":"secret-protection-core-wasm-checks","target":"wasm32-unknown-unknown","profile":"release","features":"default","environment":"Node 26.13.0","required":true,"revision":"2ccf030","clippy":"passed","link":"passed","run":"passed","runner":"Node V8","checks":"23/23; zero imports","evidence":"wasm.log; CI 46462038811; artifact ad03da4e90291400fab0922fd0fad6af1053e580102f6261bfc49767677541c0"},
+        {"package":"secret-protection-core","target":"aarch64-unknown-linux-gnu","profile":"release stack","features":"default","environment":"AArch64 Linux","required":true,"revision":"2ccf030 / CI 7e57b51","clippy":"passed","link":"passed","run":"passed","runner":"GitHub native","checks":"Release stack CI passed","evidence":"CI 46462038811"},
+        {"package":"secret-protection-core","target":"i686-unknown-linux-gnu","profile":"release stack","features":"default","environment":"32-bit Linux","required":true,"revision":"2ccf030 / CI 7e57b51","clippy":"passed","link":"passed","run":"passed","runner":"GitHub native","checks":"Release stack CI passed","evidence":"CI 46462038811"},
+        {"package":"secret-protection-core","target":"aarch64-apple-darwin","profile":"release stack","features":"default","environment":"Apple silicon macOS","required":true,"revision":"2ccf030 / CI 7e57b51","clippy":"passed","link":"passed","run":"passed","runner":"GitHub native","checks":"Release stack CI passed","evidence":"CI 46462038811"},
+        {"package":"secret-protection-core","target":"x86_64-apple-darwin","profile":"release stack","features":"default","environment":"Intel macOS","required":true,"revision":"2ccf030 / CI 7e57b51","clippy":"passed","link":"passed","run":"passed","runner":"GitHub native","checks":"Release stack CI passed","evidence":"CI 46462038811"},
+        {"package":"secret-protection-core","target":"x86_64-pc-windows-msvc","profile":"release stack","features":"default","environment":"Windows MSVC","required":true,"revision":"2ccf030 / CI 7e57b51","clippy":"passed","link":"passed","run":"passed","runner":"GitHub native","checks":"Release stack CI passed","evidence":"CI 46462038811"},
+        {"package":"secret-protection-core","target":"x86_64-pc-windows-gnu","profile":"release stack","features":"default","environment":"Windows GNU","required":true,"revision":"2ccf030 / CI 7e57b51","clippy":"passed","link":"passed","run":"passed","runner":"GitHub native","checks":"Release stack CI passed","evidence":"CI 46462038811"},
+        {"package":"secret-protection-core-fuzz","target":"x86_64-unknown-linux-gnu","profile":"ASan fuzz setting","features":"fuzzing","environment":"local","required":true,"revision":"2ccf030","clippy":"passed","link":"not-run","run":"not-run","runner":null,"checks":"Deliberately excluded","evidence":"Not run"},
+        {"package":"secret-protection-core-fuzz","target":"x86_64-unknown-linux-gnu","profile":"ASan fuzz report","features":"fuzzing","environment":"local","required":true,"revision":"2ccf030","clippy":"passed","link":"not-run","run":"not-run","runner":null,"checks":"Deliberately excluded","evidence":"Not run"},
+        {"package":"secret-protection-core-fuzz","target":"x86_64-unknown-linux-gnu","profile":"ASan fuzz keystrokes","features":"fuzzing","environment":"local","required":true,"revision":"2ccf030","clippy":"passed","link":"not-run","run":"not-run","runner":null,"checks":"Deliberately excluded","evidence":"Not run"},
+        {"package":"secret-protection-core-fuzz","target":"x86_64-unknown-linux-gnu","profile":"ASan fuzz frames","features":"fuzzing","environment":"local","required":true,"revision":"2ccf030","clippy":"passed","link":"not-run","run":"not-run","runner":null,"checks":"Deliberately excluded","evidence":"Not run"},
+        {"package":"secret-protection-core-fuzz","target":"x86_64-unknown-linux-gnu","profile":"ASan fuzz roster","features":"fuzzing","environment":"local","required":true,"revision":"2ccf030","clippy":"passed","link":"not-run","run":"not-run","runner":null,"checks":"Deliberately excluded","evidence":"Not run"},
+        {"package":"secret-protection-core-fuzz","target":"x86_64-unknown-linux-gnu","profile":"ASan fuzz editor","features":"fuzzing","environment":"local","required":true,"revision":"2ccf030","clippy":"passed","link":"not-run","run":"not-run","runner":null,"checks":"Deliberately excluded","evidence":"Not run"},
+        {"package":"secret-protection-core-fuzz","target":"x86_64-unknown-linux-gnu","profile":"ASan fuzz lines","features":"fuzzing","environment":"local","required":true,"revision":"2ccf030","clippy":"passed","link":"not-run","run":"not-run","runner":null,"checks":"Deliberately excluded","evidence":"Not run"},
+        {"package":"secret-protection-core-fuzz","target":"x86_64-unknown-linux-gnu","profile":"ASan fuzz cgroup","features":"fuzzing","environment":"local","required":true,"revision":"2ccf030","clippy":"passed","link":"not-run","run":"not-run","runner":null,"checks":"Deliberately excluded","evidence":"Not run"}
+      ]
     }
   ],
   "register": [
     {
       "id": "AUD-041-ARC001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Pristine-buffer regression test raises an inherited hard lock limit",
       "foundIn": {
         "auditId": "AUD-041",
@@ -36973,13 +37152,13 @@
       "fixCommits": [
         "2ccf030"
       ],
-      "verificationCommit": null,
-      "evidence": "The `unwritten` role reads RLIMIT_MEMLOCK and lowers the soft and hard limits to the smaller of the inherited hard limit and 8 MiB. It passes at hard limits of 0, 64 KiB and 8 MiB, and fails on the 0.3.0 source at 64 KiB and 8 MiB, the peak grown by 256 MiB. The CAP_IPC_LOCK skip was not run."
+      "verificationCommit": "2ccf030",
+      "evidence": "AUD-042 ran the unwritten role successfully at inherited hard limits 0, 64 KiB and 8 MiB. The role now takes the smaller of the inherited hard limit and 8 MiB instead of raising it."
     },
     {
       "id": "AUD-041-ARC002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Fork fixture cites a single-thread safety premise after starting a writer thread",
       "foundIn": {
         "auditId": "AUD-041",
@@ -36988,13 +37167,13 @@
       "fixCommits": [
         "2ccf030"
       ],
-      "verificationCommit": null,
-      "evidence": "The fork-guards SAFETY comment names the screen writer the parent forks with and accounts for every call of the child: `restore_terminal_on_signal`, two drops that in a child of `fork` take no lock of the crate's, and the frees and closes that the C library keeps usable after a fork. The check passes on Linux; CI runs it on macOS."
+      "verificationCommit": "2ccf030",
+      "evidence": "AUD-042 checked the revised account of the live writer and child deallocation; the Linux role passed, and native CI passed on macOS at documentation-only descendant 7e57b51."
     },
     {
       "id": "AUD-041-DOC001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Pristine-drop descriptions disagree about owner types and fallback platforms",
       "foundIn": {
         "auditId": "AUD-041",
@@ -37003,8 +37182,29 @@
       "fixCommits": [
         "2ccf030"
       ],
+      "verificationCommit": "2ccf030",
+      "relatedIds": [
+        "AUD-042-DOC001"
+      ],
+      "evidence": "Detailed owner and backend documentation now agrees. Two shorter summaries still omit the exception and are tracked as AUD-042-DOC001."
+    },
+    {
+      "id": "AUD-042-DOC001",
+      "severity": "low",
+      "status": "fixed",
+      "title": "Pristine-buffer summaries still promise an unconditional wipe",
+      "foundIn": {
+        "auditId": "AUD-042",
+        "commit": "2ccf030"
+      },
+      "fixCommits": [
+        "07e6ffb"
+      ],
       "verificationCommit": null,
-      "evidence": "SECURITY.md, the API guide, TECHNICAL.md, the changelog and the rustdoc of `require`, `SecretVec` and the typed storage name the buffers given back untouched (a `Secret` or `ClosedSecret` never written to nor lent for writing, a work area never borrowed for writing, a `SecretVec` on Unix and Windows that never held a value) and say that a `SecretVec` on WebAssembly is wiped whole."
+      "relatedIds": [
+        "AUD-041-DOC001"
+      ],
+      "evidence": "Fixed after the release of 0.3.1, for the next version: both summaries now name the exception. Secret's public rustdoc and TECHNICAL.md's opening summary omitted the pristine-buffer exception that the implementation and detailed documentation state."
     }
   ]
 }
