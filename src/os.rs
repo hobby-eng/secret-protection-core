@@ -166,9 +166,8 @@ pub(crate) fn enter_granting(
 }
 
 /// How long a worker gets to end by itself once its pipes are closed, and again once it was
-/// killed.
-#[cfg(any(unix, windows))]
-const GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+/// killed, unless the program set another for it.
+pub(crate) const GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long a wait for a worker or for its pipe pauses before it looks again.
 #[cfg(windows)]
 const STEP: std::time::Duration = std::time::Duration::from_millis(2);
@@ -455,7 +454,7 @@ mod unsupported {
             to.write_all(data)
         }
 
-        pub(crate) fn finish(&mut self) -> bool {
+        pub(crate) fn finish(&mut self, _grace: std::time::Duration) -> bool {
             self.close();
             true
         }

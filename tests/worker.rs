@@ -896,26 +896,38 @@ fn a_call_past_its_deadline_gives_up() {
 }
 
 /// A lingering worker can be terminated through a stable process handle. On platforms
-/// without one, the parent stops waiting and reports that the worker is still running.
+/// without one, the parent stops waiting and reports that the worker is still running. Either
+/// way the end waits first for the grace: one under the least is raised to it, and a longer
+/// one is waited whole. Windows' wait may end a clock tick early.
 fn a_worker_that_lingers_is_killed() {
     within(Duration::from_secs(20), || {
-        let mut worker = Worker::start(Options::new(), &[]).unwrap();
-        #[cfg(unix)]
-        let (_gate, _id) = exit_gate(&mut worker);
-        #[cfg(not(unix))]
-        assert_eq!(worker.call(b"linger", 10).unwrap().as_bytes(), b"lingers");
-        #[cfg(target_os = "linux")]
-        let can_force = linux_pidfd(&_id);
-        #[cfg(not(target_os = "linux"))]
-        let can_force = cfg!(windows);
-        assert_eq!(worker.end(), can_force);
-        #[cfg(target_os = "macos")]
-        {
-            let pid = _id.parse().unwrap();
-            assert_eq!(observed_child(pid), ChildState::Running);
-            drop(_gate);
-            while observed_child(pid) != ChildState::Collected {
-                std::thread::sleep(Duration::from_millis(10));
+        let tick = Duration::from_millis(16);
+        for (asked, waited) in [
+            (Duration::from_millis(200), Worker::LEAST_END_GRACE),
+            (Duration::from_millis(1500), Duration::from_millis(1500)),
+        ] {
+            let mut worker = Worker::start(Options::new(), &[]).unwrap();
+            #[cfg(unix)]
+            let (_gate, _id) = exit_gate(&mut worker);
+            #[cfg(not(unix))]
+            assert_eq!(worker.call(b"linger", 10).unwrap().as_bytes(), b"lingers");
+            #[cfg(target_os = "linux")]
+            let can_force = linux_pidfd(&_id);
+            #[cfg(not(target_os = "linux"))]
+            let can_force = cfg!(windows);
+            worker.set_end_grace(asked);
+            let ending = std::time::Instant::now();
+            assert_eq!(worker.end(), can_force);
+            let took = ending.elapsed();
+            assert!(took + tick >= waited, "{asked:?}: {took:?}");
+            #[cfg(target_os = "macos")]
+            {
+                let pid = _id.parse().unwrap();
+                assert_eq!(observed_child(pid), ChildState::Running);
+                drop(_gate);
+                while observed_child(pid) != ChildState::Collected {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
             }
         }
     });
