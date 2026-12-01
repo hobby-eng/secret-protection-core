@@ -1,3 +1,4 @@
+// long: one program of roles, each a child process it starts again, read best whole.
 //! Where the pages of a secret and of a work area lie, as the system reports them. The program has a
 //! `main` of its own (`harness = false`): a process under a low lock limit, which may end by a
 //! signal, is a child process that it starts again in a role.
@@ -321,8 +322,11 @@ fn lock_limit() -> u64 {
 mod linux {
     use std::ops::Range;
     use std::process::Command;
+    use std::time::{Duration, Instant};
 
-    use secret_protection_core::{ClosedSecret, Secret, SecretError, SecretVec, WorkArea};
+    use secret_protection_core::{
+        self as protect, ClosedSecret, Secret, SecretError, SecretVec, WorkArea,
+    };
 
     /// The variable that starts this program as the child of the lock-limit test.
     pub(super) const ROLE: &str = "SECRET_PROTECTION_CORE_TEST_LOCK_LIMITS";
@@ -687,7 +691,9 @@ mod linux {
     /// The `gated` role. The program has a fork handler of its own that waits for a lock. A
     /// thread forks: the fork takes the gate of secret memory, then waits in that handler. The
     /// thread that holds the lock makes a secret meanwhile. It must not wait for the gate for
-    /// ever: it takes anonymous pages, and the fork goes on once the lock is free.
+    /// ever: past the least patience it takes anonymous pages, and the fork goes on once the lock
+    /// is free. With the patience raised past the time the lock is held, the secret waits for the
+    /// fork and takes secret memory.
     pub(super) fn a_secret_under_a_fork_handlers_lock() {
         use std::sync::atomic::{AtomicBool, Ordering};
         static LOCKED: AtomicBool = AtomicBool::new(false);
@@ -719,26 +725,49 @@ mod linux {
                 "This kernel gives no secret memory: the gate is not checked.",
             );
         }
-        LOCKED.store(true, Ordering::Release);
-        let forking = std::thread::spawn(|| {
-            // SAFETY: the child ends at once; the parent waits for it and reads its status.
-            unsafe {
-                let child = libc::fork();
-                assert!(child >= 0, "fork failed");
-                if child == 0 {
-                    libc::_exit(0);
+        let fork = || {
+            LOCKED.store(true, Ordering::Release);
+            WAITING.store(false, Ordering::Release);
+            let forking = std::thread::spawn(|| {
+                // SAFETY: the child ends at once; the parent waits for it and reads its status.
+                unsafe {
+                    let child = libc::fork();
+                    assert!(child >= 0, "fork failed");
+                    if child == 0 {
+                        libc::_exit(0);
+                    }
+                    let mut status = -1;
+                    assert_eq!(libc::waitpid(child, &mut status, 0), child);
+                    status
                 }
-                let mut status = -1;
-                assert_eq!(libc::waitpid(child, &mut status, 0), child);
-                status
+            });
+            while !WAITING.load(Ordering::Acquire) {
+                std::thread::yield_now();
             }
-        });
-        while !WAITING.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+            forking
+        };
+        let forking = fork();
+        let start = Instant::now();
         let secret = Secret::with_capacity(16);
+        let waited = start.elapsed();
         assert!(!mapping_of(&secret).name.starts_with("/secretmem"));
+        assert!(waited >= protect::LEAST_FORK_PATIENCE, "{waited:?}");
         LOCKED.store(false, Ordering::Release);
+        assert_eq!(forking.join().unwrap(), 0);
+        let held = Duration::from_millis(300);
+        let patience = protect::raise_fork_patience(Duration::from_secs(30));
+        assert_eq!(patience, Duration::from_secs(30));
+        let forking = fork();
+        let start = Instant::now();
+        let unlocking = std::thread::spawn(move || {
+            std::thread::sleep(held);
+            LOCKED.store(false, Ordering::Release);
+        });
+        let secret = Secret::with_capacity(16);
+        let waited = start.elapsed();
+        assert!(mapping_of(&secret).name.starts_with("/secretmem"));
+        assert!(waited >= held, "{waited:?}");
+        unlocking.join().unwrap();
         assert_eq!(forking.join().unwrap(), 0);
     }
 

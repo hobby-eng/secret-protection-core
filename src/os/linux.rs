@@ -110,15 +110,11 @@ mod fork_gate {
     use std::ptr;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Once, OnceLock};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     static HELD: AtomicBool = AtomicBool::new(false);
     static REGISTERING: Once = Once::new();
     static REGISTERED: OnceLock<bool> = OnceLock::new();
-    /// How long a secret waits for a `fork` that holds the gate. A fork handler of the program's
-    /// own may wait for a lock that the thread making the secret holds: past this, the secret
-    /// takes anonymous pages instead of waiting for ever.
-    const PATIENCE: Duration = Duration::from_millis(100);
 
     use crate::os::unix::forks::pthread_atfork;
 
@@ -185,12 +181,15 @@ mod fork_gate {
                 unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &before, ptr::null_mut()) };
                 return None;
             }
-            let deadline = Instant::now() + PATIENCE;
+            // A fork handler of the program's own may wait for a lock that this thread holds:
+            // past the process's patience the secret takes anonymous pages instead.
+            let deadline = crate::protect::fork_patience()
+                .and_then(|patience| Instant::now().checked_add(patience));
             while HELD
                 .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
                 .is_err()
             {
-                if Instant::now() >= deadline {
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                     // SAFETY: gives back the signal mask replaced above.
                     unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &before, ptr::null_mut()) };
                     return None;
@@ -700,7 +699,7 @@ fn restrict(
         let first = layer & seccomp::LAYER == 0;
         // A fork on another thread between a layer on every thread and its record would give a
         // child the layer without the record. Where the gate of secret memory is in place, and
-        // free within its 100 ms, it holds such a fork until both are in.
+        // free within the process's fork patience, it holds such a fork until both are in.
         let gate = sync.then(fork_gate::Gate::take_registered).flatten();
         let (applied, synced) = landlock_layer::restrict_self(folders, sync, first);
         let applied = applied | (layer & (seccomp::LAYER | seccomp::SCOPE | seccomp::FOLDERS));
