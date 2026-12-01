@@ -23,14 +23,14 @@ The main crate uses these fast gates (CORE-43).
 
 The CI workflow runs these checks on Linux x86-64, the stack-clearing tests in the release profile too, and runs the tests on Linux ARM64, macOS on Apple silicon and Intel, Windows with MSVC and GNU, and 32-bit x86 Linux, with Clippy on the Linux ARM64 and Windows MSVC runners too, as those two targets are not in `rust-toolchain.toml`, whose list the x86-64 job lints (a cross lint of them passes there once their standard library is installed; linking and running them is separate evidence), and the WebAssembly checks of `wasm/` in Node. The RustSec workflow checks the root, fuzz and `wasm/` lockfiles. The separate fuzz workspace has its own manifest and lockfile. To check it locally, use `cargo fmt --manifest-path fuzz/Cargo.toml --check`, `RUSTFLAGS="--cfg fuzzing" cargo clippy --locked --manifest-path fuzz/Cargo.toml --bins -- -D warnings`, and `cargo audit -f fuzz/Cargo.lock`.
 
-Before a release or after changing data exchanged between processes, read from a terminal, from a script's standard input or from the cgroup files of /proc, run the sanitizer-backed fuzz targets that `fuzz/Cargo.toml` names: `setting`, `report`, `keystrokes`, `frames`, `roster`, `editor`, `lines` and `cgroup`. Build them first, so that the 30 seconds of wall time each gets are its run's own, then run them in turn. libFuzzer's own timer ends a run after 27 seconds; `timeout` sends SIGINT at 29 seconds and kills what is left at 30. Only exit 0 is a clean run: 124 or 137 means the guard cut the target off, and any other exit is a crash or an error, each to be read. The hosted runs in `fuzz.yml` and `release.yml` keep their own budgets.
+Before a release or after changing data exchanged between processes, read from a terminal, from a script's standard input or from the cgroup files of /proc, or how text from outside is shown, run the sanitizer-backed fuzz targets that `fuzz/Cargo.toml` names: `setting`, `report`, `keystrokes`, `frames`, `roster`, `editor`, `lines`, `cgroup` and `display`. Build them first, so that the 30 seconds of wall time each gets are its run's own, then run them in turn. libFuzzer's own timer ends a run after 27 seconds; `timeout` sends SIGINT at 29 seconds and kills what is left at 30. Only exit 0 is a clean run: 124 or 137 means the guard cut the target off, and any other exit is a crash or an error, each to be read. The hosted runs in `fuzz.yml` and `release.yml` keep their own budgets.
 
 ```sh
 (
   set -e
   fuzz="--fuzz-dir fuzz --target x86_64-unknown-linux-gnu"
   cargo +nightly fuzz build $fuzz
-  for target in setting report keystrokes frames roster editor lines cgroup; do
+  for target in setting report keystrokes frames roster editor lines cgroup display; do
     timeout -k 1 -s INT 29 cargo +nightly fuzz run $fuzz "$target" -- -max_total_time=27
   done
 )

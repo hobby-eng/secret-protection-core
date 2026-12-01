@@ -175,3 +175,8 @@ impl io::Write for Stream<'_> {
         Ok(())
     }
 }
+
+/// The bytes that a text `displayable_os` showed stands for, each escape read back.
+pub fn read_back(shown: &str) -> Option<Vec<u8>> {
+    crate::display::read_back(shown)
+}

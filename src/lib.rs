@@ -22,7 +22,7 @@ pub use channels::{
     Channel, ChannelKind, InheritedError, Keep, OpenChannels, SharedMapping, close_inherited,
     open_channels,
 };
-pub use display::displayable;
+pub use display::{displayable, displayable_os, undisplayable};
 #[cfg(any(unix, windows))]
 pub use input::{
     CtrlC, HiddenInput, LineEnd, Reading, read_hidden_line, read_hidden_line_with,
