@@ -142,8 +142,9 @@ impl HiddenTerminal {
     /// The console of standard input, switched, and refused unless the switch reads back: echo
     /// and line editing off, Ctrl+C a key or, for `CtrlC::Signal`, the console's signal. Keys
     /// that type no character, such as the arrows, come as escape sequences where the console
-    /// takes virtual-terminal input, as on Windows 10 from 1607.
-    pub(crate) fn open(ctrl_c: CtrlC) -> io::Result<Self> {
+    /// takes virtual-terminal input, as on Windows 10 from 1607. The console's waiting input is
+    /// flushed whole, so a bound on what is dropped (`_dropped`) is Unix's alone.
+    pub(crate) fn open(ctrl_c: CtrlC, _dropped: usize) -> io::Result<Self> {
         // A console's screen buffer has a mode too, whose bits mean other things there.
         let owned = owned_handle(standard(STD_INPUT_HANDLE))
             .ok()

@@ -52,10 +52,6 @@ const INPUT_OFF: libc::tcflag_t = libc::BRKINT | libc::IXON | libc::IGNCR | libc
 /// which drops all output while it is on.
 const LOCAL_STATE: libc::tcflag_t = libc::PENDIN | libc::FLUSHO;
 
-/// The most bytes a drain reads and drops: the input left before and after a reading, such as the
-/// rest of a pasted text.
-const DRAINED: usize = 64 << 10;
-
 /// A terminal that shows nothing typed on it until [`HiddenTerminal::restore`] or the drop.
 pub(crate) struct HiddenTerminal {
     /// Where the keys are read.
@@ -66,6 +62,9 @@ pub(crate) struct HiddenTerminal {
     /// The hidden settings with reads that do not wait, once they read back: a drain needs them,
     /// as a read in line-editing mode waits for a whole line.
     draining: Option<libc::termios>,
+    /// The most bytes a drain reads and drops: the input left before and after a reading, such as
+    /// the rest of a pasted text ([`crate::Reading::dropped`]).
+    dropped: usize,
     /// Whether the switch was done: before, a handler's restore can be followed by the switch's
     /// next step, which hides the terminal again.
     opened: bool,
@@ -88,8 +87,8 @@ impl HiddenTerminal {
     /// The terminal of standard input, else of standard error, where a worker on the terminal has
     /// it, as far as it is open for reading; the prompt goes to the first of it, standard error
     /// and standard output that is the same terminal open for writing, else to any of them that
-    /// is a terminal open for writing.
-    pub(crate) fn open(ctrl_c: CtrlC) -> io::Result<Self> {
+    /// is a terminal open for writing. A drain drops at most `dropped` bytes.
+    pub(crate) fn open(ctrl_c: CtrlC, dropped: usize) -> io::Result<Self> {
         use std::os::fd::AsRawFd;
         // Each stream is copied first and the copy checked: another thread that points a standard
         // stream elsewhere meanwhile moves neither the reading, nor its restore, nor a handler's.
@@ -134,7 +133,7 @@ impl HiddenTerminal {
                     .find(|&index| writable(index).is_some())
             });
         let output = chosen.and_then(writable);
-        let mut terminal = Self::on(input, output, ctrl_c)?;
+        let mut terminal = Self::on_dropping(input, output, ctrl_c, dropped)?;
         // Only the copies in use stay, closed after the restore.
         for (index, copy) in copies.into_iter().enumerate() {
             if index == reading || Some(index) == chosen {
@@ -144,9 +143,21 @@ impl HiddenTerminal {
         Ok(terminal)
     }
 
-    /// Switches the terminal on `input`, and refuses before reading anything unless the switch
-    /// reads back. Break conditions on a serial line stop raising Ctrl+C too.
+    /// [`HiddenTerminal::on_dropping`] with the least bound on what a drain drops, for the tests.
+    #[cfg(test)]
     pub(crate) fn on(input: RawFd, output: Option<RawFd>, ctrl_c: CtrlC) -> io::Result<Self> {
+        Self::on_dropping(input, output, ctrl_c, crate::Reading::LEAST_DROPPED_BYTES)
+    }
+
+    /// Switches the terminal on `input`, and refuses before reading anything unless the switch
+    /// reads back; a drain drops at most `dropped` bytes. Break conditions on a serial line stop
+    /// raising Ctrl+C too.
+    fn on_dropping(
+        input: RawFd,
+        output: Option<RawFd>,
+        ctrl_c: CtrlC,
+        dropped: usize,
+    ) -> io::Result<Self> {
         // A read that does not wait ends the line at once, and a drain cannot tell an empty queue
         // from a refusal: such an input is refused before anything changes.
         // SAFETY: fcntl with F_GETFL takes integers and only asks.
@@ -196,6 +207,7 @@ impl HiddenTerminal {
             output,
             original,
             draining: None,
+            dropped,
             opened: false,
             restored: false,
             lease: HANDLER.claim(input, &original, node),
@@ -430,12 +442,12 @@ impl HiddenTerminal {
         Ok(())
     }
 
-    /// Reads and drops up to [`DRAINED`] bytes, with reads that do not wait (VMIN 0), and says
+    /// Reads and drops up to its `dropped` bytes, with reads that do not wait (VMIN 0), and says
     /// whether it reached the end of what was waiting. On Linux such a read first takes in the
     /// input still on its way to the terminal.
     fn drain(&mut self) -> bool {
         let lease = self.lease;
-        drop_waiting(self.input, DRAINED, move || cancelled_in(lease))
+        drop_waiting(self.input, self.dropped, move || cancelled_in(lease))
     }
 }
 
@@ -1421,6 +1433,27 @@ mod tests {
         Ok(())
     }
 
+    /// The bound a hidden reading opens with is the drain's: more keys waiting than it refuses the
+    /// opening, a higher one drops them all.
+    #[test]
+    fn the_bound_of_an_opening_is_its_drains() -> io::Result<()> {
+        let _one = one_reading();
+        let (controller, terminal) = pseudo_terminal();
+        let descriptor = terminal.as_raw_fd();
+        type_keys(&controller, b"typed ahead\r");
+        let refused = HiddenTerminal::on_dropping(descriptor, None, CtrlC::Key, 4).map(drop);
+        assert_eq!(
+            refused.map_err(|error| error.kind()),
+            Err(io::ErrorKind::Other)
+        );
+        let (controller, terminal) = pseudo_terminal();
+        let descriptor = terminal.as_raw_fd();
+        type_keys(&controller, b"typed ahead\r");
+        let mut hidden = HiddenTerminal::on_dropping(descriptor, None, CtrlC::Key, 64)?;
+        assert_eq!(waiting(&terminal), 0);
+        hidden.restore()
+    }
+
     /// Bytes that make no UTF-8 are refused, not taken into the line.
     #[test]
     fn bytes_that_are_no_text_are_refused() -> io::Result<()> {
@@ -1640,7 +1673,11 @@ mod tests {
             libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
         }
         type_keys(&writer, b"k");
-        assert!(!drop_waiting(reader.as_raw_fd(), DRAINED, || true));
+        assert!(!drop_waiting(
+            reader.as_raw_fd(),
+            crate::Reading::LEAST_DROPPED_BYTES,
+            || true
+        ));
         assert_eq!(waiting(&reader), 1);
     }
 

@@ -47,13 +47,21 @@ impl HiddenInput {
     /// switch reads back: `ResourceBusy` while another hidden reading of the process is open, an
     /// error on Unix for an input set not to wait, `Interrupted` where a signal handler puts it back
     /// meanwhile. While it is open a signal handler can put it back. In a build that aborts on a
-    /// panic, the first call installs a panic hook that puts the terminal back.
+    /// panic, the first call installs a panic hook that puts the terminal back. The short form of
+    /// [`HiddenInput::open_with`] with the least sizes.
     pub fn open(ctrl_c: CtrlC) -> io::Result<Self> {
+        Self::open_with(ctrl_c, crate::Reading::new())
+    }
+
+    /// [`HiddenInput::open`], dropping at most `reading`'s [`crate::Reading::dropped`] bytes of the
+    /// keys waiting when it opens and when it is put back, on Unix; a drain that would drop more
+    /// refuses the opening, and the restore. Its stack is the program's to clear.
+    pub fn open_with(ctrl_c: CtrlC, reading: crate::Reading) -> io::Result<Self> {
         crate::screen::restore_on_abort();
         if crate::screen::sealed() {
             return Err(crate::screen::ending_input());
         }
-        crate::os::HiddenTerminal::open(ctrl_c)
+        crate::os::HiddenTerminal::open(ctrl_c, reading.dropped_bytes())
             .map(|terminal| Self(terminal, std::marker::PhantomData))
     }
 

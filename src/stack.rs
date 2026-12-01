@@ -168,15 +168,12 @@ pub fn with_cleared_stack<T>(work: impl FnOnce() -> T) -> T {
     )
 }
 
-/// [`with_cleared_stack`] with `bytes` overwritten, for this crate's own shallow work.
+/// [`with_cleared_stack`] with `bytes` overwritten, `margin` above the stack's end, for this
+/// crate's own shallow work.
 #[cfg(any(unix, windows))]
 #[inline(always)]
-pub(crate) fn with_cleared<T>(bytes: usize, work: impl FnOnce() -> T) -> T {
-    with_cleared_stack_steps::<Step4K, CLEARING_CUSHION_BYTES, T>(
-        bytes,
-        STACK_END_MARGIN_BYTES,
-        work,
-    )
+pub(crate) fn with_cleared<T>(bytes: usize, margin: usize, work: impl FnOnce() -> T) -> T {
+    with_cleared_stack_steps::<Step4K, CLEARING_CUSHION_BYTES, T>(bytes, margin, work)
 }
 
 /// As [`with_cleared_stack`], with every size the program's: `work` runs `CUSHION` bytes below
