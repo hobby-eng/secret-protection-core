@@ -35,8 +35,8 @@ pub use protect::WritableFolder;
 #[cfg(not(target_arch = "wasm32"))]
 pub use protect::write_secret;
 pub use protect::{
-    ClosedSecret, Guarantee, Isolation, Measure, Missing, Options, Outcome, Protection, Reach,
-    Secret, SecretError, SecretVec, WorkArea,
+    ClosedSecret, Guarantee, Isolation, LEAST_FORK_PATIENCE, Measure, Missing, Options, Outcome,
+    Protection, Reach, Secret, SecretError, SecretVec, WorkArea, raise_fork_patience,
 };
 #[cfg(any(unix, windows))]
 pub use screen::{PrivateScreen, restore_terminal_on_signal};

@@ -14,12 +14,16 @@ mod closed;
 #[cfg(unix)]
 mod folder;
 mod options;
+mod patience;
 mod vec;
 
 pub use closed::ClosedSecret;
 #[cfg(unix)]
 pub use folder::WritableFolder;
 pub use options::{Missing, Options, Outcome, Protection};
+#[cfg(target_os = "linux")]
+pub(crate) use patience::fork_patience;
+pub use patience::{LEAST_FORK_PATIENCE, raise_fork_patience};
 pub use vec::SecretVec;
 
 /// What a buffer's pages may be required to have before a secret goes in: `require` on
