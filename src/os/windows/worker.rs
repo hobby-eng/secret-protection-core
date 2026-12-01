@@ -106,7 +106,7 @@ impl WorkerProcess {
             }
             Err(error) => {
                 drop(pipe);
-                worker.finish();
+                worker.finish(crate::os::GRACE);
                 Err(error)
             }
         }
@@ -203,16 +203,16 @@ impl WorkerProcess {
         self.from = None;
     }
 
-    /// Closes both pipes and waits for the worker; one still running after the grace time is
-    /// ended and given as long again, so that this never waits for ever. Returns whether the
-    /// worker ended.
-    pub(crate) fn finish(&mut self) -> bool {
+    /// Closes both pipes and waits for the worker; one still running after `grace` is ended and
+    /// given as long again. Returns whether the worker ended. A grace of 49 days or more waits
+    /// without end, as `INFINITE` does.
+    pub(crate) fn finish(&mut self, grace: Duration) -> bool {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
         use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
         self.close();
         let process = self.process.as_raw_handle().cast();
-        let grace = u32::try_from(crate::os::GRACE.as_millis()).unwrap_or(u32::MAX);
+        let grace = u32::try_from(grace.as_millis()).unwrap_or(u32::MAX);
         // SAFETY: waits on, and if need be ends, the process whose handle this value owns. A
         // worker that ended between the wait and the termination refuses it: the second wait
         // decides.

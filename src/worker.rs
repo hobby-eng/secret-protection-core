@@ -50,6 +50,8 @@ const FRAME_LIMIT: usize = isize::MAX.unsigned_abs() - (256 << 10);
 pub struct Worker {
     process: crate::os::WorkerProcess,
     isolation: Isolation,
+    /// How long a shutdown waits for the worker to end, and again after a termination.
+    grace: Duration,
     broken: bool,
     /// Whether the worker ended, once it was ended.
     ended: Option<bool>,
@@ -84,6 +86,12 @@ impl fmt::Display for WorkerError {
 impl std::error::Error for WorkerError {}
 
 impl Worker {
+    /// The least a shutdown waits for a worker to end by itself once its channels are closed, and
+    /// again after a termination, and what it waits unless [`Worker::set_end_grace`] raised it: a
+    /// worker ended sooner by a termination does not wipe what it holds, as its own end does. A
+    /// worker whose start fails is shut down with it.
+    pub const LEAST_END_GRACE: Duration = crate::os::GRACE;
+
     /// Starts the current executable without a terminal, and returns the worker once its start was
     /// clean and whole-process isolation and `required` are confirmed; no deadline. On Linux it
     /// fails first with `PermissionDenied` unless Yama's `ptrace_scope` is 1 or more and the
@@ -101,9 +109,9 @@ impl Worker {
     /// them.
     /// When the deadline passes, the worker is given up: its channels close, and where a stable
     /// handle exists (Windows, and Linux with a pidfd) it is terminated; elsewhere it ends when it
-    /// next touches its channels. The call returns after that shutdown, which waits up to a second, and
-    /// after a termination up to a second more (see [`Worker::end`]). A deadline too far ahead for
-    /// the clock to hold, such as `Duration::MAX`, waits without one.
+    /// next touches its channels. The call returns after that shutdown, which waits up to
+    /// [`Worker::LEAST_END_GRACE`], and after a termination as long again (see [`Worker::end`]).
+    /// A deadline too far ahead for the clock to hold, such as `Duration::MAX`, waits without one.
     pub fn start_within(
         options: Options,
         required: &[Protection],
@@ -159,12 +167,13 @@ impl Worker {
             Ok(isolation) => Ok(Self {
                 process,
                 isolation,
+                grace: Self::LEAST_END_GRACE,
                 broken: false,
                 ended: None,
                 bound: std::marker::PhantomData,
             }),
             Err(error) => {
-                process.finish();
+                process.finish(Self::LEAST_END_GRACE);
                 Err(error)
             }
         }
@@ -208,9 +217,9 @@ impl Worker {
     /// `BrokenPipe`.
     /// When the deadline passes, the worker is given up: its channels close, and where a stable
     /// handle exists (Windows, and Linux with a pidfd) it is terminated; elsewhere it ends when it
-    /// next touches its channels. The call returns after that shutdown, which waits up to a second, and
-    /// after a termination up to a second more (see [`Worker::end`]). A deadline too far ahead for
-    /// the clock to hold, such as `Duration::MAX`, waits without one.
+    /// next touches its channels. The call returns after that shutdown, which waits up to the end
+    /// grace, one second by default, and after a termination as long again (see [`Worker::end`]).
+    /// A deadline too far ahead for the clock to hold, such as `Duration::MAX`, waits without one.
     pub fn call_within(
         &mut self,
         request: &[u8],
@@ -247,16 +256,25 @@ impl Worker {
     /// and gives the first answer again.
     fn finish(&mut self) -> bool {
         if self.ended.is_none() {
-            self.ended = Some(self.process.finish());
+            self.ended = Some(self.process.finish(self.grace));
         }
         self.ended == Some(true)
     }
 
-    /// Closes the transport and waits up to a second for exit. Windows and Linux with a
-    /// spawn-time pidfd can request termination, then wait up to a second more. On macOS
-    /// and Linux without a pidfd, a worker still running at the deadline yields false.
-    /// A dedicated Unix waiter collects the worker when it exits. On the POSIX fallback
-    /// let this library own the child's wait status.
+    /// Sets how long every later shutdown of this worker waits for it to end by itself, and again
+    /// after a termination: [`Worker::end`], its drop, and a call that failed or passed its
+    /// deadline. Less than [`Worker::LEAST_END_GRACE`] (one second) is raised to it, so that a
+    /// worker gets as long as before to wipe what it holds; a grace too long for the clock, or of
+    /// 49 days or more on Windows, waits without end.
+    pub fn set_end_grace(&mut self, grace: Duration) {
+        self.grace = grace.max(Self::LEAST_END_GRACE);
+    }
+
+    /// Closes the transport and waits up to the end grace for exit, one second unless
+    /// [`Worker::set_end_grace`] raised it. Windows and Linux with a spawn-time pidfd can
+    /// request termination, then wait as long again. On macOS and Linux without a pidfd, a worker
+    /// still running at the deadline yields false. A dedicated Unix waiter collects the worker
+    /// when it exits. On the POSIX fallback let this library own the child's wait status.
     pub fn end(mut self) -> bool {
         self.finish()
     }

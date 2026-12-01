@@ -170,11 +170,10 @@ impl WorkerProcess {
         Ok(())
     }
 
-    /// Closes the channels and waits for exit. A stable kernel handle permits a termination
-    /// request and a second bounded wait. The waiter still owns a child that survives.
-    pub(crate) fn finish(&mut self) -> bool {
+    /// Closes the channels and waits up to `grace` for exit. A stable kernel handle permits a
+    /// termination request and a second wait as long. The waiter still owns a child that survives.
+    pub(crate) fn finish(&mut self, grace: std::time::Duration) -> bool {
         self.close();
-        let grace = crate::os::GRACE;
         let exited = self
             .exited
             .get_mut()
