@@ -76,6 +76,14 @@ test = false
 doc = false
 bench = false
 
+# A name from outside, such as a file's, as displayable_os and displayable show it.
+[[bin]]
+name = "display"
+path = "fuzz_targets/display.rs"
+test = false
+doc = false
+bench = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

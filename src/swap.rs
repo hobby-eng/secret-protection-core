@@ -32,7 +32,7 @@ impl std::error::Error for SwapError {}
 /// The swap areas that may write the memory of the process to a disk unencrypted, by their paths
 /// in /proc/swaps; empty when there is none or all is safe: on dm-crypt, also below LVM or RAID,
 /// zram without a backing device, or a swap file on such a device. Hibernation writes all memory
-/// there, locked pages too. Show a path through [`crate::displayable`]. Read it before isolation,
+/// there, locked pages too. Show a path through [`crate::displayable_os`]. Read it before isolation,
 /// which may refuse /proc and /sys.
 pub fn unencrypted_swap() -> Result<Vec<PathBuf>, SwapError> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
