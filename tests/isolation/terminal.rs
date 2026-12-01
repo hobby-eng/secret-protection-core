@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use secret_protection_core::{self as protect, CtrlC, HiddenInput, PrivateScreen};
 
-/// Starts the `secret-line` role with two lines and a last one without its break on its
-/// standard input, and expects it to end well.
+/// Starts the `secret-line` role with two lines, two too long, one of them past the least bound on
+/// what a reading drops, and a last one without its break on its standard input, and expects it
+/// to end well.
 pub(crate) fn secret_lines_come_from_standard_input_one_at_a_time() {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .env(crate::ROLE, "secret-line")
@@ -24,7 +25,9 @@ pub(crate) fn secret_lines_come_from_standard_input_one_at_a_time() {
     let mut input = child.stdin.take().unwrap();
     input.write_all(b"first secret\nsecond\r\n").unwrap();
     input.write_all(&[b'x'; 80]).unwrap();
-    input.write_all(b"\nlast").unwrap();
+    input.write_all(b"\n").unwrap();
+    input.write_all(&vec![b'y'; 65 + (128 << 10)]).unwrap();
+    input.write_all(b"\nafter\nlast").unwrap();
     drop(input);
     let output = child.wait_with_output().unwrap();
     crate::support::role_ended("secret-line", output.status, &output.stderr);
@@ -48,6 +51,13 @@ pub(crate) fn secret_line_role() {
         .map(|_| ())
         .map_err(|error| error.kind());
     assert_eq!(refused, Err(io::ErrorKind::InvalidInput));
+    // A raised bound drops the whole rest of a line that the least bound gives up on.
+    let reading = protect::Reading::new().dropped(256 << 10);
+    let raised = protect::read_secret_line_with(64, reading)
+        .map(|_| ())
+        .map_err(|error| error.kind());
+    assert_eq!(raised, Err(io::ErrorKind::InvalidInput));
+    assert_eq!(line(64).as_deref(), Some("after"));
     assert_eq!(line(64).as_deref(), Some("last"));
     assert_eq!(line(64), None);
 }

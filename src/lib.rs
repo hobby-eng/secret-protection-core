@@ -24,7 +24,10 @@ pub use channels::{
 };
 pub use display::displayable;
 #[cfg(any(unix, windows))]
-pub use input::{CtrlC, HiddenInput, LineEnd, read_hidden_line, read_secret_line};
+pub use input::{
+    CtrlC, HiddenInput, LineEnd, Reading, read_hidden_line, read_hidden_line_with,
+    read_secret_line, read_secret_line_with,
+};
 pub use input::{Keystroke, KeystrokeBytes, SecretLine};
 pub use os::ZeroingAllocator;
 #[cfg(unix)]

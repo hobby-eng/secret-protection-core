@@ -19,19 +19,34 @@ pub(crate) const DROPPED_BYTES: usize = 64;
 /// `Ok(None)` when the input had ended. A line that does not fit, its break counted, is
 /// `InvalidInput`, its rest dropped up to its break: `capacity` + 64 KiB + 2 bytes read at most.
 /// A terminal is refused, as it would show the line, which [`crate::read_hidden_line`] hides; a
-/// line the system gives no pages for is `OutOfMemory`.
+/// line the system gives no pages for is `OutOfMemory`. The short form of
+/// [`read_secret_line_with`] with the least sizes.
 pub fn read_secret_line(capacity: usize) -> io::Result<Option<Secret>> {
+    read_secret_line_with(capacity, super::Reading::new())
+}
+
+/// [`read_secret_line`] with the sizes of `reading`: the stack wiped below the reading after it,
+/// and the most of the rest of a line too long dropped before the reading gives up, `capacity` +
+/// that + 2 bytes read at most.
+pub fn read_secret_line_with(
+    capacity: usize,
+    reading: super::Reading,
+) -> io::Result<Option<Secret>> {
     // Standard input is taken once: what is checked to be no terminal is what is read.
     let bytes = crate::os::input_bytes()?;
     // Each byte passes through the stack on its way into the line: wiped after.
-    crate::stack::with_cleared(super::READING_STACK_BYTES, || line_of(capacity, bytes))
+    let (depth, margin) = (reading.cleared_stack_bytes(), reading.stack_margin_bytes());
+    crate::stack::with_cleared(depth, margin, || {
+        line_of(capacity, reading.dropped_bytes(), bytes)
+    })
 }
 
 /// The line whose bytes `read_byte` puts one at a time into `byte`, `false` from it at the end
-/// of the input, as [`read_secret_line`] describes; a line the system has no room for is refused
-/// before any byte is read.
+/// of the input, as [`read_secret_line`] describes, at most `most_dropped` bytes of the rest of a
+/// line too long dropped; a line the system has no room for is refused before any byte is read.
 pub(crate) fn line_of(
     capacity: usize,
+    most_dropped: usize,
     mut read_byte: impl FnMut(&mut u8) -> io::Result<bool>,
 ) -> io::Result<Option<Secret>> {
     // An error of a kind alone allocates nothing, where memory is what is missing.
@@ -44,11 +59,11 @@ pub(crate) fn line_of(
             // One byte past the bound tells a line that ends there from one that goes on.
             let mut dropped = 0;
             while *byte != b'\n' && read_byte(&mut byte)? {
-                if dropped == DROPPED_BYTES && *byte != b'\n' {
+                if dropped == most_dropped && *byte != b'\n' {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         format!(
-                            "the line is longer than allowed; more than {DROPPED_BYTES} bytes \
+                            "the line is longer than allowed; more than {most_dropped} bytes \
                              of its rest were dropped without reaching its end, and what \
                              follows, if anything, stays unread"
                         ),
@@ -81,7 +96,7 @@ mod tests {
     /// A line the system has no room for is `OutOfMemory`, and no byte is read for it.
     #[test]
     fn a_line_without_room_reads_nothing() {
-        let line = line_of(usize::MAX, |_| panic!("a byte was read"));
+        let line = line_of(usize::MAX, DROPPED_BYTES, |_| panic!("a byte was read"));
         assert_eq!(
             line.err().map(|error| error.kind()),
             Some(io::ErrorKind::OutOfMemory)
@@ -90,10 +105,19 @@ mod tests {
 
     /// Reads the lines of `input` as standard input would give them, with `capacity` each.
     fn lines(input: &[u8], capacity: usize) -> Vec<io::Result<Option<String>>> {
+        lines_dropping(input, capacity, DROPPED_BYTES)
+    }
+
+    /// [`lines`], at most `most_dropped` bytes of the rest of a line too long dropped.
+    fn lines_dropping(
+        input: &[u8],
+        capacity: usize,
+        most_dropped: usize,
+    ) -> Vec<io::Result<Option<String>>> {
         let mut rest = input.iter();
         let mut read = Vec::new();
         loop {
-            let line = line_of(capacity, |byte| {
+            let line = line_of(capacity, most_dropped, |byte| {
                 Ok(rest.next().map(|&next| *byte = next).is_some())
             });
             let ended = matches!(line, Ok(None));
@@ -132,7 +156,7 @@ mod tests {
     #[test]
     fn a_capacity_past_memory_is_refused_before_reading() {
         let mut read = false;
-        let line = line_of(usize::MAX, |_| {
+        let line = line_of(usize::MAX, DROPPED_BYTES, |_| {
             read = true;
             Ok(false)
         });
@@ -161,5 +185,29 @@ mod tests {
             .map(|line| line.as_ref().unwrap().clone())
             .collect();
         assert_eq!(rest, [Some("y".to_owned()), Some("next".to_owned()), None]);
+    }
+
+    /// A program that drops more reaches the end of a line the least bound gives up on, and a
+    /// bound below the least is raised to it.
+    #[test]
+    fn a_raised_bound_drops_the_whole_rest_and_a_lower_one_is_raised() {
+        let mut input = vec![b'x'; 9 + 2 * DROPPED_BYTES];
+        input.extend_from_slice(b"\nnext\n");
+        // The least bound gives up halfway: what is left of the line comes as a refused one.
+        assert!(lines(&input, 8)[1].is_err());
+        let raised = crate::Reading::new().dropped(4 * DROPPED_BYTES);
+        let read = lines_dropping(&input, 8, raised.dropped_bytes());
+        assert!(read[0].is_err());
+        assert_eq!(read[1].as_ref().unwrap().as_deref(), Some("next"));
+        let lowered = crate::Reading::new()
+            .dropped(1)
+            .cleared_stack(1)
+            .stack_margin(1);
+        assert_eq!(lowered, crate::Reading::new());
+        assert_eq!(lowered.dropped_bytes(), DROPPED_BYTES);
+        assert_eq!(lowered.cleared_stack_bytes(), 16 << 10);
+        assert_eq!(lowered.stack_margin_bytes(), crate::STACK_END_MARGIN_BYTES);
+        let raised = crate::Reading::new().stack_margin(1 << 20);
+        assert_eq!(raised.stack_margin_bytes(), 1 << 20);
     }
 }

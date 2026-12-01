@@ -18,10 +18,108 @@ mod piped;
 
 #[cfg(any(unix, windows))]
 pub use hidden::{CtrlC, HiddenInput};
-#[cfg(any(unix, windows))]
-pub use piped::read_secret_line;
 #[cfg(all(fuzzing, any(unix, windows)))]
 pub(crate) use piped::{DROPPED_BYTES, line_of};
+#[cfg(any(unix, windows))]
+pub use piped::{read_secret_line, read_secret_line_with};
+
+/// The sizes a reading of a secret works with: the stack it wipes below itself after it, the
+/// margin that wiping leaves above the stack's end, and the most bytes it drops. The short forms
+/// ([`read_hidden_line`], [`read_secret_line`], [`HiddenInput::open`]) take the least of each; a
+/// program may raise them, never lower them.
+#[cfg(any(unix, windows))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reading {
+    cleared_stack: usize,
+    stack_margin: usize,
+    dropped: usize,
+}
+
+#[cfg(any(unix, windows))]
+impl Reading {
+    /// The least stack a reading that holds a whole line wipes below itself after it: far more
+    /// than such a reading takes.
+    pub const LEAST_CLEARED_STACK_BYTES: usize = 16 << 10;
+    /// The least of what a reading drops at most: of the keys waiting before and after a hidden
+    /// reading on Unix, and of the rest of a line too long for [`read_secret_line`]. A fuzzing
+    /// build takes 64 bytes, so that its short inputs reach the bound.
+    pub const LEAST_DROPPED_BYTES: usize = piped::DROPPED_BYTES;
+
+    /// The least of each size.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            cleared_stack: Self::LEAST_CLEARED_STACK_BYTES,
+            stack_margin: crate::STACK_END_MARGIN_BYTES,
+            dropped: Self::LEAST_DROPPED_BYTES,
+        }
+    }
+
+    /// Wipes `bytes` of the stack below a reading that holds a whole line, after it, rounded up as
+    /// [`crate::clear_stack_bytes`] rounds; less than the least is raised to it. A
+    /// [`HiddenInput`] hands each key over and leaves its stack to the program.
+    #[must_use]
+    pub const fn cleared_stack(mut self, bytes: usize) -> Self {
+        self.cleared_stack = if bytes > Self::LEAST_CLEARED_STACK_BYTES {
+            bytes
+        } else {
+            Self::LEAST_CLEARED_STACK_BYTES
+        };
+        self
+    }
+
+    /// Leaves `bytes` free above the stack's end when the stack below a reading is wiped, as the
+    /// margin of [`crate::clear_stack_steps`], in steps of 4 KiB; less than
+    /// [`crate::STACK_END_MARGIN_BYTES`] is raised to it.
+    #[must_use]
+    pub const fn stack_margin(mut self, bytes: usize) -> Self {
+        self.stack_margin = if bytes > crate::STACK_END_MARGIN_BYTES {
+            bytes
+        } else {
+            crate::STACK_END_MARGIN_BYTES
+        };
+        self
+    }
+
+    /// Drops at most `bytes`: on Unix of the keys waiting before and after a hidden reading, such
+    /// as the rest of a long paste, which a reading refuses past it (Windows drops the console's
+    /// whole input); of the rest of a line too long for [`read_secret_line_with`], which is
+    /// refused past it. Less than the least is raised to it.
+    #[must_use]
+    pub const fn dropped(mut self, bytes: usize) -> Self {
+        self.dropped = if bytes > Self::LEAST_DROPPED_BYTES {
+            bytes
+        } else {
+            Self::LEAST_DROPPED_BYTES
+        };
+        self
+    }
+
+    /// The stack wiped after a reading that holds a whole line.
+    #[must_use]
+    pub const fn cleared_stack_bytes(&self) -> usize {
+        self.cleared_stack
+    }
+
+    /// The margin left above the stack's end when the stack below a reading is wiped.
+    #[must_use]
+    pub const fn stack_margin_bytes(&self) -> usize {
+        self.stack_margin
+    }
+
+    /// The most bytes dropped.
+    #[must_use]
+    pub const fn dropped_bytes(&self) -> usize {
+        self.dropped
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl Default for Reading {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// What a window sends for one key of a secret field.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -206,9 +304,21 @@ pub enum LineEnd {
 /// signal keys are off while it reads, as the terminal reports back, and restored after, a failed
 /// restore being an error. A Unix input set not to wait is refused, as is a terminal that a
 /// [`HiddenInput`] has switched. In a build that aborts on a panic, the first call installs a
-/// panic hook that puts the terminal back. Keys, errors and which terminal: docs/API.md.
+/// panic hook that puts the terminal back. Keys, errors and which terminal: docs/API.md. The
+/// short form of [`read_hidden_line_with`] with the least sizes.
 #[cfg(any(unix, windows))]
 pub fn read_hidden_line(prompt: &str, line: &mut SecretLine) -> io::Result<LineEnd> {
+    read_hidden_line_with(prompt, line, Reading::new())
+}
+
+/// [`read_hidden_line`] with the sizes of `reading`: the stack wiped below the reading after it,
+/// and the most of the waiting keys dropped before and after it on Unix.
+#[cfg(any(unix, windows))]
+pub fn read_hidden_line_with(
+    prompt: &str,
+    line: &mut SecretLine,
+    reading: Reading,
+) -> io::Result<LineEnd> {
     // Refused at once once a panic hook sealed, with no wait for a reading at work; the switch
     // looks again once its claim is up.
     crate::screen::restore_on_abort();
@@ -224,8 +334,8 @@ pub fn read_hidden_line(prompt: &str, line: &mut SecretLine) -> io::Result<LineE
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     line.clear();
     // Each character passes through the stack on its way into the line: wiped after.
-    let ended = crate::stack::with_cleared(READING_STACK_BYTES, || {
-        let mut terminal = crate::os::HiddenTerminal::open(CtrlC::Key)?;
+    let ended = crate::stack::with_cleared(reading.cleared_stack, reading.stack_margin, || {
+        let mut terminal = crate::os::HiddenTerminal::open(CtrlC::Key, reading.dropped)?;
         let edited = terminal
             .write(prompt)
             .and_then(|()| edit(line, || terminal.next_char(false)));
@@ -244,11 +354,6 @@ pub fn read_hidden_line(prompt: &str, line: &mut SecretLine) -> io::Result<LineE
     }
     ended
 }
-
-/// The stack below its frame that [`read_hidden_line`] wipes after the reading, which stays far
-/// shallower; a thread needs that much free.
-#[cfg(any(unix, windows))]
-const READING_STACK_BYTES: usize = 16 << 10;
 
 /// How far an escape sequence, as an arrow, function or mouse key sends it, has come.
 #[cfg(any(unix, windows))]

@@ -122,7 +122,7 @@ pub fn secret_lines(input: &[u8], capacity: usize) -> Vec<io::Result<Option<Vec<
     let mut lines = Vec::new();
     loop {
         let before = rest.len();
-        let line = crate::input::line_of(capacity, |byte| {
+        let line = crate::input::line_of(capacity, DROPPED_BYTES, |byte| {
             Ok(rest.next().map(|&next| *byte = next).is_some())
         });
         // The end, or a refusal that took nothing, as one of memory, which would only come again.
