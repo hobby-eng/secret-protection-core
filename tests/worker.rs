@@ -446,6 +446,11 @@ fn main() {
         "another process that opens the worker's pipe first does not stop the start",
         a_stray_client_does_not_stop_the_start,
     );
+    #[cfg(windows)]
+    run(
+        "the program that starts workers imports only DLLs that Windows takes from System32",
+        windows::imports_come_from_the_system,
+    );
     #[cfg(unix)]
     run(
         "a worker starts from a protected stack",

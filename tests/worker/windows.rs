@@ -1,4 +1,5 @@
-//! Metadata read from a fresh AppContainer when strict admission fails in native CI.
+//! Metadata read from a fresh AppContainer when strict admission fails in native CI, and the DLLs
+//! the program that starts workers imports.
 use std::mem::size_of;
 use std::ptr;
 
@@ -54,4 +55,141 @@ pub(super) fn token_metadata() -> String {
     format!(
         "primary open error={primary_error:?}, primary RID={rid:?}, caller token error={effective_error:?}"
     )
+}
+
+/// DLLs that Windows takes from System32 whoever asks: KnownDLLs of Windows Server 2022 and 2025
+/// alike, and ntdll.dll, which the kernel maps before any search.
+const FROM_THE_SYSTEM: [&str; 12] = [
+    "advapi32.dll",
+    "bcryptprimitives.dll",
+    "kernel32.dll",
+    "kernelbase.dll",
+    "msvcrt.dll",
+    "ntdll.dll",
+    "psapi.dll",
+    "rpcrt4.dll",
+    "sechost.dll",
+    "ucrtbase.dll",
+    "user32.dll",
+    "ws2_32.dll",
+];
+
+/// The toolchain's own imports, with the calls taken from each, which a test program links and this
+/// crate does not: MSVC's C runtime as DLLs, which a program that ships links statically; and on
+/// GNU the standard library's home folder call, kept by a link without whole-program optimization
+/// (`lto = true` drops it).
+#[cfg(target_env = "msvc")]
+const TOOLCHAIN: &[(&str, &[&str])] = &[("vcruntime140.dll", &[]), ("vcruntime140_1.dll", &[])];
+#[cfg(not(target_env = "msvc"))]
+const TOOLCHAIN: &[(&str, &[&str])] = &[("userenv.dll", &["GetUserProfileDirectoryW"])];
+
+/// The program that starts workers imports, directly or delay-loaded, only DLLs that Windows takes
+/// from System32, and API sets, but for the toolchain's own: a DLL of any other name beside the
+/// program would load in its place, before any protection. It starts workers, so it has their
+/// calls; from a toolchain DLL that names calls, only those calls may be imported.
+pub(super) fn imports_come_from_the_system() {
+    let program = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    let elsewhere: Vec<(String, Vec<String>)> = imported_dlls(&program)
+        .into_iter()
+        .map(|(name, calls)| (name.to_ascii_lowercase(), calls))
+        .filter(|(name, calls)| {
+            let toolchain = TOOLCHAIN.iter().any(|&(dll, only)| {
+                dll == name && (only.is_empty() || calls.iter().all(|call| only.contains(&&**call)))
+            });
+            !(name.starts_with("api-ms-") || name.starts_with("ext-ms-"))
+                && !FROM_THE_SYSTEM.contains(&name.as_str())
+                && !toolchain
+        })
+        .collect();
+    assert!(
+        elsewhere.is_empty(),
+        "imports that Windows may look for beside the program: {elsewhere:?}"
+    );
+}
+
+/// The little-endian number of `width` bytes at `at`.
+fn number(bytes: &[u8], at: usize, width: usize) -> usize {
+    bytes[at..at + width]
+        .iter()
+        .rev()
+        .fold(0, |sum, &byte| (sum << 8) | usize::from(byte))
+}
+
+/// The DLLs a PE file imports, each with the names of its calls (`#` and a number for one taken by
+/// ordinal): its import and delay-load directories, in file order.
+fn imported_dlls(bytes: &[u8]) -> Vec<(String, Vec<String>)> {
+    assert_eq!(&bytes[..2], b"MZ", "not a PE file");
+    let pe = number(bytes, 0x3c, 4);
+    assert_eq!(&bytes[pe..pe + 4], b"PE\0\0", "no PE header");
+    let optional = pe + 24;
+    let wide = number(bytes, optional, 2) == 0x20b;
+    // PE32+ keeps its data directories 16 bytes later than PE32, and its thunks are 8 bytes wide.
+    let directories = optional + if wide { 112 } else { 96 };
+    let thunk = if wide { 8 } else { 4 };
+    let first = optional + number(bytes, pe + 20, 2);
+    // Each section: its virtual address, its size there and where its bytes start in the file.
+    let sections: Vec<(usize, usize, usize)> = (0..number(bytes, pe + 6, 2))
+        .map(|index| first + index * 40)
+        .map(|at| {
+            let size = number(bytes, at + 8, 4).max(number(bytes, at + 16, 4));
+            (number(bytes, at + 12, 4), size, number(bytes, at + 20, 4))
+        })
+        .collect();
+    let offset = |rva: usize| {
+        let (address, _, raw) = sections
+            .iter()
+            .find(|&&(address, size, _)| (address..address + size).contains(&rva))
+            .unwrap();
+        rva - address + raw
+    };
+    // The text that ends with a NUL at `rva`.
+    let text = |rva: usize| {
+        let start = offset(rva);
+        let end = start + bytes[start..].iter().position(|&byte| byte == 0).unwrap();
+        String::from_utf8_lossy(&bytes[start..end]).into_owned()
+    };
+    let mut names = Vec::new();
+    // The import directory (1), of 20-byte entries with the name at 12 and the table of calls at 0
+    // (or at 16 where 0 holds nothing), and the delay-load directory (13), of 32-byte entries with
+    // the name at 4 and the table at 16; each list ends with a zero name.
+    for (index, size, name_at, table_at) in [(1, 20, 12, [0, 16]), (13, 32, 4, [16, 16])] {
+        let rva = number(bytes, directories + index * 8, 4);
+        if rva == 0 {
+            continue;
+        }
+        let mut at = offset(rva);
+        loop {
+            let name = number(bytes, at + name_at, 4);
+            if name == 0 {
+                break;
+            }
+            let table = table_at
+                .iter()
+                .map(|&field| number(bytes, at + field, 4))
+                .find(|&table| table != 0)
+                .unwrap_or(0);
+            let mut calls = Vec::new();
+            let mut entry = if table == 0 {
+                None
+            } else {
+                Some(offset(table))
+            };
+            while let Some(place) = entry {
+                let value = number(bytes, place, thunk);
+                if value == 0 {
+                    break;
+                }
+                // The top bit marks an ordinal; else the value addresses a hint and the name.
+                if value >> (thunk * 8 - 1) == 1 {
+                    calls.push(format!("#{}", value & 0xffff));
+                } else {
+                    calls.push(text(value + 2));
+                }
+                entry = Some(place + thunk);
+            }
+            names.push((text(name), calls));
+            at += size;
+        }
+    }
+    names
 }

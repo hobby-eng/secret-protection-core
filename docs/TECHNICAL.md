@@ -92,7 +92,7 @@ On macOS, the library checks for a debugger before requesting `PT_DENY_ATTACH`, 
 
 ### Windows
 
-Process mitigation policies restrict extension points, image loading and child processes. The default DLL search includes the application directory and System32, so the application directory and its write permissions matter. Explicit paths or search flags can select a different location. `NoNewPrograms` requires a child-process policy with no exception for secure processes. A separate job applies desktop restrictions and an active-process limit of one. Side-channel isolation has its own policy readback.
+Process mitigation policies restrict extension points, image loading and child processes. The default DLL search includes the application directory and System32, so the application directory and its write permissions matter. The crate itself imports only KnownDLLs, which Windows takes from System32, and API sets, and loads the AppContainer calls of userenv.dll, which is no KnownDLL, from System32 when the first worker starts; a test of the worker reads its program's import table for any other. A program's own imports count too: the standard library's call of userenv.dll on the GNU target unless the program is built with `lto = true`, and MSVC's C runtime DLLs unless it is linked statically (`-C target-feature=+crt-static`). Explicit paths or search flags can select a different location. `NoNewPrograms` requires a child-process policy with no exception for secure processes. A separate job applies desktop restrictions and an active-process limit of one. Side-channel isolation has its own policy readback.
 
 Two protections depend on the process's threads:
 

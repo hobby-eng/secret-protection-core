@@ -1,6 +1,6 @@
 [package]
 name = "secret-protection-core"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.99"
 description = "Wipe-on-drop buffers, platform-specific memory protection and isolated worker processes for handling secrets"
@@ -40,9 +40,7 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_System_SystemInformation",
   "Win32_System_JobObjects",
   "Win32_System_LibraryLoader",
-  "Win32_Security_Isolation",
   "Win32_System_Pipes",
-  "Win32_Security_Cryptography",
 ] }
 
 # The tests read the working set of the secret pages (QueryWorkingSetEx).

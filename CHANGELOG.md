@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.2 (unreleased)
+
+On Windows the crate's own calls no longer make a program import a DLL that Windows looks for beside the program first. Nothing changes for code built for 0.3.1.
+
+- The worker's pipe name and start-up secret come from `ProcessPrng` in bcryptprimitives.dll, as the standard library's randomness does, and no longer from `BCryptGenRandom` in bcrypt.dll. Windows Server 2025 does not list bcrypt.dll among its KnownDLLs, so a file of that name beside the program loaded into the process there, before any protection.
+- `CreateAppContainerProfile` and `DeriveAppContainerSidFromAppContainerName` are loaded from System32 when the first worker starts, rather than imported from userenv.dll, which is no KnownDLL on any Windows.
+- A test of the worker reads the import table of its program and fails on any DLL other than an API set, one that Windows takes from System32, or the toolchain's own: MSVC's C runtime, and on the GNU target the standard library's call of userenv.dll, which a link without `lto = true` keeps.
+- A program's own imports count too. Build one that ships with `lto = true` on the GNU target, so that the standard library's unused call of userenv.dll is dropped, and with the C runtime linked statically on MSVC (`-C target-feature=+crt-static`).
+
 ## 0.3.1 (2026-11-30)
 
 Buffers of any size, as a program that keeps large data in `Secret` has them. Nothing changes for code built for 0.3.0.

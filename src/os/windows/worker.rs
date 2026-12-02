@@ -1,3 +1,4 @@
+// long: one launcher and one worker of the Windows pipe protocol, read best whole.
 //! The worker process on Windows: started in an AppContainer without capabilities, and without
 //! one handle of its parent's. The two talk through a named pipe that the worker opens by name.
 
@@ -9,8 +10,9 @@ use std::ptr;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
-use windows_sys::Win32::Security::PSID;
+use windows_sys::Win32::Security::{PSID, SID_AND_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_WRITE_DATA};
+use windows_sys::core::{HRESULT, PCWSTR};
 
 /// What a worker may do with its pipe: read it and write to it, and no more, such as making a
 /// further instance of it.
@@ -330,21 +332,36 @@ fn late() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "the worker did not answer in time")
 }
 
+// The system's generator, as std takes it, from bcryptprimitives.dll: a KnownDLL, which Windows
+// loads only from System32. bcrypt.dll is none on Windows Server 2025, so a file of that name
+// beside the program would load in its place.
+#[cfg_attr(
+    target_arch = "x86",
+    link(
+        name = "bcryptprimitives.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim",
+        import_name_type = "undecorated"
+    )
+)]
+#[cfg_attr(
+    not(target_arch = "x86"),
+    link(
+        name = "bcryptprimitives.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim"
+    )
+)]
+unsafe extern "system" {
+    /// Fills `length` bytes at `data` with random bytes.
+    fn ProcessPrng(data: *mut u8, length: usize) -> windows_sys::core::BOOL;
+}
+
 /// Generate independent values for the public pipe name and the private startup handshake.
 fn random_u128() -> io::Result<u128> {
-    use windows_sys::Win32::Security::Cryptography::{
-        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
-    };
     let mut random = [0_u8; 16];
     // SAFETY: the call fills the sixteen bytes it is given.
-    let filled = unsafe {
-        BCryptGenRandom(
-            ptr::null_mut(),
-            random.as_mut_ptr(),
-            random.len() as u32,
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
-    } == 0;
+    let filled = unsafe { ProcessPrng(random.as_mut_ptr(), random.len()) } != 0;
     if !filled {
         return Err(io::Error::other(
             "Windows could not generate worker startup randomness",
@@ -512,6 +529,66 @@ pub(super) fn sid_text(sid: PSID) -> io::Result<String> {
     }
 }
 
+/// CreateAppContainerProfile of userenv.dll, as userenv.h declares it.
+type CreateContainerProfile = unsafe extern "system" fn(
+    PCWSTR,
+    PCWSTR,
+    PCWSTR,
+    *const SID_AND_ATTRIBUTES,
+    u32,
+    *mut PSID,
+) -> HRESULT;
+/// DeriveAppContainerSidFromAppContainerName of userenv.dll, as userenv.h declares it.
+type DeriveSid = unsafe extern "system" fn(PCWSTR, *mut PSID) -> HRESULT;
+
+/// userenv.dll's two AppContainer calls, from System32 only, kept once found; a failure is tried
+/// again at the next start. As imports they would be looked for beside the program first:
+/// userenv.dll is no KnownDLL.
+fn app_container_calls() -> io::Result<(CreateContainerProfile, DeriveSid)> {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    use windows_sys::core::w;
+    static CALLS: OnceLock<(CreateContainerProfile, DeriveSid)> = OnceLock::new();
+    if let Some(calls) = CALLS.get() {
+        return Ok(*calls);
+    }
+    // SAFETY: the name ends with a NUL. The module is never freed, so its calls stay valid.
+    let module = unsafe {
+        LoadLibraryExW(
+            w!("userenv.dll"),
+            ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if module.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the names end with a NUL; each address is the call of that name, whose signature the
+    // types above repeat.
+    let create = unsafe { GetProcAddress(module, c"CreateAppContainerProfile".as_ptr().cast()) }
+        .ok_or_else(io::Error::last_os_error)?;
+    // SAFETY: as above.
+    let derive = unsafe {
+        GetProcAddress(
+            module,
+            c"DeriveAppContainerSidFromAppContainerName".as_ptr().cast(),
+        )
+    }
+    .ok_or_else(io::Error::last_os_error)?;
+    // SAFETY: function pointers of the signatures the calls have, as above.
+    let calls = unsafe {
+        (
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateContainerProfile>(
+                create,
+            ),
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, DeriveSid>(derive),
+        )
+    };
+    Ok(*CALLS.get_or_init(|| calls))
+}
+
 /// The SID of the program's AppContainer, freed when dropped.
 struct Container(PSID);
 
@@ -519,9 +596,7 @@ impl Container {
     /// The AppContainer of the program at `path` (NUL-terminated UTF-16), made at its first start:
     /// one per program, named after the FNV-1a digest of its path.
     fn of(path: &[u16]) -> io::Result<Self> {
-        use windows_sys::Win32::Security::Isolation::{
-            CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
-        };
+        let (create_profile, derive_sid) = app_container_calls()?;
         let digest = path.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &unit| {
             (hash ^ u64::from(unit)).wrapping_mul(0x0100_0000_01b3)
         });
@@ -533,7 +608,7 @@ impl Container {
         // SAFETY: the names are NUL-terminated; the call writes the container's SID into `sid`,
         // which `Container` frees. A profile made by an earlier start answers ERROR_ALREADY_EXISTS.
         let made = unsafe {
-            CreateAppContainerProfile(
+            create_profile(
                 name.as_ptr(),
                 name.as_ptr(),
                 name.as_ptr(),
@@ -544,7 +619,7 @@ impl Container {
         } >= 0;
         let mut derived = || {
             // SAFETY: as above, for a profile that exists.
-            unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) >= 0 }
+            unsafe { derive_sid(name.as_ptr(), &mut sid) >= 0 }
         };
         if made || derived() {
             Ok(Self(sid))
