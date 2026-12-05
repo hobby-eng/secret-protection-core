@@ -8,6 +8,7 @@
               foreign functions"
 )]
 
+mod awake;
 mod console;
 mod memory;
 mod threads;
@@ -72,6 +73,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::core::{PCWSTR, w};
 
+pub(crate) use awake::Awake;
 pub(crate) use console::{
     HiddenTerminal, handlers_done, input_bytes, keeping_errno, output_on_screen,
     restore_input_finally, restore_on_signal as restore_input_on_signal, screen_close,

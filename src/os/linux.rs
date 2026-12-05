@@ -93,9 +93,13 @@ pub(super) fn secret_pages(bytes: usize) -> Option<NonNull<u8>> {
     Some(start)
 }
 
+#[cfg(target_os = "linux")]
+mod awake;
 mod mappings;
 mod stack;
 
+#[cfg(target_os = "linux")]
+pub(crate) use awake::Awake;
 pub(crate) use stack::stack_end;
 
 #[cfg(target_os = "linux")]

@@ -4,6 +4,7 @@
 //! reports process and thread restrictions, and [`Worker`] runs operations in a separate process.
 //! Platform guarantees and usage limits are described in `docs/TECHNICAL.md`.
 
+mod awake;
 mod channels;
 mod display;
 #[cfg(all(feature = "fault-injection", any(unix, windows)))]
@@ -21,6 +22,7 @@ mod stack;
 mod swap;
 mod worker;
 
+pub use awake::KeepAwake;
 pub use channels::{
     Channel, ChannelKind, InheritedError, Keep, OpenChannels, SharedMapping, close_inherited,
     open_channels,

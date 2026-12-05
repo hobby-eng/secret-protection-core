@@ -80,6 +80,8 @@ const fn unread_end(here: usize) -> Option<StackEnd> {
 }
 
 pub use allocator::ZeroingAllocator;
+#[cfg(target_os = "macos")]
+pub(crate) use apple::Awake;
 #[cfg(target_vendor = "apple")]
 pub(crate) use apple::free_memory;
 #[cfg(target_os = "macos")]
@@ -90,6 +92,8 @@ pub(crate) use apple::{enter_granting, evidence, shared_mappings};
 pub(crate) use apple::{listed_access, owners_ignored};
 #[cfg(not(any(unix, windows)))]
 pub(crate) use heap::Pages;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::Awake;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{attaching_restricted, in_first_user_namespace, one_thread};
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -116,6 +120,8 @@ pub(crate) use unix::{
 pub(crate) use unsupported::{
     WorkerProcess, leave_terminal, open_channels, run_on_stack, starts_clean, worker_streams,
 };
+#[cfg(windows)]
+pub(crate) use windows::Awake;
 #[cfg(windows)]
 pub(crate) use windows::{
     HiddenTerminal, WorkerProcess, enter, evidence, handlers_done, input_bytes, keeping_errno,

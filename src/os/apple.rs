@@ -625,6 +625,10 @@ mod macos {
 }
 
 #[cfg(target_os = "macos")]
+mod awake;
+#[cfg(target_os = "macos")]
+pub(crate) use awake::Awake;
+#[cfg(target_os = "macos")]
 pub(crate) use macos::{listed_access, owners_ignored};
 
 /// The memory the system keeps wired for the process, which its locks are part of
