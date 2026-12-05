@@ -60,9 +60,10 @@ pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 /// MoveFileExW without MOVEFILE_REPLACE_EXISTING never replaces what is at `to`.
 #[cfg(windows)]
 pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
-    let (from, to) = (wide(from), wide(to));
+    let (from, to) = (
+        super::windows::wide_path(from)?,
+        super::windows::wide_path(to)?,
+    );
     // SAFETY: both names are NUL-terminated and live for the call; flags 0 replace nothing.
     let moved = unsafe {
         windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0)
@@ -93,18 +94,51 @@ pub(crate) fn rename_new(_from: &Path, _to: &Path) -> io::Result<()> {
 #[cfg(unix)]
 pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)
+        .open(path)?;
+    match file.metadata() {
+        Ok(made) if own_alone(&made, 0o600) => Ok(file),
+        made => {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            Err(made.err().unwrap_or_else(not_private))
+        }
+    }
 }
 
 /// A new folder at `path` that only this user may open: mode 0700 on Unix.
 #[cfg(unix)]
 pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new().mode(0o700).create(path)
+    std::fs::DirBuilder::new().mode(0o700).create(path)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(made) if made.is_dir() && own_alone(&made, 0o700) => Ok(()),
+        made => {
+            let _ = std::fs::remove_dir(path);
+            Err(made.err().unwrap_or_else(not_private))
+        }
+    }
+}
+
+/// Whether what was made is this user's, with exactly `mode` for its permissions: a file system
+/// that keeps no Unix modes, as FAT or a share, gives the mount's instead.
+#[cfg(unix)]
+fn own_alone(made: &std::fs::Metadata, mode: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid takes nothing and answers.
+    made.mode() & 0o7777 == mode && made.uid() == unsafe { libc::geteuid() }
+}
+
+/// The refusal of a file system that keeps no private modes.
+#[cfg(unix)]
+fn not_private() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "the file system keeps no private modes here: nothing saved there is private",
+    )
 }
 
 #[cfg(windows)]

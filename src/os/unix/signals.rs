@@ -15,6 +15,9 @@ use crate::signals::{StopSignal, Suspend};
 
 /// The command this process waits for, which the stop signals are passed on to; 0 for none.
 static COMMAND: AtomicI32 = AtomicI32::new(0);
+/// Handlers between reading the command and sending to it: the command is reaped only once none
+/// is.
+static PASSING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The write end of the pipe that wakes the thread of `on_stop_signal`; -1 before it is made.
 static WAKE: AtomicI32 = AtomicI32::new(-1);
 /// What SIGTSTP does, as `Suspend`'s index: 0 a request, 1 as SIGINT.
@@ -47,6 +50,7 @@ fn signal_of(number: libc::c_int) -> Option<StopSignal> {
 /// set its own handlers takes it; whether there was a command. Its number stays its own until
 /// this process reaps it, which it does only after it forgot it.
 fn pass_on(number: libc::c_int) -> bool {
+    PASSING.fetch_add(1, Ordering::SeqCst);
     let command = COMMAND.load(Ordering::SeqCst);
     if command > 0 {
         // SAFETY: kill takes integers; safe in a handler.
@@ -55,6 +59,7 @@ fn pass_on(number: libc::c_int) -> bool {
             libc::kill(command, libc::SIGCONT);
         }
     }
+    PASSING.fetch_sub(1, Ordering::SeqCst);
     command > 0
 }
 
@@ -152,9 +157,13 @@ fn install(signal: libc::c_int, handler: libc::sighandler_t, flags: libc::c_int)
         action.sa_flags = flags;
         libc::sigemptyset(&raw mut action.sa_mask);
         let mut current: libc::sigaction = std::mem::zeroed();
+        // The flags asked are read back too; the C library may add its own, such as
+        // SA_RESTORER.
+        let asked = libc::SA_RESTART | libc::SA_RESETHAND;
         libc::sigaction(signal, &raw const action, std::ptr::null_mut()) == 0
             && libc::sigaction(signal, std::ptr::null(), &raw mut current) == 0
             && current.sa_sigaction == handler
+            && current.sa_flags & asked == flags & asked
     }
 }
 
@@ -165,7 +174,9 @@ fn handler() -> libc::sighandler_t {
 /// Installs every handler, and answers the first that did not read back as set.
 pub(crate) fn handle_stop_signals(suspend: Suspend, restart_calls: bool) -> io::Result<()> {
     let flags = if restart_calls { libc::SA_RESTART } else { 0 };
-    SUSPEND_MODE.store(u8::from(suspend == Suspend::AsInterrupt), Ordering::SeqCst);
+    if suspend != Suspend::Unhandled {
+        SUSPEND_MODE.store(u8::from(suspend == Suspend::AsInterrupt), Ordering::SeqCst);
+    }
     let on_abort = on_abort as extern "C" fn(libc::c_int) as libc::sighandler_t;
     let mut signals = vec![
         (libc::SIGINT, "SIGINT"),
@@ -219,6 +230,10 @@ pub(crate) fn stop_job() {
 pub(crate) fn pass_stop_signals_to(command: Option<u32>) {
     let id = command.and_then(|id| libc::pid_t::try_from(id).ok());
     COMMAND.store(id.unwrap_or(0), Ordering::SeqCst);
+    // A handler of another thread that read the old number sends to it before it is reaped.
+    while command.is_none() && PASSING.load(Ordering::SeqCst) != 0 {
+        std::thread::yield_now();
+    }
     if let Some(signal) = crate::signals::stop_signal() {
         pass_on(number_of(signal));
     }

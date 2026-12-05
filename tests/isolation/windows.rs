@@ -329,12 +329,14 @@ pub(super) fn limited_later_role() {
     assert!(past.try_reserve_exact(512 << 20).is_err());
 }
 
-/// The census of a process of one thread is whole: the standard handles come as 0, 1 and 2, and a
-/// file opened for writing is found as one. Pipes it inherited from the processes of CI, which
-/// they read, may keep their kind unknown.
+/// The census of a process of one thread that closed what it inherited, as a program does
+/// before it checks, is whole and tells every kind: the standard handles come as 0, 1 and 2, and a
+/// file opened for writing is found as one.
 pub(super) fn census_role() {
-    use secret_protection_core::{ChannelKind, open_channels};
+    use secret_protection_core::{ChannelKind, Keep, close_inherited, open_channels};
     use std::os::windows::io::AsRawHandle;
+    // SAFETY: nothing in this role owns an inherited handle but the standard ones.
+    unsafe { close_inherited(Keep::Nothing) }.unwrap();
     let path = std::env::temp_dir().join(format!("spc-census-role-{}", std::process::id()));
     let file = std::fs::File::create(&path).unwrap();
     let census = open_channels().unwrap();
@@ -345,6 +347,13 @@ pub(super) fn census_role() {
         .map(|channel| channel.descriptor)
         .collect();
     assert!(numbers.starts_with(&[0, 1, 2]), "{census:?}");
+    assert!(
+        census
+            .channels
+            .iter()
+            .all(|channel| channel.kind != ChannelKind::Unknown),
+        "{census:?}"
+    );
     let handle = i32::try_from(file.as_raw_handle().addr()).unwrap();
     let found = census
         .channels
@@ -357,6 +366,48 @@ pub(super) fn census_role() {
     );
     drop(file);
     std::fs::remove_file(&path).unwrap();
+    a_view_made_read_only_is_still_shared();
+}
+
+/// A view of shared memory mapped for writing and then made read-only is still listed: its write
+/// can come back.
+fn a_view_made_read_only_is_still_shared() {
+    use secret_protection_core::open_channels;
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READONLY, PAGE_READWRITE,
+        UnmapViewOfFile, VirtualProtect,
+    };
+    // SAFETY: makes a section of 64 KiB backed by the page file; closed below.
+    let section = unsafe {
+        CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            ptr::null(),
+            PAGE_READWRITE,
+            0,
+            1 << 16,
+            ptr::null(),
+        )
+    };
+    assert!(!section.is_null());
+    // SAFETY: maps the whole section for writing; unmapped below.
+    let view = unsafe { MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, 0) };
+    assert!(!view.Value.is_null());
+    let mut before = 0;
+    // SAFETY: changes the protection of the view this test mapped, writing the old one.
+    let changed = unsafe { VirtualProtect(view.Value, 1 << 16, PAGE_READONLY, &mut before) };
+    assert_ne!(changed, 0);
+    let census = open_channels().unwrap();
+    let start = view.Value.addr();
+    let listed = census
+        .shared_mappings
+        .iter()
+        .any(|mapping| (mapping.start..mapping.start + mapping.length).contains(&start));
+    // SAFETY: unmaps the view and closes the section made above, once each.
+    unsafe {
+        UnmapViewOfFile(view);
+        CloseHandle(section);
+    }
+    assert!(listed, "{census:?}");
 }
 
 /// The variable that names the two inherited pipe ends to the `inherited-windows` role.

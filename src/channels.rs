@@ -92,7 +92,9 @@ impl OpenChannels {
 /// each thread can have a separate descriptor table, and another thread sharing that table may
 /// open or close an entry meanwhile. Isolation keeps descriptors and mappings made before it
 /// usable, so this shows what is left; [`OpenChannels::only`] requires that nothing else is.
-/// Fails where the system can't list them (`Unsupported` on Windows and in WebAssembly).
+/// On Windows the handles that reach outside the process, the standard ones as 0, 1 and 2, and
+/// a file's kind `Unknown` where Windows does not tell it in time. Fails where the system can't
+/// list them (`Unsupported` in WebAssembly).
 pub fn open_channels() -> io::Result<OpenChannels> {
     crate::os::open_channels()
 }

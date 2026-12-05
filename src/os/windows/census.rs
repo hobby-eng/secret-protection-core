@@ -194,15 +194,15 @@ fn file_kind(handle: HANDLE) -> ChannelKind {
 }
 
 /// The kinds of the file handles `files`. A thread asks about them in turn; one that waits on a
-/// handle longer than [`FILE_STEP`] is left there, that handle's kind unknown, and a new thread
-/// takes the handles after it, all within [`FILE_QUERIES`]: a file opened for synchronous calls,
-/// such as a pipe inherited from a parent that reads it, waits while another reads it. The
-/// handle is listed all the same, with its rights; only a census cut short by the deadline is
-/// incomplete. A thread left behind ends once the call it waits on does.
+/// handle longer than [`FILE_STEP`] is left there, that handle's kind unknown and the census
+/// incomplete, and a new thread takes the handles after it, all within [`FILE_QUERIES`]: a file
+/// opened for synchronous calls, such as a pipe inherited from a parent that reads it, waits
+/// while another reads it. The handle is listed all the same, with its rights. A thread left
+/// behind ends once the call it waits on does.
 fn file_kinds(files: &[usize]) -> (HashMap<usize, ChannelKind>, bool) {
     let deadline = std::time::Instant::now() + FILE_QUERIES;
     let mut kinds = HashMap::new();
-    let complete = true;
+    let mut complete = true;
     let mut next = 0;
     while next < files.len() {
         let batch = files[next..].to_vec();
@@ -232,7 +232,9 @@ fn file_kinds(files: &[usize]) -> (HashMap<usize, ChannelKind>, bool) {
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < deadline => {
-                    // The handle at `next` waits: it stays unknown, and the rest go on.
+                    // The handle at `next` waits: it stays unknown, the census incomplete,
+                    // and the rest go on.
+                    complete = false;
                     next += 1;
                     break;
                 }
@@ -426,7 +428,11 @@ fn shared_mappings() -> Vec<SharedMapping> {
         if written == 0 {
             return mappings;
         }
-        let writable = matches!(region.Protect, PAGE_READWRITE | PAGE_EXECUTE_READWRITE);
+        // PAGE_GUARD, PAGE_NOCACHE and PAGE_WRITECOMBINE are set aside: the low byte is the
+        // access. A copy on write never reaches the shared memory.
+        let writes =
+            |protection: u32| matches!(protection & 0xff, PAGE_READWRITE | PAGE_EXECUTE_READWRITE);
+        let writable = writes(region.Protect) || writes(region.AllocationProtect);
         if region.Type == MEM_MAPPED && writable {
             mappings.push(SharedMapping {
                 start: region.BaseAddress.addr(),
