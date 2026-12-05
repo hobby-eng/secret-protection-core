@@ -286,7 +286,8 @@ impl fmt::Debug for Secret {
 /// Fixed-size scratch storage for a computation that handles secrets. It starts zeroed and
 /// wipes the whole area on drop if a writable slice was borrowed. Unix and Windows allocate
 /// dedicated pages with guards and attempt to lock them where supported. WebAssembly uses a heap
-/// allocation. Linux uses anonymous pages here, even when [`Secret`] can use kernel secret
+/// allocation. Every area starts at a multiple of 4096 bytes, a page's start, so that a
+/// computation can view it as values of any type a page holds, such as blocks of `u64`. Linux uses anonymous pages here, even when [`Secret`] can use kernel secret
 /// memory. See [`WorkArea::is_locked`] and [`WorkArea::is_out_of_children`] for the properties
 /// of a particular allocation.
 pub struct WorkArea {

@@ -521,35 +521,61 @@ mod unsupported {
 }
 
 /// Where there are no pages to ask for, such as in WebAssembly: an ordinary heap buffer, wiped
-/// like the others but never locked or kept out of anything.
-#[cfg(not(any(unix, windows)))]
+/// like the others but never locked or kept out of anything. Built for the tests too.
+#[cfg(any(test, not(any(unix, windows))))]
+#[cfg_attr(
+    all(test, any(unix, windows)),
+    expect(dead_code, reason = "used on WebAssembly; here only its tests use it")
+)]
+#[allow(
+    unsafe_code,
+    reason = "an aligned heap buffer is reached through a raw pointer"
+)]
 mod heap {
-    pub(crate) struct Pages(Box<[u8]>);
+    use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
+    use std::ptr::NonNull;
+
+    /// Where a work area starts: at a multiple of a page of 4096 bytes, as on the systems with
+    /// pages, so that a computation can view it as values of any type a page holds.
+    pub(crate) const WORK_AREA_ALIGN: usize = 4096;
+
+    /// Zeroed heap bytes, `layout` of them, which belong to this value alone.
+    pub(crate) struct Pages {
+        start: NonNull<u8>,
+        layout: Layout,
+    }
 
     impl Pages {
         pub(crate) fn new(bytes: usize) -> Self {
-            Self(vec![0; bytes].into_boxed_slice())
+            let layout = Layout::array::<u8>(bytes.max(1)).unwrap_or(Layout::new::<u8>());
+            Self::try_new(bytes).unwrap_or_else(|| handle_alloc_error(layout))
         }
 
         /// `None` when the allocator has no such buffer, where `new` would end the program.
         pub(crate) fn try_new(bytes: usize) -> Option<Self> {
-            let mut area = Vec::new();
-            area.try_reserve_exact(bytes).ok()?;
-            area.resize(bytes, 0);
-            Some(Self(area.into_boxed_slice()))
+            Self::zeroed(Layout::array::<u8>(bytes.max(1)).ok()?)
         }
 
-        /// As [`Pages::try_new`]: a heap has no other kind of pages.
+        /// As [`Pages::try_new`], starting at a multiple of [`WORK_AREA_ALIGN`].
         pub(crate) fn work_area(bytes: usize) -> Option<Self> {
-            Self::try_new(bytes)
+            Self::zeroed(Layout::from_size_align(bytes.max(1), WORK_AREA_ALIGN).ok()?)
+        }
+
+        fn zeroed(layout: Layout) -> Option<Self> {
+            // SAFETY: the layout holds at least one byte.
+            let start = unsafe { alloc_zeroed(layout) };
+            NonNull::new(start).map(|start| Self { start, layout })
         }
 
         pub(crate) fn as_slice(&self) -> &[u8] {
-            &self.0
+            // SAFETY: the allocation holds `layout.size()` zeroed or written bytes, belongs to this
+            // value alone and lives as long as it.
+            unsafe { std::slice::from_raw_parts(self.start.as_ptr(), self.layout.size()) }
         }
 
         pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
-            &mut self.0
+            // SAFETY: as for `as_slice`; the exclusive borrow of `self` rules out any other access.
+            unsafe { std::slice::from_raw_parts_mut(self.start.as_ptr(), self.layout.size()) }
         }
 
         /// No process starts here, so no buffer is another's.
@@ -558,7 +584,7 @@ mod heap {
         }
 
         pub(crate) fn len(&self) -> usize {
-            self.0.len()
+            self.layout.size()
         }
 
         pub(crate) fn is_locked(&self) -> bool {
@@ -573,15 +599,50 @@ mod heap {
             false
         }
 
+        #[cfg(not(any(unix, windows)))]
         pub(crate) fn region(&self) -> super::Region {
             super::Region {}
         }
     }
 
+    impl Drop for Pages {
+        fn drop(&mut self) {
+            // SAFETY: `zeroed` allocated these bytes with this layout, and nothing else holds them.
+            unsafe { dealloc(self.start.as_ptr(), self.layout) };
+        }
+    }
+
+    // SAFETY: the bytes belong to one value; moving it to another thread moves the only handle.
+    unsafe impl Send for Pages {}
+    // SAFETY: a shared reference only reads the bytes.
+    unsafe impl Sync for Pages {}
+
+    #[cfg(not(any(unix, windows)))]
     impl super::Region {
         /// A heap buffer cannot be closed.
         pub(crate) fn allow(self, _access: super::Access) -> bool {
             false
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A work area starts at a multiple of a page, and every buffer comes zeroed, at its size.
+        #[test]
+        fn a_work_area_starts_at_a_page_and_every_buffer_is_zeroed() {
+            for bytes in [1, 7, 4096, 70_000] {
+                let mut area = Pages::work_area(bytes).unwrap();
+                assert_eq!(area.as_slice().as_ptr().addr() % WORK_AREA_ALIGN, 0);
+                assert_eq!(area.len(), bytes);
+                assert!(area.as_slice().iter().all(|&byte| byte == 0));
+                area.as_mut_slice().fill(1);
+                let buffer = Pages::try_new(bytes).unwrap();
+                assert_eq!(buffer.as_slice().len(), bytes);
+                assert!(buffer.as_slice().iter().all(|&byte| byte == 0));
+            }
+            assert!(Pages::try_new(usize::MAX).is_none());
         }
     }
 }
