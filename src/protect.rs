@@ -103,7 +103,8 @@ impl std::error::Error for SecretError {}
 
 /// A buffer for a secret in pages of its own: locked, out of core dumps and child processes where
 /// the system allows, between guard pages (a heap buffer in WebAssembly), wiped on drop once
-/// written to or lent for writing, never grown. A failed lock doesn't fail the call: check [`Secret::is_locked`] or use
+/// written to or lent for writing, never grown. A locked page or less is then kept, wiped, for the
+/// next buffer. A failed lock doesn't fail the call: check [`Secret::is_locked`] or use
 /// [`Secret::locked`]. A child of `fork` must leave its parent's buffers alone. What each system
 /// does, and what an abort or a `fork` leaves: docs/TECHNICAL.md.
 pub struct Secret {

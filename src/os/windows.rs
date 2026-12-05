@@ -98,7 +98,12 @@ impl Pages {
     /// Like [`Pages::new`], or `None` where Windows commits no pages, where `new` ends the
     /// process.
     pub(crate) fn try_new(bytes: usize) -> Option<Self> {
-        Self::work_area(bytes)
+        if let Some(pages) = super::kept::take(bytes) {
+            return Some(pages);
+        }
+        let mut pages = Self::work_area(bytes)?;
+        pages.keep = true;
+        Some(pages)
     }
 
     /// Commits pages and grows the working set by their whole pages, given back on drop: a
@@ -116,18 +121,27 @@ impl Pages {
         };
         // The working set as it is may hold the pages even when it could not grow.
         // SAFETY: VirtualLock only changes how Windows keeps the pages of the region just made.
-        let locked = unsafe { VirtualLock(start.as_ptr().cast(), bytes) } != 0;
+        let lock = || unsafe { VirtualLock(start.as_ptr().cast(), bytes) } != 0;
+        // Kept pages hold part of the working set and of the registrations, given back for a
+        // refusal.
+        let locked = lock() || super::kept::clear() && lock();
+        let mut excluded = exclude_from_reports(start, whole, 0);
+        if excluded < blocks(whole) && super::kept::clear() {
+            excluded = exclude_from_reports(start, whole, excluded);
+        }
         Some(Self {
             start,
             bytes,
             locked,
-            excluded: exclude_from_reports(start, bytes),
+            excluded,
             raised,
+            keep: false,
         })
     }
 
+    /// The whole pages are registered, so that kept pages serve a larger secret of a page.
     pub(crate) fn is_out_of_dumps(&self) -> bool {
-        self.excluded == self.bytes.div_ceil(REPORT_BLOCK)
+        self.excluded == blocks(self.bytes.next_multiple_of(page_size()))
     }
 
     /// A process that Windows starts maps none of this process's memory.
@@ -144,6 +158,9 @@ impl Pages {
 
 impl Drop for Pages {
     fn drop(&mut self) {
+        if super::kept::give(self) {
+            return;
+        }
         let start = self.start.as_ptr();
         for block in 0..self.excluded {
             // SAFETY: gives back a registration `exclude_from_reports` made for this region.
@@ -215,7 +232,7 @@ impl Region {
 }
 
 /// The size of a memory page.
-fn page_size() -> usize {
+pub(super) fn page_size() -> usize {
     // SAFETY: GetSystemInfo fills the struct it is given.
     let info: SYSTEM_INFO = unsafe {
         let mut info = std::mem::zeroed();
@@ -225,11 +242,17 @@ fn page_size() -> usize {
     info.dwPageSize as usize
 }
 
+/// How many blocks of [`REPORT_BLOCK`] bytes or fewer register `bytes` bytes.
+fn blocks(bytes: usize) -> usize {
+    bytes.div_ceil(REPORT_BLOCK)
+}
+
 /// Registers the region with Windows Error Reporting in blocks of [`REPORT_BLOCK`] bytes or fewer,
-/// until a registration is refused, and returns how many were made.
-fn exclude_from_reports(start: NonNull<u8>, bytes: usize) -> usize {
-    let mut excluded = 0;
-    for offset in (0..bytes).step_by(REPORT_BLOCK) {
+/// after the `made` blocks registered before, until a registration is refused, and returns how
+/// many there are.
+fn exclude_from_reports(start: NonNull<u8>, bytes: usize, made: usize) -> usize {
+    let mut excluded = made;
+    for offset in (made * REPORT_BLOCK..bytes).step_by(REPORT_BLOCK) {
         let size = (bytes - offset).min(REPORT_BLOCK) as u32;
         // SAFETY: the block lies inside the region, which stays until `drop` unregisters it.
         let registered = unsafe {
@@ -1317,7 +1340,7 @@ impl HeldStack {
         // SAFETY: VirtualLock only changes how Windows keeps the committed pages of this stack.
         held.locked = unsafe { VirtualLock(address.cast(), held.bytes) } != 0;
         if let Some(address) = NonNull::new(address) {
-            held.excluded = exclude_from_reports(address, held.bytes);
+            held.excluded = exclude_from_reports(address, held.bytes, 0);
         }
         held
     }

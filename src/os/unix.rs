@@ -50,8 +50,16 @@ impl Pages {
         if !forks::watched() {
             return None;
         }
+        if let Some(pages) = super::kept::take(bytes) {
+            return Some(pages);
+        }
         #[cfg(target_os = "linux")]
-        if let Some(start) = super::linux::secret_pages(bytes) {
+        if let Some(start) = super::linux::secret_pages(bytes).or_else(|| {
+            // Kept pages count against the lock limit, as secret memory does.
+            (super::linux::secret_memory_given() && super::kept::clear())
+                .then(|| super::linux::secret_pages(bytes))
+                .flatten()
+        }) {
             // Secret memory stays out of swap and core dumps by construction, which is what
             // `locked` promises: on a newer kernel the mapping itself carries no lock.
             // `secret_pages` keeps the mapping out of a child process (MADV_DONTFORK) or gives it
@@ -63,6 +71,8 @@ impl Pages {
                 out_of_dumps: true,
                 out_of_children: true,
                 generation: forks::generation(),
+                keep: true,
+                secret_memory: true,
             });
         }
         Self::anonymous(bytes, Purpose::Secret)
@@ -111,7 +121,9 @@ impl Pages {
         };
         // SAFETY: mlock only changes how the kernel keeps the pages of the mapping just made; a
         // refusal, such as beyond RLIMIT_MEMLOCK, leaves them as they are.
-        let locked = lock && unsafe { libc::mlock(start.as_ptr().cast(), bytes) } == 0;
+        let mlock = || unsafe { libc::mlock(start.as_ptr().cast(), bytes) } == 0;
+        // Kept pages hold part of the limit, given back for a lock it refused.
+        let locked = lock && (mlock() || super::kept::clear() && mlock());
         let (out_of_dumps, out_of_children) = advise(start, bytes);
         Some(Self {
             start,
@@ -120,6 +132,9 @@ impl Pages {
             out_of_dumps,
             out_of_children,
             generation: forks::generation(),
+            keep: matches!(purpose, Purpose::Secret),
+            #[cfg(target_os = "linux")]
+            secret_memory: false,
         })
     }
 
@@ -145,7 +160,7 @@ impl Drop for Pages {
     fn drop(&mut self) {
         // Unmapping the pages also unlocks them. A child of `fork` leaves its parent's alone:
         // an excluded mapping's address can already belong to a new allocation.
-        if self.here() {
+        if self.here() && !super::kept::give(self) {
             release(self.start, self.bytes);
         }
     }

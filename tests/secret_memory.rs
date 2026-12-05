@@ -133,6 +133,11 @@ fn main() {
         "six hundred secrets made one after another each report their core-dump exclusion",
         six_hundred_secrets_made_one_after_another_report_their_core_dump_exclusion,
     );
+    #[cfg(any(unix, windows))]
+    run(
+        "a locked page let go serves the next secret of a page or less, wiped",
+        a_locked_page_let_go_serves_the_next_small_secret_wiped,
+    );
     #[cfg(unix)]
     run(
         "a child of fork leaves the buffers of its parent alone and uses its own",
@@ -225,6 +230,102 @@ fn a_child_of_fork_leaves_the_buffers_of_its_parent_alone() {
     assert_eq!(status, Ending::Signal(libc::SIGABRT));
     assert_eq!(secret.unwrap().as_bytes(), b"the parent's");
     assert_eq!(area.unwrap().as_slice()[0], 73);
+}
+
+/// A secret of a page or less takes the locked page an earlier one let go of, wiped, and typed
+/// values do too; a larger secret and a closed one give their pages back. At most 16 pages wait,
+/// `lockable_bytes` gives them back, and a child of `fork` takes none of its parent's. Where the
+/// system tells whether pages are still there, Linux by their mappings and Windows by their lock,
+/// the check counts them, as a new mapping may take a freed address.
+#[cfg(any(unix, windows))]
+fn a_locked_page_let_go_serves_the_next_small_secret_wiped() {
+    use secret_protection_core::{ClosedSecret, SecretVec, lockable_bytes};
+    use std::collections::HashSet;
+    let at = |secret: &Secret| secret.as_bytes().as_ptr().addr();
+    // What marks the pages at these addresses, and how many of them are still there.
+    #[cfg(target_os = "linux")]
+    let marks = |addresses: &[usize]| -> Vec<std::ops::Range<usize>> {
+        let mappings = linux::mappings().into_iter().map(|mapping| mapping.range());
+        mappings
+            .filter(|range| addresses.iter().any(|address| range.contains(address)))
+            .collect()
+    };
+    #[cfg(target_os = "linux")]
+    let left = |ranges: &[std::ops::Range<usize>]| {
+        let mappings = linux::mappings().into_iter().map(|mapping| mapping.range());
+        mappings.filter(|range| ranges.contains(range)).count()
+    };
+    #[cfg(windows)]
+    let marks = <[usize]>::to_vec;
+    #[cfg(windows)]
+    let left = |addresses: &[usize]| {
+        let locked = |&address: &usize| windows::locked(std::ptr::without_provenance(address));
+        addresses.iter().filter(|address| locked(address)).count()
+    };
+    let _given_back = lockable_bytes();
+    let mut first = Secret::with_capacity(100);
+    first.push(&[7; 100]).unwrap();
+    if !first.is_locked() {
+        println!("    (the system locks no page here: none is kept)");
+        return;
+    }
+    let page = at(&first);
+    #[cfg(any(target_os = "linux", windows))]
+    let kept = marks(&[page]);
+    drop(first);
+    #[cfg(any(target_os = "linux", windows))]
+    assert_eq!(left(&kept), 1);
+    let whole = Secret::zeroed(page_size());
+    assert_eq!(at(&whole), page);
+    assert!(whole.as_bytes().iter().all(|&byte| byte == 0));
+    drop(whole);
+    let mut values = SecretVec::<u64>::with_capacity(4);
+    values.push(u64::MAX).unwrap();
+    assert_eq!(values.as_ptr().addr(), page);
+    drop(values);
+    let again = Secret::zeroed(32);
+    assert_eq!(at(&again), page);
+    assert!(again.as_bytes().iter().all(|&byte| byte == 0));
+    // Each takes new pages and gives them back.
+    let larger = Secret::zeroed(page_size() + 1);
+    let mut closed = ClosedSecret::preferring_lock(8);
+    closed.push(b"public").unwrap();
+    let others = [at(&larger), closed.read(<[u8]>::as_ptr).addr()];
+    assert!(!others.contains(&page));
+    #[cfg(any(target_os = "linux", windows))]
+    let others = marks(&others);
+    drop((larger, closed, again));
+    #[cfg(any(target_os = "linux", windows))]
+    assert_eq!(left(&others), 0);
+    #[cfg(unix)]
+    {
+        let ending = in_child(|| {
+            let mut own = Secret::with_capacity(8);
+            own.push(b"own").is_ok() && own.as_bytes() == b"own"
+        });
+        assert_eq!(ending, Ending::Exit(0));
+    }
+    let many: Vec<Secret> = (0..20)
+        .map(|_| {
+            let mut secret = Secret::with_capacity(8);
+            secret.push(b"public").unwrap();
+            secret
+        })
+        .collect();
+    let addresses: HashSet<usize> = many.iter().map(at).collect();
+    #[cfg(any(target_os = "linux", windows))]
+    let kept = marks(&addresses.iter().copied().collect::<Vec<_>>());
+    drop(many);
+    #[cfg(any(target_os = "linux", windows))]
+    assert_eq!(left(&kept), 16);
+    let next: Vec<Secret> = (0..20).map(|_| Secret::zeroed(8)).collect();
+    let reused = next.iter().filter(|secret| addresses.contains(&at(secret)));
+    assert!(reused.count() >= 16);
+    assert!(next.iter().all(|secret| secret.as_bytes() == [0; 8]));
+    drop(next);
+    let _given_back = lockable_bytes();
+    #[cfg(any(target_os = "linux", windows))]
+    assert_eq!(left(&kept), 0);
 }
 
 /// How a child ended.
@@ -384,6 +485,12 @@ fn deep_page_locked() -> bool {
     windows::locked(std::hint::black_box(&deep).as_ptr())
 }
 
+/// Windows on x86-64 and AArch64 has pages of 4 KiB.
+#[cfg(windows)]
+fn page_size() -> usize {
+    4096
+}
+
 #[cfg(unix)]
 fn page_size() -> usize {
     // SAFETY: sysconf takes an integer and only reports the process page size.
@@ -393,10 +500,12 @@ fn page_size() -> usize {
 
 fn six_hundred_secrets_made_one_after_another_report_their_core_dump_exclusion() {
     // More than the 512 error-report exclusions that Windows holds for a process: each secret
-    // gives its own back.
+    // gives its own back. Each is more than a page on every system, as a single page let go is
+    // kept for the next secret.
     let out_of_dumps = cfg!(any(target_os = "linux", target_os = "android", windows));
     for _ in 0..600 {
-        assert_eq!(Secret::with_capacity(1).is_out_of_dumps(), out_of_dumps);
+        let secret = Secret::with_capacity((64 << 10) + 1);
+        assert_eq!(secret.is_out_of_dumps(), out_of_dumps);
     }
 }
 
@@ -558,6 +667,10 @@ mod linux {
     impl Mapping {
         fn has(&self, flag: &str) -> bool {
             self.flags.iter().any(|own| own == flag)
+        }
+
+        pub(super) fn range(&self) -> Range<usize> {
+            self.range.clone()
         }
     }
 
@@ -974,9 +1087,9 @@ mod linux {
         assert_eq!(registered, 0);
         // The first secret, made alone: from now on a fork takes the gate, and takes it before
         // it runs the handler above, which was registered earlier.
+        // Kept to the end: a page let go would serve the next secret without the gate.
         let sample = Secret::with_capacity(16);
         let secret_memory = mapping_of(&sample).name.starts_with("/secretmem");
-        drop(sample);
         if !secret_memory {
             crate::support::skip_role(
                 "This kernel gives no secret memory: the gate is not checked.",
@@ -1047,8 +1160,9 @@ mod linux {
         }
         let maker = std::thread::spawn(|| {
             let mut made = 0_u64;
+            // Two pages, so that each is new secret memory: a single page let go is kept.
             while !DONE.load(Ordering::Relaxed) {
-                drop(Secret::with_capacity(64));
+                drop(Secret::with_capacity(super::page_size() + 1));
                 made += 1;
             }
             made

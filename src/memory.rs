@@ -95,8 +95,11 @@ pub fn available_memory() -> Option<u64> {
 /// first user namespace on Linux, or on Windows, where each buffer grows the working set it is
 /// locked in; and where it cannot be told, as on iOS and WebAssembly. Android, which cannot tell
 /// the namespace, always counts the limit. A program can warn before a secret is
-/// typed that it will not be locked.
+/// typed that it will not be locked. The pages the crate keeps for new secrets are given back
+/// first, so that the answer counts them as room.
 pub fn lockable_bytes() -> Option<u64> {
+    #[cfg(any(unix, windows))]
+    crate::os::give_back_kept();
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let status = std::fs::read("/proc/self/status").unwrap_or_default();

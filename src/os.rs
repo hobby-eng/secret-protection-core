@@ -4,6 +4,8 @@
 mod allocator;
 #[cfg(target_vendor = "apple")]
 mod apple;
+#[cfg(any(unix, windows))]
+mod kept;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux;
 #[cfg(any(unix, windows))]
@@ -29,6 +31,13 @@ pub(crate) use windows::memory_figures;
 pub(crate) use windows::on_held_stack;
 #[cfg(windows)]
 pub(crate) use windows::stack_end;
+
+#[cfg(any(unix, windows))]
+pub(crate) use kept::clear as give_back_kept;
+#[cfg(unix)]
+use unix::page_size;
+#[cfg(windows)]
+use windows::page_size;
 
 /// Elsewhere the system names no end, and a clearing takes what it is asked.
 #[cfg(not(any(
@@ -325,6 +334,12 @@ pub(crate) struct Pages {
     /// What the working set grew by for these pages alone, given back on drop.
     #[cfg(windows)]
     raised: usize,
+    /// Whether the drop offers the pages to be kept for the next secret (`kept`): a secret's, whose
+    /// protection never changed.
+    keep: bool,
+    /// Whether the pages are the kernel's secret memory.
+    #[cfg(target_os = "linux")]
+    secret_memory: bool,
 }
 
 #[cfg(any(unix, windows))]
@@ -389,8 +404,10 @@ impl Pages {
         self.start
     }
 
-    pub(crate) fn region(&self) -> Region {
+    /// The pages, to change what they allow; such pages are never kept, as `kept` wipes them.
+    pub(crate) fn region(&mut self) -> Region {
         self.check();
+        self.keep = false;
         Region {
             #[cfg(unix)]
             generation: self.generation,
@@ -412,9 +429,8 @@ unsafe impl Send for Pages {}
     unsafe_code,
     reason = "a raw pointer is neither Send nor Sync by itself"
 )]
-// SAFETY: what a shared reference reaches only reads the pages, except `region`, whose page
-// protections only the owners of a `&mut` change (`ClosedSecret`), and the wipe of a stack, which
-// runs after its thread was joined.
+// SAFETY: what a shared reference reaches only reads the pages, except the wipe of a stack, which
+// runs after its thread was joined; `region`, which changes what the pages allow, takes a `&mut`.
 unsafe impl Sync for Pages {}
 
 /// Ends the process as a full heap does, for pages the system cannot give.
@@ -606,7 +622,7 @@ mod heap {
         }
 
         #[cfg(not(any(unix, windows)))]
-        pub(crate) fn region(&self) -> super::Region {
+        pub(crate) fn region(&mut self) -> super::Region {
             super::Region {}
         }
     }
