@@ -22,7 +22,8 @@ pub enum CtrlC {
 /// The terminal switched so that it shows nothing typed and hands each key over at once: its
 /// echo and its own line editing off, Ctrl+S and Ctrl+Q no flow control, and the signal keys as
 /// [`CtrlC`] says, as the terminal reads back before anything is read. The keys waiting when it
-/// opens are dropped. [`HiddenInput::restore`], or the drop, puts the settings back and drops
+/// opens are dropped, but for a Ctrl+C among them, typed once the switch had made it a key, which
+/// comes first. [`HiddenInput::restore`], or the drop, puts the settings back and drops
 /// the keys typed and not read, but for those typed after a signal handler's restore.
 ///
 /// It belongs to the thread that opened it, as a [`crate::Worker`] does, and is neither `Send`
