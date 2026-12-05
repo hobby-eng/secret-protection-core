@@ -282,8 +282,8 @@ pub(super) fn late() -> io::Error {
 
 /// This program's terminal, opened anew by its name for reading and writing, as the standard error
 /// of a worker on the terminal; not as a controlling terminal (`O_NOCTTY`). The first standard
-/// stream that is a terminal is copied and checked, and only that very node is opened: refused
-/// where it cannot be, as by a name that stands for several terminals, such as `/dev/tty`. None
+/// stream that is a terminal is copied and checked, and only that terminal is opened, by its own
+/// name or, as the controlling terminal, through `/dev/tty`: refused where neither opens it. None
 /// when no standard stream is a terminal.
 fn own_terminal() -> io::Result<Option<OwnedFd>> {
     for stream in [libc::STDIN_FILENO, libc::STDERR_FILENO, libc::STDOUT_FILENO] {
@@ -301,7 +301,7 @@ fn own_terminal() -> io::Result<Option<OwnedFd>> {
         let opened = super::screen::reopened(&copy, node, flags).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
-                "the terminal cannot be opened again by a name of its own",
+                "the terminal opens neither by a name of its own nor as the controlling terminal",
             )
         })?;
         return above_streams(opened).map(Some);

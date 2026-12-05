@@ -116,8 +116,9 @@ impl PrivateScreen {
     /// Opens standard error's terminal again, without waiting, for the screens entered later, as
     /// after isolation, which refuses the open; Unix only, `None` elsewhere. Call it before
     /// isolation and name the descriptor among the program's open channels. Refused where standard
-    /// error is no terminal or reached only by a name for several, such as `/dev/tty`. Only the
-    /// thread that prepared it uses it: a second call there returns it, elsewhere it is refused.
+    /// error is no terminal, or one that opens neither by a name of its own nor, as the controlling
+    /// terminal, through `/dev/tty`. Only the thread that prepared it uses it: a second call there
+    /// returns it, elsewhere it is refused.
     pub fn prepare() -> io::Result<Option<i32>> {
         crate::os::screen_prepare()
     }
