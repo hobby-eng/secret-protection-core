@@ -1,20 +1,26 @@
 //! What `read_hidden_line` makes of typed input: a Unix terminal sends UTF-8, the Windows console
-//! UTF-16, and the editor drops escape sequences and control keys. The first byte sets the
-//! line's capacity, the second which input the rest is.
+//! UTF-16, and the editor drops escape sequences and refuses, keeps or drops control keys. The
+//! first byte sets the line's capacity, the second which input the rest is and what control keys
+//! do.
 #![no_main]
 
 use std::io::ErrorKind;
 
 use libfuzzer_sys::fuzz_target;
-use secret_protection_core::fuzzing;
+use secret_protection_core::{ControlKeys, LineEnd, fuzzing};
 
 fuzz_target!(|bytes: &[u8]| {
     let [capacity, kind, input @ ..] = bytes else {
         return;
     };
     let capacity = usize::from(*capacity);
+    let controls = match (kind >> 1) % 3 {
+        0 => ControlKeys::Refuse,
+        1 => ControlKeys::Keep,
+        _ => ControlKeys::Drop,
+    };
     let (ended, line) = if kind & 1 == 0 {
-        fuzzing::edit_utf8(input, capacity)
+        fuzzing::edit_utf8(input, capacity, controls)
     } else {
         let units: Vec<u16> = input
             .as_chunks::<2>()
@@ -22,12 +28,18 @@ fuzz_target!(|bytes: &[u8]| {
             .iter()
             .map(|&pair| u16::from_le_bytes(pair))
             .collect();
-        fuzzing::edit_utf16(&units, capacity)
+        fuzzing::edit_utf16(&units, capacity, controls)
     };
-    // The line never outgrows its capacity and holds no control character. The only errors are
-    // input that is no text and a line longer than allowed.
+    // The line never outgrows its capacity. Dropped control keys never reach it, and a refused
+    // one never reaches a line taken. The only errors are input that is no text, a line longer
+    // than allowed and, where they are refused, a control key at Enter.
     assert!(line.len() <= capacity);
-    assert!(!line.chars().any(char::is_control));
+    let held = line.chars().any(char::is_control);
+    match controls {
+        ControlKeys::Drop => assert!(!held),
+        ControlKeys::Refuse => assert!(!(held && matches!(ended, Ok(LineEnd::Entered)))),
+        ControlKeys::Keep => {}
+    }
     if let Err(error) = ended {
         assert!(matches!(
             error.kind(),

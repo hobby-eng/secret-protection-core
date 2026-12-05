@@ -1310,7 +1310,8 @@ mod tests {
         type_keys(&controller, "pass\x7fs w\x15\x1b[Asec\u{e9}t\r".as_bytes());
         let mut line = crate::SecretLine::with_capacity(64);
         assert_eq!(
-            edit(&mut line, || hidden.next_char(false))?,
+            edit(&mut line, crate::ControlKeys::Refuse, || hidden
+                .next_char(false))?,
             LineEnd::Entered
         );
         hidden.restore()?;
@@ -1336,16 +1337,17 @@ mod tests {
         set(terminal.as_raw_fd(), &before)?;
         let mut hidden = hidden(&terminal)?;
         assert_eq!(settings(terminal.as_raw_fd())?.c_iflag & INPUT_OFF, 0);
-        // Ctrl+S is a key, which the line drops; é keeps its eighth bit; Enter ends the line.
+        // Ctrl+S is a key, which the line keeps; é keeps its eighth bit; Enter ends the line.
         type_keys(&controller, "a\x13\u{e9}\r".as_bytes());
         let mut line = crate::SecretLine::with_capacity(16);
         assert_eq!(
-            edit(&mut line, || hidden.next_char(false))?,
+            edit(&mut line, crate::ControlKeys::Keep, || hidden
+                .next_char(false))?,
             LineEnd::Entered
         );
         hidden.restore()?;
         drop(hidden);
-        assert_eq!(line.as_str(), "a\u{e9}");
+        assert_eq!(line.as_str(), "a\x13\u{e9}");
         assert_eq!(settings(terminal.as_raw_fd())?.c_iflag, before.c_iflag);
         // SAFETY: fcntl takes a descriptor and integers.
         unsafe {
@@ -1389,7 +1391,9 @@ mod tests {
         let mut hidden = hidden(&terminal)?;
         type_keys(&controller, b"ab\x03");
         let mut line = crate::SecretLine::with_capacity(64);
-        let cancelled = edit(&mut line, || hidden.next_char(false));
+        let cancelled = edit(&mut line, crate::ControlKeys::Refuse, || {
+            hidden.next_char(false)
+        });
         drop(hidden);
         assert_eq!(cancelled?, LineEnd::Cancelled);
         assert_eq!(
@@ -1424,7 +1428,8 @@ mod tests {
         type_keys(&controller, b"inside\rafter Enter\r");
         let mut line = crate::SecretLine::with_capacity(64);
         assert_eq!(
-            edit(&mut line, || hidden.next_char(false))?,
+            edit(&mut line, crate::ControlKeys::Refuse, || hidden
+                .next_char(false))?,
             LineEnd::Entered
         );
         hidden.restore()?;

@@ -76,12 +76,17 @@ pub fn roster(input: &[u8], most: usize) -> io::Result<Option<Vec<u32>>> {
     crate::worker::read_roster(&mut &input[..], most)
 }
 
-/// What `read_hidden_line` makes of `input` on a Unix terminal, which sends UTF-8: how the line
-/// ended, and the line. Where there is a terminal to read: Unix and Windows.
+/// What `read_hidden_line` makes of `input` on a Unix terminal, which sends UTF-8, with control
+/// keys as `controls` says: how the line ended, and the line. Where there is a terminal to read:
+/// Unix and Windows.
 #[cfg(any(unix, windows))]
-pub fn edit_utf8(input: &[u8], capacity: usize) -> (io::Result<crate::LineEnd>, String) {
+pub fn edit_utf8(
+    input: &[u8],
+    capacity: usize,
+    controls: crate::ControlKeys,
+) -> (io::Result<crate::LineEnd>, String) {
     let mut rest = input;
-    edit(capacity, || {
+    edit(capacity, controls, || {
         crate::input::utf8_char(|byte| {
             let Some((&first, after)) = rest.split_first() else {
                 return Ok(false);
@@ -95,9 +100,13 @@ pub fn edit_utf8(input: &[u8], capacity: usize) -> (io::Result<crate::LineEnd>, 
 
 /// As [`edit_utf8`] for the Windows console, which sends UTF-16.
 #[cfg(any(unix, windows))]
-pub fn edit_utf16(input: &[u16], capacity: usize) -> (io::Result<crate::LineEnd>, String) {
+pub fn edit_utf16(
+    input: &[u16],
+    capacity: usize,
+    controls: crate::ControlKeys,
+) -> (io::Result<crate::LineEnd>, String) {
     let mut rest = input;
-    edit(capacity, || {
+    edit(capacity, controls, || {
         crate::input::utf16_char(|unit| {
             let Some((&first, after)) = rest.split_first() else {
                 return Ok(false);
@@ -137,10 +146,11 @@ pub fn secret_lines(input: &[u8], capacity: usize) -> Vec<io::Result<Option<Vec<
 #[cfg(any(unix, windows))]
 fn edit(
     capacity: usize,
+    controls: crate::ControlKeys,
     next: impl FnMut() -> io::Result<Option<char>>,
 ) -> (io::Result<crate::LineEnd>, String) {
     let mut line = SecretLine::with_capacity(capacity);
-    let ended = crate::input::edit(&mut line, next);
+    let ended = crate::input::edit(&mut line, controls, next);
     (ended, line.as_str().to_owned())
 }
 

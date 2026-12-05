@@ -25,7 +25,7 @@ pub use channels::{
 pub use display::{displayable, displayable_os, undisplayable};
 #[cfg(any(unix, windows))]
 pub use input::{
-    CtrlC, HiddenInput, LineEnd, Reading, read_hidden_line, read_hidden_line_with,
+    ControlKeys, CtrlC, HiddenInput, LineEnd, Reading, read_hidden_line, read_hidden_line_with,
     read_secret_line, read_secret_line_with,
 };
 pub use input::{Keystroke, KeystrokeBytes, SecretLine};
