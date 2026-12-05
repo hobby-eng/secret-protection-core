@@ -469,11 +469,11 @@ mod clearing {
                 || work(mark),
             );
             assert_eq!(result, !mark);
-            assert!(!stack_holds(!mark), "{} bytes", S::BYTES);
+            assert!(!stack_holds(!mark), "{}", left_over::<S>(!mark));
             assert_eq!(work(mark), !mark);
             assert!(stack_holds(!mark), "{} bytes", S::BYTES);
             clear_stack_steps::<S>(CLEARED_STACK_BYTES, STACK_END_MARGIN_BYTES);
-            assert!(!stack_holds(!mark), "{} bytes", S::BYTES);
+            assert!(!stack_holds(!mark), "{}", left_over::<S>(!mark));
         }
         cleared::<Step1K>(MARK ^ 1);
         cleared::<Step2K>(MARK ^ 2);
@@ -735,6 +735,13 @@ mod clearing {
     /// written to.
     #[inline(never)]
     fn stack_holds(complement: u64) -> bool {
+        !held_at(complement).is_empty()
+    }
+
+    /// How far below this check's frame each copy of the word whose complement is `complement`
+    /// lies, in the window [`stack_holds`] reads.
+    #[inline(never)]
+    fn held_at(complement: u64) -> Vec<usize> {
         let frame = 0u64;
         let end = black_box(&raw const frame) as usize;
         let mut below = vec![0u8; CLEARED_STACK_BYTES - (16 << 10)];
@@ -742,7 +749,28 @@ mod clearing {
         let word = (!black_box(complement)).to_ne_bytes();
         // At every byte: 32-bit x86 aligns a `u64` to 4 bytes only, so the frames' words need not
         // start where 8-byte steps from the window's start would look.
-        below.windows(word.len()).any(|bytes| bytes == word)
+        let found = below.windows(word.len()).enumerate();
+        found
+            .filter(|(_, bytes)| *bytes == word)
+            .map(|(at, _)| below.len() - at)
+            .collect()
+    }
+
+    /// Where a clearing in steps of `S` left the work's word, for a failed check: the copies'
+    /// distances below the check's frame, and the stack's end as the system names it.
+    #[inline(never)]
+    fn left_over<S: Step>(complement: u64) -> String {
+        let here = [0_u64; 4];
+        let here = black_box(&raw const here) as usize;
+        let held = held_at(complement);
+        let shown: Vec<usize> = held.iter().take(16).copied().collect();
+        format!(
+            "{} bytes: {} copies left, the first at {shown:?} bytes below; stack end {:?}, floor {}",
+            S::BYTES,
+            held.len(),
+            crate::os::stack_end(here, S::BYTES),
+            here.saturating_sub(floor_below(here, S::BYTES, STACK_END_MARGIN_BYTES)),
+        )
     }
 
     /// Reads `into.len()` bytes of this process's memory from `start`, through the system.
