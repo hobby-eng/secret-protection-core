@@ -325,6 +325,13 @@ fn leaving_turn(deadline: Option<Instant>) -> Option<MutexGuard<'static, ()>> {
     None
 }
 
+/// The columns and rows of the terminal on standard error, else standard output, else, on Unix,
+/// standard input; on Windows those of the console's window. `None` where none is a terminal or
+/// it gives no size, so that a program lays a secret out for the screen it is shown on.
+pub fn terminal_size() -> Option<(u16, u16)> {
+    crate::os::terminal_size()
+}
+
 /// Puts back the terminal that a [`crate::HiddenInput`] or [`crate::read_hidden_line`] switched,
 /// and stops a private screen's writes. On Unix, from a signal handler: atomics and the terminal's
 /// settings only, no lock, no allocation, no wait. On Windows, from a console control handler: it

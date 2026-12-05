@@ -998,13 +998,34 @@ fn input_buffer(handle: HANDLE) -> bool {
 /// Whether `handle` is a console screen buffer, which output goes to; a console's input handle
 /// is not.
 fn screen_buffer(handle: HANDLE) -> bool {
+    screen_info(handle).is_some()
+}
+
+/// What the console screen buffer behind `handle` says of itself, `None` for no screen buffer.
+fn screen_info(
+    handle: HANDLE,
+) -> Option<windows_sys::Win32::System::Console::CONSOLE_SCREEN_BUFFER_INFO> {
     use windows_sys::Win32::System::Console::{
         CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo,
     };
     // SAFETY: an all-zero CONSOLE_SCREEN_BUFFER_INFO is valid; the call fills it or fails.
     let mut info: CONSOLE_SCREEN_BUFFER_INFO = unsafe { std::mem::zeroed() };
     // SAFETY: asks about a handle of this process, writing into `info`, which lives for the call.
-    unsafe { GetConsoleScreenBufferInfo(handle, &raw mut info) != 0 }
+    (unsafe { GetConsoleScreenBufferInfo(handle, &raw mut info) } != 0).then_some(info)
+}
+
+/// The columns and rows of the window of the console on standard error, else on standard output
+/// ([`crate::terminal_size`]).
+pub(crate) fn terminal_size() -> Option<(u16, u16)> {
+    [STD_ERROR_HANDLE, STD_OUTPUT_HANDLE]
+        .into_iter()
+        .find_map(|which| {
+            let window = screen_info(standard(which))?.srWindow;
+            let columns =
+                u16::try_from(i32::from(window.Right) - i32::from(window.Left) + 1).ok()?;
+            let rows = u16::try_from(i32::from(window.Bottom) - i32::from(window.Top) + 1).ok()?;
+            (columns > 0 && rows > 0).then_some((columns, rows))
+        })
 }
 
 /// A standard handle of this process, which it keeps open; a missing one is no console.
@@ -1048,6 +1069,15 @@ fn write_wide(output: HANDLE, wide: &[u16]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pipe is no console screen buffer and gives no size.
+    #[test]
+    fn a_pipe_gives_no_screen_size() {
+        use std::os::windows::io::AsRawHandle;
+        let (reader, writer) = std::io::pipe().unwrap();
+        assert!(screen_info(reader.as_raw_handle()).is_none());
+        assert!(screen_info(writer.as_raw_handle()).is_none());
+    }
 
     /// A turn past its deadline is refused, free or not; one within it comes.
     #[test]

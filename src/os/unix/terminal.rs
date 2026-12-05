@@ -825,6 +825,29 @@ impl HandlerSlot {
     }
 }
 
+/// The columns and rows of the terminal on standard error, else standard output, else standard
+/// input ([`crate::terminal_size`]).
+pub(crate) fn terminal_size() -> Option<(u16, u16)> {
+    [libc::STDERR_FILENO, libc::STDOUT_FILENO, libc::STDIN_FILENO]
+        .into_iter()
+        .find_map(size_of)
+}
+
+/// The columns and rows the terminal of `descriptor` gives; `None` for no terminal, or a size of
+/// nothing, as a serial line may have.
+fn size_of(descriptor: std::os::fd::RawFd) -> Option<(u16, u16)> {
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: TIOCGWINSZ writes the struct, which lives for the call, and fails for a descriptor
+    // of no terminal.
+    let read = unsafe { libc::ioctl(descriptor, libc::TIOCGWINSZ, &raw mut size) } == 0;
+    (read && size.ws_col > 0 && size.ws_row > 0).then_some((size.ws_col, size.ws_row))
+}
+
 /// Puts back the settings that a hidden terminal changed, if one has them changed, from a signal
 /// handler: atomics, fcntl, fstat, tcflush, tcgetattr, tcsetattr and close only, which a handler
 /// may call; no lock and no allocation. The keys waiting to be read are dropped first, as at the
@@ -1405,6 +1428,30 @@ mod tests {
         assert!(!terminal_for(ioctls.as_raw_fd(), libc::O_WRONLY));
         assert!(terminal_for(terminal.as_raw_fd(), libc::O_RDONLY));
         assert!(terminal_for(terminal.as_raw_fd(), libc::O_WRONLY));
+    }
+
+    /// The size is the one the terminal holds; a pipe, or a terminal of no size, gives none.
+    #[test]
+    fn the_size_is_read_from_a_terminal_alone() {
+        let (_controller, terminal) = pseudo_terminal();
+        let set = |columns, rows| {
+            let size = libc::winsize {
+                ws_row: rows,
+                ws_col: columns,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            // SAFETY: TIOCSWINSZ reads the struct, which lives for the call.
+            let done =
+                unsafe { libc::ioctl(terminal.as_raw_fd(), libc::TIOCSWINSZ, &raw const size) };
+            assert_eq!(done, 0, "{}", io::Error::last_os_error());
+        };
+        set(132, 43);
+        assert_eq!(size_of(terminal.as_raw_fd()), Some((132, 43)));
+        set(0, 0);
+        assert_eq!(size_of(terminal.as_raw_fd()), None);
+        let (reader, _writer) = std::io::pipe().unwrap();
+        assert_eq!(size_of(reader.as_raw_fd()), None);
     }
 
     /// Ctrl+C cancels the line, and the drop restores the terminal all the same.
