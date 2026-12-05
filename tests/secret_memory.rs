@@ -687,6 +687,25 @@ mod linux {
         assert_eq!((run.value, run.properties.locked), (7, false));
     }
 
+    /// Where nothing may be locked, a reading that asks for locked pages is refused before it reads
+    /// a byte.
+    fn a_reading_that_must_be_locked_reads_nothing() {
+        use secret_protection_core::Guarantee;
+        let mut input: &[u8] = b"abandon ability able";
+        let refused = Secret::read_from(&mut input, 64, &[Guarantee::Locked]).unwrap_err();
+        let carried = refused
+            .get_ref()
+            .and_then(|error| error.downcast_ref::<SecretError>());
+        assert_eq!(
+            carried,
+            Some(&SecretError::NotGuaranteed(Guarantee::Locked))
+        );
+        assert_eq!(input, b"abandon ability able");
+        let taken = Secret::read_from(&mut input, 64, &[]).unwrap();
+        assert!(!taken.is_locked());
+        assert_eq!(taken.as_bytes(), b"abandon ability able");
+    }
+
     /// In a child process, which forks: the test itself keeps to one thread.
     pub(super) fn no_forked_child_inherits_secret_memory() {
         role_ends_well("forks");
@@ -1145,6 +1164,7 @@ mod linux {
             if pages == 0 {
                 assert_eq!(WorkArea::locked(1).err(), Some(SecretError::NotLocked));
                 a_stack_that_must_be_locked_is_refused();
+                a_reading_that_must_be_locked_reads_nothing();
             }
             if pages == 4 {
                 super::quota_partly_used(page as usize);
