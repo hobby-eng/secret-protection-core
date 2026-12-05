@@ -12,7 +12,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use std::{mem, ptr};
 
-use secret_protection_core::{CtrlC, HiddenInput, LineEnd, SecretLine, read_hidden_line};
+use secret_protection_core::{
+    CtrlC, HiddenInput, LineEnd, PrivateScreen, SecretLine, TerminalState, read_hidden_line,
+    write_secret_to_stderr,
+};
 use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
@@ -20,8 +23,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Console::{
-    COORD, ClosePseudoConsole, CreatePseudoConsole, GetConsoleMode, HPCON, STD_ERROR_HANDLE,
-    STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+    COORD, ClosePseudoConsole, CreatePseudoConsole, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT,
+    GetConsoleMode, GetNumberOfConsoleInputEvents, HPCON, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+    STD_OUTPUT_HANDLE, SetConsoleMode, SetStdHandle,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
@@ -40,6 +44,7 @@ pub(crate) fn hidden_readings_take_the_keys_typed_on_a_console() {
     console.type_after("[line]", "public wordz\x7fs \x1b[D\u{1f600}\r");
     console.type_after("[cancel]", "abc\x03");
     console.type_after("[keys]", "a\x7f\x1b[A\x03\r");
+    console.type_after("[state]", "the rest of a paste");
     let (code, shown) = console.end();
     assert_eq!(code, 0, "the role failed; the console showed:\n{shown}");
     for typed in ["public", "wordz", "abc", "\u{1f600}"] {
@@ -86,6 +91,46 @@ pub(crate) fn console_keys_role() {
     assert!(!keys.key_within(Duration::from_millis(200)).unwrap());
     keys.restore().unwrap();
     assert_eq!(mode(), before);
+    // A step that ends with the console switched and keys typed and unread: both go.
+    let state = TerminalState::save().unwrap();
+    let switched = before & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT);
+    // SAFETY: the console input handle this role opened, and a mode.
+    let set = unsafe { SetConsoleMode(input, switched) };
+    assert_ne!(set, 0);
+    write_secret_to_stderr("[state]").unwrap();
+    let waiting = || {
+        let mut events = 0;
+        // SAFETY: writes the number of input events waiting into `events`.
+        let read = unsafe { GetNumberOfConsoleInputEvents(input, &mut events) };
+        assert_ne!(read, 0);
+        events
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while waiting() == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_ne!(waiting(), 0);
+    state.restore().unwrap();
+    assert_eq!(mode(), before);
+    assert_eq!(waiting(), 0);
+    // While a hidden reading has the console, its saved modes do not go back over the switch.
+    let keys = HiddenInput::open(CtrlC::Key).unwrap();
+    let refused = state.restore().map_err(|error| error.kind());
+    assert_eq!(refused, Err(std::io::ErrorKind::ResourceBusy));
+    assert_ne!(mode() & ENABLE_ECHO_INPUT, ENABLE_ECHO_INPUT);
+    keys.restore().unwrap();
+    assert_eq!(mode(), before);
+    // Saved modes do not go back while a private screen is up, whose clearing needs them.
+    let saved = TerminalState::save().unwrap();
+    let screen = PrivateScreen::enter().unwrap();
+    let refused = saved.restore().map_err(|error| error.kind());
+    assert_eq!(refused, Err(std::io::ErrorKind::ResourceBusy));
+    // Stopped by a signal's handler, it holds them still, until its leave clears it.
+    secret_protection_core::restore_terminal_on_signal();
+    let stopped = saved.restore().map_err(|error| error.kind());
+    assert_eq!(stopped, Err(std::io::ErrorKind::ResourceBusy));
+    screen.leave().unwrap();
+    saved.restore().unwrap();
 }
 
 /// Makes the console this process is attached to its standard input, output and error, whatever

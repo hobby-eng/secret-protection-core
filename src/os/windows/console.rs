@@ -168,7 +168,7 @@ impl HiddenTerminal {
         if SWITCHED.swap(true, Ordering::AcqRel) {
             return Err(io::Error::new(
                 io::ErrorKind::ResourceBusy,
-                "another hidden reading has the console switched; nothing was read",
+                "another hidden reading or a restore has the console; nothing was read",
             ));
         }
         let Some(original) = mode(input) else {
@@ -958,8 +958,10 @@ pub(crate) fn screen_close(id: usize) {
     let output = SCREEN_OUTPUT.load(Ordering::Acquire);
     if owned.is_ok() && !output.is_null() {
         // A session let go without its leave, as where the clearing could not be written, gives
-        // the mode back all the same.
+        // the mode back all the same; where even that fails, the mode is let go with the handle,
+        // so that `SavedTerminal::restore` can put back the modes it saved.
         mode_back();
+        SCREEN_MODE.store(0, Ordering::Release);
         SCREEN_OUTPUT.store(ptr::null_mut(), Ordering::Release);
         // SAFETY: a copy this module made, which nothing else holds.
         unsafe { CloseHandle(output) };
@@ -1012,6 +1014,92 @@ fn screen_info(
     let mut info: CONSOLE_SCREEN_BUFFER_INFO = unsafe { std::mem::zeroed() };
     // SAFETY: asks about a handle of this process, writing into `info`, which lives for the call.
     (unsafe { GetConsoleScreenBufferInfo(handle, &raw mut info) } != 0).then_some(info)
+}
+
+/// The modes of the console, with copies of its handles, kept for [`crate::TerminalState`].
+pub(crate) struct SavedTerminal {
+    input: OwnedHandle,
+    input_mode: CONSOLE_MODE,
+    /// The screen buffer of standard error, else of standard output, where one is a console.
+    output: Option<(OwnedHandle, CONSOLE_MODE)>,
+}
+
+impl SavedTerminal {
+    pub(crate) fn save() -> io::Result<Self> {
+        let no_console = || io::Error::new(io::ErrorKind::NotFound, "standard input is no console");
+        let input = owned_handle(standard(STD_INPUT_HANDLE))
+            .ok()
+            .filter(|owned| input_buffer(owned.as_raw_handle()))
+            .ok_or_else(no_console)?;
+        let input_mode = mode(input.as_raw_handle()).ok_or_else(no_console)?;
+        let output = [STD_ERROR_HANDLE, STD_OUTPUT_HANDLE]
+            .into_iter()
+            .filter_map(|which| owned_handle(standard(which)).ok())
+            .filter(|owned| screen_buffer(owned.as_raw_handle()))
+            .find_map(|owned| mode(owned.as_raw_handle()).map(|mode| (owned, mode)));
+        Ok(Self {
+            input,
+            input_mode,
+            output,
+        })
+    }
+
+    /// Drops the input waiting unread, then sets the modes back, and reads them back. It holds
+    /// the claim a hidden reading takes meanwhile: refused while one has the console switched,
+    /// and no reading switches it before the modes are read back.
+    pub(crate) fn restore(&self) -> io::Result<()> {
+        // In the screen's turn, so that no session opens or puts its mode back meanwhile.
+        let _turn = turn_of(&SCREEN_TURN);
+        if SCREEN_MODE.load(Ordering::Acquire) & HELD != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "a private screen of this process holds the console's modes until it is cleared",
+            ));
+        }
+        claimed(|| self.put_back())
+    }
+
+    fn put_back(&self) -> io::Result<()> {
+        let input = self.input.as_raw_handle();
+        // SAFETY: a console input handle this value owns a copy of.
+        if unsafe { FlushConsoleInputBuffer(input) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let both = [(input, self.input_mode)].into_iter().chain(
+            self.output
+                .as_ref()
+                .map(|(output, mode)| (output.as_raw_handle(), *mode)),
+        );
+        for (handle, wanted) in both {
+            // SAFETY: a console handle this value owns a copy of, and a mode read from it.
+            if unsafe { SetConsoleMode(handle, wanted) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if mode(handle) != Some(wanted) {
+                return Err(io::Error::other("the console did not take its modes back"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Runs `work` with the claim a hidden reading takes, given back on every way out; refused while
+/// a hidden reading or another restore holds it.
+fn claimed<R>(work: impl FnOnce() -> io::Result<R>) -> io::Result<R> {
+    struct Claim;
+    impl Drop for Claim {
+        fn drop(&mut self) {
+            SWITCHED.store(false, Ordering::Release);
+        }
+    }
+    if SWITCHED.swap(true, Ordering::AcqRel) {
+        return Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            "a hidden reading or another restore of this process has the console",
+        ));
+    }
+    let _claim = Claim;
+    work()
 }
 
 /// The columns and rows of the window of the console on standard error, else on standard output
@@ -1087,6 +1175,22 @@ mod tests {
         assert!(turn_by(&lock, Instant::now() + Duration::from_secs(1)).is_some());
     }
 
+    /// A restore holds the claim a hidden reading takes, from its check to the read-back: a
+    /// second claim meanwhile, a reading's or a restore's, is refused; it is given back on an
+    /// error too.
+    #[test]
+    fn a_restore_holds_the_reading_claim_throughout() {
+        let held = claimed(|| {
+            let second = claimed(|| Ok(())).map_err(|error| error.kind());
+            assert_eq!(second, Err(io::ErrorKind::ResourceBusy));
+            assert!(SWITCHED.load(Ordering::Acquire));
+            Ok(())
+        });
+        assert!(held.is_ok());
+        assert!(claimed(|| Err::<(), _>(io::Error::other("failed"))).is_err());
+        assert!(!SWITCHED.load(Ordering::Acquire));
+    }
+
     /// Leases run from 1 to the last of 31 bits and then end: none is given twice, so a
     /// handler's mark of an earlier claim never matches a later one.
     #[test]
@@ -1097,5 +1201,25 @@ mod tests {
         assert_eq!(next_lease(&counter), Some((1 << 31) - 1));
         assert_eq!(next_lease(&counter), None);
         assert_eq!(next_lease(&counter), None);
+    }
+
+    /// A session let go whose mode cannot go back, as on a handle that is no console, lets go of
+    /// the mode with its handle, so that the modes saved before can be put back after it.
+    #[test]
+    fn a_session_let_go_lets_go_of_its_mode_even_where_it_cannot_go_back() {
+        use std::os::windows::io::AsRawHandle;
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let id = usize::MAX - 48;
+        {
+            let _turn = turn_of(&SCREEN_TURN);
+            let copy = duplicate(reader.as_raw_handle()).unwrap();
+            SCREEN_MODE.store(HELD | 7, Ordering::Release);
+            SCREEN_OWNER.store(id, Ordering::Release);
+            assert!(SCREEN_OUTPUT.swap(copy, Ordering::AcqRel).is_null());
+        }
+        screen_close(id);
+        assert_eq!(SCREEN_MODE.load(Ordering::Acquire) & HELD, 0);
+        assert!(SCREEN_OUTPUT.load(Ordering::Acquire).is_null());
+        assert_eq!(SCREEN_OWNER.load(Ordering::Acquire), 0);
     }
 }

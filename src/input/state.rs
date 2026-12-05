@@ -1,0 +1,35 @@
+//! [`TerminalState`]: the settings of the terminal kept around a step that may end with them
+//! switched, such as a command a program starts from its menu.
+
+use std::io;
+
+/// The settings of the terminal a hidden reading takes, standard input's, on Unix else standard
+/// error's, kept with a copy of its descriptor, so that a program that starts a command from its
+/// menu can put them back where the command ended without doing so: killed while it read a
+/// password, for one. `restore` drops what was typed and not read, such as the rest of a paste,
+/// which must not reach the next answer, then sets the settings at once rather than after the
+/// output drains, which a stopped terminal never does, and reads them back. On Windows the
+/// console's input mode, and the output mode of standard error's, else standard output's, screen
+/// buffer.
+pub struct TerminalState(crate::os::SavedTerminal);
+
+impl TerminalState {
+    /// The settings as they are now; `NotFound` where neither stream is a terminal.
+    pub fn save() -> io::Result<Self> {
+        crate::os::SavedTerminal::save().map(Self)
+    }
+
+    /// Drops the input waiting unread, puts the settings back and reads them back. `ResourceBusy`
+    /// while a hidden reading of this process has the terminal switched, whose own restore comes
+    /// first; it holds that claim itself until the settings read back, so that a hidden reading
+    /// that starts meanwhile is refused and no restore turns the echo back on under it.
+    pub fn restore(&self) -> io::Result<()> {
+        self.0.restore()
+    }
+}
+
+impl std::fmt::Debug for TerminalState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TerminalState")
+    }
+}
