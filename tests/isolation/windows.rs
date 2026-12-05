@@ -1,6 +1,7 @@
 //! What Windows shows of an isolated process from outside.
 
 use std::mem::size_of;
+use std::os::windows::ffi::OsStrExt;
 
 use std::ptr;
 
@@ -428,17 +429,45 @@ pub(super) fn inherited_handles_are_closed() {
     // SAFETY: writes two new handles, inheritable, into the locals; closed below.
     let made = unsafe { CreatePipe(&mut read, &mut write, &attributes, 0) };
     assert_ne!(made, 0);
+    // A file the role may read and change the attributes of, not the data.
+    let path = std::env::temp_dir().join(format!("spc-inherited-{}", std::process::id()));
+    std::fs::write(&path, b"public").unwrap();
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: opens the file just made by its NUL-terminated name, inheritable; closed below.
+    let attributes_only = unsafe {
+        windows_sys::Win32::Storage::FileSystem::CreateFileW(
+            name.as_ptr(),
+            windows_sys::Win32::Storage::FileSystem::FILE_READ_DATA
+                | windows_sys::Win32::Storage::FileSystem::FILE_WRITE_ATTRIBUTES,
+            windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ,
+            &attributes,
+            windows_sys::Win32::Storage::FileSystem::OPEN_EXISTING,
+            0,
+            ptr::null_mut(),
+        )
+    };
+    assert_ne!(attributes_only, INVALID_HANDLE_VALUE);
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .env(crate::ROLE, "inherited-windows")
-        .env(INHERITED, format!("{} {}", read.addr(), write.addr()))
+        .env(
+            INHERITED,
+            format!(
+                "{} {} {}",
+                read.addr(),
+                write.addr(),
+                attributes_only.addr()
+            ),
+        )
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
-    // SAFETY: closes the two handles made above, once.
+    // SAFETY: closes the three handles made above, once each.
     unsafe {
         CloseHandle(read);
         CloseHandle(write);
+        CloseHandle(attributes_only);
     }
+    std::fs::remove_file(&path).unwrap();
     crate::support::role_ended("inherited-windows", output.status, &output.stderr);
 }
 
@@ -450,8 +479,8 @@ pub(super) fn inherited_windows_role() {
         .split(' ')
         .map(|value| value.parse().unwrap())
         .collect();
-    assert_eq!(ends.len(), 2, "{ends:?}");
-    let (read, write) = (ends[0], ends[1]);
+    assert_eq!(ends.len(), 3, "{ends:?}");
+    let (read, write, attributes_only) = (ends[0], ends[1], ends[2]);
     let listed = |census: &secret_protection_core::OpenChannels, handle: i32| {
         census
             .channels
@@ -466,6 +495,7 @@ pub(super) fn inherited_windows_role() {
     // SAFETY: nothing in this role owns an inherited handle but the standard ones.
     let kept = unsafe { close_inherited(Keep::ReadOnly) }.unwrap();
     assert!(kept.contains(&read) && !kept.contains(&write), "{kept:?}");
+    assert!(!kept.contains(&attributes_only), "{kept:?}");
     let after = open_channels().unwrap();
     assert!(listed(&after, read) && !listed(&after, write), "{after:?}");
     // SAFETY: as above.

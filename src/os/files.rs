@@ -100,7 +100,7 @@ pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
         .mode(0o600)
         .open(path)?;
     match file.metadata() {
-        Ok(made) if own_alone(&made, 0o600) => Ok(file),
+        Ok(made) if own_alone(&made, 0o600) && !past_the_mode(&file) => Ok(file),
         made => {
             drop(file);
             let _ = std::fs::remove_file(path);
@@ -114,8 +114,13 @@ pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
 pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().mode(0o700).create(path)?;
+    let opened = std::fs::File::open(path);
+    let past = match &opened {
+        Ok(folder) => past_the_mode(folder),
+        Err(_) => true,
+    };
     match std::fs::symlink_metadata(path) {
-        Ok(made) if made.is_dir() && own_alone(&made, 0o700) => Ok(()),
+        Ok(made) if made.is_dir() && own_alone(&made, 0o700) && !past => Ok(()),
         made => {
             let _ = std::fs::remove_dir(path);
             Err(made.err().unwrap_or_else(not_private))
@@ -130,6 +135,19 @@ fn own_alone(made: &std::fs::Metadata, mode: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: geteuid takes nothing and answers.
     made.mode() & 0o7777 == mode && made.uid() == unsafe { libc::geteuid() }
+}
+
+/// Whether something lets others past the mode: on macOS an access list that allows anything to
+/// anyone, or a volume mounted to ignore owners.
+#[cfg(target_os = "macos")]
+fn past_the_mode(file: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    super::listed_access(file.as_raw_fd()) || super::owners_ignored(file.as_raw_fd())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn past_the_mode(_file: &std::fs::File) -> bool {
+    false
 }
 
 /// The refusal of a file system that keeps no private modes.

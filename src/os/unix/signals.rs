@@ -287,41 +287,37 @@ pub(crate) fn wait_unreaped(command: u32) -> io::Result<()> {
 
 /// Starts the thread that runs `work` with each signal the handlers wake it for.
 pub(crate) fn on_stop_signal(work: Box<dyn Fn(StopSignal) + Send + Sync>) -> io::Result<()> {
-    if WORK.set(work).is_err() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "a stop thread runs already",
-        ));
+    use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+    let taken = || io::Error::new(io::ErrorKind::AlreadyExists, "a stop thread runs already");
+    if WORK.get().is_some() {
+        return Err(taken());
     }
     let mut ends = [0 as libc::c_int; 2];
     // SAFETY: pipe writes two descriptors into the array, which lives for the call.
     if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let [reader, writer] = ends;
+    // SAFETY: the two descriptors just made, which nothing else holds: closed on every way out.
+    let (reader, writer) =
+        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
     // SAFETY: fcntl takes integers on this process's own descriptors: neither goes to a program
     // started later, and a write never blocks.
     let set = unsafe {
-        libc::fcntl(reader, libc::F_SETFD, libc::FD_CLOEXEC) == 0
-            && libc::fcntl(writer, libc::F_SETFD, libc::FD_CLOEXEC) == 0
-            && libc::fcntl(writer, libc::F_SETFL, libc::O_NONBLOCK) == 0
+        libc::fcntl(reader.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) == 0
+            && libc::fcntl(writer.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) == 0
+            && libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) == 0
     };
     if !set {
-        let error = io::Error::last_os_error();
-        // SAFETY: closes the two descriptors just made, which nothing else holds.
-        unsafe {
-            libc::close(reader);
-            libc::close(writer);
-        }
-        return Err(error);
+        return Err(io::Error::last_os_error());
     }
+    // The thread reads the work only once a byte comes, which only the wake set below sends.
     std::thread::Builder::new()
         .name("stop-signals".to_owned())
         .spawn(move || {
             let mut byte = 0u8;
             loop {
                 // SAFETY: read writes at most one byte into `byte`, which lives for the call.
-                match unsafe { libc::read(reader, (&raw mut byte).cast(), 1) } {
+                match unsafe { libc::read(reader.as_raw_fd(), (&raw mut byte).cast(), 1) } {
                     1 => {
                         if let (Some(signal), Some(work)) = (StopSignal::of_index(byte), WORK.get())
                         {
@@ -333,6 +329,10 @@ pub(crate) fn on_stop_signal(work: Box<dyn Fn(StopSignal) + Send + Sync>) -> io:
                 }
             }
         })?;
-    WAKE.store(writer, Ordering::SeqCst);
+    // Another call that got here first keeps its thread; this one's ends with its pipe.
+    if WORK.set(work).is_err() {
+        return Err(taken());
+    }
+    WAKE.store(writer.into_raw_fd(), Ordering::SeqCst);
     Ok(())
 }

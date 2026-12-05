@@ -424,6 +424,27 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// On macOS a file made beneath an access list that lets everyone read what is made there
+    /// is refused, and removed again.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_access_list_that_lets_others_in_refuses_a_private_file() {
+        let folder = scratch("listed");
+        let listed = std::process::Command::new("chmod")
+            .args(["+a", "everyone allow read,file_inherit,directory_inherit"])
+            .arg(&folder)
+            .status()
+            .unwrap();
+        assert!(listed.success());
+        let refused = new_private_file(&folder.join("saved")).map(|_| ());
+        assert_eq!(
+            refused.map_err(|error| error.kind()),
+            Err(io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
     /// A rename refuses a taken name where the file system can.
     #[test]
     fn a_rename_refuses_a_taken_name() {

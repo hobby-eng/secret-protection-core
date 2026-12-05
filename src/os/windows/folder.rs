@@ -396,6 +396,17 @@ pub(crate) fn on_local_drive(path: &Path) -> bool {
     }) {
         return false;
     }
+    // Where it really lies, through a junction or a link above it, such as one to a share.
+    let letter = match real_location(path)
+        .as_ref()
+        .and_then(|real| real.components().next())
+    {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(real) | Prefix::VerbatimDisk(real) => real,
+            _ => return false,
+        },
+        _ => letter,
+    };
     let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
     // SAFETY: a NUL-terminated root path that lives for the call.
     let kind = unsafe { GetDriveTypeW(root.as_ptr()) };

@@ -49,7 +49,10 @@ const FILE_STEP: Duration = Duration::from_millis(200);
 /// GENERIC_WRITE for a file; SECTION_MAP_WRITE for shared memory; KEY_SET_VALUE and
 /// KEY_CREATE_SUB_KEY for a registry key; PROCESS_VM_WRITE, PROCESS_CREATE_THREAD and
 /// PROCESS_DUP_HANDLE for a process; THREAD_SET_CONTEXT for a thread.
-const FILE_WRITES: u32 = 0x2 | 0x4 | 0x1000_0000 | 0x4000_0000;
+/// For a file also FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC and WRITE_OWNER,
+/// which change it without its data.
+const FILE_WRITES: u32 =
+    0x2 | 0x4 | 0x10 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000;
 const SECTION_WRITES: u32 = 0x2 | 0x1000_0000 | 0x4000_0000;
 const KEY_WRITES: u32 = 0x2 | 0x4 | 0x1000_0000 | 0x4000_0000;
 const PROCESS_WRITES: u32 = 0x20 | 0x2 | 0x40 | 0x1000_0000;
@@ -188,7 +191,8 @@ fn file_kind(handle: HANDLE) -> ChannelKind {
                     ChannelKind::Terminal
                 }
             }
-            _ => ChannelKind::Other,
+            // FILE_TYPE_UNKNOWN, which a failure gives too, and FILE_TYPE_REMOTE.
+            _ => ChannelKind::Unknown,
         }
     }
 }
@@ -329,6 +333,10 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
         })
         .collect();
     channels.sort_by_key(|channel| channel.descriptor);
+    // A handle whose kind or process could not be told leaves the census incomplete.
+    complete &= channels
+        .iter()
+        .all(|channel| channel.kind != ChannelKind::Unknown);
     Ok(OpenChannels {
         channels,
         shared_mappings: shared_mappings(),
