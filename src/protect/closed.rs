@@ -69,12 +69,16 @@ impl ClosedSecret {
 
     /// Appends `bytes`, as [`Secret::push`].
     pub fn push(&mut self, bytes: &[u8]) -> Result<(), SecretError> {
-        let _open = Open::new(
-            self.secret.pages.region(),
-            Access::ReadWrite,
-            &mut self.state,
-        );
-        self.secret.push(bytes)
+        let pushed = {
+            let _open = Open::new(
+                self.secret.pages.region(),
+                Access::ReadWrite,
+                &mut self.state,
+            );
+            self.secret.push(bytes)
+        };
+        self.count_if_unlocked();
+        pushed
     }
 
     /// Shortens the contents to `len` bytes and wipes what it cuts, as [`Secret::truncate`].
@@ -89,18 +93,33 @@ impl ClosedSecret {
 
     /// Passes the stored bytes to `use_bytes` for reading and requests closure when it returns.
     pub fn read<R>(&mut self, use_bytes: impl FnOnce(&[u8]) -> R) -> R {
-        let _open = Open::new(self.secret.pages.region(), Access::Read, &mut self.state);
-        use_bytes(self.secret.as_bytes())
+        let used = {
+            let _open = Open::new(self.secret.pages.region(), Access::Read, &mut self.state);
+            use_bytes(self.secret.as_bytes())
+        };
+        self.count_if_unlocked();
+        used
     }
 
     /// Passes the stored bytes to `change` for writing and requests closure when it returns.
     pub fn write<R>(&mut self, change: impl FnOnce(&mut [u8]) -> R) -> R {
-        let _open = Open::new(
-            self.secret.pages.region(),
-            Access::ReadWrite,
-            &mut self.state,
-        );
-        change(self.secret.as_mut_bytes())
+        let changed = {
+            let _open = Open::new(
+                self.secret.pages.region(),
+                Access::ReadWrite,
+                &mut self.state,
+            );
+            change(self.secret.as_mut_bytes())
+        };
+        self.count_if_unlocked();
+        changed
+    }
+
+    /// Counts the buffer once among those that held a secret in pages not locked, as after a
+    /// closing that took the lock of pages written to, on Windows ([`crate::unlocked_counts`]).
+    fn count_if_unlocked(&mut self) {
+        let locked = self.is_locked();
+        self.secret.count_if_unlocked(locked);
     }
 
     /// How many bytes it holds.
@@ -154,6 +173,8 @@ impl ClosedSecret {
 
 impl Drop for ClosedSecret {
     fn drop(&mut self) {
+        // A use that unwound skipped its count.
+        self.count_if_unlocked();
         // Pages whose lock a closing took are not unlocked again.
         #[cfg(windows)]
         if self.state.unlocked {
@@ -249,6 +270,18 @@ use reopened::REOPENED;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On Windows the closing took the lock of the pages: a secret written there counts among
+    /// those held unlocked.
+    #[cfg(windows)]
+    #[test]
+    fn a_closed_secret_written_on_windows_counts_as_unlocked() {
+        let before = crate::unlocked_counts().buffers;
+        let mut closed = ClosedSecret::with_capacity(16);
+        assert!(closed.is_closed() && !closed.is_locked());
+        closed.push(b"public").unwrap();
+        assert!(crate::unlocked_counts().buffers > before);
+    }
 
     /// A closed secret never written to is given back closed, with no opening for a wipe it does
     /// not need; one written to is opened and wiped.

@@ -11,7 +11,7 @@ const bytes = readFileSync(file);
 const digest = createHash("sha256").update(bytes).digest("hex");
 const { instance } = await WebAssembly.instantiate(bytes);
 const groups = [
-  ["buffers", 7],
+  ["buffers", 8],
   ["input", 4],
   ["fallbacks", 10],
   ["stack", 3],

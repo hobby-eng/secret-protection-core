@@ -677,14 +677,38 @@ mod linux {
             ..StackProperties::default()
         };
         let mut ran = false;
+        let before = protect::unlocked_counts().stacks;
         let refused = run_on_protected_stack(64 << 10, locked, || ran = true);
         assert!(
             matches!(refused, Err(StackError::NotProtected(has)) if !has.locked && has.out_of_dumps),
             "{refused:?}"
         );
         assert!(!ran);
+        assert_eq!(protect::unlocked_counts().stacks, before);
         let run = run_on_protected_stack(64 << 10, StackProperties::default(), || 7).unwrap();
         assert_eq!((run.value, run.properties.locked), (7, false));
+        assert_eq!(protect::unlocked_counts().stacks, before + 1);
+    }
+
+    /// Where nothing may be locked, each kind of buffer counts once from its first write, and not
+    /// before: a closed secret, a vector of values and a work area.
+    fn every_kind_written_unlocked_counts_once() {
+        let before = protect::unlocked_counts();
+        let mut closed = ClosedSecret::with_capacity(16);
+        let mut values = SecretVec::<u64>::with_capacity(4);
+        let mut area = WorkArea::new(4096).unwrap();
+        assert_eq!(protect::unlocked_counts(), before);
+        closed.push(b"one").unwrap();
+        closed.push(b"two").unwrap();
+        closed.write(|bytes| bytes[0] = b'0');
+        values.push(1).unwrap();
+        values.push(2).unwrap();
+        area.as_mut_slice()[0] = 1;
+        area.as_mut_slice()[1] = 2;
+        let after = protect::unlocked_counts();
+        assert_eq!(after.buffers - before.buffers, 2);
+        assert_eq!(after.work_areas - before.work_areas, 1);
+        assert_eq!(after.stacks, before.stacks);
     }
 
     /// Where nothing may be locked, a reading that asks for locked pages is refused before it reads
@@ -1144,11 +1168,17 @@ mod linux {
             };
             // SAFETY: setrlimit reads the struct, which lives for the call.
             assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) }, 0);
+            let before = protect::unlocked_counts().buffers;
             let mut secret = Secret::with_capacity(public.len());
+            assert_eq!(protect::unlocked_counts().buffers, before, "{pages} pages");
             secret.push(&public).unwrap();
+            secret.push(b"").unwrap();
             assert_eq!(secret.as_bytes(), public, "{pages} pages");
             let holds = u64::from(limit.rlim_cur) >= public.len() as u64;
             assert_eq!(secret.is_locked(), holds, "{pages} pages");
+            // A secret in pages not locked counts once, a locked one not at all.
+            let counted = protect::unlocked_counts().buffers - before;
+            assert_eq!(counted, usize::from(!holds), "{pages} pages");
             drop(secret);
             // The strict constructors refuse what the limit does not hold, before any byte.
             assert_eq!(
@@ -1165,6 +1195,7 @@ mod linux {
                 assert_eq!(WorkArea::locked(1).err(), Some(SecretError::NotLocked));
                 a_stack_that_must_be_locked_is_refused();
                 a_reading_that_must_be_locked_reads_nothing();
+                every_kind_written_unlocked_counts_once();
             }
             if pages == 4 {
                 super::quota_partly_used(page as usize);

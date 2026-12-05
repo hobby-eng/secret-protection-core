@@ -1,5 +1,60 @@
 //! [`available_memory`]: how much memory a new allocation can have now, as the system and the
-//! limits the process is in tell it, and [`lockable_bytes`]: how much more the process may lock.
+//! limits the process is in tell it, [`lockable_bytes`]: how much more the process may lock, and
+//! [`unlocked_counts`]: how many of its secrets went into pages not locked.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// How many buffers, work areas and protected stacks of the process have held a secret in pages
+/// not locked, which can reach swap, since the process started ([`unlocked_counts`]).
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnlockedCounts {
+    /// Buffers written to: `Secret`, `ClosedSecret` and `SecretVec`, those the crate makes for
+    /// itself included, such as a reading's.
+    pub buffers: usize,
+    /// Work areas borrowed for writing.
+    pub work_areas: usize,
+    /// Stacks that work ran on (`run_on_protected_stack`).
+    pub stacks: usize,
+}
+
+/// The kinds that [`UnlockedCounts`] counts apart.
+pub(crate) enum Unlocked {
+    Buffer,
+    WorkArea,
+    /// Not on WebAssembly, which runs no work on a stack of its own.
+    #[cfg(any(unix, windows))]
+    Stack,
+}
+
+static BUFFERS: AtomicUsize = AtomicUsize::new(0);
+static WORK_AREAS: AtomicUsize = AtomicUsize::new(0);
+static STACKS: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts one more of `kind` that holds a secret in pages not locked.
+pub(crate) fn count_unlocked(kind: Unlocked) {
+    let counter = match kind {
+        Unlocked::Buffer => &BUFFERS,
+        Unlocked::WorkArea => &WORK_AREAS,
+        #[cfg(any(unix, windows))]
+        Unlocked::Stack => &STACKS,
+    };
+    counter.fetch_add(1, Ordering::Relaxed);
+}
+
+/// How many buffers, work areas and protected stacks of the process have held a secret in pages
+/// not locked, each counted once, from its first write: on Windows also a `ClosedSecret` whose
+/// closing took its lock, and on WebAssembly, where nothing is locked, every one written. A job
+/// reads the counts before and after: where none grew, nothing it made, nor any library it called
+/// on this crate, put a secret where it could reach swap. Buffers refused before a byte went in,
+/// as by `Secret::locked` or `require`, are not counted.
+pub fn unlocked_counts() -> UnlockedCounts {
+    UnlockedCounts {
+        buffers: BUFFERS.load(Ordering::Relaxed),
+        work_areas: WORK_AREAS.load(Ordering::Relaxed),
+        stacks: STACKS.load(Ordering::Relaxed),
+    }
+}
 
 /// The bytes a new allocation can have now without the system swapping or ending the process: the
 /// least of the system's free memory and the room left under each limit the process is in, as far

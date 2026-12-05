@@ -53,6 +53,9 @@ impl<T: Zeroize> Typed<T> {
         if self.len == self.capacity {
             return Err(value);
         }
+        if !self.used && !self.is_locked() && self.pages.here() {
+            crate::memory::count_unlocked(crate::memory::Unlocked::Buffer);
+        }
         self.used = true;
         // SAFETY: `len` is below `capacity`, so the slot lies within the pages, aligned and holding
         // no value; a zero-sized `T` takes no bytes.

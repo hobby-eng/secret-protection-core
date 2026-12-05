@@ -31,11 +31,13 @@ impl Secret {
                 }
                 let mut larger = buffer(held.capacity.saturating_mul(2).min(bound), required)?;
                 larger.written = true;
+                larger.count_if_unlocked(larger.is_locked());
                 larger.pages.as_mut_slice()[..held.len].copy_from_slice(held.as_bytes());
                 larger.len = held.len;
                 held = larger;
             }
             held.written = true;
+            held.count_if_unlocked(held.is_locked());
             let room = &mut held.pages.as_mut_slice()[held.len..held.capacity];
             let room_bytes = room.len();
             match reader.read(room) {

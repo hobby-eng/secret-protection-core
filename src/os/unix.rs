@@ -608,6 +608,9 @@ pub(crate) fn run_on_stack<R: Send, F: FnOnce() -> R + Send>(
     if !has.covers(required) {
         return Err(StackError::NotProtected(has));
     }
+    if !has.locked {
+        crate::memory::count_unlocked(crate::memory::Unlocked::Stack);
+    }
     let mut job = Job {
         work: Some(work),
         result: None,
