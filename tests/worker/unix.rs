@@ -28,14 +28,23 @@ pub(super) fn a_program_without_a_setting_keeps_what_it_inherited() {
     let left = unsafe { libc::dup(0) };
     assert!(left > 2);
     let named = format!("0,0,{left}");
-    for text in ["none", "", "0,2", "64,0", "0,0,channel", &named] {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+    // Bit 8 is reserved: no option uses it, so its setting is none.
+    for text in ["none", "", "0,2", "256,0", "0,0,channel", &named] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
             .env(ROLE, "kept")
             .env(KEPT, left.to_string())
             .env("SECRET_PROTECTION_CORE_WORKER", text)
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success(), "{text:?} closed what the program had");
+        assert!(
+            output.status.success(),
+            "{text:?} closed what the program had"
+        );
+        // The role ran, not a worker, which writes no such line.
+        assert_eq!(
+            output.stdout, b"kept\n",
+            "{text:?} started no program of its own"
+        );
     }
     // SAFETY: closes the descriptor made above, which nothing else owns.
     unsafe { libc::close(left) };
@@ -257,6 +266,7 @@ pub(super) fn kept() {
     let left: i32 = std::env::var(KEPT).unwrap().parse().unwrap();
     // SAFETY: fcntl with F_GETFD takes integers and only reads.
     assert_ne!(unsafe { libc::fcntl(left, libc::F_GETFD) }, -1);
+    println!("kept");
 }
 
 /// The parent's ends of a worker's channel are sockets on Linux: another process of the same user

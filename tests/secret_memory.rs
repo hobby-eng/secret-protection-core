@@ -1167,6 +1167,9 @@ mod linux {
             }
             made
         });
+        // A descriptor every child must find by the same listing, as its positive control.
+        let known = std::fs::File::open("/dev/null").unwrap();
+        let known = std::os::fd::AsRawFd::as_raw_fd(&known);
         let mut inherited = 0;
         for round in 1..=2000 {
             // How far it got, for a failure's message: a slow run from a hung one.
@@ -1177,14 +1180,19 @@ mod linux {
             let child = unsafe { libc::fork() };
             assert!(child >= 0, "fork failed");
             if child == 0 {
-                let found = holds_secret_memory();
+                let found = holds_secret_memory(known);
                 // SAFETY: ends the child at once.
-                unsafe { libc::_exit(i32::from(found)) };
+                unsafe { libc::_exit(found) };
             }
             let mut status = -1;
             // SAFETY: waits for the child just made and writes its status.
             assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
             assert!(libc::WIFEXITED(status), "a child ended by a signal");
+            assert_ne!(
+                libc::WEXITSTATUS(status),
+                2,
+                "a child could not list its descriptors"
+            );
             inherited += i32::from(libc::WEXITSTATUS(status) != 0);
         }
         DONE.store(true, Ordering::Relaxed);
@@ -1196,33 +1204,97 @@ mod linux {
         );
     }
 
-    /// Whether one of the descriptors 3 to 255 names secret memory, as the link in /proc/self/fd
-    /// says, without any allocation.
-    fn holds_secret_memory() -> bool {
-        (3..=255_u8).any(|descriptor| {
-            // Up to three digits, and the NUL after them.
-            let mut path = *b"/proc/self/fd/\0\0\0\0";
-            let digits = [descriptor / 100, descriptor / 10 % 10, descriptor % 10];
-            let first = match descriptor {
-                0..10 => 2,
-                10..100 => 1,
-                _ => 0,
-            };
-            for (slot, digit) in path[14..].iter_mut().zip(&digits[first..]) {
-                *slot = b'0' + digit;
-            }
-            let mut target = [0_u8; 64];
-            // SAFETY: readlink reads the NUL-terminated path and writes at most the buffer's
-            // length into it.
-            let length = unsafe {
-                libc::readlink(
-                    path.as_ptr().cast(),
-                    target.as_mut_ptr().cast(),
-                    target.len(),
+    /// What a child of `fork` finds among its descriptors, listed from /proc/self/fd with
+    /// getdents64 and read with readlink, without any allocation: 0 nothing of secret memory, 1 a
+    /// descriptor of it, 2 a listing that did not show `known`, which links to /dev/null, or that
+    /// failed: an answer the child cannot vouch for.
+    fn holds_secret_memory(known: libc::c_int) -> i32 {
+        // SAFETY: opens the folder of the process's descriptors by a NUL-terminated name.
+        let listing = unsafe {
+            libc::open(
+                c"/proc/self/fd".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if listing < 0 {
+            return 2;
+        }
+        let (mut found, mut seen) = (false, false);
+        let mut entries = [0_u8; 4096];
+        loop {
+            // SAFETY: getdents64 writes at most the buffer's length of entries into it.
+            let read = unsafe {
+                libc::syscall(
+                    libc::SYS_getdents64,
+                    listing,
+                    entries.as_mut_ptr(),
+                    entries.len(),
                 )
             };
-            usize::try_from(length).is_ok_and(|length| target[..length].starts_with(b"/secretmem"))
-        })
+            let Ok(read) = usize::try_from(read) else {
+                // SAFETY: closes the listing opened above.
+                unsafe { libc::close(listing) };
+                return 2;
+            };
+            if read == 0 {
+                break;
+            }
+            let mut at = 0;
+            while at + 19 < read {
+                // linux_dirent64: inode and offset, 8 bytes each, the record's length, 2, the
+                // type, 1, then the name, NUL-terminated.
+                let length = usize::from(u16::from_ne_bytes([entries[at + 16], entries[at + 17]]));
+                let name = &entries[at + 19..at + length];
+                let mut digits = name.iter().take_while(|&&byte| byte != 0);
+                let number = digits.try_fold(0_i32, |sum, &digit| {
+                    digit
+                        .is_ascii_digit()
+                        .then(|| sum.checked_mul(10)?.checked_add(i32::from(digit - b'0')))
+                        .flatten()
+                });
+                if let Some(number) = number.filter(|&number| number > 2 && number != listing) {
+                    let target = link_of(number);
+                    found |= target.starts_with(b"/secretmem");
+                    seen |= number == known && target.starts_with(b"/dev/null");
+                }
+                at += length.max(1);
+            }
+        }
+        // SAFETY: closes the listing opened above.
+        unsafe { libc::close(listing) };
+        match (seen, found) {
+            (false, _) => 2,
+            (true, found) => i32::from(found),
+        }
+    }
+
+    /// Where /proc/self/fd/`number` links to, its first 64 bytes, without any allocation.
+    fn link_of(number: libc::c_int) -> [u8; 64] {
+        let mut path = *b"/proc/self/fd/\0\0\0\0\0\0\0\0\0\0\0";
+        let mut digits = [0_u8; 10];
+        let mut count = 0;
+        let mut left = number.unsigned_abs();
+        loop {
+            digits[count] = b'0' + u8::try_from(left % 10).unwrap_or(0);
+            count += 1;
+            left /= 10;
+            if left == 0 {
+                break;
+            }
+        }
+        for (slot, digit) in path[14..].iter_mut().zip(digits[..count].iter().rev()) {
+            *slot = *digit;
+        }
+        let mut target = [0_u8; 64];
+        // SAFETY: readlink reads the NUL-terminated path and writes at most the buffer's length.
+        unsafe {
+            libc::readlink(
+                path.as_ptr().cast(),
+                target.as_mut_ptr().cast(),
+                target.len(),
+            )
+        };
+        target
     }
 
     /// In a child process: the limit stays its own, and so does a SIGBUS at a write to a page
