@@ -203,9 +203,10 @@ impl Worker {
 
     /// Sends a framed request and reads its reply into a [`Secret`]. A request too large for
     /// the four-byte length is rejected before sending. A reply larger than `most` is refused;
-    /// up to `most`, the worker decides how much the parent reserves before the bytes arrive, and
-    /// like any `Secret` a reservation the system refuses ends the process: choose `most` as the
-    /// memory a worker may make the parent take.
+    /// up to `most`, the worker decides how much the parent reserves before the bytes arrive:
+    /// choose `most` as the memory a worker may make the parent take. A reservation the system
+    /// refuses, or strict work, is an error of the call, `OutOfMemory` or one that carries the
+    /// refusal, and the failed exchange then closes the worker.
     /// A failed exchange closes the transport, attempts shutdown and prevents further calls.
     /// Waiting for the reply has no deadline.
     pub fn call(&mut self, request: &[u8], most: usize) -> io::Result<Secret> {
@@ -311,7 +312,7 @@ pub(crate) fn read_answer(
             "the answer is longer than allowed",
         ));
     }
-    let mut answer = Secret::zeroed(length);
+    let mut answer = Secret::try_zeroed(length).map_err(crate::protect::io_error_of)?;
     read_exact(answer.as_mut_bytes())?;
     Ok(answer)
 }

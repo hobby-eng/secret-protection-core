@@ -480,7 +480,7 @@ fn accept(
 }
 
 /// The SID of the user this process runs as, as text.
-fn user() -> io::Result<String> {
+pub(super) fn user() -> io::Result<String> {
     use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     let mut token = ptr::null_mut();
@@ -947,7 +947,7 @@ pub(crate) struct WorkerStreams(File);
 
 impl WorkerStreams {
     pub(crate) fn enter(&mut self, options: crate::Options) -> io::Result<crate::Isolation> {
-        super::enter_with_census(options, |phase| {
+        super::enter_with_census(options, crate::Outcome::NotRequested, |phase| {
             self.write_all(&phase.tag())?;
             crate::worker::read_roster(self, super::threads::MAX_THREADS)
         })

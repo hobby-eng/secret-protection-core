@@ -294,7 +294,7 @@ mod tests {
             assert_ne!(unsafe { RevertToSelf() }, 0);
         });
         running.recv().unwrap();
-        let report = super::super::enter_with_census(Options::new(), |_| {
+        let report = super::super::enter_with_census(Options::new(), Outcome::NotRequested, |_| {
             writeln!(io::stdout(), "SPC_REQUEST_THREAD_LIST")?;
             io::stdout().flush()?;
             let mut reply = String::new();

@@ -9,6 +9,13 @@ use std::io;
 use crate::SecretLine;
 use crate::{Isolation, Options, Secret};
 
+/// What a worker writes to the terminal, cut into writes to its two streams as the first byte
+/// says, through a [`crate::TerminalFilter`]: what passes passes a new filter unchanged, and a
+/// screen given back is down. Panics where either fails.
+pub fn terminal_filter(data: &[u8]) {
+    crate::terminal_filter::filter_any(data);
+}
+
 /// The worker's reading of the setting its parent wrote.
 pub fn setting(text: &str) -> Option<(u32, bool, &str)> {
     crate::worker::setting(text)

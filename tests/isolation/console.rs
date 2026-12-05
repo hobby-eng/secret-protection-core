@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use std::{mem, ptr};
 
 use secret_protection_core::{
-    CtrlC, HiddenInput, LineEnd, PrivateScreen, SecretLine, TerminalState, read_hidden_line,
-    write_secret_to_stderr,
+    CtrlC, HiddenInput, LineEnd, PrivateScreen, SecretLine, StopHandling, StopSignal,
+    TerminalState, on_stop_signal, read_hidden_line, stop_signal, write_secret_to_stderr,
 };
 use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
@@ -23,9 +23,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Console::{
-    COORD, ClosePseudoConsole, CreatePseudoConsole, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT,
-    GetConsoleMode, GetNumberOfConsoleInputEvents, HPCON, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
-    STD_OUTPUT_HANDLE, SetConsoleMode, SetStdHandle,
+    COORD, CTRL_BREAK_EVENT, ClosePseudoConsole, CreatePseudoConsole, ENABLE_ECHO_INPUT,
+    ENABLE_LINE_INPUT, GenerateConsoleCtrlEvent, GetConsoleMode, GetNumberOfConsoleInputEvents,
+    HPCON, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode, SetStdHandle,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
@@ -132,6 +132,21 @@ pub(crate) fn console_keys_role() {
     assert_eq!(stopped, Err(std::io::ErrorKind::ResourceBusy));
     screen.leave().unwrap();
     saved.restore().unwrap();
+    // Ctrl+Break on the console is recorded and handed to the stop thread, and ends nothing.
+    StopHandling::new().install().unwrap();
+    let (sender, received) = std::sync::mpsc::channel();
+    let sender = Mutex::new(sender);
+    on_stop_signal(move |signal| {
+        let _ = sender.lock().unwrap().send(signal);
+    })
+    .unwrap();
+    // SAFETY: sends Ctrl+Break to the processes of this console, which this role alone is on.
+    assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0) }, 0);
+    let handed = received.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        (handed, stop_signal()),
+        (StopSignal::Interrupt, Some(StopSignal::Interrupt))
+    );
 }
 
 /// Makes the console this process is attached to its standard input, output and error, whatever

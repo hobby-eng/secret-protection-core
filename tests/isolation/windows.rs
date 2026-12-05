@@ -1,12 +1,14 @@
 //! What Windows shows of an isolated process from outside.
 
 use std::mem::size_of;
+use std::os::windows::ffi::OsStrExt;
 
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_NOT_ALL_ASSIGNED,
-    ERROR_SUCCESS, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LUID,
+    ERROR_SUCCESS, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
+    INVALID_HANDLE_VALUE, LUID, SetHandleInformation,
 };
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME,
@@ -327,4 +329,340 @@ pub(super) fn limited_later_role() {
     );
     let mut past: Vec<u8> = Vec::new();
     assert!(past.try_reserve_exact(512 << 20).is_err());
+}
+
+/// The census of a process of one thread that closed what it inherited, as a program does
+/// before it checks, is whole and tells every kind: the standard handles come as 0, 1 and 2, and a
+/// file opened for writing is found as one.
+pub(super) fn census_role() {
+    use secret_protection_core::{ChannelKind, Keep, close_inherited, open_channels};
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: nothing in this role owns an inherited handle but the standard ones.
+    unsafe { close_inherited(Keep::Nothing) }.unwrap();
+    let path = std::env::temp_dir().join(format!("spc-census-role-{}", std::process::id()));
+    let file = std::fs::File::create(&path).unwrap();
+    let census = open_channels().unwrap();
+    assert!(census.complete, "{census:?}");
+    let numbers: Vec<i32> = census
+        .channels
+        .iter()
+        .map(|channel| channel.descriptor)
+        .collect();
+    assert!(numbers.starts_with(&[0, 1, 2]), "{census:?}");
+    assert!(
+        census
+            .channels
+            .iter()
+            .all(|channel| channel.kind != ChannelKind::Unknown),
+        "{census:?}"
+    );
+    let handle = i32::try_from(file.as_raw_handle().addr()).unwrap();
+    let found = census
+        .channels
+        .iter()
+        .find(|channel| channel.descriptor == handle);
+    assert_eq!(
+        found.map(|channel| (channel.kind, channel.writable)),
+        Some((ChannelKind::File, Some(true))),
+        "{census:?}"
+    );
+    drop(file);
+    std::fs::remove_file(&path).unwrap();
+    a_view_made_read_only_is_still_shared();
+    censuses_while_a_read_waits_leave_few_threads();
+}
+
+/// Censuses taken again and again while reads of pipes wait, each holding every other call on its
+/// pipe's handle, are incomplete. One waiting handle keeps one thread on it, however many censuses
+/// are taken; with more, at most 16 threads wait, and an inherited pipe to read, whose kind no
+/// thread is left to ask, is closed, not kept. Once the reads end, those threads end and a census
+/// is whole again.
+fn censuses_while_a_read_waits_leave_few_threads() {
+    use secret_protection_core::{Keep, close_inherited, open_channels};
+    use std::time::{Duration, Instant};
+    let own = std::process::id();
+    let first = WaitingRead::start();
+    let before = threads_of(own);
+    // The first census that the read holds up, once the read waits.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while open_channels().unwrap().complete {
+        assert!(Instant::now() < deadline, "the read never held a census up");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for _ in 0..12 {
+        assert!(!open_channels().unwrap().complete);
+    }
+    // One left on the pipe, and a few that Windows may start for itself.
+    let during = threads_of(own);
+    assert!(
+        during <= before + 5,
+        "{before} threads before, {during} after"
+    );
+    let more: Vec<WaitingRead> = (0..16).map(|_| WaitingRead::start()).collect();
+    for _ in 0..6 {
+        assert!(!open_channels().unwrap().complete);
+    }
+    let (inherited, other_end) = inherited_read_end();
+    // SAFETY: nothing in this role owns an inherited handle but this check, which hands it over.
+    let kept = unsafe { close_inherited(Keep::ReadOnly) }.unwrap();
+    assert!(
+        !kept.contains(&i32::try_from(inherited.addr()).unwrap()),
+        "{kept:?}"
+    );
+    let mut flags = 0;
+    // SAFETY: asks about a handle value, writing one word; it fails for one closed.
+    assert_eq!(unsafe { GetHandleInformation(inherited, &mut flags) }, 0);
+    // SAFETY: closes the other end, made below and not inherited, once.
+    unsafe { CloseHandle(other_end) };
+    first.release();
+    more.into_iter().for_each(WaitingRead::release);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let census = open_channels().unwrap();
+        if census.complete {
+            break;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !left.is_zero(),
+            "no whole census once the reads ended: {} threads, {before} before; {census:?}",
+            threads_of(own)
+        );
+        std::thread::sleep(left.min(Duration::from_millis(100)));
+    }
+}
+
+/// A read of a new pipe that waits on a thread of its own until `release`: every other call on
+/// the pipe's reading end waits meanwhile, as the pipe takes synchronous calls.
+struct WaitingRead {
+    reading: HANDLE,
+    writing: HANDLE,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl WaitingRead {
+    fn start() -> Self {
+        use windows_sys::Win32::Storage::FileSystem::ReadFile;
+        use windows_sys::Win32::System::Pipes::CreatePipe;
+        let (mut reading, mut writing) = (ptr::null_mut(), ptr::null_mut());
+        // SAFETY: makes an anonymous pipe; `release` closes its ends.
+        let made = unsafe { CreatePipe(&mut reading, &mut writing, ptr::null(), 0) };
+        assert_ne!(made, 0);
+        let reader = reading.addr();
+        let thread = std::thread::spawn(move || {
+            let (mut byte, mut read) = (0_u8, 0);
+            // SAFETY: reads one byte into `byte`, waiting until the other end writes it.
+            unsafe {
+                ReadFile(
+                    ptr::without_provenance_mut(reader),
+                    (&raw mut byte).cast(),
+                    1,
+                    &mut read,
+                    ptr::null_mut(),
+                )
+            };
+        });
+        Self {
+            reading,
+            writing,
+            thread,
+        }
+    }
+
+    /// Writes the byte the read waits for, waits for the read to end and closes both ends.
+    fn release(self) {
+        use windows_sys::Win32::Storage::FileSystem::WriteFile;
+        let mut written = 0;
+        // SAFETY: writes one byte of this frame to the pipe; the read takes it and ends.
+        let wrote = unsafe {
+            WriteFile(
+                self.writing,
+                [1_u8].as_ptr(),
+                1,
+                &mut written,
+                ptr::null_mut(),
+            )
+        };
+        assert_ne!(wrote, 0);
+        self.thread.join().unwrap();
+        // SAFETY: closes the two ends `start` made, once each.
+        unsafe {
+            CloseHandle(self.reading);
+            CloseHandle(self.writing);
+        }
+    }
+}
+
+/// A new pipe whose reading end is marked to pass to children, as one inherited is, and its writing
+/// end, which is not.
+fn inherited_read_end() -> (HANDLE, HANDLE) {
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    let (mut reading, mut writing) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: makes an anonymous pipe; the caller closes its ends.
+    let made = unsafe { CreatePipe(&mut reading, &mut writing, ptr::null(), 0) };
+    assert_ne!(made, 0);
+    // SAFETY: marks the reading end just made, as a handle that passes to children.
+    let marked = unsafe { SetHandleInformation(reading, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
+    assert_ne!(marked, 0);
+    (reading, writing)
+}
+
+/// How many threads the process `pid` has now.
+fn threads_of(pid: u32) -> usize {
+    // SAFETY: takes a snapshot of the threads of the system, closed below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    assert_ne!(snapshot, INVALID_HANDLE_VALUE);
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..THREADENTRY32::default()
+    };
+    let mut threads = 0;
+    // SAFETY: fills `entry`, whose size it names, from the snapshot.
+    let mut more = unsafe { Thread32First(snapshot, &mut entry) } != 0;
+    while more {
+        threads += usize::from(entry.th32OwnerProcessID == pid);
+        // SAFETY: as above.
+        more = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
+    }
+    // SAFETY: closes the snapshot taken above, once.
+    unsafe { CloseHandle(snapshot) };
+    threads
+}
+
+/// A view of shared memory mapped for writing and then made read-only is still listed: its write
+/// can come back.
+fn a_view_made_read_only_is_still_shared() {
+    use secret_protection_core::open_channels;
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READONLY, PAGE_READWRITE,
+        UnmapViewOfFile, VirtualProtect,
+    };
+    // SAFETY: makes a section of 64 KiB backed by the page file; closed below.
+    let section = unsafe {
+        CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            ptr::null(),
+            PAGE_READWRITE,
+            0,
+            1 << 16,
+            ptr::null(),
+        )
+    };
+    assert!(!section.is_null());
+    // SAFETY: maps the whole section for writing; unmapped below.
+    let view = unsafe { MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, 0) };
+    assert!(!view.Value.is_null());
+    let mut before = 0;
+    // SAFETY: changes the protection of the view this test mapped, writing the old one.
+    let changed = unsafe { VirtualProtect(view.Value, 1 << 16, PAGE_READONLY, &mut before) };
+    assert_ne!(changed, 0);
+    let census = open_channels().unwrap();
+    let start = view.Value.addr();
+    let listed = census
+        .shared_mappings
+        .iter()
+        .any(|mapping| (mapping.start..mapping.start + mapping.length).contains(&start));
+    // SAFETY: unmaps the view and closes the section made above, once each.
+    unsafe {
+        UnmapViewOfFile(view);
+        CloseHandle(section);
+    }
+    assert!(listed, "{census:?}");
+}
+
+/// The variable that names the two inherited pipe ends to the `inherited-windows` role.
+const INHERITED: &str = "SECRET_PROTECTION_CORE_TEST_INHERITED";
+
+/// A pipe made inheritable before a role starts reaches it, and `close_inherited` closes it: with
+/// `Keep::ReadOnly` the end it may only read stays and the end it may write goes, and with
+/// `Keep::Nothing` both go. The standard handles stay.
+pub(super) fn inherited_handles_are_closed() {
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap(),
+        lpSecurityDescriptor: ptr::null_mut(),
+        bInheritHandle: 1,
+    };
+    let (mut read, mut write) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: writes two new handles, inheritable, into the locals; closed below.
+    let made = unsafe { CreatePipe(&mut read, &mut write, &attributes, 0) };
+    assert_ne!(made, 0);
+    // A file the role may read and change the attributes of, not the data.
+    let path = std::env::temp_dir().join(format!("spc-inherited-{}", std::process::id()));
+    std::fs::write(&path, b"public").unwrap();
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: opens the file just made by its NUL-terminated name, inheritable; closed below.
+    let attributes_only = unsafe {
+        windows_sys::Win32::Storage::FileSystem::CreateFileW(
+            name.as_ptr(),
+            windows_sys::Win32::Storage::FileSystem::FILE_READ_DATA
+                | windows_sys::Win32::Storage::FileSystem::FILE_WRITE_ATTRIBUTES,
+            windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ,
+            &attributes,
+            windows_sys::Win32::Storage::FileSystem::OPEN_EXISTING,
+            0,
+            ptr::null_mut(),
+        )
+    };
+    assert_ne!(attributes_only, INVALID_HANDLE_VALUE);
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(crate::ROLE, "inherited-windows")
+        .env(
+            INHERITED,
+            format!(
+                "{} {} {}",
+                read.addr(),
+                write.addr(),
+                attributes_only.addr()
+            ),
+        )
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    // SAFETY: closes the three handles made above, once each.
+    unsafe {
+        CloseHandle(read);
+        CloseHandle(write);
+        CloseHandle(attributes_only);
+    }
+    std::fs::remove_file(&path).unwrap();
+    crate::support::role_ended("inherited-windows", output.status, &output.stderr);
+}
+
+/// The `inherited-windows` role.
+pub(super) fn inherited_windows_role() {
+    use secret_protection_core::{Keep, close_inherited, open_channels};
+    let ends: Vec<i32> = std::env::var(INHERITED)
+        .unwrap()
+        .split(' ')
+        .map(|value| value.parse().unwrap())
+        .collect();
+    assert_eq!(ends.len(), 3, "{ends:?}");
+    let (read, write, attributes_only) = (ends[0], ends[1], ends[2]);
+    let listed = |census: &secret_protection_core::OpenChannels, handle: i32| {
+        census
+            .channels
+            .iter()
+            .any(|channel| channel.descriptor == handle)
+    };
+    let before = open_channels().unwrap();
+    assert!(
+        listed(&before, read) && listed(&before, write),
+        "{before:?}"
+    );
+    // SAFETY: nothing in this role owns an inherited handle but the standard ones.
+    let kept = unsafe { close_inherited(Keep::ReadOnly) }.unwrap();
+    assert!(kept.contains(&read) && !kept.contains(&write), "{kept:?}");
+    assert!(!kept.contains(&attributes_only), "{kept:?}");
+    let after = open_channels().unwrap();
+    assert!(listed(&after, read) && !listed(&after, write), "{after:?}");
+    // SAFETY: as above.
+    assert_eq!(unsafe { close_inherited(Keep::Nothing) }, Ok(Vec::new()));
+    let last = open_channels().unwrap();
+    assert!(!listed(&last, read), "{last:?}");
+    assert!(
+        [0, 1, 2].iter().all(|&number| listed(&last, number)),
+        "{last:?}"
+    );
 }

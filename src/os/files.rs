@@ -1,0 +1,349 @@
+//! Files and folders made new for this user alone, a rename that never replaces what is at its
+//! target, and the [`Place`] a save goes into, held open from the save's start to its end.
+#![allow(
+    unsafe_code,
+    reason = "openat, mkdirat, linkat, unlinkat, renameat2, renamex_np, renameatx_np and \
+              MoveFileExW are foreign functions"
+)]
+
+use std::io;
+#[cfg(target_os = "macos")]
+use std::os::fd::AsRawFd;
+use std::path::Path;
+#[cfg(unix)]
+use std::{
+    ffi::{CStr, CString, OsStr},
+    os::unix::ffi::OsStrExt,
+    os::unix::fs::MetadataExt,
+};
+
+#[cfg(unix)]
+fn c_path(path: &Path) -> io::Result<CString> {
+    c_name(path.as_os_str())
+}
+
+#[cfg(unix)]
+fn c_name(name: &OsStr) -> io::Result<CString> {
+    CString::new(name.as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path with a NUL byte"))
+}
+
+/// Renames `from` to `to`, refused with `AlreadyExists` where something is at `to`;
+/// `Unsupported` where the file system cannot refuse a taken name so.
+#[cfg(unix)]
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    renameat_new(libc::AT_FDCWD, &c_path(from)?, libc::AT_FDCWD, &c_path(to)?)
+}
+
+/// Renames `from` in the folder `from_dir` to `to` in `to_dir`, as [`rename_new`].
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn renameat_new(
+    from_dir: libc::c_int,
+    from: &CStr,
+    to_dir: libc::c_int,
+    to: &CStr,
+) -> io::Result<()> {
+    // SAFETY: both names are C strings that live for the call.
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            from_dir,
+            from.as_ptr(),
+            to_dir,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if done == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP) => {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        _ => Err(error),
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn renameat_new(
+    from_dir: libc::c_int,
+    from: &CStr,
+    to_dir: libc::c_int,
+    to: &CStr,
+) -> io::Result<()> {
+    // SAFETY: both names are C strings that live for the call.
+    let done = unsafe {
+        libc::renameatx_np(
+            from_dir,
+            from.as_ptr(),
+            to_dir,
+            to.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    if done == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::EINVAL | libc::ENOTSUP) => Err(io::ErrorKind::Unsupported.into()),
+        _ => Err(error),
+    }
+}
+
+/// Other Unix systems: no rename refuses a taken name.
+#[cfg(all(
+    unix,
+    not(any(target_os = "linux", target_os = "android", target_vendor = "apple"))
+))]
+fn renameat_new(
+    _from_dir: libc::c_int,
+    _from: &CStr,
+    _to_dir: libc::c_int,
+    _to: &CStr,
+) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// MoveFileExW without MOVEFILE_REPLACE_EXISTING never replaces what is at `to`.
+#[cfg(windows)]
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (
+        super::windows::wide_path(from)?,
+        super::windows::wide_path(to)?,
+    );
+    // SAFETY: both names are NUL-terminated and live for the call; flags 0 replace nothing.
+    let moved = unsafe {
+        windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0)
+    };
+    if moved == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn rename_new(_from: &Path, _to: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// A new file at `path`, for writing, that only this user may open: mode 0600 on Unix, on
+/// Windows an access list that allows this user alone. Refused with `AlreadyExists` where
+/// something is there, a link included.
+#[cfg(unix)]
+pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    match file.metadata() {
+        Ok(made) if own_alone(&made, 0o600) && !past_the_mode(&file) => Ok(file),
+        made => {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            Err(made.err().unwrap_or_else(not_private))
+        }
+    }
+}
+
+/// A new folder at `path` that only this user may open: mode 0700 on Unix.
+#[cfg(unix)]
+pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(path)?;
+    let opened = std::fs::File::open(path);
+    let past = match &opened {
+        Ok(folder) => past_the_mode(folder),
+        Err(_) => true,
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(made) if made.is_dir() && own_alone(&made, 0o700) && !past => Ok(()),
+        made => {
+            let _ = std::fs::remove_dir(path);
+            Err(made.err().unwrap_or_else(not_private))
+        }
+    }
+}
+
+/// Whether what was made is this user's, with exactly `mode` for its permissions: a file system
+/// that keeps no Unix modes, as FAT or a share, gives the mount's instead.
+#[cfg(unix)]
+fn own_alone(made: &std::fs::Metadata, mode: u32) -> bool {
+    // SAFETY: geteuid takes nothing and answers.
+    made.mode() & 0o7777 == mode && made.uid() == unsafe { libc::geteuid() }
+}
+
+/// Whether something lets others past the mode: on macOS an access list that allows anything to
+/// anyone, or a volume mounted to ignore owners.
+#[cfg(target_os = "macos")]
+fn past_the_mode(file: &std::fs::File) -> bool {
+    super::listed_access(file.as_raw_fd()) || super::owners_ignored(file.as_raw_fd())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn past_the_mode(_file: &std::fs::File) -> bool {
+    false
+}
+
+/// The refusal of a file system that keeps no private modes.
+#[cfg(unix)]
+fn not_private() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "the file system keeps no private modes here: nothing saved there is private",
+    )
+}
+
+#[cfg(windows)]
+pub(crate) use super::windows::{Left, Place, Staged, Within, private_file, private_folder};
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn private_file(_path: &Path) -> io::Result<std::fs::File> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn private_folder(_path: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// What became of the name a save gave.
+#[cfg_attr(
+    not(unix),
+    allow(
+        dead_code,
+        reason = "Windows renames through a handle and never links or loses a name"
+    )
+)]
+pub(crate) enum Given {
+    /// A hard link: the staged name stays, to be removed.
+    Linked,
+    /// A rename: the staged name went with it.
+    Renamed,
+    /// The look at the name did not find what was staged there: something else, or a failed look.
+    Replaced,
+}
+
+#[cfg(unix)]
+mod place;
+#[cfg(unix)]
+pub(crate) use place::{Left, Place, Staged, Within};
+
+/// Whether a link failed because the file system has no hard links, such as FAT and exFAT, or a
+/// sandbox refuses them, as macOS's isolation does.
+#[cfg(unix)]
+fn no_hard_links(error: &io::Error) -> bool {
+    let codes = [
+        libc::EPERM,
+        libc::EACCES,
+        libc::ENOTSUP,
+        libc::EOPNOTSUPP,
+        libc::ENOSYS,
+    ];
+    error
+        .raw_os_error()
+        .is_some_and(|code| codes.contains(&code))
+}
+
+/// No save on a system with no files of its own: none of these is ever made.
+#[cfg(not(any(unix, windows)))]
+pub(crate) enum Place {}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) enum Staged {}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) enum Within {}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) enum Left {}
+
+#[cfg(not(any(unix, windows)))]
+impl Place {
+    pub(crate) fn of(_target: &Path) -> io::Result<(Self, std::ffi::OsString)> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub(crate) fn path_of(&self, _staged: &Staged) -> std::path::PathBuf {
+        match *self {}
+    }
+
+    pub(crate) fn new_file(
+        &self,
+        _container: &std::ffi::OsStr,
+        _name: &std::ffi::OsStr,
+    ) -> io::Result<(std::fs::File, Staged)> {
+        match *self {}
+    }
+
+    pub(crate) fn new_folder(
+        &self,
+        _container: &std::ffi::OsStr,
+        _name: &std::ffi::OsStr,
+    ) -> io::Result<Staged> {
+        match *self {}
+    }
+
+    pub(crate) fn finish(&self, _staged: &Staged) -> io::Result<()> {
+        match *self {}
+    }
+
+    pub(crate) fn within(&self, _staged: &Staged) -> io::Result<Within> {
+        match *self {}
+    }
+
+    pub(crate) fn give_file(
+        &self,
+        _staged: &Staged,
+        _file: &std::fs::File,
+        _name: &std::ffi::OsStr,
+    ) -> io::Result<Given> {
+        match *self {}
+    }
+
+    pub(crate) fn give_folder(
+        &self,
+        _staged: &Staged,
+        _name: &std::ffi::OsStr,
+    ) -> io::Result<Given> {
+        match *self {}
+    }
+
+    pub(crate) fn remove(&self, _staged: &Staged) -> io::Result<()> {
+        match *self {}
+    }
+
+    pub(crate) fn left(&self, _staged: &Staged) -> io::Result<Left> {
+        match *self {}
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+impl Within {
+    pub(crate) fn path(&self) -> &Path {
+        match *self {}
+    }
+
+    pub(crate) fn new_file(&self, _name: &std::ffi::OsStr) -> io::Result<std::fs::File> {
+        match *self {}
+    }
+
+    pub(crate) fn new_folder(&self, _name: &std::ffi::OsStr) -> io::Result<Self> {
+        match *self {}
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+impl Left {
+    pub(crate) fn path(&self) -> &Path {
+        match *self {}
+    }
+
+    pub(crate) fn remove(&self) -> io::Result<bool> {
+        match *self {}
+    }
+}

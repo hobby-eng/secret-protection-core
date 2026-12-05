@@ -1,0 +1,677 @@
+//! The handlers of the stop signals on Unix: each records the signal, puts the terminal back with
+//! the hidden reading's own handler-safe restore, passes the signal on to the command being
+//! waited for and wakes the thread of `on_stop_signal`, with calls that are safe in a handler.
+#![allow(
+    unsafe_code,
+    reason = "sigaction, kill, raise, waitid, poll, pipe, fcntl, read and write are foreign \
+              functions"
+)]
+
+use std::io;
+use std::sync::atomic::{AtomicI32, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+use crate::signals::{StopSignal, Suspend};
+
+/// The command this process waits for, which the stop signals are passed on to; 0 for none.
+static COMMAND: AtomicI32 = AtomicI32::new(0);
+/// SA_NOCLDWAIT, by which the system reaps children by itself.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const NO_CHILD_WAIT: libc::c_int = 0x2;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const NO_CHILD_WAIT: libc::c_int = libc::SA_NOCLDWAIT;
+/// Handlers between taking the command and sending to it: the command is reaped, and a signal
+/// recorded is looked for, only once none is.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+static PASSING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The write end of the pipe that wakes the thread of `on_stop_signal`; -1 before it is made.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+static WAKE: AtomicI32 = AtomicI32::new(-1);
+/// The process that made [`WAKE`], stored before it: a child of `fork` inherits the pipe and the
+/// handlers, and its signals must not wake its parent's thread.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+static WAKE_OWNER: AtomicI32 = AtomicI32::new(0);
+/// The process whose command [`COMMAND`] and [`STARTING`] name, stored before them: a child of
+/// `fork` inherits them, and must neither send to nor wait for its parent's command.
+static COMMAND_OWNER: AtomicI32 = AtomicI32::new(0);
+/// Whether the system refused a signal passed on to the command since its start, other than for
+/// a command already gone, so that it may have missed one.
+static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The thread starting a command, from just before its spawn until the signals go to it, as
+/// [`this_thread`] names it; 0 for none. An abort on another thread meanwhile waits for that, so
+/// as to hang the command up; one on that thread, which cannot go on under it, sends by number.
+static STARTING: AtomicUsize = AtomicUsize::new(0);
+/// What SIGTSTP does, as `Suspend`'s index: 0 a request, 1 as SIGINT.
+static SUSPEND_MODE: AtomicU8 = AtomicU8::new(0);
+/// The work of `on_stop_signal`, set once.
+static WORK: OnceLock<Box<dyn Fn(StopSignal) + Send + Sync>> = OnceLock::new();
+/// How long a SIGABRT waits for the command it hung up, in steps of 10 ms.
+const COMMAND_END_STEPS: u32 = 100;
+
+fn number_of(signal: StopSignal) -> libc::c_int {
+    match signal {
+        StopSignal::Interrupt => libc::SIGINT,
+        StopSignal::Quit => libc::SIGQUIT,
+        StopSignal::Terminate => libc::SIGTERM,
+        StopSignal::Hangup => libc::SIGHUP,
+    }
+}
+
+fn signal_of(number: libc::c_int) -> Option<StopSignal> {
+    match number {
+        libc::SIGINT => Some(StopSignal::Interrupt),
+        libc::SIGQUIT => Some(StopSignal::Quit),
+        libc::SIGTERM => Some(StopSignal::Terminate),
+        libc::SIGHUP => Some(StopSignal::Hangup),
+        _ => None,
+    }
+}
+
+/// Sends `number` to the command, and SIGCONT after it, so that one that Ctrl+Z stopped before it
+/// set its own handlers takes it; whether there was a command. Its number stays its own until
+/// this process reaps it, which it does only after it forgot it.
+fn pass_on(number: libc::c_int) -> bool {
+    pass_to(taken_then(|| {}), number)
+}
+
+/// What the stop signals go to now, taken before `record` runs, which records a handler's
+/// signal: a signal the program saw recorded and forgot, before it started another command, then
+/// reaches only the command it came for. Safe in a handler.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn taken_then(record: impl FnOnce()) -> u32 {
+    super::relay::taken_then(record)
+}
+
+/// [`pass_on`] to `target`, taken by [`taken_then`]: on Linux and Android a thread of this
+/// process passes them on, with no descriptor here.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn pass_to(target: u32, number: libc::c_int) -> bool {
+    super::relay::pass_on_to(target, number)
+}
+
+/// As above, by the command's number, where a thread shares the process's one table of
+/// descriptors: the handler counts in [`PASSING`] from taking it to sending to it.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn taken_then(record: impl FnOnce()) -> libc::pid_t {
+    PASSING.fetch_add(1, Ordering::SeqCst);
+    let command = if ours(&COMMAND_OWNER) {
+        COMMAND.load(Ordering::SeqCst)
+    } else {
+        0
+    };
+    record();
+    command
+}
+
+/// Whether this process is `owner`, and not a child of `fork` that inherited what it names. Safe
+/// in a handler.
+fn ours(owner: &AtomicI32) -> bool {
+    // SAFETY: getpid takes nothing and answers.
+    owner.load(Ordering::SeqCst) == unsafe { libc::getpid() }
+}
+
+/// Stores this process as `owner`, before what it owns is stored.
+fn own(owner: &AtomicI32) {
+    // SAFETY: getpid takes nothing and answers.
+    owner.store(unsafe { libc::getpid() }, Ordering::SeqCst);
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn pass_to(command: libc::pid_t, number: libc::c_int) -> bool {
+    if command > 0 {
+        send(command, number);
+        send(command, libc::SIGCONT);
+    }
+    PASSING.fetch_sub(1, Ordering::SeqCst);
+    command > 0
+}
+
+/// Sends `number` to the command `command` by its number, which stays its own while this process
+/// leaves it unreaped. Safe in a handler.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn send(command: libc::pid_t, number: libc::c_int) {
+    // SAFETY: kill takes integers.
+    if unsafe { libc::kill(command, number) } != 0 {
+        note_refused(io::Error::last_os_error().raw_os_error());
+    }
+}
+
+/// Notes that the system refused a signal passed on to the command with `error`, but where the
+/// command is gone (`ESRCH`). Safe in a handler: it sets an atomic.
+pub(super) fn note_refused(error: Option<libc::c_int>) {
+    if error != Some(libc::ESRCH) {
+        REFUSED.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Whether the system refused a signal passed on to the last command started, so that it may
+/// have missed one; read once the signals no longer go to it.
+pub(crate) fn passing_refused() -> bool {
+    REFUSED.load(Ordering::SeqCst)
+}
+
+/// Whether this process leaves its children to their waits: not where SIGCHLD is ignored or
+/// SA_NOCLDWAIT set, by which the system reaps them by itself, and a command's number could pass
+/// to another process while the stop signals still went to it.
+pub(crate) fn children_kept() -> io::Result<()> {
+    // SAFETY: a zeroed sigaction is valid; a null new action only reads the current one.
+    let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    if unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), &raw mut current) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if current.sa_sigaction == libc::SIG_IGN || current.sa_flags & NO_CHILD_WAIT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the system reaps this process's children by itself: SIGCHLD is ignored or \
+             SA_NOCLDWAIT set",
+        ));
+    }
+    Ok(())
+}
+
+/// Wakes the thread of `on_stop_signal` with the signal's index: on Linux and Android through a
+/// futex, elsewhere through its pipe, which drops it where full, a wake being on its way already.
+fn wake(signal: StopSignal) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    super::relay::wake(signal);
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    wake_by_pipe(signal);
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn wake_by_pipe(signal: StopSignal) {
+    let end = WAKE.load(Ordering::SeqCst);
+    if end >= 0 && ours(&WAKE_OWNER) {
+        let byte = signal.index();
+        // SAFETY: write reads one byte of this frame; the end does not block.
+        unsafe { libc::write(end, (&raw const byte).cast(), 1) };
+    }
+}
+
+extern "C" fn on_signal(number: libc::c_int) {
+    super::keeping_errno(|| {
+        let signal = if number == libc::SIGTSTP {
+            if SUSPEND_MODE.load(Ordering::SeqCst) == 0 {
+                crate::signals::request_suspend();
+                return;
+            }
+            StopSignal::Interrupt
+        } else if let Some(signal) = signal_of(number) {
+            signal
+        } else {
+            return;
+        };
+        let target = taken_then(|| crate::signals::record(signal));
+        crate::restore_terminal_on_signal();
+        pass_to(target, number_of(signal));
+        wake(signal);
+    });
+}
+
+/// SIGABRT, which an abort raises: no drop runs after it. The terminal goes back, the command is
+/// hung up and given a second to end, then the signal is raised again, which ends the process by
+/// its default once the handler returns, the handler being reset as it ran.
+extern "C" fn on_abort(number: libc::c_int) {
+    crate::restore_terminal_on_signal();
+    // A child of `fork` leaves its parent's command alone. A command another thread is starting
+    // is waited for until the signals go to it, within the second; the thread starting it goes on
+    // only once this handler returns.
+    let ours = ours(&COMMAND_OWNER);
+    let starter = STARTING.load(Ordering::SeqCst);
+    let starting_here = ours && starter != 0 && starter == this_thread();
+    let mut steps = 0;
+    while ours
+        && !starting_here
+        && STARTING.load(Ordering::SeqCst) != 0
+        && !command_taken()
+        && steps < COMMAND_END_STEPS
+    {
+        pause();
+        steps += 1;
+    }
+    if ours && (pass_on(libc::SIGHUP) || (starting_here && hang_up_by_number())) {
+        wait_for_command_briefly(COMMAND_END_STEPS - steps);
+    }
+    // SAFETY: raise takes a signal number; blocked while its handler runs, it waits for it.
+    unsafe { libc::raise(number) };
+}
+
+/// For an abort on the thread starting the command, before the signals go to it: SIGHUP and then
+/// SIGCONT to the command's number once it is stored, which stays the command's own, as that
+/// thread, the one to reap it, is held in the handler. Whether SIGHUP went out: not before the
+/// start has the number. Safe in a handler.
+fn hang_up_by_number() -> bool {
+    let command = COMMAND.load(Ordering::SeqCst);
+    // SAFETY: kill takes integers.
+    if command <= 0 || unsafe { libc::kill(command, libc::SIGHUP) } != 0 {
+        return false;
+    }
+    // SAFETY: as above.
+    unsafe { libc::kill(command, libc::SIGCONT) };
+    true
+}
+
+/// The calling thread, as `pthread_self` names it: never 0. Safe in a handler, as it reads the
+/// thread's own pointer.
+#[cfg(target_vendor = "apple")]
+fn this_thread() -> usize {
+    // SAFETY: takes nothing and answers.
+    unsafe { libc::pthread_self() }
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn this_thread() -> usize {
+    // SAFETY: takes nothing and answers.
+    unsafe { libc::pthread_self() as usize }
+}
+
+/// Whether the signals go to a command now.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn command_taken() -> bool {
+    super::relay::taking()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn command_taken() -> bool {
+    COMMAND.load(Ordering::SeqCst) > 0
+}
+
+/// Waits 10 ms; safe in a handler.
+fn pause() {
+    // SAFETY: poll with no descriptor waits out its timeout.
+    unsafe { libc::poll(std::ptr::null_mut(), 0, 10) };
+}
+
+/// Waits `steps` of 10 ms at most for the command to end, with calls that are safe in a handler,
+/// and leaves it unreaped.
+fn wait_for_command_briefly(steps: u32) {
+    let command = COMMAND.load(Ordering::SeqCst);
+    for _ in 0..steps {
+        if ended(command, libc::WNOHANG).unwrap_or(true) {
+            return;
+        }
+        pause();
+    }
+}
+
+/// Marks a command as being started by this thread until the value is dropped, once the signals
+/// go to it or its start failed: an abort on another thread meanwhile waits for it.
+pub(crate) fn command_starting() -> Starting {
+    own(&COMMAND_OWNER);
+    STARTING.store(this_thread(), Ordering::SeqCst);
+    Starting
+}
+
+/// A command being started; see [`command_starting`].
+pub(crate) struct Starting;
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        STARTING.store(0, Ordering::SeqCst);
+    }
+}
+
+/// Whether `command` has ended, left to be reaped; `None` where the wait failed otherwise than by
+/// a signal. `flags` adds to `WEXITED | WNOWAIT`.
+fn ended(command: libc::pid_t, flags: libc::c_int) -> Option<bool> {
+    let Ok(id) = libc::id_t::try_from(command) else {
+        return None;
+    };
+    loop {
+        // SAFETY: a zeroed siginfo_t is valid to write into; waitid writes it for the call.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: waitid takes integers and the struct above; WNOWAIT reaps nothing.
+        let waited = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                id,
+                &raw mut info,
+                libc::WEXITED | libc::WNOWAIT | flags,
+            )
+        };
+        if waited == 0 {
+            // SAFETY: waitid filled the struct; si_pid is 0 where WNOHANG found nothing.
+            return Some(unsafe { info.si_pid() } != 0);
+        }
+        if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return None;
+        }
+    }
+}
+
+/// Sets `handler` for `signal` with `flags`; whether it reads back as set.
+fn install(signal: libc::c_int, handler: libc::sighandler_t, flags: libc::c_int) -> bool {
+    // SAFETY: a zeroed sigaction is a valid empty one; sigaction reads the first and writes the
+    // second during the call only.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = handler;
+        action.sa_flags = flags;
+        libc::sigemptyset(&raw mut action.sa_mask);
+        let mut current: libc::sigaction = std::mem::zeroed();
+        // The flags asked are read back too; the C library may add its own, such as
+        // SA_RESTORER. Apple's systems do not report SA_RESETHAND back.
+        let asked = if cfg!(target_vendor = "apple") {
+            libc::SA_RESTART
+        } else {
+            libc::SA_RESTART | libc::SA_RESETHAND
+        };
+        libc::sigaction(signal, &raw const action, std::ptr::null_mut()) == 0
+            && libc::sigaction(signal, std::ptr::null(), &raw mut current) == 0
+            && current.sa_sigaction == handler
+            && current.sa_flags & asked == flags & asked
+    }
+}
+
+fn handler() -> libc::sighandler_t {
+    on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t
+}
+
+/// The turn of whoever changes what SIGTSTP does, which is the whole process's: an install, and a
+/// stop of the job, which sets it aside and puts it back. Never taken in a handler.
+static SUSPENSION: Mutex<()> = Mutex::new(());
+
+/// Installs every handler, and answers the first that did not read back as set.
+pub(crate) fn handle_stop_signals(suspend: Suspend, restart_calls: bool) -> io::Result<()> {
+    // A stop of the job meanwhile would put back what SIGTSTP did before this install.
+    let _turn = SUSPENSION.lock().unwrap_or_else(PoisonError::into_inner);
+    let flags = if restart_calls { libc::SA_RESTART } else { 0 };
+    if suspend != Suspend::Unhandled {
+        SUSPEND_MODE.store(u8::from(suspend == Suspend::AsInterrupt), Ordering::SeqCst);
+    }
+    let on_abort = on_abort as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    let mut signals = vec![
+        (libc::SIGINT, "SIGINT"),
+        (libc::SIGQUIT, "SIGQUIT"),
+        (libc::SIGTERM, "SIGTERM"),
+        (libc::SIGHUP, "SIGHUP"),
+    ];
+    if suspend != Suspend::Unhandled {
+        signals.push((libc::SIGTSTP, "SIGTSTP"));
+    }
+    // Every one is tried, whether or not an earlier one was refused.
+    let refused: Vec<&str> = signals
+        .into_iter()
+        .filter(|&(signal, _)| !install(signal, handler(), flags))
+        .map(|(_, name)| name)
+        .collect();
+    let aborting = install(libc::SIGABRT, on_abort, flags | libc::SA_RESETHAND);
+    match (refused.first(), aborting) {
+        (Some(name), _) => Err(io::Error::other(format!(
+            "the handler of {name} did not take"
+        ))),
+        (None, false) => Err(io::Error::other("the handler of SIGABRT did not take")),
+        (None, true) => Ok(()),
+    }
+}
+
+/// Stops the process group as SIGTSTP's default would, so that a shell sees its job stopped, and
+/// puts back what SIGTSTP did before once continued. A process limited to signalling itself stops
+/// alone. One at a time, in [`SUSPENSION`]'s turn: two at once could each put back the other's
+/// setting.
+pub(crate) fn stop_job() {
+    let _turn = SUSPENSION.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: zeroed sigactions are valid; sigaction reads and writes them during the call; kill
+    // takes a process group, 0 for this one, and raise a signal number: either stops the process
+    // until SIGCONT.
+    unsafe {
+        let mut stopping: libc::sigaction = std::mem::zeroed();
+        stopping.sa_sigaction = libc::SIG_DFL;
+        libc::sigemptyset(&raw mut stopping.sa_mask);
+        let mut before: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGTSTP, &raw const stopping, &raw mut before) != 0 {
+            return;
+        }
+        if libc::kill(0, libc::SIGTSTP) != 0 {
+            libc::raise(libc::SIGTSTP);
+        }
+        libc::sigaction(libc::SIGTSTP, &raw const before, std::ptr::null_mut());
+    }
+}
+
+/// Passes the stop signals on to `command` from now, none after `None`; a signal that came
+/// before, which no handler could pass on, goes to it at once. On Linux and Android an error where
+/// no relay can be held for the command (see `relay`).
+pub(crate) fn pass_stop_signals_to(command: Option<u32>) -> io::Result<()> {
+    let id = command.and_then(|id| libc::pid_t::try_from(id).ok());
+    if id.is_some() {
+        REFUSED.store(false, Ordering::SeqCst);
+        own(&COMMAND_OWNER);
+    }
+    // The number before the relay, and after it at the end: a SIGABRT that finds the relay finds
+    // the number too, to wait for the command.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    match id {
+        Some(id) => {
+            COMMAND.store(id, Ordering::SeqCst);
+            if let Err(error) = super::relay::start(id) {
+                COMMAND.store(0, Ordering::SeqCst);
+                return Err(error);
+            }
+        }
+        None => super::relay::stop(),
+    }
+    COMMAND.store(id.unwrap_or(0), Ordering::SeqCst);
+    // A handler of another thread that took the old number sends to it before it is reaped, and
+    // one that took none has recorded its signal before it is looked for below.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    while PASSING.load(Ordering::SeqCst) != 0 {
+        std::thread::yield_now();
+    }
+    if let Some(signal) = crate::signals::stop_signal() {
+        pass_on(number_of(signal));
+    }
+    Ok(())
+}
+
+/// Waits until `command`, a child of this process, ends, and leaves it to be reaped; a stop of it
+/// stops this job too, as an isolated command can stop only itself. Its number stays its own the
+/// whole time, so the handlers reach no other process.
+pub(crate) fn wait_unreaped(command: u32) -> io::Result<()> {
+    let id = libc::id_t::from(command);
+    loop {
+        // SAFETY: a zeroed siginfo_t is valid to write into; waitid writes it for the call.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: waitid takes integers and the struct above; WNOWAIT reaps nothing.
+        let waited = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                id,
+                &raw mut info,
+                libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT,
+            )
+        };
+        if waited != 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if info.si_code != libc::CLD_STOPPED {
+            return Ok(());
+        }
+        // The stop is taken, so that the next wait does not see it again; the end is not.
+        // SAFETY: as above, for the stop alone.
+        unsafe {
+            let mut taken: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID,
+                id,
+                &raw mut taken,
+                libc::WSTOPPED | libc::WNOHANG,
+            );
+        }
+        stop_job();
+        // Continued with this job: the command, which may lie in a group of its own, too.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        super::relay::continue_command();
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let command = COMMAND.load(Ordering::SeqCst);
+            if command > 0 {
+                send(command, libc::SIGCONT);
+            }
+        }
+    }
+}
+
+/// Starts the thread that runs `work` with each signal the handlers wake it for.
+pub(crate) fn on_stop_signal(work: Box<dyn Fn(StopSignal) + Send + Sync>) -> io::Result<()> {
+    let taken = || io::Error::new(io::ErrorKind::AlreadyExists, "a stop thread runs already");
+    if WORK.get().is_some() {
+        return Err(taken());
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if STARTED.swap(true, Ordering::SeqCst) {
+            return Err(taken());
+        }
+        super::relay::forget_woken();
+        let started = std::thread::Builder::new()
+            .name("stop-signals".to_owned())
+            .spawn(|| super::relay::run_woken(|| WORK.get().map(|work| &**work)));
+        if let Err(error) = started {
+            STARTED.store(false, Ordering::SeqCst);
+            return Err(error);
+        }
+        WORK.set(work).map_err(|_| taken())?;
+        // The signals counted meanwhile are taken now that the work is there.
+        super::relay::kick();
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    on_stop_signal_by_pipe(work, taken)
+}
+
+/// [`on_stop_signal`] with a pipe that wakes its thread, where every thread shares the process's one
+/// table of descriptors.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn on_stop_signal_by_pipe(
+    work: Box<dyn Fn(StopSignal) + Send + Sync>,
+    taken: impl Fn() -> io::Error,
+) -> io::Result<()> {
+    use std::os::fd::{AsRawFd, IntoRawFd};
+    let (reader, writer) = closed_on_exec_pipe()?;
+    // SAFETY: fcntl takes integers on this process's own descriptor: a write never blocks.
+    if unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // The thread reads the work only once a byte comes, which only the wake set below sends.
+    std::thread::Builder::new()
+        .name("stop-signals".to_owned())
+        .spawn(move || {
+            let mut byte = 0u8;
+            loop {
+                // SAFETY: read writes at most one byte into `byte`, which lives for the call.
+                match unsafe { libc::read(reader.as_raw_fd(), (&raw mut byte).cast(), 1) } {
+                    1 => {
+                        if let (Some(signal), Some(work)) = (StopSignal::of_index(byte), WORK.get())
+                        {
+                            work(signal);
+                        }
+                    }
+                    -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+                    _ => return,
+                }
+            }
+        })?;
+    // Another call that got here first keeps its thread; this one's ends with its pipe.
+    if WORK.set(work).is_err() {
+        return Err(taken());
+    }
+    own(&WAKE_OWNER);
+    WAKE.store(writer.into_raw_fd(), Ordering::SeqCst);
+    Ok(())
+}
+
+/// A pipe whose two ends no program started later inherits: made so in one call on Linux and
+/// Android. macOS has no such call and marks the ends just after, so that a program that starts
+/// programs from other threads meanwhile starts `on_stop_signal` before them.
+pub(super) fn closed_on_exec_pipe() -> io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut ends = [0 as libc::c_int; 2];
+    // SAFETY: the call writes two descriptors into the array, which lives for the call.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } == 0;
+    // SAFETY: as above.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let made = unsafe { libc::pipe(ends.as_mut_ptr()) } == 0;
+    if !made {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the two descriptors just made, which nothing else holds: closed on every way out.
+    let (reader, writer) =
+        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: fcntl takes integers on this process's own descriptors.
+        if unsafe {
+            libc::fcntl(reader.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) != 0
+                || libc::fcntl(writer.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) != 0
+        } {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok((reader, writer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An abort on the thread starting a command, before the signals go to it, hangs the command
+    /// up by its number at once, rather than wait out the second for a start that cannot go on
+    /// under it; before the start has the number, it waits for nothing and sends nothing.
+    #[test]
+    fn an_abort_on_the_thread_starting_a_command_hangs_it_up() {
+        let mut command = std::process::Command::new("sleep");
+        command.arg("30");
+        // SAFETY: the child sets SIGHUP to its default before `exec`, a call a child of `fork`
+        // may make: a parent that ignores it, as under `nohup`, would pass that on.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+                libc::signal(libc::SIGHUP, libc::SIG_DFL);
+                Ok(())
+            })
+        };
+        let mut command = command.spawn().unwrap();
+        let id = libc::pid_t::try_from(command.id()).unwrap();
+        assert!(abort_while_starting(id), "the handler waited");
+        let ended = command.wait().unwrap();
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&ended),
+            Some(libc::SIGHUP)
+        );
+        assert!(abort_while_starting(0), "the handler waited");
+    }
+
+    /// Runs SIGABRT's handler in a child of `fork`, which has no relay, as on the thread starting
+    /// a command whose number the start has stored as `command`, 0 for none yet: whether it was
+    /// done within half a second. SIGABRT is ignored there, so that the handler's raise returns.
+    fn abort_while_starting(command: libc::pid_t) -> bool {
+        // SAFETY: the child calls only what a handler may, then `_exit`.
+        let child = unsafe { libc::fork() };
+        if child == 0 {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            super::super::relay::withdraw();
+            own(&COMMAND_OWNER);
+            COMMAND.store(command, Ordering::SeqCst);
+            STARTING.store(this_thread(), Ordering::SeqCst);
+            // SAFETY: SIGABRT ignored in this child alone.
+            unsafe { libc::signal(libc::SIGABRT, libc::SIG_IGN) };
+            let started = std::time::Instant::now();
+            on_abort(libc::SIGABRT);
+            let quick = started.elapsed() < std::time::Duration::from_millis(500);
+            // SAFETY: ends the child at once with the answer.
+            unsafe { libc::_exit(i32::from(!quick)) };
+        }
+        let mut status = 0;
+        // SAFETY: waits for the child just made, writing its status.
+        assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0
+    }
+}

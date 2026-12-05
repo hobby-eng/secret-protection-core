@@ -9,8 +9,12 @@
 )]
 
 mod awake;
+mod census;
 mod console;
+mod folder;
 mod memory;
+mod place;
+mod signals;
 mod threads;
 mod worker;
 
@@ -74,13 +78,17 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::core::{PCWSTR, w};
 
 pub(crate) use awake::Awake;
+pub(crate) use census::{close_inherited, open_channels};
 pub(crate) use console::{
     HiddenTerminal, SavedTerminal, console_acts_on_sequences, handlers_done, input_bytes,
     keeping_errno, output_on_screen, restore_input_finally,
     restore_on_signal as restore_input_on_signal, screen_close, screen_mode_back, screen_open,
     screen_prepare, screen_text, screen_write, terminal_size,
 };
+pub(crate) use folder::{Folder, private_file, private_folder, wide_path};
 pub(crate) use memory::memory_figures;
+pub(crate) use place::{Left, Place, Staged, Within};
+pub(crate) use signals::{handle_stop_signals, on_stop_signal, pass_stop_signals_to};
 pub(crate) use worker::{WorkerProcess, leave_terminal, starts_clean, worker_streams};
 
 use super::{Access, Pages, Region};
@@ -327,7 +335,24 @@ const LOW_INTEGRITY_RID: u32 = 0x1000;
 const GROUP_INTEGRITY: u32 = 0x20;
 
 pub(crate) fn enter(options: Options) -> Isolation {
-    let Ok(report) = enter_with_census(options, |_| {
+    enter_granting(options, &[])
+}
+
+/// As [`enter`], granting `folders`: low integrity writes where their low label allows it, so
+/// the grant holds where the process is low and each folder is still the new, empty, labelled one
+/// made, its access list and label read again. Other low-labelled places stay writable too.
+pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder]) -> Isolation {
+    let granted = match folders {
+        [] => Outcome::NotRequested,
+        _ if folders
+            .iter()
+            .all(|folder| folder.is_private() && folder.still_new()) =>
+        {
+            Outcome::Confirmed
+        }
+        _ => Outcome::Refused,
+    };
+    let Ok(report) = enter_with_census(options, granted, |_| {
         Ok::<_, std::convert::Infallible>(threads::current_ids().ok())
     });
     report
@@ -337,6 +362,7 @@ pub(crate) fn enter(options: Options) -> Isolation {
 /// substitute the launcher's view for the one available to a standalone process.
 fn enter_with_census<E>(
     options: Options,
+    granted: Outcome,
     mut census: impl FnMut(threads::Phase) -> Result<Option<Vec<u32>>, E>,
 ) -> Result<Isolation, E> {
     // SAFETY: changes only what Windows Error Reporting collects when this process fails.
@@ -445,6 +471,12 @@ fn enter_with_census<E>(
         outcome => outcome,
     };
     found.set(Protection::LowIntegrity, integrity, true);
+    let folder_writes = match (granted, integrity) {
+        (Outcome::NotRequested, _) => Outcome::NotRequested,
+        (Outcome::Confirmed, Outcome::Confirmed) => Outcome::Confirmed,
+        _ => Outcome::Refused,
+    };
+    found.set(Protection::FolderWrites, folder_writes, true);
     found.option(
         Protection::DynamicCodeRefused,
         options.dynamic_code,
@@ -765,10 +797,10 @@ fn with_access_list(access: PCWSTR, apply: impl FnOnce(*mut ACL) -> bool) -> boo
 
 /// A security descriptor made from SDDL text, freed when dropped: for an access list to set and
 /// read back, and for the attributes a new object is created with.
-struct Descriptor(*mut core::ffi::c_void);
+pub(super) struct Descriptor(pub(super) *mut core::ffi::c_void);
 
 impl Descriptor {
-    fn of(sddl: PCWSTR) -> io::Result<Self> {
+    pub(super) fn of(sddl: PCWSTR) -> io::Result<Self> {
         let mut descriptor = ptr::null_mut();
         // SAFETY: the string is NUL-terminated; the call allocates the descriptor, freed on drop.
         let made = unsafe {
@@ -787,7 +819,7 @@ impl Descriptor {
     }
 
     /// Attributes naming this descriptor, inherited by no child; they borrow it.
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+    pub(super) fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.0,
@@ -1239,11 +1271,6 @@ fn write_all(
     Ok(())
 }
 
-/// Windows has no plain way for a process to list its own handles.
-pub(crate) fn open_channels() -> io::Result<crate::OpenChannels> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
 /// The stack a protected thread takes beyond the work's bytes: the guarantee that Rust's threads
 /// keep for a stack overflow (20 KiB), the guard page and the reservation's last page under it, the
 /// margin and the step a clearing leaves free above them, and the frames above the work.
@@ -1452,6 +1479,12 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         (P::MicrosoftSignedOnly, O::Refused) => "the signature policy did not read back",
         (P::MemoryLimited, O::Confirmed) => {
             "a job of its own holds the process, with its memory limit read back at the size asked"
+        }
+        (P::FolderWrites, O::Confirmed) => {
+            "the process is low, and each folder is still the new one made, labelled low"
+        }
+        (P::FolderWrites, O::Refused) => {
+            "the process is not low, or a folder was replaced, written to or left unlabelled"
         }
         (P::MemoryLimited, O::Refused) => {
             "the job, its limit or the process's place in it did not read back"

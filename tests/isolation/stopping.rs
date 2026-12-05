@@ -1,0 +1,183 @@
+//! The stop signals in a process of their own: recorded, handed to the thread of
+//! `on_stop_signal`, Ctrl+Z as a request or as Ctrl+C, and passed on to a command.
+#![allow(unsafe_code, reason = "raise, signal and prctl are foreign functions")]
+
+use std::process::Command;
+use std::sync::Mutex;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use secret_protection_core::{
+    StopHandling, StopSignal, Suspend, forget_cancel, on_stop_signal, own_program, record_cancel,
+    run_passing_stop_signals, stop_signal, suspend_requested,
+};
+
+fn raise(signal: libc::c_int) {
+    // SAFETY: raise takes a signal number; the handlers installed take it.
+    assert_eq!(unsafe { libc::raise(signal) }, 0);
+}
+
+pub(crate) fn stop_signals_role() {
+    StopHandling::new().install().unwrap();
+    let (sender, received) = mpsc::channel();
+    let sender = Mutex::new(sender);
+    on_stop_signal(move |signal| {
+        let _ = sender.lock().unwrap().send(signal);
+    })
+    .unwrap();
+    let next = || received.recv_timeout(Duration::from_secs(5)).unwrap();
+    // Ctrl+Z as a request: the program is asked, nothing is recorded.
+    raise(libc::SIGTSTP);
+    assert!(suspend_requested());
+    assert_eq!(stop_signal(), None);
+    // Ctrl+Z as Ctrl+C: recorded as an interrupt, which a cancel forgets.
+    StopHandling::new()
+        .suspend(Suspend::AsInterrupt)
+        .install()
+        .unwrap();
+    raise(libc::SIGTSTP);
+    assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
+    assert_eq!(next(), StopSignal::Interrupt);
+    forget_cancel();
+    assert_eq!(stop_signal(), None);
+    // An install that leaves Ctrl+Z alone keeps what the last one set for it.
+    StopHandling::new()
+        .suspend(Suspend::Unhandled)
+        .install()
+        .unwrap();
+    raise(libc::SIGTSTP);
+    assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
+    assert_eq!(next(), StopSignal::Interrupt);
+    forget_cancel();
+    // SIGTERM after a cancel: the cancel is the first, and once it is forgotten SIGTERM stays.
+    record_cancel();
+    raise(libc::SIGTERM);
+    assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
+    assert_eq!(next(), StopSignal::Terminate);
+    forget_cancel();
+    assert_eq!(stop_signal(), Some(StopSignal::Terminate));
+    // A cancel after SIGTERM: forgotten, it leaves SIGTERM.
+    record_cancel();
+    forget_cancel();
+    assert_eq!(stop_signal(), Some(StopSignal::Terminate));
+    a_child_of_fork_wakes_nothing_of_its_parent(&received);
+    // A program whose children the system reaps by itself is refused a command: the number of
+    // one could pass to another process while the signals still went to it.
+    // SAFETY: signal takes a number and a disposition, put back below.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    let refused = run_passing_stop_signals(&mut Command::new("true")).map(|_| ());
+    // SAFETY: as above.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
+    assert_eq!(
+        refused.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::Unsupported)
+    );
+    // A command started after it gets it at once, and ends by it.
+    let mut command = Command::new(own_program().unwrap());
+    command.env(crate::ROLE, "stop-waiter");
+    let end = run_passing_stop_signals(&mut command).unwrap();
+    assert_eq!(end.signal(), Some(libc::SIGTERM), "{end:?}");
+    assert_eq!((end.code(), end.killed()), (143, true));
+    assert_eq!(end.stop_signal(), Some(StopSignal::Terminate));
+    assert!(!end.signal_refused());
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    a_refused_signal_is_told_for_its_command_alone();
+}
+
+/// SIGTERM, still recorded, goes to each command at its start, and the end of a command waits for
+/// the relay to try what was marked for it. Where a filter of the starting thread, which the
+/// thread passing them on takes too, refuses every way to send it, the command runs to its end and
+/// says the signal was refused; the next command, without the filter, does not.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn a_refused_signal_is_told_for_its_command_alone() {
+    let refused = std::thread::spawn(|| {
+        refuse_sending_signals();
+        run_passing_stop_signals(&mut Command::new("true")).unwrap()
+    })
+    .join()
+    .unwrap();
+    assert!(refused.signal_refused(), "{refused:?}");
+    assert_eq!(refused.code(), 0, "{refused:?}");
+    let next = run_passing_stop_signals(&mut Command::new("true")).unwrap();
+    assert!(!next.signal_refused(), "{next:?}");
+}
+
+/// Refuses pidfd_send_signal and kill with EPERM on this thread and the threads it starts.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn refuse_sending_signals() {
+    let step = |code, jf, k| libc::sock_filter { code, jt: 0, jf, k };
+    let refuse = libc::SECCOMP_RET_ERRNO | libc::EPERM.cast_unsigned();
+    // Load the call's number; refuse the two, allow the rest.
+    let program = [
+        step(0x20, 0, 0),
+        step(0x15, 1, u32::try_from(libc::SYS_pidfd_send_signal).unwrap()),
+        step(0x06, 0, refuse),
+        step(0x15, 1, u32::try_from(libc::SYS_kill).unwrap()),
+        step(0x06, 0, refuse),
+        step(0x06, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    let filter = libc::sock_fprog {
+        len: u16::try_from(program.len()).unwrap(),
+        filter: program.as_ptr().cast_mut(),
+    };
+    let none: libc::c_ulong = 0;
+    // SAFETY: prctl takes words and the program, which lives for the call; without TSYNC the
+    // filter binds this thread alone.
+    unsafe {
+        assert_eq!(
+            libc::prctl(
+                libc::PR_SET_NO_NEW_PRIVS,
+                1 as libc::c_ulong,
+                none,
+                none,
+                none
+            ),
+            0
+        );
+        assert_eq!(
+            libc::prctl(
+                libc::PR_SET_SECCOMP,
+                libc::SECCOMP_MODE_FILTER as libc::c_ulong,
+                &raw const filter
+            ),
+            0
+        );
+    }
+}
+
+/// A child of `fork` inherits the handlers and what they wake: its signal is its own, and the
+/// parent's work does not run for it; the parent's own signal still wakes it.
+fn a_child_of_fork_wakes_nothing_of_its_parent(received: &mpsc::Receiver<StopSignal>) {
+    // SAFETY: the child calls only raise and `_exit`, which a child of `fork` may.
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        // SAFETY: raise takes a signal number, the handlers inherited take it; `_exit` ends the
+        // child at once.
+        unsafe {
+            libc::raise(libc::SIGHUP);
+            libc::_exit(0);
+        }
+    }
+    let mut status = 0;
+    // SAFETY: waits for the child just made, writing its status.
+    assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);
+    assert!(
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+        "{status:#x}"
+    );
+    assert_eq!(
+        received.recv_timeout(Duration::from_millis(500)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+    raise(libc::SIGHUP);
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(5)),
+        Ok(StopSignal::Hangup)
+    );
+}
+
+/// Waits for a signal that ends it.
+pub(crate) fn stop_waiter_role() {
+    std::thread::sleep(Duration::from_secs(30));
+    std::process::exit(1);
+}

@@ -6,9 +6,12 @@
 
 mod awake;
 mod channels;
+#[cfg(any(unix, windows))]
+mod command;
 mod display;
 #[cfg(all(feature = "fault-injection", any(unix, windows)))]
 pub mod fault_injection;
+mod files;
 #[cfg(fuzzing)]
 #[doc(hidden)]
 pub mod fuzzing;
@@ -20,8 +23,10 @@ mod os;
 mod protect;
 #[cfg(any(unix, windows))]
 mod screen;
+mod signals;
 mod stack;
 mod swap;
+mod terminal_filter;
 mod worker;
 
 pub use awake::KeepAwake;
@@ -29,7 +34,13 @@ pub use channels::{
     Channel, ChannelKind, InheritedError, Keep, OpenChannels, SharedMapping, close_inherited,
     open_channels,
 };
+#[cfg(any(unix, windows))]
+pub use command::{CommandEnd, own_program, run_passing_stop_signals};
 pub use display::{displayable, displayable_os, undisplayable};
+pub use files::{
+    PublishError, StagedFolder, new_private_file, new_private_folder, publish_new_file,
+    publish_new_folder, remove_left, rename_new,
+};
 #[cfg(any(unix, windows))]
 pub use input::{
     ControlKeys, CtrlC, HiddenInput, LineEnd, Reading, TerminalState, read_hidden_line,
@@ -40,18 +51,22 @@ pub use memory::{UnlockedCounts, available_memory, lockable_bytes, unlocked_coun
 #[cfg(feature = "nfkd")]
 pub use nfkd::Nfkd;
 pub use os::ZeroingAllocator;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use protect::WritableFolder;
 pub use protect::{
     ClosedSecret, Guarantee, Isolation, LEAST_FORK_PATIENCE, Measure, Missing, Options, Outcome,
-    Protection, Reach, Secret, SecretError, SecretVec, WorkArea, core_dumps_off,
-    raise_fork_patience,
+    Protection, Reach, Secret, SecretError, SecretVec, StrictError, WorkArea, core_dumps_off,
+    raise_fork_patience, strict, strict_refused, strict_required,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use protect::{write_secret, write_secret_to_stderr};
 #[cfg(any(unix, windows))]
 pub use screen::{
     PrivateScreen, restore_terminal_on_signal, terminal_acts_on_sequences, terminal_size,
+};
+pub use signals::{
+    StopHandling, StopSignal, Suspend, cleanup_done, forget_cancel, on_stop_signal, record_cancel,
+    stop_signal, suspend_now, suspend_requested,
 };
 pub use stack::{
     CLEARED_STACK_BYTES, CLEARING_CUSHION_BYTES, STACK_END_MARGIN_BYTES, StackError,
@@ -60,4 +75,5 @@ pub use stack::{
     with_cleared_stack_steps,
 };
 pub use swap::{NoSwap, SwapError, restart_without_swap, swap_forbidden, unencrypted_swap};
+pub use terminal_filter::{TerminalFilter, TerminalStream};
 pub use worker::{Worker, WorkerError, serve};

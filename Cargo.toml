@@ -45,6 +45,7 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_System_Threading",
   "Win32_System_WindowsProgramming",
   "Win32_System_Kernel",
+  "Wdk_Foundation",
   "Wdk_System_Threading",
   "Win32_System_Diagnostics_Debug",
   "Win32_System_SystemInformation",
@@ -53,6 +54,7 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_System_Pipes",
   "Win32_System_Power",
   "Win32_System_ProcessStatus",
+  "Win32_System_Registry",
 ] }
 
 # The tests read the working set of the secret pages (QueryWorkingSetEx).

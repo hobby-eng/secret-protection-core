@@ -29,6 +29,11 @@ struct State {
     closes: bool,
     /// Whether a closing took the lock of the pages away.
     unlocked: bool,
+    /// Whether the pages were locked when made, and may have been written since.
+    was_locked: bool,
+    written: bool,
+    /// Whether the buffer was counted among those that held a secret unlocked.
+    counted: bool,
 }
 
 impl State {
@@ -36,7 +41,13 @@ impl State {
     fn close(&mut self, region: Region) {
         if self.closes {
             self.access = after(self.access, Access::Nothing, region.allow(Access::Nothing));
-            self.unlocked |= CLOSING_UNLOCKS && self.access == Access::Nothing;
+            let lost = CLOSING_UNLOCKS && self.access == Access::Nothing && !self.unlocked;
+            self.unlocked |= lost;
+            // Counted where the lock goes, not at a later use or the drop.
+            if lost && self.was_locked && self.written && !self.counted {
+                self.counted = true;
+                crate::memory::count_unlocked(crate::memory::Unlocked::Buffer);
+            }
         }
     }
 }
@@ -53,7 +64,13 @@ impl ClosedSecret {
     /// the pages. On Windows the pages stay open to keep the lock, and [`Self::is_closed`] is
     /// false.
     pub fn locked(bytes: usize) -> Result<Self, SecretError> {
-        Secret::locked(bytes).map(|secret| Self::closing(secret, true))
+        let closed = Self::closed(Secret::locked(bytes)?, true);
+        super::strict::admit(
+            closed.is_locked(),
+            closed.is_out_of_dumps(),
+            closed.is_out_of_children(),
+        )?;
+        Ok(closed)
     }
 
     /// Locked where the system allows, as [`Self::with_capacity`] is on Unix, where the pages also
@@ -66,12 +83,30 @@ impl ClosedSecret {
         Self::closing(secret, locked)
     }
 
-    fn closing(mut secret: Secret, keeps_lock: bool) -> Self {
+    fn closing(secret: Secret, keeps_lock: bool) -> Self {
+        let closed = Self::closed(secret, keeps_lock);
+        // On Windows a closing takes the lock away: strict work asks again.
+        super::strict::admit_or_end(
+            closed.is_locked(),
+            closed.is_out_of_dumps(),
+            closed.is_out_of_children(),
+        );
+        closed
+    }
+
+    /// `secret` with its pages closed where the system agrees, not yet asked again by strict
+    /// work.
+    fn closed(mut secret: Secret, keeps_lock: bool) -> Self {
+        // Strict work that requires a lock keeps it: no closing may take it away later.
+        let keeps_lock = keeps_lock || super::strict::requires(super::Guarantee::Locked);
         // New pages allow reading and writing until the system agrees to close them.
         let mut state = State {
             access: Access::ReadWrite,
             closes: !(keeps_lock && CLOSING_UNLOCKS),
             unlocked: false,
+            was_locked: secret.is_locked(),
+            written: secret.written,
+            counted: false,
         };
         state.close(secret.pages.region());
         Self { secret, state }
@@ -128,8 +163,12 @@ impl ClosedSecret {
     /// Counts the buffer once among those that held a secret in pages not locked, as after a
     /// closing that took the lock of pages written to, on Windows ([`crate::unlocked_counts`]).
     fn count_if_unlocked(&mut self) {
+        if self.state.counted {
+            self.secret.counted = true;
+        }
         let locked = self.is_locked();
         self.secret.count_if_unlocked(locked);
+        self.state.counted |= self.secret.counted;
     }
 
     /// How many bytes it holds.
@@ -231,6 +270,8 @@ fn serves(has: Access, needs: Access) -> bool {
 /// use, the process ends here: a reference to them would be undefined behaviour, and the access a
 /// fault.
 fn open(region: Region, needs: Access, state: &mut State) {
+    // A use that may write marks the pages written before the closing after it.
+    state.written |= needs == Access::ReadWrite;
     if !state.closes {
         return;
     }
@@ -280,6 +321,24 @@ use reopened::REOPENED;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On Windows, where a closing takes the lock away, a buffer made in strict work that requires
+    /// the lock keeps its pages open and locked, so that no later closing takes the lock.
+    #[cfg(windows)]
+    #[test]
+    fn strict_work_that_requires_the_lock_keeps_it() {
+        let kept = crate::strict(&[crate::Guarantee::Locked], 1 << 20, || {
+            let mut secret = ClosedSecret::with_capacity(16);
+            secret.push(b"public words").unwrap();
+            secret.read(|_| ());
+            (secret.is_locked(), secret.is_closed())
+        });
+        match kept {
+            Ok(held) => assert_eq!(held, (true, false)),
+            // A system that locks nothing here refuses the work, never runs it unlocked.
+            Err(error) => assert!(matches!(error, crate::StrictError::NotGuaranteed(_))),
+        }
+    }
 
     /// A buffer that prefers the lock is closed on Unix, and on Windows closed exactly where it is
     /// not locked.

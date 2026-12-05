@@ -49,9 +49,7 @@ pub(crate) fn line_of(
     most_dropped: usize,
     mut read_byte: impl FnMut(&mut u8) -> io::Result<bool>,
 ) -> io::Result<Option<Secret>> {
-    // An error of a kind alone allocates nothing, where memory is what is missing.
-    let mut line = Secret::try_with_capacity(capacity)
-        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+    let mut line = Secret::try_with_capacity(capacity).map_err(crate::protect::io_error_of)?;
     let mut byte = Zeroizing::new(0_u8);
     while read_byte(&mut byte)? {
         if line.push(std::slice::from_ref(&*byte)).is_err() {
@@ -92,6 +90,21 @@ pub(crate) fn line_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line that strict work refuses comes back as that refusal, not as memory missing.
+    #[test]
+    fn a_strict_refusal_is_no_lack_of_memory() {
+        use crate::{Guarantee, SecretError};
+        let refused = crate::protect::refusing(Guarantee::Locked, || {
+            line_of(8, 0, |_| panic!("a byte was read"))
+        });
+        let error = refused.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        let inside = error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<SecretError>());
+        assert_eq!(inside, Some(&SecretError::NotGuaranteed(Guarantee::Locked)));
+    }
 
     /// A line the system has no room for is `OutOfMemory`, and no byte is read for it.
     #[test]

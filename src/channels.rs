@@ -92,7 +92,10 @@ impl OpenChannels {
 /// each thread can have a separate descriptor table, and another thread sharing that table may
 /// open or close an entry meanwhile. Isolation keeps descriptors and mappings made before it
 /// usable, so this shows what is left; [`OpenChannels::only`] requires that nothing else is.
-/// Fails where the system can't list them (`Unsupported` on Windows and in WebAssembly).
+/// On Windows the handles that reach outside the process, the standard ones as 0, 1 and 2, and
+/// a file's kind `Unknown` where Windows does not tell it in time, where a thread of an earlier
+/// inventory still waits on it, or where 16 such threads are out. Fails where the system can't
+/// list them (`Unsupported` in WebAssembly).
 pub fn open_channels() -> io::Result<OpenChannels> {
     crate::os::open_channels()
 }
@@ -107,7 +110,9 @@ pub enum Keep {
     /// AppImage's runtime hands over to keep its image mounted. Nothing is written through them,
     /// but a folder still opens the files in it, which isolation limits, and where Landlock alone
     /// limits the process, as on Linux without this crate's filter, a pipe kept can be opened
-    /// again for writing through `/proc/self/fd`.
+    /// again for writing through `/proc/self/fd`. On Windows: inherited handles of file objects,
+    /// devices and consoles among them, with no right to write, and pipes whose one such right
+    /// changes their attributes.
     ReadOnly,
 }
 
@@ -115,12 +120,13 @@ pub enum Keep {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InheritedError {
-    /// Windows and WebAssembly are not closed this way. On Windows a [`crate::Worker`] inherits no
-    /// handle: it opens its channel, a named pipe, by name.
+    /// WebAssembly is not closed this way.
     Unsupported,
     /// The system lists no descriptors, so the closing cannot be read back: `close` was called on
     /// each number below the process's limit but those kept, and none of it is confirmed. One it
-    /// failed on, one kept, and one above the limit, opened before it came down, may be open.
+    /// failed on, one kept, and one above the limit, opened before it came down, may be open. On
+    /// Windows the handle table could not be read: before the closing, and nothing was closed, or
+    /// after it, and the closing is not confirmed.
     NoTable,
     /// These were open, sorted, when the table was read back after the closing.
     StillOpen(Vec<i32>),
@@ -146,24 +152,28 @@ impl std::fmt::Display for InheritedError {
 impl std::error::Error for InheritedError {}
 
 /// Closes the descriptors from 3 on that the program was started with, but those `keep` keeps,
-/// so that one a launcher leaked carries no writes past isolation. The table is read back after;
+/// so that one a launcher leaked carries no writes past isolation; on Windows the handles the
+/// process inherited, but the standard ones. The table is read back after;
 /// the descriptors kept come back sorted, for [`OpenChannels::only`], open and owned by nothing.
 ///
 /// # Safety
 ///
 /// Nothing in the process may own, borrow or be about to open a descriptor from 3 on: call it
-/// first in `main`, before any thread starts or anything opens a file, a socket or a pipe.
+/// first in `main`, before any thread starts or anything opens a file, a socket or a pipe. On
+/// Windows nothing may own an inherited handle but the standard ones, and the program must not
+/// have made an inheritable handle of its own yet.
 #[expect(
     unsafe_code,
     reason = "an unsafe function: its caller vouches that nothing owns the descriptors it closes"
 )]
 pub unsafe fn close_inherited(keep: Keep) -> Result<Vec<i32>, InheritedError> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
-        // SAFETY: the caller vouches that nothing owns a descriptor from 3 on.
+        // SAFETY: the caller vouches that nothing owns a descriptor from 3 on, or on Windows an
+        // inherited handle.
         unsafe { crate::os::close_inherited(keep) }
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = keep;
         Err(InheritedError::Unsupported)

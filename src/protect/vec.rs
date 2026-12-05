@@ -25,7 +25,19 @@ impl<T: Zeroize> SecretVec<T> {
     /// Room for `capacity` values, none written yet. Like a `Vec`, it ends the process when the
     /// system has no memory for it.
     pub fn with_capacity(capacity: usize) -> Self {
-        Self::try_with_capacity(capacity).unwrap_or_else(|_| {
+        let values = Self::allocated(capacity);
+        super::strict::admit_or_end(
+            values.is_locked(),
+            values.is_out_of_dumps(),
+            values.is_out_of_children(),
+        );
+        values
+    }
+
+    /// Room for `capacity` values, not yet admitted by strict work; the process ends where the
+    /// system has no memory for it.
+    fn allocated(capacity: usize) -> Self {
+        Storage::try_new(capacity).map(Self).unwrap_or_else(|| {
             std::alloc::handle_alloc_error(
                 Layout::array::<T>(capacity).unwrap_or(Layout::new::<T>()),
             )
@@ -35,15 +47,27 @@ impl<T: Zeroize> SecretVec<T> {
     /// Like [`SecretVec::with_capacity`], but refuses with [`SecretError::NoMemory`] where the
     /// system gives no pages, rather than ending the process.
     pub fn try_with_capacity(capacity: usize) -> Result<Self, SecretError> {
-        Storage::try_new(capacity)
+        let values = Storage::try_new(capacity)
             .map(Self)
-            .ok_or(SecretError::NoMemory)
+            .ok_or(SecretError::NoMemory)?;
+        super::strict::admit(
+            values.is_locked(),
+            values.is_out_of_dumps(),
+            values.is_out_of_children(),
+        )?;
+        Ok(values)
     }
 
     /// Like [`SecretVec::with_capacity`], but refuses with [`SecretError::NotLocked`] when the
-    /// system does not lock the pages, before any value is put in them.
+    /// system does not lock the pages, before any value is put in them; in strict work with
+    /// `NotGuaranteed` first, where a guarantee lacks.
     pub fn locked(capacity: usize) -> Result<Self, SecretError> {
-        let values = Self::with_capacity(capacity);
+        let values = Self::allocated(capacity);
+        super::strict::admit(
+            values.is_locked(),
+            values.is_out_of_dumps(),
+            values.is_out_of_children(),
+        )?;
         if values.is_locked() {
             Ok(values)
         } else {
@@ -53,7 +77,9 @@ impl<T: Zeroize> SecretVec<T> {
 
     /// The values of `values`, moved into pages of their own; the vector's allocation is wiped
     /// before it is freed, its spare room included. Copies made before are the caller's.
-    pub fn from_vec(mut values: Vec<T>) -> Self {
+    pub fn from_vec(values: Vec<T>) -> Self {
+        // Wiped when dropped, its spare room included, also where making the room unwinds.
+        let mut values = zeroize::Zeroizing::new(values);
         let mut kept = Self::with_capacity(values.len());
         for value in values.drain(..) {
             // The room holds every value: none comes back.
@@ -61,7 +87,6 @@ impl<T: Zeroize> SecretVec<T> {
                 value.zeroize();
             }
         }
-        values.zeroize();
         kept
     }
 
