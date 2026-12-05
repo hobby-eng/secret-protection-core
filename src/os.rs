@@ -8,6 +8,7 @@ mod apple;
 mod kept;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux;
+mod registers;
 #[cfg(any(unix, windows))]
 mod typed;
 #[cfg(unix)]
@@ -34,6 +35,7 @@ pub(crate) use windows::stack_end;
 
 #[cfg(any(unix, windows))]
 pub(crate) use kept::clear as give_back_kept;
+pub(crate) use registers::clear_registers;
 #[cfg(unix)]
 use unix::page_size;
 #[cfg(windows)]
