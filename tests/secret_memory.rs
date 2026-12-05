@@ -47,6 +47,7 @@ fn main() {
         Ok("late") => return linux::first_secret_among_threads(),
         Ok("gated") => return linux::a_secret_under_a_fork_handlers_lock(),
         Ok("unwritten") => return linux::buffers_let_go_unwritten(),
+        Ok("raised") => return linux::the_first_lock_raises_the_soft_limit(),
         _ => {}
     }
     // WebAssembly has no pages of its own to give a secret: it is a heap buffer there.
@@ -59,6 +60,11 @@ fn main() {
     run(
         "a secret works under every lock limit and says whether it is locked",
         linux::a_secret_works_under_every_lock_limit,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "the first lock raises the soft lock limit to the hard one",
+        || linux::role_ends_well("raised"),
     );
     #[cfg(target_os = "linux")]
     run(
@@ -862,6 +868,35 @@ mod linux {
             .output()
             .unwrap();
         crate::support::role_ended("child", output.status, &output.stderr);
+    }
+
+    /// The `raised` role: with the soft lock limit at nothing and the hard one above a few pages,
+    /// the process's first secret raises the soft one to the hard one and is locked, and so is a
+    /// work area after it.
+    #[allow(
+        clippy::useless_conversion,
+        reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ARM"
+    )]
+    pub(super) fn the_first_lock_raises_the_soft_limit() {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes the struct, which lives for the call.
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) };
+        assert_eq!(read, 0);
+        if u64::from(limit.rlim_max) < 64 << 10 {
+            crate::support::skip_role("the hard lock limit holds less than 64 KiB");
+        }
+        let hard = u64::from(limit.rlim_max);
+        limit.rlim_cur = 0;
+        // SAFETY: setrlimit reads the struct, which lives for the call.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) }, 0);
+        assert_eq!(super::lock_limit(), 0);
+        let secret = Secret::with_capacity(16);
+        assert!(secret.is_locked());
+        assert_eq!(super::lock_limit(), hard);
+        assert!(WorkArea::locked(1).is_ok());
     }
 
     /// Exercises a two-page secret at page-aligned limits from the smaller of the test cap

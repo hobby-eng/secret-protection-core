@@ -67,9 +67,8 @@ impl Pages {
     }
 
     /// The work area of a computation: anonymous pages as for a secret, never secret memory, or
-    /// `None`
-    /// when the system refuses them. They are locked only when RLIMIT_MEMLOCK holds all of them,
-    /// which also commits them; a refused lock leaves them as they are.
+    /// `None` when the system refuses them. A lock, which also commits them, is asked for as
+    /// [`lock_asked`] says; a refused lock leaves them as they are.
     pub(crate) fn work_area(bytes: usize) -> Option<Self> {
         forks::watched().then(|| Self::anonymous(bytes, Purpose::Work))?
     }
@@ -99,12 +98,13 @@ impl Pages {
             // Before the lock, which fills the pages in.
             Purpose::Secret => {
                 keep_small(start, bytes);
+                raise_lock_limit();
                 true
             }
-            Purpose::Work => lock_limit_holds(bytes),
+            Purpose::Work => lock_asked(bytes),
             Purpose::Stack => {
                 keep_small(start, bytes);
-                lock_limit_holds(bytes)
+                lock_asked(bytes)
             }
         };
         // SAFETY: mlock only changes how the kernel keeps the pages of the mapping just made; a
@@ -211,6 +211,37 @@ pub(super) fn release(start: NonNull<u8>, bytes: usize) {
     let total = bytes.next_multiple_of(page) + 2 * page;
     // SAFETY: the reservation belongs to the caller alone and nothing borrows it any more.
     unsafe { libc::munmap(start.as_ptr().wrapping_sub(page).cast(), total) };
+}
+
+/// Raises the soft RLIMIT_MEMLOCK to the hard one, where it is lower, once in the process before
+/// its first lock, as any process may, so that a secret is locked wherever the process may lock
+/// it. A program that lowers it afterwards keeps its choice.
+pub(super) fn raise_lock_limit() {
+    static RAISED: std::sync::Once = std::sync::Once::new();
+    RAISED.call_once(|| {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes the limit into the struct it is given.
+        if unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) } != 0
+            || limit.rlim_cur >= limit.rlim_max
+        {
+            return;
+        }
+        limit.rlim_cur = limit.rlim_max;
+        // SAFETY: setrlimit reads the struct, which lives for the call; a soft limit up to the
+        // hard one needs no privilege.
+        unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) };
+    });
+}
+
+/// Whether to ask for the lock of a work area or a stack of `bytes` bytes: on Linux and Android
+/// always, as the kernel checks RLIMIT_MEMLOCK, or CAP_IPC_LOCK past it, before it fills a page
+/// in; elsewhere where the limit holds them, as a refused lock there may have filled them in.
+fn lock_asked(bytes: usize) -> bool {
+    raise_lock_limit();
+    cfg!(any(target_os = "linux", target_os = "android")) || lock_limit_holds(bytes)
 }
 
 /// Whether RLIMIT_MEMLOCK lets this process lock `bytes` bytes, counted alone.

@@ -42,6 +42,8 @@ const MEMFD_SECRET: Option<libc::c_long> = None;
 #[cfg(target_os = "linux")]
 pub(super) fn secret_pages(bytes: usize) -> Option<NonNull<u8>> {
     let number = MEMFD_SECRET?;
+    // The pages count against the lock limit.
+    super::unix::raise_lock_limit();
     // No `fork` while the descriptor is open: its child would keep it, and close-on-exec helps
     // only a child that starts a program.
     let _gate = fork_gate::Gate::take()?;
@@ -514,6 +516,9 @@ fn lock_memory(asked: bool) -> Outcome {
     /// Set when all memory was locked where no mark could be made.
     static UNMARKED: AtomicBool = AtomicBool::new(false);
     let mark = lock_mark();
+    if asked {
+        super::unix::raise_lock_limit();
+    }
     // SAFETY: mlockall takes flags and touches no memory of this process.
     let locked = asked
         && unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE | libc::MCL_ONFAULT) } == 0;
