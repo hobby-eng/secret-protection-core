@@ -65,13 +65,15 @@ pub fn own_program() -> io::Result<PathBuf> {
 }
 
 /// Starts `command` and waits for it, passing the stop signals that [`crate::StopHandling`]
-/// takes on to it meanwhile, followed by SIGCONT, so that it cleans up and ends too; a signal
+/// takes on to it meanwhile, one command at a time (`ResourceBusy` while another runs), followed by SIGCONT, so that it cleans up and ends too; a signal
 /// that came just before goes to it at once. The command is reaped only after the signals stop
 /// going to it, so its number reaches no other process. On Unix a stop of the command, which an
 /// isolated command can make only for itself, stops this job too, so that the shell takes the
 /// terminal back; the program waits again once continued, its own Ctrl+Z request cleared. On
 /// Windows the console's events reach the command by themselves.
 pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd> {
+    // One command at a time takes the signals: a second is refused while the first runs.
+    let _waiting = Waiting::take()?;
     let mut child = command.spawn()?;
     crate::os::pass_stop_signals_to(Some(child.id()));
     #[cfg(unix)]
@@ -82,6 +84,29 @@ pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd>
     crate::signals::clear_suspend();
     waited?;
     child.wait().map(end_of)
+}
+
+/// The one command the stop signals go to, taken while it runs.
+struct Waiting;
+
+static WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl Waiting {
+    fn take() -> io::Result<Self> {
+        if WAITING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "another command waited for takes the stop signals",
+            ));
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        WAITING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 #[cfg(unix)]
@@ -110,6 +135,19 @@ fn end_of(status: ExitStatus) -> CommandEnd {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// While one command takes the stop signals, a second is refused rather than share them.
+    #[test]
+    fn one_command_at_a_time_takes_the_signals() {
+        let first = std::thread::spawn(|| run_passing_stop_signals(Command::new("sleep").arg("2")));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let second = run_passing_stop_signals(&mut Command::new("true"));
+        assert_eq!(
+            second.map(|_| ()).map_err(|error| error.kind()),
+            Err(io::ErrorKind::ResourceBusy)
+        );
+        assert!(first.join().unwrap().is_ok_and(|end| end.code() == 0));
+    }
 
     /// A command a signal ended outright names it; one that cleaned up and exited names none.
     #[test]

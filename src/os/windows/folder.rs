@@ -44,8 +44,16 @@ pub(crate) struct Folder {
     private: bool,
 }
 
-fn wide(text: &OsStr) -> Vec<u16> {
-    text.encode_wide().chain([0]).collect()
+/// `path` as Windows takes it, NUL-terminated; refused where it holds a NUL, which would cut it.
+pub(crate) fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a path with a NUL in it",
+        ));
+    }
+    Ok(wide.into_iter().chain([0]).collect())
 }
 
 impl Folder {
@@ -67,8 +75,8 @@ impl Folder {
                 "the folder would lie where a logon opens what is in it",
             ));
         }
-        let name = wide(path.as_os_str());
-        private_folder(path)?;
+        let name = wide_path(path)?;
+        create_folder(&name)?;
         let made = Self::hold(path, &name);
         if made.is_err() {
             // SAFETY: removes the folder this call made, which is still empty, by its name.
@@ -108,7 +116,9 @@ impl Folder {
 
     /// Whether its path still leads to the folder held, and it is empty.
     pub(crate) fn still_new(&self) -> bool {
-        let name = wide(self.path.as_os_str());
+        let Ok(name) = wide_path(&self.path) else {
+            return false;
+        };
         let same = open_folder(&name, FILE_LIST_DIRECTORY)
             .is_ok_and(|now| identity(&now).is_ok_and(|now| now == self.identity));
         same && std::fs::read_dir(&self.path).is_ok_and(|mut entries| entries.next().is_none())
@@ -165,9 +175,8 @@ fn only_user() -> io::Result<Descriptor> {
     Descriptor::of(text.as_ptr())
 }
 
-/// A new folder at `path` that this user alone may open; `AlreadyExists` where something is there.
-pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
-    let name = wide(path.as_os_str());
+/// Makes the folder named `name` with the access list that allows this user alone.
+fn create_folder(name: &[u16]) -> io::Result<()> {
     let descriptor = only_user()?;
     let attributes = descriptor.attributes();
     // SAFETY: a NUL-terminated name and attributes that borrow a live descriptor.
@@ -177,12 +186,34 @@ pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The refusal of a volume that keeps no access lists.
+fn not_private() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "the volume keeps no access lists: nothing saved there is private",
+    )
+}
+
+/// A new folder at `path` that this user alone may open; `AlreadyExists` where something is
+/// there, and refused, the folder removed, on a volume that keeps no access lists.
+pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
+    let name = wide_path(path)?;
+    create_folder(&name)?;
+    let kept = open_folder(&name, FILE_LIST_DIRECTORY).and_then(|held| keeps_access_lists(&held));
+    if kept.as_ref().is_ok_and(|&keeps| keeps) {
+        return Ok(());
+    }
+    // SAFETY: removes the empty folder this call made, by its name.
+    unsafe { RemoveDirectoryW(name.as_ptr()) };
+    Err(kept.err().unwrap_or_else(not_private))
+}
+
 /// A new file at `path`, for writing, that this user alone may open; `AlreadyExists` where
 /// something is there.
 pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
     use windows_sys::Win32::Foundation::GENERIC_WRITE;
     use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, FILE_ATTRIBUTE_NORMAL};
-    let name = wide(path.as_os_str());
+    let name = wide_path(path)?;
     let descriptor = only_user()?;
     let attributes = descriptor.attributes();
     // SAFETY: a NUL-terminated name and attributes that borrow a live descriptor; CREATE_NEW
@@ -202,7 +233,15 @@ pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: a handle the call just opened, which nothing else owns.
-    Ok(unsafe { std::fs::File::from_raw_handle(raw) })
+    let held = unsafe { OwnedHandle::from_raw_handle(raw) };
+    match keeps_access_lists(&held) {
+        Ok(true) => Ok(std::fs::File::from(held)),
+        kept => {
+            drop(held);
+            let _ = std::fs::remove_file(path);
+            Err(kept.err().unwrap_or_else(not_private))
+        }
+    }
 }
 
 /// The volume's serial number and the file's index on it.
@@ -357,6 +396,17 @@ pub(crate) fn on_local_drive(path: &Path) -> bool {
     }) {
         return false;
     }
+    // Where it really lies, through a junction or a link above it, such as one to a share.
+    let letter = match real_location(path)
+        .as_ref()
+        .and_then(|real| real.components().next())
+    {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(real) | Prefix::VerbatimDisk(real) => real,
+            _ => return false,
+        },
+        _ => letter,
+    };
     let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
     // SAFETY: a NUL-terminated root path that lives for the call.
     let kind = unsafe { GetDriveTypeW(root.as_ptr()) };

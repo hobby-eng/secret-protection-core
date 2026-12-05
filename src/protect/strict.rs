@@ -96,8 +96,10 @@ struct Refusal;
 /// `SecretError::NotGuaranteed`, `WorkArea::new` `None`, and one that cannot, such as
 /// `Secret::with_capacity`, ends the work by an unwind, or the process in a build that aborts on a
 /// panic. The first refusal is the answer, whatever the work made of it. Strict work inside strict
-/// work runs where it is, requiring both; a thread the work starts is not strict until it calls
-/// this itself, with [`strict_required`].
+/// work requires both: it runs where it is when the outer work's stack was checked for all it
+/// asks, else on a protected stack of its own that has every guarantee of both, refused before the
+/// work where none has; its refusal is the outer work's too. A thread the work starts is not
+/// strict until it calls this itself, with [`strict_required`].
 pub fn strict<R: Send>(
     required: &[Guarantee],
     stack_bytes: usize,
@@ -107,22 +109,45 @@ pub fn strict<R: Send>(
         .iter()
         .fold(0, |bits, &guarantee| bits | bit(guarantee));
     let outer = REQUIRED.with(Cell::get);
-    if outer != 0 {
-        return within(outer | bits, work);
+    let all = outer | bits;
+    // The outer work's stack was checked for every guarantee it required, and only for those.
+    if outer != 0 && bits & !outer == 0 {
+        return within(all, work);
     }
     let stack = StackProperties {
-        locked: bits & bit(Guarantee::Locked) != 0,
-        out_of_dumps: bits & bit(Guarantee::OutOfDumps) != 0,
-        out_of_children: bits & bit(Guarantee::OutOfChildren) != 0,
+        locked: all & bit(Guarantee::Locked) != 0,
+        out_of_dumps: all & bit(Guarantee::OutOfDumps) != 0,
+        out_of_children: all & bit(Guarantee::OutOfChildren) != 0,
     };
-    match run_on_protected_stack(stack_bytes, stack, move || within(bits, work)) {
+    let answer = match run_on_protected_stack(stack_bytes, stack, move || within(all, work)) {
         Ok(run) => run.value,
         Err(StackError::NotProtected(has)) => Err(StrictError::NotGuaranteed(
-            lacking(bits, has.locked, has.out_of_dumps, has.out_of_children)
+            lacking(all, has.locked, has.out_of_dumps, has.out_of_children)
                 .unwrap_or(Guarantee::Locked),
         )),
         Err(error) => Err(StrictError::Stack(error)),
+    };
+    // A refusal on the inner work's own thread is the outer work's too.
+    if outer != 0
+        && let Err(StrictError::NotGuaranteed(guarantee)) = &answer
+    {
+        record(*guarantee);
     }
+    answer
+}
+
+/// Records `guarantee` as this thread's first refusal, unless one came before.
+fn record(guarantee: Guarantee) {
+    REFUSED.with(|refused| {
+        if refused.get().is_none() {
+            refused.set(Some(guarantee));
+        }
+    });
+}
+
+/// Whether the strict work on this thread requires `guarantee`.
+pub(crate) fn requires(guarantee: Guarantee) -> bool {
+    REQUIRED.with(Cell::get) & bit(guarantee) != 0
 }
 
 /// The guarantees the strict work on this thread requires; none outside strict work. A thread it
@@ -210,11 +235,7 @@ pub(crate) fn admit(
     match lacking(bits, locked, out_of_dumps, out_of_children) {
         None => Ok(()),
         Some(guarantee) => {
-            REFUSED.with(|refused| {
-                if refused.get().is_none() {
-                    refused.set(Some(guarantee));
-                }
-            });
+            record(guarantee);
             Err(SecretError::NotGuaranteed(guarantee))
         }
     }
@@ -275,6 +296,28 @@ mod tests {
         assert!(matches!(within(locked, || 7), Ok(7)));
     }
 
+    thread_local! {
+        #[cfg_attr(
+            target_os = "android",
+            allow(
+                clippy::missing_const_for_thread_local,
+                reason = "the initializer is const; clippy 1.99 reports Android's thread_local! \
+                          expansion in some builds and not in others"
+            )
+        )]
+        static WIPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A value that counts its wipes; not of size zero, whose spare room has no end.
+    struct Counted(u8);
+
+    impl zeroize::Zeroize for Counted {
+        fn zeroize(&mut self) {
+            self.0 = 0;
+            WIPED.with(|wiped| wiped.set(wiped.get() + 1));
+        }
+    }
+
     /// Runs `work` strict with `bits` and gives its value, refused or not.
     fn strictly<R>(bits: u8, work: impl FnOnce() -> R) -> R {
         let _scope = Scope::enter(bits);
@@ -319,11 +362,47 @@ mod tests {
                 Err(StrictError::NotGuaranteed(Guarantee::Locked))
             ));
         }
+        // The vector handed to from_vec is wiped when the refusal ends the work.
+        WIPED.with(|wiped| wiped.set(0));
+        let handed = within(locked, || {
+            drop(SecretVec::from_vec(vec![
+                Counted(1),
+                Counted(2),
+                Counted(3),
+            ]));
+        });
+        assert!(handed.is_err());
+        assert_eq!(WIPED.with(std::cell::Cell::get), 3);
         LACKING.with(|lack| lack.set(0));
         let given = strictly(bit(Guarantee::OutOfChildren), || {
             Secret::try_with_capacity(8).is_ok() && WorkArea::new(8).is_some()
         });
         assert!(given);
+    }
+
+    /// Strict work inside strict work that asks nothing new runs where it is; one that asks a
+    /// guarantee the outer stack was not checked for runs on a stack of its own that has it.
+    #[test]
+    fn inner_strict_work_moves_only_for_a_new_guarantee() {
+        let here = std::thread::current().id();
+        let moved = within(bit(Guarantee::Locked), || {
+            let same = strict(&[Guarantee::Locked], 1 << 20, || {
+                std::thread::current().id()
+            });
+            let other = strict(&[Guarantee::OutOfChildren], 1 << 20, || {
+                std::thread::current().id()
+            });
+            (same.ok(), other.ok())
+        });
+        match moved {
+            Ok((same, Some(other))) => {
+                assert_eq!(same, Some(here));
+                assert_ne!(other, here);
+            }
+            // A system that gives no such stack refuses before the work, never runs it here.
+            Ok((same, None)) => assert_eq!(same, Some(here)),
+            Err(error) => assert!(matches!(error, StrictError::NotGuaranteed(_)), "{error}"),
+        }
     }
 
     /// Strict work inside strict work requires both, and its refusal is the outer work's too.

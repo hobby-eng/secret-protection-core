@@ -84,7 +84,7 @@ pub(crate) use console::{
     restore_on_signal as restore_input_on_signal, screen_close, screen_mode_back, screen_open,
     screen_prepare, screen_text, screen_write, terminal_size,
 };
-pub(crate) use folder::{Folder, private_file, private_folder};
+pub(crate) use folder::{Folder, private_file, private_folder, wide_path};
 pub(crate) use memory::memory_figures;
 pub(crate) use signals::{handle_stop_signals, on_stop_signal, pass_stop_signals_to};
 pub(crate) use worker::{WorkerProcess, leave_terminal, starts_clean, worker_streams};

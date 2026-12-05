@@ -65,7 +65,9 @@ impl<T: Zeroize> SecretVec<T> {
 
     /// The values of `values`, moved into pages of their own; the vector's allocation is wiped
     /// before it is freed, its spare room included. Copies made before are the caller's.
-    pub fn from_vec(mut values: Vec<T>) -> Self {
+    pub fn from_vec(values: Vec<T>) -> Self {
+        // Wiped when dropped, its spare room included, also where making the room unwinds.
+        let mut values = zeroize::Zeroizing::new(values);
         let mut kept = Self::with_capacity(values.len());
         for value in values.drain(..) {
             // The room holds every value: none comes back.
@@ -73,7 +75,6 @@ impl<T: Zeroize> SecretVec<T> {
                 value.zeroize();
             }
         }
-        values.zeroize();
         kept
     }
 

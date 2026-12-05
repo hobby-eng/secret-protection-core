@@ -40,6 +40,15 @@ pub(crate) fn stop_signals_role() {
     assert_eq!(next(), StopSignal::Interrupt);
     forget_cancel();
     assert_eq!(stop_signal(), None);
+    // An install that leaves Ctrl+Z alone keeps what the last one set for it.
+    StopHandling::new()
+        .suspend(Suspend::Unhandled)
+        .install()
+        .unwrap();
+    raise(libc::SIGTSTP);
+    assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
+    assert_eq!(next(), StopSignal::Interrupt);
+    forget_cancel();
     // SIGTERM is recorded and stays through a forgotten cancel.
     raise(libc::SIGTERM);
     assert_eq!(stop_signal(), Some(StopSignal::Terminate));

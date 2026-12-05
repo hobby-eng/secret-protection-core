@@ -26,13 +26,6 @@ pub enum PublishError {
         /// Why the save failed.
         cause: Box<PublishError>,
     },
-    /// The save failed, and the empty name it took could not be removed.
-    LeftReservation {
-        /// The name taken.
-        path: PathBuf,
-        /// Why the save failed.
-        cause: Box<PublishError>,
-    },
     /// The file was published, but the second name it was staged under, a link to the same file,
     /// could not be removed.
     LeftStagingLink {
@@ -53,9 +46,6 @@ impl std::fmt::Display for PublishError {
             Self::Io(error) => write!(f, "nothing was saved: {error}"),
             Self::LeftCopy { staging, cause } => {
                 write!(f, "{cause}; its staged copy stays at {}", staging.display())
-            }
-            Self::LeftReservation { path, cause } => {
-                write!(f, "{cause}; the name it took stays at {}", path.display())
             }
             Self::LeftStagingLink { saved, staging } => write!(
                 f,
@@ -113,9 +103,10 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 /// Writes a new private file at `path` that `write` fills, and nothing at `path` unless all of it
 /// went through: `write` fills a staged file beside it, made new and private, which is flushed
 /// to the disk and then given the name by a hard link, which a taken name refuses; without hard
-/// links, as on FAT or exFAT, by [`rename_new`], and where that cannot refuse a taken name either,
-/// over an empty private file made at the name first. A stop signal before the name is given
-/// stops it. The staged file is removed on every way out; [`remove_left`] removes one a stop of
+/// links, by [`rename_new`], and where that cannot refuse a taken name either the save is refused
+/// (`Unsupported`). The file and its staged copy must be private: on a file system that keeps no
+/// private modes or access lists, such as FAT or exFAT, the save is refused (`PermissionDenied`).
+/// A stop signal before the name is given stops it. The staged file is removed on every way out; [`remove_left`] removes one a stop of
 /// the process cut short.
 pub fn publish_new_file(
     path: &Path,
@@ -125,8 +116,11 @@ pub fn publish_new_file(
         return Err(PublishError::Taken(path.to_owned()));
     }
     let (staged, file) = staged_file(path)?;
+    // A panic of `write` unwinds past the cleanup below: the guard removes the copy then.
+    let guard = Unwinding(&staged);
     // The file is closed when `filled` returns, before the name is given.
     let written = filled(file, write);
+    std::mem::forget(guard);
     let published = written
         .and_then(|()| stopped())
         .and_then(|()| give_name(&staged, path));
@@ -144,9 +138,10 @@ pub fn publish_new_file(
 
 /// Fills a new private folder at `target` with what `write` makes in it, and publishes it whole:
 /// `write` fills a staged folder beside it, made new and private, which then takes the name by
-/// [`rename_new`]; where that cannot refuse a taken name, an empty private folder is made at the
-/// name and the files are moved into it. Nothing is replaced, and a stop signal before the name
-/// is taken stops it. The staged folder is removed on every way out.
+/// [`rename_new`], in one step. Where the file system cannot refuse a taken name in that step, the
+/// save is refused (`Unsupported`) rather than show the folder half filled. Nothing is replaced,
+/// and a stop signal before the name is taken stops it. The staged folder is removed on every
+/// way out.
 pub fn publish_new_folder<T>(
     target: &Path,
     write: impl FnOnce(&Path) -> io::Result<T>,
@@ -155,8 +150,10 @@ pub fn publish_new_folder<T>(
         return Err(PublishError::Taken(target.to_owned()));
     }
     let staging = staged_folder(target)?;
-    let mut reserved = false;
-    let result = write(&staging)
+    let guard = Unwinding(&staging);
+    let written = write(&staging);
+    std::mem::forget(guard);
+    let result = written
         .map_err(PublishError::Io)
         .and_then(|value| stopped().map(|()| value))
         .and_then(|value| match rename_new(&staging, target) {
@@ -164,31 +161,9 @@ pub fn publish_new_folder<T>(
                 forget(&staging);
                 Ok(value)
             }
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-                match new_private_folder(target) {
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                        Err(PublishError::Taken(target.to_owned()))
-                    }
-                    Err(error) => Err(PublishError::Io(error)),
-                    Ok(()) => {
-                        reserved = true;
-                        move_into(&staging, target).map(|()| value)
-                    }
-                }
-            }
             Err(error) => Err(taken_or(error, target)),
         });
-    let Err(failure) = result else {
-        return result;
-    };
-    let failure = after_failure(&staging, failure);
-    if reserved && fs::remove_dir_all(target).is_err() {
-        return Err(PublishError::LeftReservation {
-            path: target.to_owned(),
-            cause: Box::new(failure),
-        });
-    }
-    Err(failure)
+    result.map_err(|failure| after_failure(&staging, failure))
 }
 
 /// Removes every staged file and folder that a save has not removed, for a process about to end
@@ -239,9 +214,6 @@ fn give_name(staged: &Path, path: &Path) -> Result<(), PublishError> {
                 forget(staged);
                 Ok(())
             }
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-                over_reservation(staged, path)
-            }
             Err(error) => Err(taken_or(error, path)),
         },
         Err(error) => Err(taken_or(error, path)),
@@ -267,63 +239,13 @@ fn no_hard_links(error: &io::Error) -> bool {
         .is_some_and(|code| codes.contains(&code))
 }
 
-/// Moves `staged` to `path` over an empty private file made there first, while it is still that
-/// file; a failed move removes it again, only then.
-fn over_reservation(staged: &Path, path: &Path) -> Result<(), PublishError> {
-    // Closed at the end of the statement, before the rename.
-    new_private_file(path).map_err(|error| taken_or(error, path))?;
-    let made = identity_of(path);
-    let still_own = || made.is_some() && identity_of(path) == made;
-    if !still_own() {
-        return Err(PublishError::Taken(path.to_owned()));
-    }
-    match fs::rename(staged, path) {
-        Ok(()) => {
-            forget(staged);
-            Ok(())
-        }
-        Err(error) => {
-            let failure = PublishError::Io(error);
-            if !still_own() || fs::remove_file(path).is_ok() {
-                Err(failure)
-            } else {
-                Err(PublishError::LeftReservation {
-                    path: path.to_owned(),
-                    cause: Box::new(failure),
-                })
-            }
-        }
-    }
-}
+/// Removes a staged copy when the caller's writing unwinds; forgotten once it returned.
+struct Unwinding<'a>(&'a Path);
 
-/// What tells a file from another one made at its path since.
-fn identity_of(path: &Path) -> Option<(u64, u64)> {
-    let metadata = fs::symlink_metadata(path).ok()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Some((metadata.dev(), metadata.ino()))
+impl Drop for Unwinding<'_> {
+    fn drop(&mut self) {
+        let _ = remove_staged(self.0);
     }
-    #[cfg(not(unix))]
-    {
-        let since = metadata
-            .created()
-            .ok()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?;
-        Some((since.as_secs(), u64::from(since.subsec_nanos())))
-    }
-}
-
-/// Moves every entry of `staging` into `target`, then removes `staging`, which must be empty.
-fn move_into(staging: &Path, target: &Path) -> Result<(), PublishError> {
-    for entry in fs::read_dir(staging)? {
-        let name = entry?.file_name();
-        fs::rename(staging.join(&name), target.join(&name))?;
-    }
-    fs::remove_dir(staging)?;
-    forget(staging);
-    Ok(())
 }
 
 /// Removes `staged` after `failure`; where it stays, the failure says so.
@@ -433,6 +355,28 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// A writing that panics leaves no staged copy either, of a file or of a folder.
+    #[test]
+    fn a_panicking_writing_leaves_nothing() {
+        let folder = scratch("panic");
+        let file = std::panic::catch_unwind(|| {
+            let _ = publish_new_file(&folder.join("saved"), |file| {
+                file.write_all(b"half")?;
+                panic!("the caller's own")
+            });
+        });
+        assert!(file.is_err());
+        let staged = std::panic::catch_unwind(|| {
+            let _ = publish_new_folder(&folder.join("export"), |staging| -> io::Result<()> {
+                fs::write(staging.join("a"), b"one")?;
+                panic!("the caller's own")
+            });
+        });
+        assert!(staged.is_err());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
     /// A writing that fails leaves nothing at the name and no staged copy.
     #[test]
     fn a_failed_writing_leaves_nothing() {
@@ -477,6 +421,27 @@ mod tests {
         });
         assert!(matches!(failed, Err(PublishError::Io(_))));
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// On macOS a file made beneath an access list that lets everyone read what is made there
+    /// is refused, and removed again.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_access_list_that_lets_others_in_refuses_a_private_file() {
+        let folder = scratch("listed");
+        let listed = std::process::Command::new("chmod")
+            .args(["+a", "everyone allow read,file_inherit,directory_inherit"])
+            .arg(&folder)
+            .status()
+            .unwrap();
+        assert!(listed.success());
+        let refused = new_private_file(&folder.join("saved")).map(|_| ());
+        assert_eq!(
+            refused.map_err(|error| error.kind()),
+            Err(io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
         fs::remove_dir_all(&folder).unwrap();
     }
 

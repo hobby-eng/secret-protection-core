@@ -49,7 +49,10 @@ const FILE_STEP: Duration = Duration::from_millis(200);
 /// GENERIC_WRITE for a file; SECTION_MAP_WRITE for shared memory; KEY_SET_VALUE and
 /// KEY_CREATE_SUB_KEY for a registry key; PROCESS_VM_WRITE, PROCESS_CREATE_THREAD and
 /// PROCESS_DUP_HANDLE for a process; THREAD_SET_CONTEXT for a thread.
-const FILE_WRITES: u32 = 0x2 | 0x4 | 0x1000_0000 | 0x4000_0000;
+/// For a file also FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC and WRITE_OWNER,
+/// which change it without its data.
+const FILE_WRITES: u32 =
+    0x2 | 0x4 | 0x10 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000;
 const SECTION_WRITES: u32 = 0x2 | 0x1000_0000 | 0x4000_0000;
 const KEY_WRITES: u32 = 0x2 | 0x4 | 0x1000_0000 | 0x4000_0000;
 const PROCESS_WRITES: u32 = 0x20 | 0x2 | 0x40 | 0x1000_0000;
@@ -188,21 +191,22 @@ fn file_kind(handle: HANDLE) -> ChannelKind {
                     ChannelKind::Terminal
                 }
             }
-            _ => ChannelKind::Other,
+            // FILE_TYPE_UNKNOWN, which a failure gives too, and FILE_TYPE_REMOTE.
+            _ => ChannelKind::Unknown,
         }
     }
 }
 
 /// The kinds of the file handles `files`. A thread asks about them in turn; one that waits on a
-/// handle longer than [`FILE_STEP`] is left there, that handle's kind unknown, and a new thread
-/// takes the handles after it, all within [`FILE_QUERIES`]: a file opened for synchronous calls,
-/// such as a pipe inherited from a parent that reads it, waits while another reads it. The
-/// handle is listed all the same, with its rights; only a census cut short by the deadline is
-/// incomplete. A thread left behind ends once the call it waits on does.
+/// handle longer than [`FILE_STEP`] is left there, that handle's kind unknown and the census
+/// incomplete, and a new thread takes the handles after it, all within [`FILE_QUERIES`]: a file
+/// opened for synchronous calls, such as a pipe inherited from a parent that reads it, waits
+/// while another reads it. The handle is listed all the same, with its rights. A thread left
+/// behind ends once the call it waits on does.
 fn file_kinds(files: &[usize]) -> (HashMap<usize, ChannelKind>, bool) {
     let deadline = std::time::Instant::now() + FILE_QUERIES;
     let mut kinds = HashMap::new();
-    let complete = true;
+    let mut complete = true;
     let mut next = 0;
     while next < files.len() {
         let batch = files[next..].to_vec();
@@ -232,7 +236,9 @@ fn file_kinds(files: &[usize]) -> (HashMap<usize, ChannelKind>, bool) {
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < deadline => {
-                    // The handle at `next` waits: it stays unknown, and the rest go on.
+                    // The handle at `next` waits: it stays unknown, the census incomplete,
+                    // and the rest go on.
+                    complete = false;
                     next += 1;
                     break;
                 }
@@ -327,6 +333,10 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
         })
         .collect();
     channels.sort_by_key(|channel| channel.descriptor);
+    // A handle whose kind or process could not be told leaves the census incomplete.
+    complete &= channels
+        .iter()
+        .all(|channel| channel.kind != ChannelKind::Unknown);
     Ok(OpenChannels {
         channels,
         shared_mappings: shared_mappings(),
@@ -426,7 +436,11 @@ fn shared_mappings() -> Vec<SharedMapping> {
         if written == 0 {
             return mappings;
         }
-        let writable = matches!(region.Protect, PAGE_READWRITE | PAGE_EXECUTE_READWRITE);
+        // PAGE_GUARD, PAGE_NOCACHE and PAGE_WRITECOMBINE are set aside: the low byte is the
+        // access. A copy on write never reaches the shared memory.
+        let writes =
+            |protection: u32| matches!(protection & 0xff, PAGE_READWRITE | PAGE_EXECUTE_READWRITE);
+        let writable = writes(region.Protect) || writes(region.AllocationProtect);
         if region.Type == MEM_MAPPED && writable {
             mappings.push(SharedMapping {
                 start: region.BaseAddress.addr(),

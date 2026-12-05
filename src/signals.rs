@@ -102,8 +102,11 @@ impl StopHandling {
     /// private screen's writes, passes the signal on to the command being waited for and wakes
     /// [`on_stop_signal`]. SIGABRT, once, puts the terminal back and hangs the command up before
     /// the process ends. On Windows a console control handler does the same for Ctrl+C, Ctrl+Break
-    /// and the console's closing, the last waiting up to 4.5 s for [`cleanup_done`]. Every handler
-    /// is read back; an error names the first that did not take, after all were tried.
+    /// and the console's closing, the last waiting up to 4.5 s for [`cleanup_done`]. On Unix each
+    /// handler is read back with its flags, and an error names the first that did not take, after
+    /// all were tried; Windows lists no console handlers, so there its call's answer is all that is
+    /// confirmed. An install that leaves Ctrl+Z alone ([`Suspend::Unhandled`]) leaves what an
+    /// earlier one set for it.
     pub fn install(self) -> io::Result<()> {
         #[cfg(any(unix, windows))]
         return crate::os::handle_stop_signals(self.suspend, self.restart_calls);
@@ -154,8 +157,10 @@ pub fn record_cancel() {
 /// Forgets a Ctrl+C or Ctrl+\ that was meant for a step that has ended, such as a command of a
 /// menu: it cancels nothing after. A signal of the system stays.
 pub fn forget_cancel() {
-    if stop_signal().is_some_and(StopSignal::is_cancel) {
-        PENDING.store(0, Ordering::SeqCst);
+    let now = PENDING.load(Ordering::SeqCst);
+    if StopSignal::of_index(now).is_some_and(StopSignal::is_cancel) {
+        // A signal of the system recorded meanwhile stays.
+        let _ = PENDING.compare_exchange(now, 0, Ordering::SeqCst, Ordering::SeqCst);
     }
 }
 

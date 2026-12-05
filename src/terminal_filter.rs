@@ -110,16 +110,15 @@ impl<F: FnMut(&[u8])> Out<'_, F> {
     }
 
     fn flush(&mut self) {
-        if self.length > 0 {
-            (self.hand_on)(&self.buffer[..self.length]);
-            self.length = 0;
+        let length = std::mem::take(&mut self.length);
+        if length > 0 {
+            (self.hand_on)(&self.buffer[..length]);
         }
     }
 }
 
 impl<F: FnMut(&[u8])> Drop for Out<'_, F> {
     fn drop(&mut self) {
-        self.flush();
         self.buffer.zeroize();
     }
 }
@@ -145,6 +144,7 @@ impl TerminalFilter {
                 self.entered[slot] |= switch;
             }
         }
+        out.flush();
     }
 
     /// Records whether what [`TerminalFilter::filter`] handed on for `stream` since the last call
@@ -404,6 +404,26 @@ mod tests {
         assert_eq!(shown(b"a\x9d\xe7\x9a\x84b"), "a的b".as_bytes());
         let long = [b"\x1b[".as_slice(), &[b'1'; 40], b"m"].concat();
         assert_eq!(shown(&long), b"");
+    }
+
+    /// A caller that panics gets its piece once, and the filter goes on with the next write.
+    #[test]
+    fn a_panicking_caller_gets_its_piece_once() {
+        let calls = std::cell::Cell::new(0);
+        let mut filter = TerminalFilter::new();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            filter.filter(TerminalStream::Output, b"words", |_| {
+                calls.set(calls.get() + 1);
+                panic!("the caller's own");
+            });
+        }));
+        assert!(caught.is_err());
+        assert_eq!(calls.get(), 1);
+        let mut after = Vec::new();
+        filter.filter(TerminalStream::Output, b"more", |piece| {
+            after.extend_from_slice(piece);
+        });
+        assert_eq!(after, b"more");
     }
 
     /// A sequence split between writes is judged whole, and the two streams are apart.
