@@ -94,8 +94,8 @@ pub(crate) use unix::stop_output_for_test;
 pub(crate) use unix::{ErrorTo, PAUSE, pseudo_terminal, set_nonblocking_for_test};
 #[cfg(unix)]
 pub(crate) use unix::{
-    HiddenTerminal, WorkerProcess, close_inherited, handlers_done, input_bytes, keeping_errno,
-    leave_terminal, open_channels, output_on_screen, restore_input_finally,
+    HiddenTerminal, WorkerProcess, close_inherited, core_dumps_off, handlers_done, input_bytes,
+    keeping_errno, leave_terminal, open_channels, output_on_screen, restore_input_finally,
     restore_input_on_signal, run_on_stack, screen_close, screen_mode_back, screen_open,
     screen_prepare, screen_text, screen_write, starts_clean, worker_streams, write_secret,
 };

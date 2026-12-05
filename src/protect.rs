@@ -690,6 +690,24 @@ pub struct Measure {
     pub evidence: &'static str,
 }
 
+/// Whether a crash of the process now writes no core dump: on Unix both limits of RLIMIT_CORE are
+/// 0, so that neither can be raised again, and on Linux and Android the process is not dumpable,
+/// which a pipe in `core_pattern` respects too. False on Windows, whose error reports hold the
+/// threads' stacks and registers, and on WebAssembly, whose host decides. It reads the process as
+/// it is, whoever isolated it, and changes nothing: for a library that must refuse its work where
+/// a crash could write its secrets to a disk.
+#[must_use]
+pub fn core_dumps_off() -> bool {
+    #[cfg(unix)]
+    {
+        crate::os::core_dumps_off()
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 /// Writes `text` to standard output without leaving a copy in the standard library's buffer: it
 /// flushes that buffer first, then writes the bytes directly.
 #[cfg(not(target_arch = "wasm32"))]

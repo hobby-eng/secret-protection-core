@@ -872,6 +872,12 @@ fn threads_and_a_work_area_still_work() {
 
 /// What a process of one thread reports.
 fn expect_whole_process(isolation: Isolation) {
+    // The live answer agrees with what isolation found.
+    assert_eq!(
+        secret_protection_core::core_dumps_off(),
+        isolation.no_core_dumps,
+        "{isolation:?}"
+    );
     // An Android app is never a process of one thread.
     assert_eq!(
         isolation.whole_process,

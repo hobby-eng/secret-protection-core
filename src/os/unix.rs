@@ -720,6 +720,31 @@ pub(crate) fn worker_streams(channel: &str) -> io::Result<WorkerStreams> {
     })
 }
 
+/// Whether a crash writes no core dump: both limits of RLIMIT_CORE read 0, and on Linux and
+/// Android the process is not dumpable ([`crate::core_dumps_off`]).
+pub(crate) fn core_dumps_off() -> bool {
+    let mut limit = libc::rlimit {
+        rlim_cur: 1,
+        rlim_max: 1,
+    };
+    // SAFETY: getrlimit writes the struct, which lives for the call.
+    let none = unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limit) } == 0
+        && (limit.rlim_cur, limit.rlim_max) == (0, 0);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: PR_GET_DUMPABLE takes no pointer and returns the flag.
+    let none = none
+        && unsafe {
+            libc::prctl(
+                libc::PR_GET_DUMPABLE,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+            )
+        } == 0;
+    none
+}
+
 /// Sets both limits of RLIMIT_CORE to 0, so that a crash writes no core file and the limit cannot
 /// be raised again, and returns whether they read back so.
 pub(super) fn forbid_core_dumps() -> bool {
