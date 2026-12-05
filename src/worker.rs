@@ -263,9 +263,11 @@ impl Worker {
 
     /// Sets how long every later shutdown of this worker waits for it to end by itself, and again
     /// after a termination: [`Worker::end`], its drop, and a call that failed or passed its
-    /// deadline. Less than [`Worker::LEAST_END_GRACE`] (one second) is raised to it, so that a
-    /// worker gets as long as before to wipe what it holds; a grace too long for the clock, or of
-    /// 49 days or more on Windows, waits without end.
+    /// deadline. On Windows a call ends the worker at its deadline, as nothing else stops a pipe
+    /// call that waits on it: the grace then only waits for that end. Less than
+    /// [`Worker::LEAST_END_GRACE`] (one second) is raised to it, so that a worker gets as long as
+    /// before to wipe what it holds; a grace too long for the clock, or of 49 days or more on
+    /// Windows, waits without end.
     pub fn set_end_grace(&mut self, grace: Duration) {
         self.grace = grace.max(Self::LEAST_END_GRACE);
     }

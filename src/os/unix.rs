@@ -598,6 +598,8 @@ pub(crate) fn run_on_stack<R: Send, F: FnOnce() -> R + Send>(
     struct Job<F, R> {
         work: Option<F>,
         result: Option<std::thread::Result<R>>,
+        /// Whether the stack is not locked, counted once the work starts on it.
+        unlocked: bool,
     }
 
     extern "C" fn start<F: FnOnce() -> R, R>(job: *mut libc::c_void) -> *mut libc::c_void {
@@ -605,6 +607,9 @@ pub(crate) fn run_on_stack<R: Send, F: FnOnce() -> R + Send>(
         // only this thread touches it meanwhile.
         let job = unsafe { &mut *job.cast::<Job<F, R>>() };
         if let Some(work) = job.work.take() {
+            if job.unlocked {
+                crate::memory::count_unlocked(crate::memory::Unlocked::Stack);
+            }
             job.result = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)));
         }
         ptr::null_mut()
@@ -625,12 +630,10 @@ pub(crate) fn run_on_stack<R: Send, F: FnOnce() -> R + Send>(
     if !has.covers(required) {
         return Err(StackError::NotProtected(has));
     }
-    if !has.locked {
-        crate::memory::count_unlocked(crate::memory::Unlocked::Stack);
-    }
     let mut job = Job {
         work: Some(work),
         result: None,
+        unlocked: !has.locked,
     };
     // SAFETY: the attribute is initialized before use and destroyed once; the stack pages belong
     // to `stack`, which outlives the thread because the thread is joined before it is dropped.

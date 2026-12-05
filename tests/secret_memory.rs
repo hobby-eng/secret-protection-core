@@ -1322,10 +1322,13 @@ mod linux {
         a_stack_without_a_thread_is_an_error();
     }
 
-    /// When the system gives no thread, the work does not run and the call says why. Needs a
-    /// process without CAP_SYS_RESOURCE, which the limit does not hold back.
+    /// When the system gives no thread, the work does not run and the call says why, and no
+    /// stack counts as one that held work. Needs a process without CAP_SYS_RESOURCE, which the
+    /// limit does not hold back.
     fn a_stack_without_a_thread_is_an_error() {
-        use secret_protection_core::{StackError, StackProperties, run_on_protected_stack};
+        use secret_protection_core::{
+            StackError, StackProperties, run_on_protected_stack, unlocked_counts,
+        };
         // One process or thread for this user, who has that many already.
         let limit = libc::rlimit {
             rlim_cur: 1,
@@ -1334,12 +1337,14 @@ mod linux {
         // SAFETY: setrlimit reads the struct, which lives for the call.
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &limit) }, 0);
         let mut ran = false;
+        let before = unlocked_counts();
         let refused = run_on_protected_stack(64 << 10, StackProperties::default(), || ran = true);
         assert!(
             matches!(&refused, Err(StackError::System(error)) if error.raw_os_error() == Some(libc::EAGAIN)),
             "{refused:?}"
         );
         assert!(!ran);
+        assert_eq!(unlocked_counts(), before);
     }
 }
 

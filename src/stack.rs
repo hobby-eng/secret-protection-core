@@ -215,9 +215,10 @@ pub fn with_cleared_stack_steps<S: Step, const CUSHION: usize, T>(
     done.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-/// Runs `work` below `CUSHION` bytes of this frame, never written.
+/// Runs `work` below `CUSHION` bytes of this frame, never written: a clearing that starts in this
+/// frame's caller overwrites all the work's frames, its locals among them.
 #[inline(never)]
-fn below_cushion<const CUSHION: usize, T>(work: impl FnOnce() -> T) -> T {
+pub(crate) fn below_cushion<const CUSHION: usize, T>(work: impl FnOnce() -> T) -> T {
     let cushion = [const { std::mem::MaybeUninit::<u8>::uninit() }; CUSHION];
     std::hint::black_box(&cushion);
     run(work)
@@ -448,6 +449,45 @@ mod clearing {
                 let (value, _) = crate::os::on_held_stack(256 << 10, none, || work(MARK)).unwrap();
                 assert_eq!(value, returned(MARK));
                 assert!(!stack_holds(!MARK));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// The locals of a closure that an optimized build runs in place are cleared on a held stack
+    /// too, when it returns and when it panics.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_stack_clears_the_locals_of_the_closure_itself() {
+        /// "SPC_HCL!" and "SPC_HPN!".
+        const MARK: u64 = 0x5350_435f_4843_4c21;
+        const PANIC: u64 = 0x5350_435f_4850_4e21;
+        std::thread::Builder::new()
+            .stack_size(512 << 10)
+            .spawn(|| {
+                clear_stack();
+                let none = StackProperties::default();
+                let (value, _) = crate::os::on_held_stack(256 << 10, none, || {
+                    let mut words = [black_box(inside(MARK)); 1024];
+                    black_box(&mut words);
+                    !words[5]
+                })
+                .unwrap();
+                assert_eq!(value, returned(MARK));
+                assert!(!stack_holds(!MARK));
+                let caught = std::panic::catch_unwind(|| {
+                    crate::os::on_held_stack(256 << 10, none, || {
+                        let mut words = [black_box(inside(PANIC)); 1024];
+                        black_box(&mut words);
+                        std::panic::panic_any(!words[3]);
+                    })
+                });
+                assert_eq!(
+                    caught.unwrap_err().downcast_ref::<u64>(),
+                    Some(&returned(PANIC))
+                );
+                assert!(!stack_holds(!PANIC));
             })
             .unwrap()
             .join()

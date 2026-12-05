@@ -21,7 +21,8 @@ impl TerminalState {
 
     /// Drops the input waiting unread, puts the settings back and reads them back. `ResourceBusy`
     /// while a hidden reading of this process has the terminal switched, whose own restore comes
-    /// first.
+    /// first; it holds that claim itself until the settings read back, so that a hidden reading
+    /// that starts meanwhile is refused and no restore turns the echo back on under it.
     pub fn restore(&self) -> io::Result<()> {
         self.0.restore()
     }
