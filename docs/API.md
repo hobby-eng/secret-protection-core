@@ -21,7 +21,7 @@ All application-facing types and functions are exported from the crate root, `se
 
 ## Add the dependency
 
-This guide describes version 0.3.1. The [changelog](../CHANGELOG.md) names what changed since 0.3.0, whose own [API guide](https://github.com/hobby-eng/secret-protection-core/blob/v0.3.0/docs/API.md) describes that version.
+This guide describes the coming release: what the [changelog](../CHANGELOG.md) lists as unreleased is in no published version yet, and only a git dependency on a commit that has it provides it, such as `secret-protection-core = { git = "https://github.com/hobby-eng/secret-protection-core", rev = "<commit>" }`. The recipes below install version 0.3.1, the latest release, whose own [API guide](https://github.com/hobby-eng/secret-protection-core/blob/v0.3.1/docs/API.md) describes it; they move to the new version when it is released.
 
 The crate is published on crates.io. It requires Rust 1.99 or newer and uses the 2024 edition. Its dependencies take compatible version ranges, so a program may resolve newer patch or minor releases than the versions in the repository's `Cargo.lock`, which are the ones the crate is tested with; keep the program's own lockfile.
 
