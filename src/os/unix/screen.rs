@@ -1,3 +1,4 @@
+// long: the private screen's session, its thread and the lending of its terminal, which read best together.
 //! The private screen on Unix ([`crate::PrivateScreen`]): each session's writes are made by a
 //! thread of its own, through a descriptor of the terminal it was entered on that the thread
 //! alone holds, so that no other thread's descriptor table matters. While isolation is entered on

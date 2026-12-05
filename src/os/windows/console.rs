@@ -1,3 +1,4 @@
+// long: the hidden console, its handler's slot, the private screen's console and the saved modes, which share their claims and turns.
 //! The console of a hidden line on Windows: echo, line editing and, unless kept, Ctrl+C as a
 //! signal off, the mode read back, and restored after. Only the standard handles are used; a
 //! worker has no console (`DETACHED_PROCESS`), so its parent reads the line. A console control
