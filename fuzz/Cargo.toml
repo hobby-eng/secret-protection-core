@@ -84,6 +84,15 @@ test = false
 doc = false
 bench = false
 
+# What a reader gives Secret::read_from: reads of every size, interruptions, errors and a count
+# past the room given.
+[[bin]]
+name = "reader"
+path = "fuzz_targets/reader.rs"
+test = false
+doc = false
+bench = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

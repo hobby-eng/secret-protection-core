@@ -10,7 +10,8 @@ const FIRST_BYTES: usize = 16 << 10;
 
 impl Secret {
     /// What `reader` gives to its end, at most `most` bytes, read straight into the pages of a new
-    /// buffer, with no copy in between; a full buffer is copied into one twice its size and wiped.
+    /// buffer of 16 KiB, or `most` + 1 bytes where that is less, with no copy in between; a full
+    /// buffer is copied into one twice its size, at most `most` + 1, and wiped.
     /// One byte more than `most` is `FileTooLarge`, `most` + 1 bytes read at most; a buffer the
     /// system gives no pages for is `OutOfMemory`, and one whose pages lack a guarantee in
     /// `required` is refused before a byte goes in, as `Other` carrying
