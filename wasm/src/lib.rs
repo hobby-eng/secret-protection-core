@@ -13,8 +13,8 @@ use secret_protection_core::{
 };
 
 /// The heap buffers: storing, refusing an overflow, truncating, work areas, closed secrets, the
-/// strict constructors, which refuse where nothing can be locked, typed values, and the count of
-/// each buffer written, as nothing is locked. Eight checks.
+/// strict constructors, which refuse where nothing can be locked, typed values, a work area's
+/// start at a page, and the count of each buffer written, as nothing is locked. Nine checks.
 #[unsafe(no_mangle)]
 pub extern "C" fn buffers() -> u32 {
     let before = unlocked_counts();
@@ -40,12 +40,15 @@ pub extern "C" fn buffers() -> u32 {
         && *values == [17, 23]
         && !values.is_locked()
         && SecretVec::<u16>::locked(2).is_err();
+    let aligned = [1, 100, 70_000].into_iter().all(|bytes| {
+        WorkArea::new(bytes).is_some_and(|area| area.as_slice().as_ptr().addr() % 4096 == 0)
+    });
     let after = unlocked_counts();
     let counted = after.buffers == before.buffers + 3
         && after.work_areas == before.work_areas + 1
         && after.stacks == before.stacks;
     count(&[
-        stored, overflow, truncated, work_area, closure, strict, typed, counted,
+        stored, overflow, truncated, work_area, closure, strict, typed, aligned, counted,
     ])
 }
 
