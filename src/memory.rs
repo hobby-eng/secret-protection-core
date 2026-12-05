@@ -102,7 +102,9 @@ pub fn lockable_bytes() -> Option<u64> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let status = std::fs::read("/proc/self/status").unwrap_or_default();
-        if locks_without_limit(&status) {
+        // The kernel asks the calling thread's capability, in the first user namespace.
+        let thread = std::fs::read("/proc/thread-self/status").unwrap_or_default();
+        if locks_without_limit(&thread) && first_user_namespace() {
             return None;
         }
         room(crate::os::lock_limit(), kib_field(&status, b"VmLck:"))
@@ -127,6 +129,16 @@ fn locks_without_limit(status: &[u8]) -> bool {
         .and_then(|caps| std::str::from_utf8(caps).ok())
         .and_then(|caps| u64::from_str_radix(caps.trim(), 16).ok())
         .is_some_and(|caps| caps >> CAP_IPC_LOCK & 1 == 1)
+}
+
+/// Whether the process is in the first user namespace, where alone `CAP_IPC_LOCK` lifts the
+/// limit; not where that cannot be told.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn first_user_namespace() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::os::in_first_user_namespace();
+    #[cfg(target_os = "android")]
+    false
 }
 
 /// The room under a process limit, from its use: `None` without a limit; a use that cannot be
