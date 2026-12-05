@@ -63,11 +63,11 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetProcessIdOfThread,
-    GetProcessMitigationPolicy, OpenProcessToken, OpenThread, PROCESS_MITIGATION_POLICY,
-    ProcessChildProcessPolicy, ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy,
-    ProcessImageLoadPolicy, ProcessSideChannelIsolationPolicy, ProcessSignaturePolicy,
-    SetProcessMitigationPolicy, WaitForSingleObject,
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadStackLimits,
+    GetProcessIdOfThread, GetProcessMitigationPolicy, OpenProcessToken, OpenThread,
+    PROCESS_MITIGATION_POLICY, ProcessChildProcessPolicy, ProcessDynamicCodePolicy,
+    ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, ProcessSideChannelIsolationPolicy,
+    ProcessSignaturePolicy, SetProcessMitigationPolicy, WaitForSingleObject,
 };
 use windows_sys::core::{PCWSTR, w};
 
@@ -1203,13 +1203,147 @@ pub(crate) fn open_channels() -> io::Result<crate::OpenChannels> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-/// `CreateThread` takes no stack memory from its caller, so a protected stack is not offered.
-pub(crate) fn run_on_stack<R>(
-    _bytes: usize,
-    _required: crate::StackProperties,
-    _work: impl FnOnce() -> R,
+/// The stack a protected thread takes beyond the work's bytes: the guarantee that Rust's threads
+/// keep for a stack overflow (20 KiB), the guard page and the reservation's last page under it, the
+/// margin and the step a clearing leaves free above them, and the frames above the work.
+const STACK_ROOM: usize = 64 << 10;
+
+/// Runs `work` on a new thread whose own stack, `bytes` and [`STACK_ROOM`], the thread commits,
+/// locks and keeps out of error reports before the work starts, and overwrites after it, before it
+/// ends: `CreateThread` takes no stack from its caller. The work runs only if the stack has every
+/// property in `required`.
+pub(crate) fn run_on_stack<R: Send, F: FnOnce() -> R + Send>(
+    bytes: usize,
+    required: crate::StackProperties,
+    work: F,
 ) -> Result<(R, crate::StackProperties), crate::StackError> {
-    Err(crate::StackError::Unsupported)
+    let size = bytes
+        .checked_add(STACK_ROOM)
+        .and_then(|size| size.checked_next_multiple_of(page_size()))
+        .ok_or(crate::StackError::Size)?;
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new()
+            .stack_size(size)
+            .spawn_scoped(scope, move || on_held_stack(bytes, required, work))
+            .map_err(crate::StackError::System)?;
+        thread
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// On a new thread: holds its stack, runs `work` if the stack has every property in `required`,
+/// below a cushion as `with_cleared_stack` does, and overwrites what the work left below this
+/// frame before it lets the stack go: a closure that would run in this frame runs below it.
+pub(crate) fn on_held_stack<R, F: FnOnce() -> R>(
+    bytes: usize,
+    required: crate::StackProperties,
+    work: F,
+) -> Result<(R, crate::StackProperties), crate::StackError> {
+    let held = HeldStack::new(bytes);
+    let has = held.properties();
+    if !has.covers(required) {
+        return Err(crate::StackError::NotProtected(has));
+    }
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::stack::below_cushion::<{ crate::CLEARING_CUSHION_BYTES }, R>(work)
+    }));
+    crate::clear_stack_bytes(usize::MAX);
+    drop(held);
+    match done {
+        Ok(value) => Ok((value, has)),
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+/// The calling thread's stack from its top down to where a clearing stops, committed, locked and
+/// kept out of error reports while this value lives.
+struct HeldStack {
+    /// The lowest address held, at a page.
+    start: usize,
+    /// The bytes held, up to the top of the stack; 0 where none are.
+    bytes: usize,
+    locked: bool,
+    /// How many registrations keep the bytes out of error reports.
+    excluded: usize,
+    /// How far this value moved the working set.
+    raised: usize,
+}
+
+impl HeldStack {
+    /// Holds at least `least` bytes below the caller, or none where the stack has no room for them
+    /// or its limits cannot be read.
+    #[inline(never)]
+    fn new(least: usize) -> Self {
+        let mut held = Self {
+            start: 0,
+            bytes: 0,
+            locked: false,
+            excluded: 0,
+            raised: 0,
+        };
+        let here = [0_u64; 4];
+        let here = std::hint::black_box(&raw const here) as usize;
+        // Windows commits a stack page by page as its frames first reach it: the frames of a
+        // clearing commit every page down to its floor, the frame that stops there included, and
+        // leave zeros there.
+        let cleared = crate::clear_stack_bytes(usize::MAX);
+        let step = <crate::Step4K as crate::Step>::BYTES;
+        let start = crate::stack::floor_below(here, step, 0).next_multiple_of(page_size());
+        let (mut low, mut high) = (0, 0);
+        // SAFETY: writes the calling thread's stack limits into the two locals.
+        unsafe { GetCurrentThreadStackLimits(&raw mut low, &raw mut high) };
+        let room = here
+            .checked_sub(start)
+            .is_some_and(|room| room > 0 && room >= least);
+        if cleared == 0 || !room || start <= low || here >= high {
+            return held;
+        }
+        held.start = start;
+        held.bytes = high - start;
+        let address = ptr::without_provenance_mut::<u8>(start);
+        held.raised = if isize::try_from(held.bytes).is_ok_and(move_working_set) {
+            held.bytes
+        } else {
+            0
+        };
+        // SAFETY: VirtualLock only changes how Windows keeps the committed pages of this stack.
+        held.locked = unsafe { VirtualLock(address.cast(), held.bytes) } != 0;
+        if let Some(address) = NonNull::new(address) {
+            held.excluded = exclude_from_reports(address, held.bytes);
+        }
+        held
+    }
+
+    /// What protects the stack: a process that Windows starts maps none of this one's memory.
+    fn properties(&self) -> crate::StackProperties {
+        crate::StackProperties {
+            locked: self.locked,
+            out_of_dumps: self.bytes > 0 && self.excluded == self.bytes.div_ceil(REPORT_BLOCK),
+            out_of_children: true,
+        }
+    }
+}
+
+impl Drop for HeldStack {
+    fn drop(&mut self) {
+        let start = ptr::without_provenance::<u8>(self.start);
+        for block in 0..self.excluded {
+            // SAFETY: gives back a registration `new` made for this stack.
+            unsafe {
+                WerUnregisterExcludedMemoryBlock(start.wrapping_add(block * REPORT_BLOCK).cast())
+            };
+        }
+        if self.locked {
+            // SAFETY: unlocks the pages `new` locked, which the thread still has.
+            unsafe { VirtualUnlock(start.cast(), self.bytes) };
+        }
+        if let Ok(raised) = isize::try_from(self.raised)
+            && raised > 0
+        {
+            move_working_set(-raised);
+        }
+    }
 }
 
 /// What a call observed for `protection` when it reports `outcome`, in words. Error reports
@@ -1284,9 +1418,7 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
 
 /// The lowest address of the calling thread's stack, its reservation's, guard pages included.
 pub(crate) fn stack_end(here: usize, _step: usize) -> Option<super::StackEnd> {
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThreadStackLimits, SetThreadStackGuarantee,
-    };
+    use windows_sys::Win32::System::Threading::SetThreadStackGuarantee;
     let (mut low, mut high, mut guarantee) = (0, 0, 0_u32);
     // SAFETY: writes the calling thread's stack limits into the two locals; with 0 in it,
     // SetThreadStackGuarantee changes nothing and writes the thread's guarantee.

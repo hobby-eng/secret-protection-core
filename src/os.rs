@@ -23,6 +23,8 @@ pub(crate) use apple::stack_end;
 pub(crate) use linux::stack_end;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use wasm::stack_end;
+#[cfg(all(test, windows))]
+pub(crate) use windows::on_held_stack;
 #[cfg(windows)]
 pub(crate) use windows::stack_end;
 
