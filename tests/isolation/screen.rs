@@ -977,8 +977,13 @@ pub(crate) fn screen_controlling_role() {
     let prepared = prepared.unwrap().unwrap();
     assert_eq!(entered, Ok(()), "{shown:?}");
     assert!(shown.contains("controlling words"), "{shown:?}");
+    // Only the filter's systems refuse file changes, after which nothing could open the terminal.
     #[cfg(target_os = "linux")]
-    assert!(isolation.no_file_changes, "{isolation:?}");
+    assert_eq!(
+        isolation.no_file_changes,
+        crate::support::LINUX_SECCOMP,
+        "{isolation:?}"
+    );
     if root {
         eprintln!(
             "{}a terminal's name refused to its owner, as root opens it",

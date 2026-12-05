@@ -418,6 +418,8 @@ mod clearing {
         std::thread::Builder::new()
             .stack_size(512 << 10)
             .spawn(|| {
+                // Commits the pages that the checks read.
+                clear_stack();
                 assert_eq!(work(SEEN), !SEEN);
                 assert!(stack_holds(!SEEN));
                 let none = StackProperties::default();
@@ -467,11 +469,13 @@ mod clearing {
                 || work(mark),
             );
             assert_eq!(result, !mark);
-            assert!(!stack_holds(!mark), "{} bytes", S::BYTES);
+            let left = held_at(!mark);
+            assert!(left.is_empty(), "{}", left_over::<S>(&left));
             assert_eq!(work(mark), !mark);
             assert!(stack_holds(!mark), "{} bytes", S::BYTES);
             clear_stack_steps::<S>(CLEARED_STACK_BYTES, STACK_END_MARGIN_BYTES);
-            assert!(!stack_holds(!mark), "{} bytes", S::BYTES);
+            let left = held_at(!mark);
+            assert!(left.is_empty(), "{}", left_over::<S>(&left));
         }
         cleared::<Step1K>(MARK ^ 1);
         cleared::<Step2K>(MARK ^ 2);
@@ -503,8 +507,15 @@ mod clearing {
                 .join()
                 .unwrap()
         };
+        // The same floor for the same frame; across threads the depth may differ by a step, as
+        // a new thread's stack need not start at the same place in its page.
+        let here = 0_u8;
+        let here = black_box(&raw const here) as usize;
+        let floor = |margin| floor_below(here, Step4K::BYTES, margin);
+        assert_eq!(floor(0), floor(STACK_END_MARGIN_BYTES));
         let least = on_a_small_stack(STACK_END_MARGIN_BYTES);
-        assert_eq!(on_a_small_stack(0), least);
+        let raised = on_a_small_stack(0);
+        assert!(raised.abs_diff(least) <= Step4K::BYTES, "{raised} {least}");
         let wider = on_a_small_stack(STACK_END_MARGIN_BYTES + (64 << 10));
         assert!(
             wider < least && wider + (32 << 10) <= least,
@@ -733,14 +744,50 @@ mod clearing {
     /// written to.
     #[inline(never)]
     fn stack_holds(complement: u64) -> bool {
+        !held_at(complement).is_empty()
+    }
+
+    /// The addresses of the copies of the word whose complement is `complement` in the window
+    /// below this check's frame. The word is made on another thread and kept on the heap, so that
+    /// no frame of the check holds a copy of it in the window.
+    #[inline(never)]
+    fn held_at(complement: u64) -> Vec<usize> {
+        let word = std::thread::spawn(move || Box::new((!complement).to_ne_bytes()))
+            .join()
+            .unwrap();
         let frame = 0u64;
         let end = black_box(&raw const frame) as usize;
         let mut below = vec![0u8; CLEARED_STACK_BYTES - (16 << 10)];
-        read_own(end - below.len(), &mut below);
-        let word = (!black_box(complement)).to_ne_bytes();
+        let start = end - below.len();
+        read_own(start, &mut below);
         // At every byte: 32-bit x86 aligns a `u64` to 4 bytes only, so the frames' words need not
         // start where 8-byte steps from the window's start would look.
-        below.windows(word.len()).any(|bytes| bytes == word)
+        let found = below.windows(word.len()).enumerate();
+        found
+            .filter(|(_, bytes)| *bytes == &word[..])
+            .map(|(at, _)| start + at)
+            .collect()
+    }
+
+    /// Where a clearing in steps of `S` left the copies at `held`, for a failed check: how far
+    /// below the caller's frame, and where the stack's end and the floor lie.
+    #[inline(never)]
+    fn left_over<S: Step>(held: &[usize]) -> String {
+        let here = [0_u64; 4];
+        let here = black_box(&raw const here) as usize;
+        let below: Vec<usize> = held
+            .iter()
+            .take(16)
+            .map(|at| here.wrapping_sub(*at))
+            .collect();
+        format!(
+            "{} bytes: {} copies left, {below:?} bytes below the report's frame; stack end {:?}, \
+             floor {} bytes below",
+            S::BYTES,
+            held.len(),
+            crate::os::stack_end(here, S::BYTES),
+            here.saturating_sub(floor_below(here, S::BYTES, STACK_END_MARGIN_BYTES)),
+        )
     }
 
     /// Reads `into.len()` bytes of this process's memory from `start`, through the system.
