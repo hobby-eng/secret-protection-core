@@ -14,7 +14,7 @@ All application-facing types and functions are exported from the crate root, `se
 | [Protected thread stacks](#protected-thread-stacks) | `run_on_protected_stack`, `StackProperties`, `StackRun`, `StackError`, [`with_cleared_stack`, `clear_stack`, `clear_stack_bytes`, `with_cleared_stack_steps`, `clear_stack_steps`, `Step` and `Step1K` to `Step16K`, `CLEARED_STACK_BYTES`, `STACK_END_MARGIN_BYTES`, `CLEARING_CUSHION_BYTES`](#clearing-the-calling-threads-stack)                                                                         |
 | [Input and output](#handle-input-and-output)        | `SecretLine`, `Keystroke`, `KeystrokeBytes`, `read_hidden_line`, `read_hidden_line_with`, `Reading`, `ControlKeys`, `LineEnd`, [`HiddenInput`, `CtrlC`](#keys-for-a-programs-own-editor), [`read_secret_line`, `read_secret_line_with`](#secret-lines-from-a-script), `displayable`, `displayable_os`, `undisplayable`, [`PrivateScreen`, `restore_terminal_on_signal`](#the-private-screen), `write_secret` |
 
-[Error handling and formatting](#error-handling-and-formatting) covers the standard Rust traits used by these types. [Fuzz builds](#fuzz-builds-only) expose the crate's readers to fuzz targets.
+[Error handling and formatting](#error-handling-and-formatting) covers the standard Rust traits used by these types. [Faults for tests](#faults-for-a-programs-tests) let a program's own tests see a closing refused. [Fuzz builds](#fuzz-builds-only) expose the crate's readers to fuzz targets.
 
 ## Add the dependency
 
@@ -91,7 +91,7 @@ fn main() -> Result<(), SecretError> {
 | `is_locked(&self) -> bool`, `is_out_of_dumps(&self) -> bool`, `is_out_of_children(&self) -> bool` | Report the underlying allocation properties. `is_locked()` turns false once a closing has taken the lock away, as on Windows.                                                                        |
 | `require(self, required: &[Guarantee]) -> Result<Self, SecretError>`                              | As for `Secret`; a closing that later takes the lock away, as on Windows, makes `is_locked` false after it.                                                                                          |
 
-Windows unlocks a page it makes inaccessible, and the page file can then take it, so there a lock and a closure exclude each other: `locked` keeps the lock, `with_capacity` the closure. The guard requests closure after use, including when a callback unwinds. If closure matters to the caller, check before storing a secret and after each use. If the OS refuses to open the pages and their current permissions cannot serve the operation, the process aborts. If the owner of a buffer written to cannot obtain write access to wipe it on drop, the process aborts; one never written to nor lent for writing is dropped closed.
+Windows unlocks a page it makes inaccessible, and the page file can then take it, so there a lock and a closure exclude each other: `locked` keeps the lock, `with_capacity` the closure. The guard requests closure after use, including when a callback unwinds. If closure matters to the caller, check before storing a secret and after each use. If the OS refuses to open the pages and their current permissions cannot serve the operation, the process aborts. If the owner of a buffer written to cannot obtain write access to wipe it on drop, the process aborts; one never written to nor lent for writing is dropped closed. A program's tests can have a closing refused with the feature `fault-injection` ([Faults for a program's tests](#faults-for-a-programs-tests)).
 
 ```rust
 use secret_protection_core::ClosedSecret;
@@ -684,6 +684,36 @@ fn main() -> io::Result<()> {
 ## Error handling and formatting
 
 `SecretError`, `Missing`, `WorkerError`, `StackError`, `InheritedError` and `SwapError` implement `Display` and `std::error::Error`, so callers can propagate them with `?`. Match on variants to retrieve an underlying I/O error or isolation report. `Protection` implements `Display` for human-readable labels. `Debug` hides keystroke contents but can show a line’s character count or a work area’s size. Formatting a borrowed slice or string can reveal the bytes directly. `StackRun<R>` uses the result type’s own `Debug` implementation when formatting its `value`.
+
+## Faults for a program's tests
+
+The feature `fault-injection` adds the module `fault_injection`, for a program's own tests of what it does when the system refuses something no input makes it refuse. Name it among the dev-dependencies alone: Cargo turns it on in builds of the tests and examples, and no build the program ships has it. Version 0.4.0 is the first to have it.
+
+```toml
+[dependencies]
+secret-protection-core = "0.4.0"
+
+[dev-dependencies]
+secret-protection-core = { version = "0.4.0", features = ["fault-injection"] }
+```
+
+| Function in `fault_injection`       | Contract                                                                                                                                                                                                                                                               |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `refuse_access_changes(count: u32)` | Refuses the next `count` changes of a buffer's page access on the calling thread, as the system refuses `mprotect` or `VirtualProtect` under a policy or without memory; 0 ends the refusals. Only a `ClosedSecret` changes the access of its pages. Unix and Windows. |
+
+A refused closing leaves the pages open: `is_closed()` turns false, later uses work, and the next closing counts. A refused opening that a use needs ends the process, as the system's own refusal does, and so does a refused opening for the wipe on drop of a secret written to. So ask for the refusal inside a use, where it meets the closing at its end:
+
+```rust
+use secret_protection_core::{ClosedSecret, fault_injection};
+
+#[test]
+fn a_program_that_needs_closed_pages_notices_an_open_secret() {
+    let mut secret = ClosedSecret::with_capacity(16);
+    secret.push(b"demo").unwrap();
+    secret.read(|_| fault_injection::refuse_access_changes(1));
+    assert!(!secret.is_closed());
+}
+```
 
 ## Fuzz builds only
 

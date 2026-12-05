@@ -187,6 +187,10 @@ fn commit(bytes: usize) -> Option<NonNull<u8>> {
 impl Region {
     /// Lets the pages be reached as `access` says, and returns whether Windows agreed.
     pub(crate) fn allow(self, access: Access) -> bool {
+        #[cfg(any(test, feature = "fault-injection"))]
+        if super::refused_for_a_test() {
+            return false;
+        }
         let protection = match access {
             Access::Nothing => PAGE_NOACCESS,
             Access::Read => PAGE_READONLY,

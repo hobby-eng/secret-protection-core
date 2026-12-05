@@ -6,6 +6,8 @@
 
 mod channels;
 mod display;
+#[cfg(all(feature = "fault-injection", any(unix, windows)))]
+pub mod fault_injection;
 #[cfg(fuzzing)]
 #[doc(hidden)]
 pub mod fuzzing;
