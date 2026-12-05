@@ -126,6 +126,10 @@ pub(crate) fn console_keys_role() {
     let screen = PrivateScreen::enter().unwrap();
     let refused = saved.restore().map_err(|error| error.kind());
     assert_eq!(refused, Err(std::io::ErrorKind::ResourceBusy));
+    // Stopped by a signal's handler, it holds them still, until its leave clears it.
+    secret_protection_core::restore_terminal_on_signal();
+    let stopped = saved.restore().map_err(|error| error.kind());
+    assert_eq!(stopped, Err(std::io::ErrorKind::ResourceBusy));
     screen.leave().unwrap();
     saved.restore().unwrap();
     // Ctrl+Break on the console is recorded and handed to the stop thread, and ends nothing.
