@@ -132,6 +132,8 @@ fn main() {
         #[cfg(target_os = "linux")]
         Ok("screen-prepared") => screen::screen_prepared_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Ok("screen-controlling") => screen::screen_controlling_role(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("terminal-leader") => leaving::terminal_leader_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("terminal-member") => leaving::terminal_member_role(),
@@ -462,6 +464,11 @@ fn started_and_terminal_checks() {
     run(
         "a prepared descriptor's copy is used only as it was opened",
         screen::a_prepared_copy_is_used_only_as_it_was_opened,
+    );
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    run(
+        "a terminal whose name is refused, as after su, opens as the controlling one",
+        screen::a_terminal_whose_name_is_refused_opens_as_the_controlling_one,
     );
     #[cfg(target_os = "linux")]
     run(

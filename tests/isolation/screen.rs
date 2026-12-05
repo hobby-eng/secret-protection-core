@@ -905,3 +905,88 @@ pub(crate) fn screen_tables_role() {
     assert!(shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{shown:?}");
     assert!(shown_elsewhere.is_empty(), "{shown_elsewhere:?}");
 }
+
+/// Starts the `screen-controlling` role and expects it to end well.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn a_terminal_whose_name_is_refused_opens_as_the_controlling_one() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .env(crate::ROLE, "screen-controlling")
+        .env("TERM", "xterm")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    crate::support::role_ended("screen-controlling", output.status, &output.stderr);
+}
+
+/// The `screen-controlling` role: standard error's terminal refuses its own name to the process,
+/// as after `su`, its mode set to none. Such a terminal that controls no session is refused; the
+/// session's controlling terminal opens through `/dev/tty`, and the screen shows there, on Linux
+/// entered after isolation, whose filter answers no question about the terminal.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn screen_controlling_role() {
+    let (Some((controller, terminal)), Some((_other_controller, other))) =
+        (pseudo_terminal(), pseudo_terminal())
+    else {
+        crate::support::skip_role_off_ci("no pseudo-terminal");
+    };
+    // SAFETY: setsid, signal, ioctl, fchmod, dup and dup2 take integers; the descriptors are this
+    // process's.
+    let saved_error = unsafe {
+        assert!(libc::setsid() > 0);
+        // The session ends with a hangup once the controller closes, at the end of the role.
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        #[cfg(target_vendor = "apple")]
+        let take = libc::c_ulong::from(libc::TIOCSCTTY);
+        #[cfg(not(target_vendor = "apple"))]
+        let take = libc::TIOCSCTTY;
+        assert_eq!(libc::ioctl(terminal.as_raw_fd(), take, 0), 0);
+        assert_eq!(libc::fchmod(terminal.as_raw_fd(), 0), 0);
+        assert_eq!(libc::fchmod(other.as_raw_fd(), 0), 0);
+        let saved = libc::dup(2);
+        assert!(saved >= 0);
+        assert_eq!(libc::dup2(other.as_raw_fd(), 2), 2);
+        OwnedFd::from_raw_fd(saved)
+    };
+    // Root opens a name whatever its mode: there the refusal is not made.
+    // SAFETY: geteuid takes nothing and only asks.
+    let root = unsafe { libc::geteuid() } == 0;
+    let refused = PrivateScreen::prepare().map_err(|error| error.kind());
+    // SAFETY: dup2 takes integers.
+    unsafe { libc::dup2(terminal.as_raw_fd(), 2) };
+    let prepared = PrivateScreen::prepare().map_err(|error| error.to_string());
+    #[cfg(target_os = "linux")]
+    let isolation = protect::Isolation::enter();
+    let shown_there = || -> std::io::Result<()> {
+        let screen = PrivateScreen::enter()?;
+        screen.write("controlling words")?;
+        screen.leave()
+    };
+    let entered = shown_there().map_err(|error| error.to_string());
+    // SAFETY: dup2 takes integers; standard error comes back for the checks below.
+    unsafe { libc::dup2(saved_error.as_raw_fd(), 2) };
+    let device = |descriptor: libc::c_int| {
+        // SAFETY: an all-zero `stat` is valid, and fstat writes it for the descriptor or fails.
+        let mut status: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::fstat(descriptor, &mut status) }, 0);
+        status.st_rdev
+    };
+    let shown = shown(&controller);
+    let prepared = prepared.unwrap().unwrap();
+    assert_eq!(entered, Ok(()), "{shown:?}");
+    assert!(shown.contains("controlling words"), "{shown:?}");
+    #[cfg(target_os = "linux")]
+    assert!(isolation.no_file_changes, "{isolation:?}");
+    if root {
+        eprintln!(
+            "{}a terminal's name refused to its owner, as root opens it",
+            crate::support::NOT_CHECKED
+        );
+    } else {
+        assert!(refused.is_err(), "{refused:?}");
+        // Through `/dev/tty`, whose node is not the terminal's own.
+        assert_ne!(device(prepared), device(terminal.as_raw_fd()));
+    }
+}

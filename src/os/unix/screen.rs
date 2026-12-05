@@ -25,10 +25,21 @@ static ENDPOINT: Mutex<Option<Prepared>> = Mutex::new(None);
 
 /// A prepared descriptor and the thread that opened it, which alone lends a copy of it to a
 /// session's thread: in another thread's table its number may name a description of the same
-/// terminal that another holder owns and may set to wait.
+/// terminal that another holder owns and may set to wait. With them the node of the descriptor
+/// and that of standard error's terminal, which it was checked to be when it was opened: they
+/// differ where it was opened through `/dev/tty`, which is told apart before isolation alone.
 struct Prepared {
     descriptor: OwnedFd,
     thread: ThreadId,
+    own: Node,
+    terminal: Node,
+}
+
+/// A copy of the prepared descriptor, for a session's thread, with the nodes it was opened with.
+struct LentCopy {
+    copy: OwnedFd,
+    own: Node,
+    terminal: Node,
 }
 
 /// The thread of the session up now, where one is.
@@ -109,13 +120,18 @@ pub(crate) fn screen_prepare() -> io::Result<Option<i32>> {
     let prepared = open_anew(&copy, node).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::Unsupported,
-            "standard error's terminal cannot be opened again by a name of its own",
+            "standard error's terminal opens neither by a name of its own nor as the \
+             controlling terminal",
         )
     })?;
     let number = prepared.as_raw_fd();
+    let own =
+        terminal_node(number).ok_or_else(|| io::Error::other("the terminal opened is none"))?;
     *endpoint = Some(Prepared {
         descriptor: prepared,
         thread: std::thread::current().id(),
+        own,
+        terminal: node,
     });
     Ok(Some(number))
 }
@@ -156,7 +172,14 @@ pub(crate) fn screen_open(id: usize) -> io::Result<()> {
         endpoint
             .as_ref()
             .filter(|prepared| prepared.thread == std::thread::current().id())
-            .and_then(|prepared| copy_of(prepared.descriptor.as_raw_fd()).ok())
+            .and_then(|prepared| {
+                let copy = copy_of(prepared.descriptor.as_raw_fd()).ok()?;
+                Some(LentCopy {
+                    copy,
+                    own: prepared.own,
+                    terminal: prepared.terminal,
+                })
+            })
     };
     let (opened, ready) = mpsc::channel();
     let (requests, queue) = mpsc::channel();
@@ -195,7 +218,7 @@ pub(crate) fn screen_open(id: usize) -> io::Result<()> {
 /// one to use, tells whether it could and its own number, then makes the writes asked of it, in
 /// turn, until its queue closes; the descriptor closes with it.
 fn serve(
-    lent: Option<OwnedFd>,
+    lent: Option<LentCopy>,
     opened: &mpsc::Sender<(u64, io::Result<()>)>,
     queue: &mpsc::Receiver<Request>,
 ) {
@@ -221,14 +244,15 @@ fn serve(
 }
 
 /// The session's own descriptor, in this thread's table: the prepared one's copy `lent` where it
-/// is standard error's terminal open for writing alone without waiting, else that terminal opened
-/// anew. Refused where neither is there, as after isolation without [`screen_prepare`], or on
+/// is still as it was opened, for writing alone without waiting, and standard error is still the
+/// terminal it was opened for, else that terminal opened anew. Refused where neither is there, as after isolation without [`screen_prepare`], or on
 /// another thread than the one that prepared: a copy of standard error would share its waiting
 /// writes.
-fn session_output(lent: Option<OwnedFd>) -> io::Result<OwnedFd> {
+fn session_output(lent: Option<LentCopy>) -> io::Result<OwnedFd> {
     let (copy, node) = standard_error_copy()?;
-    let output = match lent.filter(|lent| as_opened(lent, node)) {
-        Some(copy) => copy,
+    let output = match lent.filter(|lent| lent.terminal == node && as_opened(&lent.copy, lent.own))
+    {
+        Some(lent) => lent.copy,
         None => open_anew(&copy, node).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -248,10 +272,17 @@ fn open_anew(copy: &OwnedFd, node: Node) -> Option<OwnedFd> {
     reopened(copy, node, flags).filter(|opened| within_reach(opened.as_raw_fd()).is_ok())
 }
 
-/// The terminal `copy` is, whose node is `node`, opened anew with `flags` by the name it has,
-/// where the node opened is the very one; `None` where it cannot be, as where a sandbox refuses
-/// the open, or where the name stands for several terminals.
+/// The terminal `copy` is, whose node is `node`, opened anew with `flags`: by the name it has,
+/// where the node opened is the very one, else through `/dev/tty` where it is the process's
+/// controlling terminal, as after `su`, whose terminal keeps the first user's owner and mode.
+/// `None` where it cannot be, as where a sandbox refuses the open.
 pub(super) fn reopened(copy: &OwnedFd, node: Node, flags: libc::c_int) -> Option<OwnedFd> {
+    by_name(copy, node, flags).or_else(|| controlling(copy, flags))
+}
+
+/// The terminal `copy` is opened anew by the name it has, where the node opened is `node`; `None`
+/// where the name stands for several terminals.
+fn by_name(copy: &OwnedFd, node: Node, flags: libc::c_int) -> Option<OwnedFd> {
     let mut name = [0 as libc::c_char; 256];
     // SAFETY: ttyname_r writes a NUL-terminated name of at most the buffer's length into it.
     if unsafe { libc::ttyname_r(copy.as_raw_fd(), name.as_mut_ptr(), name.len()) } != 0 {
@@ -272,7 +303,36 @@ pub(super) fn reopened(copy: &OwnedFd, node: Node, flags: libc::c_int) -> Option
     (terminal_node(descriptor) == Some(node)).then_some(opened)
 }
 
-/// Whether `output` is the terminal `node` open for writing alone and without waiting.
+/// The controlling terminal opened anew with `flags` through `/dev/tty`, where `copy` is that
+/// terminal. `/dev/tty` checks no owner of the terminal itself; its node names no terminal, so
+/// the two answer instead, before the open and after it, as the controlling terminal of the
+/// process's session, which has one at most.
+fn controlling(copy: &OwnedFd, flags: libc::c_int) -> Option<OwnedFd> {
+    if !controls_session(copy.as_raw_fd()) {
+        return None;
+    }
+    // SAFETY: a NUL-terminated name, which open only reads.
+    let descriptor = unsafe { libc::open(c"/dev/tty".as_ptr(), flags) };
+    if descriptor < 0 {
+        return None;
+    }
+    // SAFETY: the descriptor just opened, which nothing else holds.
+    let opened = unsafe { OwnedFd::from_raw_fd(descriptor) };
+    (terminal_node(descriptor).is_some()
+        && controls_session(descriptor)
+        && controls_session(copy.as_raw_fd()))
+    .then_some(opened)
+}
+
+/// Whether `descriptor` is the controlling terminal of the calling process's session, which
+/// `tcgetsid` answers for that terminal alone.
+fn controls_session(descriptor: libc::c_int) -> bool {
+    // SAFETY: getsid and tcgetsid take integers and only ask.
+    let (session, terminal) = unsafe { (libc::getsid(0), libc::tcgetsid(descriptor)) };
+    session > 0 && terminal == session
+}
+
+/// Whether `output` is the node `node` open for writing alone and without waiting.
 fn as_opened(output: &OwnedFd, node: Node) -> bool {
     // SAFETY: fcntl with F_GETFL takes integers and only asks.
     let flags = unsafe { libc::fcntl(output.as_raw_fd(), libc::F_GETFL) };
