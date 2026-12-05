@@ -15,6 +15,8 @@ use crate::protect::{Secret, SecretError};
 mod hidden;
 #[cfg(any(unix, windows))]
 mod piped;
+#[cfg(any(unix, windows))]
+mod state;
 
 #[cfg(any(unix, windows))]
 pub use hidden::{CtrlC, HiddenInput};
@@ -22,6 +24,8 @@ pub use hidden::{CtrlC, HiddenInput};
 pub(crate) use piped::{DROPPED_BYTES, line_of};
 #[cfg(any(unix, windows))]
 pub use piped::{read_secret_line, read_secret_line_with};
+#[cfg(any(unix, windows))]
+pub use state::TerminalState;
 
 /// The sizes a reading of a secret works with: the stack it wipes below itself after it, the
 /// margin that wiping leaves above the stack's end, and the most bytes it drops; and what a
