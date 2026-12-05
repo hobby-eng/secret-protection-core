@@ -228,14 +228,15 @@ fn aarch64() {
     }
 }
 
-/// Zeroes p0 to p15 and sets every bit of the first-fault register, which marks nothing: a predicate
-/// of a search, as SVE's `strlen` makes, marks where a byte of the data matched.
+/// Zeroes p0 to p15: a predicate of a search, as SVE's `strlen` makes, marks where a byte of the
+/// data matched. The first-fault register, which LLVM keeps for itself, marks only how far a load
+/// reached, and stays.
 #[cfg(all(target_arch = "aarch64", not(miri)))]
 #[target_feature(enable = "sve")]
 unsafe fn sve_predicates() {
     use std::arch::asm;
-    // SAFETY: only writes the predicate registers and the first-fault one, which the C convention
-    // lets a call change, as declared.
+    // SAFETY: only writes the predicate registers, which the C convention lets a call change,
+    // declared one by one.
     unsafe {
         asm!(
             "pfalse p0.b",
@@ -254,8 +255,10 @@ unsafe fn sve_predicates() {
             "pfalse p13.b",
             "pfalse p14.b",
             "pfalse p15.b",
-            "setffr",
-            clobber_abi("C"),
+            out("p0") _, out("p1") _, out("p2") _, out("p3") _,
+            out("p4") _, out("p5") _, out("p6") _, out("p7") _,
+            out("p8") _, out("p9") _, out("p10") _, out("p11") _,
+            out("p12") _, out("p13") _, out("p14") _, out("p15") _,
             options(nostack, nomem, preserves_flags),
         );
     }
