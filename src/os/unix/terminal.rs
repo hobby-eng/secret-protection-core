@@ -47,6 +47,9 @@ const SIGNAL_KEYS: usize = 2;
 /// eighth bit of a byte, which UTF-8 needs.
 const INPUT_OFF: libc::tcflag_t = libc::BRKINT | libc::IXON | libc::IGNCR | libc::ISTRIP;
 
+/// Ctrl+C as a key, as the terminal hands it over once its signal keys are off.
+const CTRL_C: u8 = 0x03;
+
 /// Local-mode bits the terminal changes by itself, which are no settings to put back: PENDIN,
 /// which macOS sets when line editing comes back on, and FLUSHO, which Ctrl+O switches there and
 /// which drops all output while it is on.
@@ -65,6 +68,9 @@ pub(crate) struct HiddenTerminal {
     /// The most bytes a drain reads and drops: the input left before and after a reading, such as
     /// the rest of a pasted text ([`crate::Reading::dropped`]).
     dropped: usize,
+    /// A Ctrl+C that the opening's drain found among the keys it dropped, typed once the switch
+    /// had made it a key: it comes first, as the person meant to cancel.
+    ctrl_c_kept: bool,
     /// Whether the switch was done: before, a handler's restore can be followed by the switch's
     /// next step, which hides the terminal again.
     opened: bool,
@@ -208,6 +214,7 @@ impl HiddenTerminal {
             original,
             draining: None,
             dropped,
+            ctrl_c_kept: false,
             opened: false,
             restored: false,
             lease: HANDLER.claim(input, &original, node),
@@ -233,7 +240,7 @@ impl HiddenTerminal {
         // Keys waiting now, which the terminal may have shown or another program put in, are no
         // part of the line: read and dropped without waiting, those still on their way included.
         // A failed drain is not tried again on the way out, which would drop more than allowed.
-        if !terminal.drain() {
+        let Some(ctrl_c) = terminal.drain() else {
             // A handler's restore stops the drain.
             if terminal.cancelled_by_signal() {
                 return Err(io::ErrorKind::Interrupted.into());
@@ -241,7 +248,8 @@ impl HiddenTerminal {
             return Err(io::Error::other(
                 "the input waiting before the reading could not be dropped; nothing was read",
             ));
-        }
+        };
+        terminal.ctrl_c_kept = ctrl_c;
         terminal.draining = Some(hidden);
         hidden.c_cc[libc::VMIN] = 1;
         if terminal.cancelled_by_signal() {
@@ -298,6 +306,10 @@ impl HiddenTerminal {
     pub(crate) fn next_char(&mut self, interruptible: bool) -> io::Result<Option<char>> {
         let (input, lease) = (self.input, self.lease);
         let cancelled = move || cancelled_in(lease);
+        if self.ctrl_c_kept && !cancelled() {
+            self.ctrl_c_kept = false;
+            return Ok(Some(char::from(CTRL_C)));
+        }
         let mut first = true;
         crate::input::utf8_char(|byte| {
             loop {
@@ -339,6 +351,9 @@ impl HiddenTerminal {
     /// short as `Interrupted`; after a restore by a signal handler it ends `Interrupted` too, at
     /// once on the handler's thread, else within 100 ms.
     pub(crate) fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
+        if self.ctrl_c_kept && !self.cancelled_by_signal() {
+            return Ok(true);
+        }
         let deadline = Instant::now().checked_add(wait);
         loop {
             let blocked = SignalsBlocked::new()?;
@@ -391,7 +406,7 @@ impl HiddenTerminal {
         let drained = self.draining.is_none_or(|draining| {
             set(self.input, &draining).is_ok()
                 && switched(self.input, &draining).is_ok()
-                && self.drain()
+                && self.drain().is_some()
         });
         // A handler that ran during the drain stopped it.
         if self.cancelled_by_signal() {
@@ -445,7 +460,7 @@ impl HiddenTerminal {
     /// Reads and drops up to its `dropped` bytes, with reads that do not wait (VMIN 0), and says
     /// whether it reached the end of what was waiting. On Linux such a read first takes in the
     /// input still on its way to the terminal.
-    fn drain(&mut self) -> bool {
+    fn drain(&mut self) -> Option<bool> {
         let lease = self.lease;
         drop_waiting(self.input, self.dropped, move || cancelled_in(lease))
     }
@@ -610,24 +625,26 @@ fn wait_readable(
     }
 }
 
-/// Reads and drops what waits on `input`, never more than `budget` bytes, and says whether that
-/// was all of it: with the budget spent, input still waiting, which `poll` sees without reading
-/// it, makes the answer false. So does `stop`, asked before each read: a signal handler that put
-/// the settings back has left a terminal whose reads wait for a whole line.
-fn drop_waiting(input: RawFd, budget: usize, stop: impl Fn() -> bool) -> bool {
+/// Reads and drops what waits on `input`, never more than `budget` bytes, and says whether a
+/// Ctrl+C was among them, `None` where that was not all of it: with the budget spent, input still
+/// waiting, which `poll` sees without reading it, makes the answer `None`. So does `stop`, asked
+/// before each read: a signal handler that put the settings back has left a terminal whose reads
+/// wait for a whole line.
+fn drop_waiting(input: RawFd, budget: usize, stop: impl Fn() -> bool) -> Option<bool> {
     let mut sink = Zeroizing::new([0u8; 256]);
     let mut left = budget;
+    let mut ctrl_c = false;
     loop {
         // From the look at the mark through the read every signal waits: a handler of this thread
         // runs between reads only, never puts the terminal back between the look and the read.
         let Ok(blocked) = SignalsBlocked::new() else {
-            return false;
+            return None;
         };
         if stop() {
-            return false;
+            return None;
         }
         if left == 0 {
-            return !waiting(input);
+            return (!waiting(input)).then_some(ctrl_c);
         }
         let most = sink.len().min(left);
         // SAFETY: read writes at most `most` bytes, within the buffer, which lives for the call.
@@ -635,13 +652,21 @@ fn drop_waiting(input: RawFd, budget: usize, stop: impl Fn() -> bool) -> bool {
         let error = io::Error::last_os_error();
         drop(blocked);
         match usize::try_from(read) {
-            Ok(0) => return true,
-            Ok(read) => left = left.saturating_sub(read),
+            Ok(0) => return Some(ctrl_c),
+            Ok(read) => {
+                // Every byte looked at, without stopping at the first: the others may be a
+                // secret typed ahead.
+                let bytes = sink.get(..read).unwrap_or_default();
+                ctrl_c |= bytes
+                    .iter()
+                    .fold(false, |seen, &byte| seen | (byte == CTRL_C));
+                left = left.saturating_sub(read);
+            }
             Err(_) => match error.kind() {
                 io::ErrorKind::Interrupted => {}
                 // Nothing waiting, where another program set the input not to wait.
-                io::ErrorKind::WouldBlock => return true,
-                _ => return false,
+                io::ErrorKind::WouldBlock => return Some(ctrl_c),
+                _ => return None,
             },
         }
     }
@@ -1474,6 +1499,35 @@ mod tests {
         Ok(())
     }
 
+    /// A Ctrl+C typed while the opening drops the keys waiting, once the switch has made it a key,
+    /// comes first, so that the reading is cancelled as the person meant; the rest goes. Without
+    /// one nothing comes.
+    #[test]
+    fn a_ctrl_c_among_the_keys_dropped_at_the_opening_comes_first() -> io::Result<()> {
+        let _one = one_reading();
+        for (typed, kept) in [(&b"ab\x03cd"[..], true), (&b"abcd"[..], false)] {
+            let (controller, terminal) = pseudo_terminal();
+            // The keys reach the queue as the switch leaves the terminal: as bytes, no signal.
+            let mut keys = settings(terminal.as_raw_fd())?;
+            keys.c_lflag &= !(libc::ISIG | libc::ICANON | libc::ECHO);
+            set(terminal.as_raw_fd(), &keys)?;
+            type_keys(&controller, typed);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while usize::try_from(waiting(&terminal)).unwrap_or(0) < typed.len() {
+                assert!(Instant::now() < deadline, "the keys did not arrive");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut hidden = hidden(&terminal)?;
+            assert_eq!(hidden.key_within(Duration::ZERO)?, kept, "{typed:?}");
+            if kept {
+                assert_eq!(hidden.next_char(false)?, Some('\u{3}'));
+                assert!(!hidden.key_within(Duration::ZERO)?);
+            }
+            hidden.restore()?;
+        }
+        Ok(())
+    }
+
     /// A drain drops input below its budget or just at it whole, and with more waiting it fails
     /// and leaves the rest unread: it never drops more than it may.
     #[test]
@@ -1488,7 +1542,7 @@ mod tests {
             }
             writer.write_all(&vec![b'x'; written])?;
             assert_eq!(
-                drop_waiting(reader.as_raw_fd(), 1000, || false),
+                drop_waiting(reader.as_raw_fd(), 1000, || false).is_some(),
                 whole,
                 "{written}"
             );
@@ -1678,11 +1732,14 @@ mod tests {
             libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
         }
         type_keys(&writer, b"k");
-        assert!(!drop_waiting(
-            reader.as_raw_fd(),
-            crate::Reading::LEAST_DROPPED_BYTES,
-            || true
-        ));
+        assert!(
+            drop_waiting(
+                reader.as_raw_fd(),
+                crate::Reading::LEAST_DROPPED_BYTES,
+                || true
+            )
+            .is_none()
+        );
         assert_eq!(waiting(&reader), 1);
     }
 

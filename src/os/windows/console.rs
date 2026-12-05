@@ -25,9 +25,9 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Console::{
     CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
     ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
-    FlushConsoleInputBuffer, GetConsoleMode, GetStdHandle, INPUT_RECORD, KEY_EVENT,
-    PeekConsoleInputW, ReadConsoleInputW, ReadConsoleW, STD_ERROR_HANDLE, STD_HANDLE,
-    STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode, WriteConsoleW,
+    FlushConsoleInputBuffer, GetConsoleMode, GetNumberOfConsoleInputEvents, GetStdHandle,
+    INPUT_RECORD, KEY_EVENT, PeekConsoleInputW, ReadConsoleInputW, ReadConsoleW, STD_ERROR_HANDLE,
+    STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode, WriteConsoleW,
 };
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
@@ -134,6 +134,9 @@ pub(crate) struct HiddenTerminal {
     restored: bool,
     /// Whether the switch read back, after which input is dropped on the way out too.
     switched: bool,
+    /// A Ctrl+C that the opening's flush dropped, typed once the switch had made it a key: it
+    /// comes first, as the person meant to cancel.
+    ctrl_c_kept: bool,
     /// The lease of the mode a console handler puts back, where it holds it.
     lease: Option<u64>,
 }
@@ -234,6 +237,7 @@ impl HiddenTerminal {
             original,
             restored: false,
             switched: false,
+            ctrl_c_kept: false,
             lease,
         };
         // Looked at once the claim is up, which a panic hook that seals later finds and puts back.
@@ -271,7 +275,9 @@ impl HiddenTerminal {
             }
             console.switched = true;
             // The keys waiting now, which the console may have shown, or that another program
-            // put in, are no part of the line: a console that cannot drop them is refused.
+            // put in, are no part of the line: a console that cannot drop them is refused. A
+            // Ctrl+C among them is looked for first.
+            console.ctrl_c_kept = ctrl_c_waiting(input);
             // SAFETY: the console input handle of this process.
             if unsafe { FlushConsoleInputBuffer(input) } == 0 {
                 let error = io::Error::last_os_error();
@@ -324,6 +330,10 @@ impl HiddenTerminal {
     pub(crate) fn next_char(&mut self, interruptible: bool) -> io::Result<Option<char>> {
         let mut first = true;
         let lease = self.lease;
+        if self.ctrl_c_kept && !cancelled(lease) {
+            self.ctrl_c_kept = false;
+            return Ok(Some(CTRL_C));
+        }
         crate::input::utf16_char(|unit| {
             loop {
                 if cancelled(lease) {
@@ -376,6 +386,9 @@ impl HiddenTerminal {
     /// a key let go or the window resized, is read and dropped on the way, 64 records at a time
     /// between looks at the time and at a console handler's restore.
     pub(crate) fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
+        if self.ctrl_c_kept && !cancelled(self.lease) {
+            return Ok(true);
+        }
         let deadline = Instant::now().checked_add(wait);
         loop {
             if cancelled(self.lease) {
@@ -590,7 +603,50 @@ pub(crate) fn restore_on_signal() {
     }
 }
 
+/// Ctrl+C as a key, as the console hands it over without its own handling of it.
+const CTRL_C: char = '\u{3}';
+
+/// The most records the opening looks at for a Ctrl+C before it drops them all.
+const RECORDS_LOOKED_AT: u32 = 1 << 16;
+
+/// Whether a key press of Ctrl+C waits among the console's input records: looked at, not taken,
+/// each one, and wiped after, as the others may be a secret typed ahead.
+fn ctrl_c_waiting(input: HANDLE) -> bool {
+    let mut count = 0;
+    // SAFETY: writes the number of records waiting into a local.
+    if unsafe { GetNumberOfConsoleInputEvents(input, &mut count) } == 0 || count == 0 {
+        return false;
+    }
+    let mut records: Vec<Record> = (0..count.min(RECORDS_LOOKED_AT))
+        .map(|_| Record::new())
+        .collect();
+    let mut read = 0;
+    // SAFETY: room for as many records as asked, a `Record` being an INPUT_RECORD alone, which
+    // live for the call.
+    let looked = unsafe {
+        PeekConsoleInputW(
+            input,
+            records.as_mut_ptr().cast(),
+            u32::try_from(records.len()).unwrap_or(0),
+            &mut read,
+        )
+    } != 0;
+    let read = usize::try_from(read).unwrap_or(0);
+    looked
+        && records.iter().take(read).fold(false, |seen, record| {
+            // SAFETY: a key event's record holds a key event, read in place; its character, as
+            // UTF-16, is a plain unit.
+            let ctrl_c = u32::from(record.0.EventType) == KEY_EVENT
+                && unsafe {
+                    let key = &record.0.Event.KeyEvent;
+                    key.bKeyDown != 0 && key.uChar.UnicodeChar == CTRL_C as u16
+                };
+            seen | ctrl_c
+        })
+}
+
 /// An input record whose bytes are wiped when it goes: the next key looked at is a secret's.
+#[repr(transparent)]
 struct Record(INPUT_RECORD);
 
 impl Record {
