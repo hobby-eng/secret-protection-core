@@ -113,6 +113,8 @@ pub struct Secret {
     /// Whether a byte could have been written. Pages never written still hold the zeros they came
     /// with, and are left untouched, so that a large buffer let go on a failure commits no memory.
     written: bool,
+    /// Whether the buffer is counted among those that held a secret unlocked.
+    counted: bool,
 }
 
 impl Secret {
@@ -125,6 +127,7 @@ impl Secret {
             capacity: bytes,
             len: 0,
             written: false,
+            counted: false,
         }
     }
 
@@ -152,6 +155,7 @@ impl Secret {
             .filter(|&end| end <= self.capacity)
             .ok_or(full)?;
         self.written |= !bytes.is_empty();
+        self.count_if_unlocked(self.is_locked());
         self.pages.as_mut_slice()[self.len..end].copy_from_slice(bytes);
         self.len = end;
         Ok(())
@@ -227,6 +231,7 @@ impl Secret {
             capacity: bytes,
             len: 0,
             written: false,
+            counted: false,
         })
     }
 
@@ -240,13 +245,25 @@ impl Secret {
             capacity: bytes,
             len: bytes,
             written: false,
+            counted: false,
         })
     }
 
     /// The bytes pushed so far, to change in place; as a slice, they cannot outgrow the buffer.
     pub fn as_mut_bytes(&mut self) -> &mut [u8] {
         self.written = true;
+        self.count_if_unlocked(self.is_locked());
         &mut self.pages.as_mut_slice()[..self.len]
+    }
+
+    /// Counts the buffer once among those that held a secret in pages not locked
+    /// ([`crate::unlocked_counts`]): written to, where `locked` is false; not in a child of
+    /// `fork`, where the pages are its parent's.
+    fn count_if_unlocked(&mut self, locked: bool) {
+        if self.written && !locked && !self.counted && self.pages.here() {
+            self.counted = true;
+            crate::memory::count_unlocked(crate::memory::Unlocked::Buffer);
+        }
     }
 }
 
@@ -307,6 +324,9 @@ impl WorkArea {
 
     /// The bytes of the area, to change in place.
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        if !self.writable_borrowed && !self.is_locked() && self.pages.here() {
+            crate::memory::count_unlocked(crate::memory::Unlocked::WorkArea);
+        }
         self.writable_borrowed = true;
         self.pages.as_mut_slice()
     }

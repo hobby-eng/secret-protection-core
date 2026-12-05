@@ -161,18 +161,29 @@ mod heap {
     pub(super) struct Typed<T: Zeroize> {
         values: Vec<T>,
         capacity: usize,
+        /// Whether a value was ever put in, which counts the room among the unlocked.
+        used: bool,
     }
 
     impl<T: Zeroize> Typed<T> {
         pub(super) fn try_new(capacity: usize) -> Option<Self> {
             let mut values = Vec::new();
             values.try_reserve_exact(capacity).ok()?;
-            Some(Self { values, capacity })
+            Some(Self {
+                values,
+                capacity,
+                used: false,
+            })
         }
 
         pub(super) fn push(&mut self, value: T) -> Result<(), T> {
             if self.values.len() == self.capacity {
                 return Err(value);
+            }
+            // The heap is never locked: the first value counts ([`crate::unlocked_counts`]).
+            if !self.used {
+                self.used = true;
+                crate::memory::count_unlocked(crate::memory::Unlocked::Buffer);
             }
             self.values.push(value);
             Ok(())

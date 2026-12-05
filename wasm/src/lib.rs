@@ -8,13 +8,16 @@ use secret_protection_core::{
     ClosedSecret, InheritedError, Isolation, Keep, Keystroke, Options, STACK_END_MARGIN_BYTES,
     Secret, SecretLine, SecretVec, StackError, StackProperties, Step1K, Step2K, Step4K, Step8K,
     Step16K, SwapError, WorkArea, Worker, WorkerError, clear_stack_bytes, clear_stack_steps,
-    close_inherited, open_channels, run_on_protected_stack, unencrypted_swap, with_cleared_stack,
+    close_inherited, open_channels, run_on_protected_stack, unencrypted_swap, unlocked_counts,
+    with_cleared_stack,
 };
 
 /// The heap buffers: storing, refusing an overflow, truncating, work areas, closed secrets, the
-/// strict constructors, which refuse where nothing can be locked, and typed values. Seven checks.
+/// strict constructors, which refuse where nothing can be locked, typed values, and the count of
+/// each buffer written, as nothing is locked. Eight checks.
 #[unsafe(no_mangle)]
 pub extern "C" fn buffers() -> u32 {
+    let before = unlocked_counts();
     let mut secret = Secret::with_capacity(8);
     let stored = secret.push(b"public").is_ok() && secret.as_bytes() == b"public";
     let overflow = secret.push(b"xab").is_err() && secret.as_bytes() == b"public";
@@ -37,8 +40,12 @@ pub extern "C" fn buffers() -> u32 {
         && *values == [17, 23]
         && !values.is_locked()
         && SecretVec::<u16>::locked(2).is_err();
+    let after = unlocked_counts();
+    let counted = after.buffers == before.buffers + 3
+        && after.work_areas == before.work_areas + 1
+        && after.stacks == before.stacks;
     count(&[
-        stored, overflow, truncated, work_area, closure, strict, typed,
+        stored, overflow, truncated, work_area, closure, strict, typed, counted,
     ])
 }
 

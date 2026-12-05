@@ -1247,6 +1247,9 @@ pub(crate) fn on_held_stack<R, F: FnOnce() -> R>(
     if !has.covers(required) {
         return Err(crate::StackError::NotProtected(has));
     }
+    if !has.locked {
+        crate::memory::count_unlocked(crate::memory::Unlocked::Stack);
+    }
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::stack::below_cushion::<{ crate::CLEARING_CUSHION_BYTES }, R>(work)
     }));
