@@ -90,7 +90,18 @@ pub(super) fn secret_pages(bytes: usize) -> Option<NonNull<u8>> {
         super::unix::release(start, bytes);
         return None;
     }
+    SECRET_MEMORY_GIVEN.store(true, Ordering::Relaxed);
     Some(start)
+}
+
+/// Whether the kernel ever gave this process secret memory: from then on ordinary pages are a
+/// lesser kind for a secret.
+#[cfg(target_os = "linux")]
+static SECRET_MEMORY_GIVEN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+pub(super) fn secret_memory_given() -> bool {
+    SECRET_MEMORY_GIVEN.load(Ordering::Relaxed)
 }
 
 #[cfg(target_os = "linux")]

@@ -66,7 +66,7 @@ impl ClosedSecret {
         Self::closing(secret, locked)
     }
 
-    fn closing(secret: Secret, keeps_lock: bool) -> Self {
+    fn closing(mut secret: Secret, keeps_lock: bool) -> Self {
         // New pages allow reading and writing until the system agrees to close them.
         let mut state = State {
             access: Access::ReadWrite,
