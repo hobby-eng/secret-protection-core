@@ -1,0 +1,62 @@
+//! The stop signals in a process of their own: recorded, handed to the thread of
+//! `on_stop_signal`, Ctrl+Z as a request or as Ctrl+C, and passed on to a command.
+#![allow(unsafe_code, reason = "raise is a foreign function")]
+
+use std::process::Command;
+use std::sync::Mutex;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use secret_protection_core::{
+    StopHandling, StopSignal, Suspend, forget_cancel, on_stop_signal, own_program,
+    run_passing_stop_signals, stop_signal, suspend_requested,
+};
+
+fn raise(signal: libc::c_int) {
+    // SAFETY: raise takes a signal number; the handlers installed take it.
+    assert_eq!(unsafe { libc::raise(signal) }, 0);
+}
+
+pub(crate) fn stop_signals_role() {
+    StopHandling::new().install().unwrap();
+    let (sender, received) = mpsc::channel();
+    let sender = Mutex::new(sender);
+    on_stop_signal(move |signal| {
+        let _ = sender.lock().unwrap().send(signal);
+    })
+    .unwrap();
+    let next = || received.recv_timeout(Duration::from_secs(5)).unwrap();
+    // Ctrl+Z as a request: the program is asked, nothing is recorded.
+    raise(libc::SIGTSTP);
+    assert!(suspend_requested());
+    assert_eq!(stop_signal(), None);
+    // Ctrl+Z as Ctrl+C: recorded as an interrupt, which a cancel forgets.
+    StopHandling::new()
+        .suspend(Suspend::AsInterrupt)
+        .install()
+        .unwrap();
+    raise(libc::SIGTSTP);
+    assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
+    assert_eq!(next(), StopSignal::Interrupt);
+    forget_cancel();
+    assert_eq!(stop_signal(), None);
+    // SIGTERM is recorded and stays through a forgotten cancel.
+    raise(libc::SIGTERM);
+    assert_eq!(stop_signal(), Some(StopSignal::Terminate));
+    assert_eq!(next(), StopSignal::Terminate);
+    forget_cancel();
+    assert_eq!(stop_signal(), Some(StopSignal::Terminate));
+    // A command started after it gets it at once, and ends by it.
+    let mut command = Command::new(own_program().unwrap());
+    command.env(crate::ROLE, "stop-waiter");
+    let end = run_passing_stop_signals(&mut command).unwrap();
+    assert_eq!(end.signal(), Some(libc::SIGTERM), "{end:?}");
+    assert_eq!((end.code(), end.killed()), (143, true));
+    assert_eq!(end.stop_signal(), Some(StopSignal::Terminate));
+}
+
+/// Waits for a signal that ends it.
+pub(crate) fn stop_waiter_role() {
+    std::thread::sleep(Duration::from_secs(30));
+    std::process::exit(1);
+}

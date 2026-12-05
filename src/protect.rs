@@ -16,7 +16,10 @@ mod folder;
 mod options;
 mod patience;
 mod read;
+mod strict;
 mod vec;
+#[cfg(windows)]
+mod windows_folder;
 
 pub use closed::ClosedSecret;
 #[cfg(unix)]
@@ -25,7 +28,10 @@ pub use options::{Missing, Options, Outcome, Protection};
 #[cfg(target_os = "linux")]
 pub(crate) use patience::fork_patience;
 pub use patience::{LEAST_FORK_PATIENCE, raise_fork_patience};
+pub use strict::{StrictError, strict, strict_refused, strict_required};
 pub use vec::SecretVec;
+#[cfg(windows)]
+pub use windows_folder::WritableFolder;
 
 /// What a buffer's pages may be required to have before a secret goes in: `require` on
 /// [`Secret`], [`SecretVec`], [`WorkArea`] and [`ClosedSecret`] checks them in one call.
@@ -101,6 +107,24 @@ impl fmt::Display for SecretError {
 
 impl std::error::Error for SecretError {}
 
+/// Whether strict work on this thread may put a secret in `pages` ([`strict`]).
+fn admit(pages: &Pages) -> Result<(), SecretError> {
+    strict::admit(
+        pages.is_locked(),
+        pages.is_out_of_dumps(),
+        pages.is_out_of_children(),
+    )
+}
+
+/// [`admit`] for a constructor that answers no error: a refusal ends the strict work.
+fn admit_or_end(pages: &Pages) {
+    strict::admit_or_end(
+        pages.is_locked(),
+        pages.is_out_of_dumps(),
+        pages.is_out_of_children(),
+    );
+}
+
 /// A buffer for a secret in pages of its own: locked, out of core dumps and child processes where
 /// the system allows, between guard pages (a heap buffer in WebAssembly), wiped on drop once
 /// written to or lent for writing, never grown. A locked page or less is then kept, wiped, for the
@@ -122,9 +146,11 @@ impl Secret {
     /// An empty buffer that holds up to `bytes` bytes. Like a `Vec`, it ends the process when the
     /// system has no memory for it.
     pub fn with_capacity(bytes: usize) -> Self {
+        // mmap and VirtualAlloc refuse a length of zero.
+        let pages = Pages::new(bytes.max(1));
+        admit_or_end(&pages);
         Self {
-            // mmap and VirtualAlloc refuse a length of zero.
-            pages: Pages::new(bytes.max(1)),
+            pages,
             capacity: bytes,
             len: 0,
             written: false,
@@ -227,6 +253,7 @@ impl Secret {
     /// check [`Secret::is_locked`].
     pub fn try_with_capacity(bytes: usize) -> Result<Self, SecretError> {
         let pages = Pages::try_new(bytes.max(1)).ok_or(SecretError::NoMemory)?;
+        admit(&pages)?;
         Ok(Self {
             pages,
             capacity: bytes,
@@ -241,6 +268,7 @@ impl Secret {
     /// Pages that could not be locked are taken, as by `zeroed`: check [`Secret::is_locked`].
     pub fn try_zeroed(bytes: usize) -> Result<Self, SecretError> {
         let pages = Pages::try_new(bytes.max(1)).ok_or(SecretError::NoMemory)?;
+        admit(&pages)?;
         Ok(Self {
             pages,
             capacity: bytes,
@@ -300,7 +328,9 @@ pub struct WorkArea {
 impl WorkArea {
     /// A work area of `bytes` bytes, at least one, or `None` when the system refuses the pages.
     pub fn new(bytes: usize) -> Option<Self> {
-        Pages::work_area(bytes.max(1)).map(|pages| Self {
+        let pages = Pages::work_area(bytes.max(1))?;
+        admit(&pages).ok()?;
+        Some(Self {
             pages,
             writable_borrowed: false,
         })
@@ -311,7 +341,12 @@ impl WorkArea {
     /// such as the memory of a password hash, often exceeds the lock limit; a program that requires
     /// it locked then stops before it reads the secret, rather than computing with less memory.
     pub fn locked(bytes: usize) -> Result<Self, SecretError> {
-        let area = Self::new(bytes).ok_or(SecretError::NoMemory)?;
+        let pages = Pages::work_area(bytes.max(1)).ok_or(SecretError::NoMemory)?;
+        admit(&pages)?;
+        let area = Self {
+            pages,
+            writable_borrowed: false,
+        };
         if area.is_locked() {
             Ok(area)
         } else {
@@ -496,8 +531,9 @@ impl Isolation {
     /// `folders`, and nowhere else: [`Protection::FolderWrites`]. Each folder must still be the
     /// new, empty one [`WritableFolder::create`] made, and this must be the process's first
     /// isolation, as a later layer only narrows what an earlier one allows. Linux and macOS;
-    /// docs/API.md lists the calls let through.
-    #[cfg(unix)]
+    /// docs/API.md lists the calls let through. On Windows the low integrity level writes where
+    /// the folders' low label allows it, and in other low-labelled places too.
+    #[cfg(any(unix, windows))]
     pub fn enter_with_folders(options: Options, folders: &[&WritableFolder]) -> Self {
         crate::os::enter_granting(options, folders)
     }

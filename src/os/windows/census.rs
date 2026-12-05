@@ -1,0 +1,380 @@
+//! The census of open channels on Windows: the handles through which the process could still
+//! reach a file, a pipe, a socket, a device, shared memory or another process, and its views of
+//! shared memory it can write.
+#![allow(
+    unsafe_code,
+    reason = "NtQueryInformationProcess, NtQueryObject, GetFileType, VirtualQuery and the other \
+              calls are foreign functions"
+)]
+
+use std::collections::HashMap;
+use std::io;
+use std::ptr;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use windows_sys::Wdk::Foundation::NtQueryObject;
+use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
+use windows_sys::Win32::Foundation::{HANDLE, STATUS_INFO_LENGTH_MISMATCH};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileInformationByHandle, GetFileType,
+};
+use windows_sys::Win32::System::Console::{
+    GetConsoleMode, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+};
+use windows_sys::Win32::System::Memory::{
+    MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualQuery,
+};
+use windows_sys::Win32::System::Pipes::GetNamedPipeInfo;
+use windows_sys::Win32::System::ProcessStatus::K32GetMappedFileNameW;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, GetProcessId, GetProcessIdOfThread,
+};
+
+use crate::{Channel, ChannelKind, OpenChannels, SharedMapping};
+
+/// PROCESSINFOCLASS's ProcessHandleInformation (Windows 8 and later).
+const PROCESS_HANDLE_INFORMATION: i32 = 51;
+/// OBJECT_INFORMATION_CLASS's ObjectTypeInformation.
+const OBJECT_TYPE_INFORMATION: i32 = 2;
+/// How long the files' kinds may take: a query of a file opened for synchronous calls waits while
+/// another thread waits on it, such as on a pipe or a console read.
+const FILE_QUERIES: Duration = Duration::from_secs(2);
+/// The access rights that write: FILE_WRITE_DATA, FILE_APPEND_DATA, GENERIC_ALL and
+/// GENERIC_WRITE for a file; SECTION_MAP_WRITE for shared memory; KEY_SET_VALUE and
+/// KEY_CREATE_SUB_KEY for a registry key; PROCESS_VM_WRITE, PROCESS_CREATE_THREAD and
+/// PROCESS_DUP_HANDLE for a process; THREAD_SET_CONTEXT for a thread.
+const FILE_WRITES: u32 = 0x2 | 0x4 | 0x1000_0000 | 0x4000_0000;
+const SECTION_WRITES: u32 = 0x2 | 0x1000_0000 | 0x4000_0000;
+const KEY_WRITES: u32 = 0x2 | 0x4 | 0x1000_0000 | 0x4000_0000;
+const PROCESS_WRITES: u32 = 0x20 | 0x2 | 0x40 | 0x1000_0000;
+const THREAD_WRITES: u32 = 0x10 | 0x1000_0000;
+
+/// PROCESS_HANDLE_TABLE_ENTRY_INFO of the Windows headers.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Entry {
+    handle: HANDLE,
+    handle_count: usize,
+    pointer_count: usize,
+    granted_access: u32,
+    object_type_index: u32,
+    handle_attributes: u32,
+    reserved: u32,
+}
+
+/// The process's handles with their type index and rights; `None` where Windows cannot list them.
+fn handles() -> Option<Vec<Entry>> {
+    let mut buffer: Vec<u64> = vec![0; 4096];
+    for _ in 0..8 {
+        let bytes = u32::try_from(buffer.len() * 8).ok()?;
+        let mut needed = 0_u32;
+        // SAFETY: the call writes at most `bytes` into the buffer, which lives for it, and the
+        // length it needed.
+        let status = unsafe {
+            NtQueryInformationProcess(
+                GetCurrentProcess(),
+                PROCESS_HANDLE_INFORMATION,
+                buffer.as_mut_ptr().cast(),
+                bytes,
+                &raw mut needed,
+            )
+        };
+        if status == STATUS_INFO_LENGTH_MISMATCH {
+            buffer.resize(usize::try_from(needed).ok()? / 8 + 1024, 0);
+            continue;
+        }
+        if status < 0 {
+            return None;
+        }
+        // The snapshot: the number of handles and a word reserved, then the entries.
+        let count = usize::try_from(buffer[0]).ok()?;
+        let entries = buffer.as_ptr().wrapping_add(2).cast::<Entry>();
+        let room = (buffer.len() - 2) * 8 / size_of::<Entry>();
+        if count > room {
+            return None;
+        }
+        // SAFETY: the call wrote `count` entries after the two words, within the buffer.
+        return Some(unsafe { std::slice::from_raw_parts(entries, count) }.to_vec());
+    }
+    None
+}
+
+/// UNICODE_STRING of the Windows headers.
+#[repr(C)]
+struct UnicodeString {
+    /// In bytes.
+    length: u16,
+    room: u16,
+    text: *const u16,
+}
+
+/// The name of the type of the object behind `handle`, such as "File" or "Section".
+fn type_name(handle: HANDLE) -> Option<String> {
+    let mut buffer = [0_u64; 128];
+    let mut needed = 0_u32;
+    // SAFETY: the call writes at most the buffer's length into it, which lives for the call.
+    let status = unsafe {
+        NtQueryObject(
+            handle,
+            OBJECT_TYPE_INFORMATION,
+            buffer.as_mut_ptr().cast(),
+            size_of::<[u64; 128]>() as u32,
+            &raw mut needed,
+        )
+    };
+    if status < 0 {
+        return None;
+    }
+    // OBJECT_TYPE_INFORMATION begins with the name, whose text lies in the same buffer.
+    // SAFETY: the call wrote the struct at the buffer's start, aligned for it.
+    let name = unsafe { &*buffer.as_ptr().cast::<UnicodeString>() };
+    let length = usize::from(name.length / 2);
+    let start = buffer.as_ptr().addr();
+    let end = start + size_of::<[u64; 128]>();
+    let at = name.text.addr();
+    let inside = at >= start && at + length * 2 <= end;
+    // SAFETY: the text lies inside the buffer, as just checked, written by the call.
+    inside
+        .then(|| String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name.text, length) }))
+}
+
+/// What a file handle is, by calls that may wait on a file opened for synchronous calls.
+fn file_kind(handle: HANDLE) -> ChannelKind {
+    // SAFETY: each call asks about a handle of this process and writes only into locals.
+    unsafe {
+        match GetFileType(handle) {
+            FILE_TYPE_DISK => {
+                let mut information = std::mem::zeroed();
+                if GetFileInformationByHandle(handle, &raw mut information) == 0 {
+                    ChannelKind::Unknown
+                } else if information.dwFileAttributes & 0x10 != 0 {
+                    ChannelKind::Directory
+                } else {
+                    ChannelKind::File
+                }
+            }
+            FILE_TYPE_PIPE => {
+                let mut flags = 0;
+                let pipe = GetNamedPipeInfo(
+                    handle,
+                    &raw mut flags,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                ) != 0;
+                if pipe {
+                    ChannelKind::Pipe
+                } else {
+                    ChannelKind::Socket
+                }
+            }
+            FILE_TYPE_CHAR => {
+                let mut mode = 0;
+                if GetConsoleMode(handle, &raw mut mode) == 0 {
+                    ChannelKind::Device
+                } else {
+                    ChannelKind::Terminal
+                }
+            }
+            _ => ChannelKind::Other,
+        }
+    }
+}
+
+/// The kinds of the file handles `files`, asked on a thread of their own that is given up after
+/// [`FILE_QUERIES`]: a query that waits leaves the rest unknown, and the census incomplete.
+fn file_kinds(files: Vec<usize>) -> (HashMap<usize, ChannelKind>, bool) {
+    let (sender, receiver) = mpsc::channel();
+    let total = files.len();
+    let started = std::thread::Builder::new()
+        .name("channel-census".to_owned())
+        .spawn(move || {
+            for handle in files {
+                let kind = file_kind(ptr::without_provenance_mut(handle));
+                if sender.send((handle, kind)).is_err() {
+                    return;
+                }
+            }
+        });
+    if started.is_err() {
+        return (HashMap::new(), false);
+    }
+    let deadline = std::time::Instant::now() + FILE_QUERIES;
+    let mut kinds = HashMap::new();
+    while kinds.len() < total {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match receiver.recv_timeout(left) {
+            Ok((handle, kind)) => {
+                kinds.insert(handle, kind);
+            }
+            Err(_) => return (kinds, false),
+        }
+    }
+    (kinds, true)
+}
+
+/// The standard handles, which come as descriptors 0, 1 and 2, as on Unix.
+fn standard_numbers() -> [(usize, i32); 3] {
+    [
+        (STD_INPUT_HANDLE, 0),
+        (STD_OUTPUT_HANDLE, 1),
+        (STD_ERROR_HANDLE, 2),
+    ]
+    .map(|(which, number)| {
+        // SAFETY: asks for a standard handle of this process.
+        (unsafe { GetStdHandle(which) }.addr(), number)
+    })
+}
+
+pub(crate) fn open_channels() -> io::Result<OpenChannels> {
+    let Some(entries) = handles() else {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows did not list the process's handles",
+        ));
+    };
+    // SAFETY: takes nothing and answers.
+    let own = unsafe { GetCurrentProcessId() };
+    let mut types: HashMap<u32, Option<String>> = HashMap::new();
+    let mut found = Vec::new();
+    let mut files = Vec::new();
+    let mut complete = true;
+    for entry in entries {
+        let name = types
+            .entry(entry.object_type_index)
+            .or_insert_with(|| type_name(entry.handle))
+            .clone();
+        let access = entry.granted_access;
+        let handle = entry.handle.addr();
+        let listed = match name.as_deref() {
+            Some("File") => {
+                files.push(handle);
+                Some((ChannelKind::Unknown, access & FILE_WRITES != 0))
+            }
+            Some("Section") => Some((ChannelKind::Other, access & SECTION_WRITES != 0)),
+            Some("Key") if access & KEY_WRITES != 0 => Some((ChannelKind::Other, true)),
+            // SAFETY: asks which process the handle is of; 0 where it may not be asked.
+            Some("Process") => match unsafe { GetProcessId(entry.handle) } {
+                id if id == own => None,
+                0 => Some((ChannelKind::Unknown, access & PROCESS_WRITES != 0)),
+                _ => Some((ChannelKind::Other, access & PROCESS_WRITES != 0)),
+            },
+            // SAFETY: as above, for a thread.
+            Some("Thread") => match unsafe { GetProcessIdOfThread(entry.handle) } {
+                id if id == own => None,
+                0 => Some((ChannelKind::Unknown, access & THREAD_WRITES != 0)),
+                _ => Some((ChannelKind::Other, access & THREAD_WRITES != 0)),
+            },
+            Some(_) => None,
+            None => {
+                complete = false;
+                Some((ChannelKind::Unknown, true))
+            }
+        };
+        if let Some((kind, writable)) = listed {
+            found.push((handle, kind, writable));
+        }
+    }
+    let (kinds, all_asked) = file_kinds(files);
+    complete &= all_asked;
+    let standard = standard_numbers();
+    let mut channels: Vec<Channel> = found
+        .into_iter()
+        .map(|(handle, kind, writable)| {
+            let kind = kinds.get(&handle).copied().unwrap_or(kind);
+            let descriptor = standard
+                .iter()
+                .find(|(value, _)| *value == handle)
+                .map_or_else(
+                    || i32::try_from(handle).unwrap_or(i32::MAX),
+                    |(_, number)| *number,
+                );
+            Channel {
+                descriptor,
+                kind,
+                writable: Some(writable),
+            }
+        })
+        .collect();
+    channels.sort_by_key(|channel| channel.descriptor);
+    Ok(OpenChannels {
+        channels,
+        shared_mappings: shared_mappings(),
+        complete,
+    })
+}
+
+/// The views of shared memory the process can write: mapped, read-write.
+fn shared_mappings() -> Vec<SharedMapping> {
+    let mut mappings = Vec::new();
+    let mut address = 0_usize;
+    loop {
+        // SAFETY: an all-zero MEMORY_BASIC_INFORMATION is valid; the call fills it.
+        let mut region: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: asks about the address space of this process, writing into `region`.
+        let written = unsafe {
+            VirtualQuery(
+                ptr::without_provenance(address),
+                &raw mut region,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if written == 0 {
+            return mappings;
+        }
+        let writable = matches!(region.Protect, PAGE_READWRITE | PAGE_EXECUTE_READWRITE);
+        if region.Type == MEM_MAPPED && writable {
+            mappings.push(SharedMapping {
+                start: region.BaseAddress.addr(),
+                length: region.RegionSize,
+                name: mapped_name(region.BaseAddress),
+            });
+        }
+        let Some(next) = region.BaseAddress.addr().checked_add(region.RegionSize) else {
+            return mappings;
+        };
+        if next <= address {
+            return mappings;
+        }
+        address = next;
+    }
+}
+
+/// The name of the file a view maps, as the kernel names it; empty for shared memory of no file.
+fn mapped_name(address: *const core::ffi::c_void) -> String {
+    let mut name = [0_u16; 512];
+    // SAFETY: the call writes at most 512 units into the buffer, which lives for it.
+    let length =
+        unsafe { K32GetMappedFileNameW(GetCurrentProcess(), address, name.as_mut_ptr(), 512) };
+    let length = usize::try_from(length).unwrap_or(0).min(name.len());
+    String::from_utf16_lossy(&name[..length])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The census lists the standard handles as 0, 1 and 2 where they are open, and a file this
+    /// test opens for writing, as writable; and it is whole.
+    #[test]
+    fn the_census_finds_a_file_opened_for_writing() {
+        use std::os::windows::io::AsRawHandle;
+        let path = std::env::temp_dir().join(format!("spc-census-{}", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        let census = open_channels().unwrap();
+        let handle = i32::try_from(file.as_raw_handle().addr()).unwrap();
+        let found = census
+            .channels
+            .iter()
+            .find(|channel| channel.descriptor == handle);
+        assert_eq!(
+            found.map(|channel| (channel.kind, channel.writable)),
+            Some((ChannelKind::File, Some(true))),
+            "{census:?}"
+        );
+        assert!(census.complete, "{census:?}");
+        drop(file);
+        std::fs::remove_file(&path).unwrap();
+    }
+}

@@ -4,6 +4,7 @@
 mod allocator;
 #[cfg(target_vendor = "apple")]
 mod apple;
+mod files;
 #[cfg(any(unix, windows))]
 mod kept;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -33,6 +34,7 @@ pub(crate) use windows::on_held_stack;
 #[cfg(windows)]
 pub(crate) use windows::stack_end;
 
+pub(crate) use files::{private_file, private_folder, rename_new};
 #[cfg(any(unix, windows))]
 pub(crate) use kept::clear as give_back_kept;
 pub(crate) use registers::clear_registers;
@@ -125,6 +127,10 @@ pub(crate) use unix::{
     screen_mode_back, screen_open, screen_prepare, screen_text, screen_write, starts_clean,
     terminal_size, worker_streams, write_secret,
 };
+#[cfg(unix)]
+pub(crate) use unix::{
+    handle_stop_signals, on_stop_signal, pass_stop_signals_to, stop_job, wait_unreaped,
+};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use unix::{screen_pause, stop_output_for_test};
 #[cfg(not(any(unix, windows)))]
@@ -133,6 +139,10 @@ pub(crate) use unsupported::{
 };
 #[cfg(windows)]
 pub(crate) use windows::Awake;
+#[cfg(windows)]
+pub(crate) use windows::{
+    Folder, enter_granting, handle_stop_signals, on_stop_signal, pass_stop_signals_to,
+};
 #[cfg(windows)]
 pub(crate) use windows::{
     HiddenTerminal, SavedTerminal, WorkerProcess, console_acts_on_sequences, enter, evidence,

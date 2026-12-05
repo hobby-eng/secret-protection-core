@@ -74,7 +74,14 @@ impl ClosedSecret {
             unlocked: false,
         };
         state.close(secret.pages.region());
-        Self { secret, state }
+        let closed = Self { secret, state };
+        // On Windows a closing takes the lock away: strict work asks again.
+        super::strict::admit_or_end(
+            closed.is_locked(),
+            closed.is_out_of_dumps(),
+            closed.is_out_of_children(),
+        );
+        closed
     }
 
     /// Appends `bytes`, as [`Secret::push`].

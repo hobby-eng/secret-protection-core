@@ -93,6 +93,10 @@ fn main() {
         Ok("limited-later-windows") => windows::limited_later_role(),
         #[cfg(windows)]
         Ok("console-keys") => console::console_keys_role(),
+        #[cfg(unix)]
+        Ok("stop-signals") => stopping::stop_signals_role(),
+        #[cfg(unix)]
+        Ok("stop-waiter") => stopping::stop_waiter_role(),
         #[cfg(target_os = "linux")]
         Ok("traced") => linux::traced_role(false),
         #[cfg(target_os = "linux")]
@@ -269,6 +273,14 @@ fn linux_role_checks() {
 
 /// Every check, in a process that plays no role.
 fn checks() {
+    #[cfg(unix)]
+    run(
+        "the stop signals are recorded, handed to their thread and passed on to a command",
+        || {
+            let output = child("stop-signals").wait_with_output().unwrap();
+            support::role_ended("stop-signals", output.status, &output.stderr);
+        },
+    );
     #[cfg(windows)]
     run("low integrity includes impersonating threads", || {
         let output = child("impersonating-sibling").wait_with_output().unwrap();
@@ -986,6 +998,8 @@ mod leaving;
 mod linux;
 #[cfg(unix)]
 mod screen;
+#[cfg(unix)]
+mod stopping;
 #[cfg(unix)]
 mod terminal;
 

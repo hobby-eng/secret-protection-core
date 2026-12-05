@@ -1,0 +1,319 @@
+//! The handlers of the stop signals on Unix: each records the signal, puts the terminal back with
+//! the hidden reading's own handler-safe restore, passes the signal on to the command being
+//! waited for and wakes the thread of `on_stop_signal`, with calls that are safe in a handler.
+#![allow(
+    unsafe_code,
+    reason = "sigaction, kill, raise, waitid, poll, pipe, fcntl, read and write are foreign \
+              functions"
+)]
+
+use std::io;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
+
+use crate::signals::{StopSignal, Suspend};
+
+/// The command this process waits for, which the stop signals are passed on to; 0 for none.
+static COMMAND: AtomicI32 = AtomicI32::new(0);
+/// The write end of the pipe that wakes the thread of `on_stop_signal`; -1 before it is made.
+static WAKE: AtomicI32 = AtomicI32::new(-1);
+/// What SIGTSTP does, as `Suspend`'s index: 0 a request, 1 as SIGINT.
+static SUSPEND_MODE: AtomicU8 = AtomicU8::new(0);
+/// The work of `on_stop_signal`, set once.
+static WORK: OnceLock<Box<dyn Fn(StopSignal) + Send + Sync>> = OnceLock::new();
+/// How long a SIGABRT waits for the command it hung up, in steps of 10 ms.
+const COMMAND_END_STEPS: u32 = 100;
+
+fn number_of(signal: StopSignal) -> libc::c_int {
+    match signal {
+        StopSignal::Interrupt => libc::SIGINT,
+        StopSignal::Quit => libc::SIGQUIT,
+        StopSignal::Terminate => libc::SIGTERM,
+        StopSignal::Hangup => libc::SIGHUP,
+    }
+}
+
+fn signal_of(number: libc::c_int) -> Option<StopSignal> {
+    match number {
+        libc::SIGINT => Some(StopSignal::Interrupt),
+        libc::SIGQUIT => Some(StopSignal::Quit),
+        libc::SIGTERM => Some(StopSignal::Terminate),
+        libc::SIGHUP => Some(StopSignal::Hangup),
+        _ => None,
+    }
+}
+
+/// Sends `number` to the command, and SIGCONT after it, so that one that Ctrl+Z stopped before it
+/// set its own handlers takes it; whether there was a command. Its number stays its own until
+/// this process reaps it, which it does only after it forgot it.
+fn pass_on(number: libc::c_int) -> bool {
+    let command = COMMAND.load(Ordering::SeqCst);
+    if command > 0 {
+        // SAFETY: kill takes integers; safe in a handler.
+        unsafe {
+            libc::kill(command, number);
+            libc::kill(command, libc::SIGCONT);
+        }
+    }
+    command > 0
+}
+
+/// Wakes the thread of `on_stop_signal` with the signal's index; a full pipe drops it, a wake
+/// being on its way already.
+fn wake(signal: StopSignal) {
+    let end = WAKE.load(Ordering::SeqCst);
+    if end >= 0 {
+        let byte = signal.index();
+        // SAFETY: write reads one byte of this frame; the end does not block.
+        unsafe { libc::write(end, (&raw const byte).cast(), 1) };
+    }
+}
+
+extern "C" fn on_signal(number: libc::c_int) {
+    super::keeping_errno(|| {
+        let signal = if number == libc::SIGTSTP {
+            if SUSPEND_MODE.load(Ordering::SeqCst) == 0 {
+                crate::signals::request_suspend();
+                return;
+            }
+            StopSignal::Interrupt
+        } else if let Some(signal) = signal_of(number) {
+            signal
+        } else {
+            return;
+        };
+        crate::signals::record(signal);
+        crate::restore_terminal_on_signal();
+        pass_on(number_of(signal));
+        wake(signal);
+    });
+}
+
+/// SIGABRT, which an abort raises: no drop runs after it. The terminal goes back, the command is
+/// hung up and given a second to end, then the signal is raised again, which ends the process by
+/// its default once the handler returns, the handler being reset as it ran.
+extern "C" fn on_abort(number: libc::c_int) {
+    crate::restore_terminal_on_signal();
+    if pass_on(libc::SIGHUP) {
+        wait_for_command_briefly();
+    }
+    // SAFETY: raise takes a signal number; blocked while its handler runs, it waits for it.
+    unsafe { libc::raise(number) };
+}
+
+/// Waits a second at most for the command to end, with calls that are safe in a handler, and
+/// leaves it unreaped.
+fn wait_for_command_briefly() {
+    let command = COMMAND.load(Ordering::SeqCst);
+    for _ in 0..COMMAND_END_STEPS {
+        if ended(command, libc::WNOHANG).unwrap_or(true) {
+            return;
+        }
+        // SAFETY: poll with no descriptor waits out its timeout; safe in a handler.
+        unsafe { libc::poll(std::ptr::null_mut(), 0, 10) };
+    }
+}
+
+/// Whether `command` has ended, left to be reaped; `None` where the wait failed otherwise than by
+/// a signal. `flags` adds to `WEXITED | WNOWAIT`.
+fn ended(command: libc::pid_t, flags: libc::c_int) -> Option<bool> {
+    let Ok(id) = libc::id_t::try_from(command) else {
+        return None;
+    };
+    loop {
+        // SAFETY: a zeroed siginfo_t is valid to write into; waitid writes it for the call.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: waitid takes integers and the struct above; WNOWAIT reaps nothing.
+        let waited = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                id,
+                &raw mut info,
+                libc::WEXITED | libc::WNOWAIT | flags,
+            )
+        };
+        if waited == 0 {
+            // SAFETY: waitid filled the struct; si_pid is 0 where WNOHANG found nothing.
+            return Some(unsafe { info.si_pid() } != 0);
+        }
+        if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return None;
+        }
+    }
+}
+
+/// Sets `handler` for `signal` with `flags`; whether it reads back as set.
+fn install(signal: libc::c_int, handler: libc::sighandler_t, flags: libc::c_int) -> bool {
+    // SAFETY: a zeroed sigaction is a valid empty one; sigaction reads the first and writes the
+    // second during the call only.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = handler;
+        action.sa_flags = flags;
+        libc::sigemptyset(&raw mut action.sa_mask);
+        let mut current: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(signal, &raw const action, std::ptr::null_mut()) == 0
+            && libc::sigaction(signal, std::ptr::null(), &raw mut current) == 0
+            && current.sa_sigaction == handler
+    }
+}
+
+fn handler() -> libc::sighandler_t {
+    on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t
+}
+
+/// Installs every handler, and answers the first that did not read back as set.
+pub(crate) fn handle_stop_signals(suspend: Suspend, restart_calls: bool) -> io::Result<()> {
+    let flags = if restart_calls { libc::SA_RESTART } else { 0 };
+    SUSPEND_MODE.store(u8::from(suspend == Suspend::AsInterrupt), Ordering::SeqCst);
+    let on_abort = on_abort as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    let mut signals = vec![
+        (libc::SIGINT, "SIGINT"),
+        (libc::SIGQUIT, "SIGQUIT"),
+        (libc::SIGTERM, "SIGTERM"),
+        (libc::SIGHUP, "SIGHUP"),
+    ];
+    if suspend != Suspend::Unhandled {
+        signals.push((libc::SIGTSTP, "SIGTSTP"));
+    }
+    // Every one is tried, whether or not an earlier one was refused.
+    let refused: Vec<&str> = signals
+        .into_iter()
+        .filter(|&(signal, _)| !install(signal, handler(), flags))
+        .map(|(_, name)| name)
+        .collect();
+    let aborting = install(libc::SIGABRT, on_abort, flags | libc::SA_RESETHAND);
+    match (refused.first(), aborting) {
+        (Some(name), _) => Err(io::Error::other(format!(
+            "the handler of {name} did not take"
+        ))),
+        (None, false) => Err(io::Error::other("the handler of SIGABRT did not take")),
+        (None, true) => Ok(()),
+    }
+}
+
+/// Stops the process group as SIGTSTP's default would, so that a shell sees its job stopped, and
+/// puts back what SIGTSTP did before once continued. A process limited to signalling itself stops
+/// alone.
+pub(crate) fn stop_job() {
+    // SAFETY: zeroed sigactions are valid; sigaction reads and writes them during the call; kill
+    // takes a process group, 0 for this one, and raise a signal number: either stops the process
+    // until SIGCONT.
+    unsafe {
+        let mut stopping: libc::sigaction = std::mem::zeroed();
+        stopping.sa_sigaction = libc::SIG_DFL;
+        libc::sigemptyset(&raw mut stopping.sa_mask);
+        let mut before: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGTSTP, &raw const stopping, &raw mut before) != 0 {
+            return;
+        }
+        if libc::kill(0, libc::SIGTSTP) != 0 {
+            libc::raise(libc::SIGTSTP);
+        }
+        libc::sigaction(libc::SIGTSTP, &raw const before, std::ptr::null_mut());
+    }
+}
+
+/// Passes the stop signals on to `command` from now, none after `None`; a signal that came
+/// before, which no handler could pass on, goes to it at once.
+pub(crate) fn pass_stop_signals_to(command: Option<u32>) {
+    let id = command.and_then(|id| libc::pid_t::try_from(id).ok());
+    COMMAND.store(id.unwrap_or(0), Ordering::SeqCst);
+    if let Some(signal) = crate::signals::stop_signal() {
+        pass_on(number_of(signal));
+    }
+}
+
+/// Waits until `command`, a child of this process, ends, and leaves it to be reaped; a stop of it
+/// stops this job too, as an isolated command can stop only itself. Its number stays its own the
+/// whole time, so the handlers reach no other process.
+pub(crate) fn wait_unreaped(command: u32) -> io::Result<()> {
+    let id = libc::id_t::from(command);
+    loop {
+        // SAFETY: a zeroed siginfo_t is valid to write into; waitid writes it for the call.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: waitid takes integers and the struct above; WNOWAIT reaps nothing.
+        let waited = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                id,
+                &raw mut info,
+                libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT,
+            )
+        };
+        if waited != 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if info.si_code != libc::CLD_STOPPED {
+            return Ok(());
+        }
+        // The stop is taken, so that the next wait does not see it again; the end is not.
+        // SAFETY: as above, for the stop alone.
+        unsafe {
+            let mut taken: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID,
+                id,
+                &raw mut taken,
+                libc::WSTOPPED | libc::WNOHANG,
+            );
+        }
+        stop_job();
+    }
+}
+
+/// Starts the thread that runs `work` with each signal the handlers wake it for.
+pub(crate) fn on_stop_signal(work: Box<dyn Fn(StopSignal) + Send + Sync>) -> io::Result<()> {
+    if WORK.set(work).is_err() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "a stop thread runs already",
+        ));
+    }
+    let mut ends = [0 as libc::c_int; 2];
+    // SAFETY: pipe writes two descriptors into the array, which lives for the call.
+    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let [reader, writer] = ends;
+    // SAFETY: fcntl takes integers on this process's own descriptors: neither goes to a program
+    // started later, and a write never blocks.
+    let set = unsafe {
+        libc::fcntl(reader, libc::F_SETFD, libc::FD_CLOEXEC) == 0
+            && libc::fcntl(writer, libc::F_SETFD, libc::FD_CLOEXEC) == 0
+            && libc::fcntl(writer, libc::F_SETFL, libc::O_NONBLOCK) == 0
+    };
+    if !set {
+        let error = io::Error::last_os_error();
+        // SAFETY: closes the two descriptors just made, which nothing else holds.
+        unsafe {
+            libc::close(reader);
+            libc::close(writer);
+        }
+        return Err(error);
+    }
+    std::thread::Builder::new()
+        .name("stop-signals".to_owned())
+        .spawn(move || {
+            let mut byte = 0u8;
+            loop {
+                // SAFETY: read writes at most one byte into `byte`, which lives for the call.
+                match unsafe { libc::read(reader, (&raw mut byte).cast(), 1) } {
+                    1 => {
+                        if let (Some(signal), Some(work)) = (StopSignal::of_index(byte), WORK.get())
+                        {
+                            work(signal);
+                        }
+                    }
+                    -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+                    _ => return,
+                }
+            }
+        })?;
+    WAKE.store(writer, Ordering::SeqCst);
+    Ok(())
+}

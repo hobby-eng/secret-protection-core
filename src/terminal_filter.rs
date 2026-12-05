@@ -1,0 +1,456 @@
+//! [`TerminalFilter`]: what a worker writes to the terminal, as its parent passes it on, with
+//! everything dropped that a terminal would act on beyond drawing text.
+
+use zeroize::Zeroize;
+
+const ESC: u8 = 0x1b;
+/// The final bytes of the CSI sequences that pass: colours and styles, cursor moves, erasing.
+const FINALS: &[u8] = b"mABCDEFGHfJK";
+/// The one private mode that passes, set and reset: the private screen.
+const PRIVATE: &[u8] = b"?1049";
+/// The longest CSI sequence passed on; a longer one is dropped.
+const LONGEST: usize = 32;
+/// What gives a terminal back that a worker left with the private screen up: cleared, then left.
+const CLEAR_AND_LEAVE: &[u8] = b"\x1b[2J\x1b[H\x1b[?1049l";
+/// The room of the buffer that what passes is gathered in before it is handed on.
+const CHUNK: usize = 256;
+
+/// The stream of a worker's write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TerminalStream {
+    /// Standard output.
+    Output,
+    /// Standard error.
+    Error,
+}
+
+impl TerminalStream {
+    const fn slot(self) -> usize {
+        match self {
+            Self::Output => 0,
+            Self::Error => 1,
+        }
+    }
+}
+
+/// Filters what a worker writes, a stream at a time, for its parent to pass on to the terminal.
+/// Text passes, and the CSI sequences that draw: colours and styles (`m`), cursor moves (`A` to
+/// `H`, `f`), erasing (`J`, `K`) and the private screen (`?1049h`, `?1049l`). Everything else a
+/// terminal acts on is dropped: OSC, which sets the clipboard and the title, DCS, APC, PM and
+/// SOS, the C1 controls, other modes, and the queries a terminal answers into the program's
+/// input. A worker taken over can still show any text. A sequence split between writes is judged
+/// whole. It keeps the few bytes of a sequence or a character it is in the middle of in its own
+/// arrays, wiped when it is dropped; what passes goes straight to the caller. `Debug` shows
+/// nothing of them.
+#[derive(Default)]
+pub struct TerminalFilter {
+    states: [State; 2],
+    /// Whether the private screen is up on each stream's terminal, as what reached it set it.
+    up: [bool; 2],
+    /// The last private-screen switch handed on since the last [`TerminalFilter::delivered`]:
+    /// `Some(true)` an enter.
+    last_switch: [Option<bool>; 2],
+    /// Whether an enter was handed on since then.
+    entered: [bool; 2],
+}
+
+impl std::fmt::Debug for TerminalFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalFilter")
+            .field("up", &self.up)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The filter's place in a stream.
+#[derive(Default)]
+enum State {
+    #[default]
+    Text,
+    /// After ESC.
+    Escape,
+    /// Inside a CSI sequence: its bytes after ESC [.
+    Csi([u8; LONGEST], usize),
+    /// Inside a CSI sequence longer than any that passes, dropped up to its final byte.
+    Overlong,
+    /// Inside a string sequence, dropped up to its end.
+    String,
+    /// After ESC inside a string sequence: `\` ends it.
+    StringEscape,
+    /// Inside a UTF-8 character: its bytes so far, how many there are and how many it takes.
+    Utf8([u8; 4], usize, usize),
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        match self {
+            Self::Csi(body, _) => body.zeroize(),
+            Self::Utf8(bytes, _, _) => bytes.zeroize(),
+            _ => {}
+        }
+    }
+}
+
+/// What passes, gathered in a buffer of the stack and handed on in pieces; wiped when dropped.
+struct Out<'a, F: FnMut(&[u8])> {
+    buffer: [u8; CHUNK],
+    length: usize,
+    hand_on: &'a mut F,
+}
+
+impl<F: FnMut(&[u8])> Out<'_, F> {
+    fn push(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            if self.length == CHUNK {
+                self.flush();
+            }
+            self.buffer[self.length] = byte;
+            self.length += 1;
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.length > 0 {
+            (self.hand_on)(&self.buffer[..self.length]);
+            self.length = 0;
+        }
+    }
+}
+
+impl<F: FnMut(&[u8])> Drop for Out<'_, F> {
+    fn drop(&mut self) {
+        self.flush();
+        self.buffer.zeroize();
+    }
+}
+
+impl TerminalFilter {
+    /// A filter at the start of both streams, with no private screen up.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Filters `bytes`, written to `stream`, and hands what passes to `hand_on`, in one or more
+    /// pieces, in order.
+    pub fn filter(&mut self, stream: TerminalStream, bytes: &[u8], mut hand_on: impl FnMut(&[u8])) {
+        let slot = stream.slot();
+        let mut out = Out {
+            buffer: [0; CHUNK],
+            length: 0,
+            hand_on: &mut hand_on,
+        };
+        for &byte in bytes {
+            if let Some(switch) = step(&mut self.states[slot], byte, &mut out) {
+                self.last_switch[slot] = Some(switch);
+                self.entered[slot] |= switch;
+            }
+        }
+    }
+
+    /// Records whether what [`TerminalFilter::filter`] handed on for `stream` since the last call
+    /// reached the terminal `whole`: an enter of the private screen that may have reached it
+    /// counts, a leave only where all did.
+    pub fn delivered(&mut self, stream: TerminalStream, whole: bool) {
+        let slot = stream.slot();
+        let last = self.last_switch[slot].take();
+        let entered = std::mem::take(&mut self.entered[slot]);
+        if whole {
+            if let Some(up) = last {
+                self.up[slot] = up;
+            }
+        } else if entered {
+            self.up[slot] = true;
+        }
+    }
+
+    /// The streams whose terminal a worker left with the private screen up, and what gives each
+    /// back: the screen cleared, so that a secret shown there does not stay, then left.
+    pub fn left_up(&self) -> Vec<(TerminalStream, &'static [u8])> {
+        [TerminalStream::Output, TerminalStream::Error]
+            .into_iter()
+            .filter(|stream| self.up[stream.slot()])
+            .map(|stream| (stream, CLEAR_AND_LEAVE))
+            .collect()
+    }
+
+    /// Records that `stream`'s terminal was given back.
+    pub fn given_back(&mut self, stream: TerminalStream) {
+        self.up[stream.slot()] = false;
+    }
+}
+
+/// Takes `byte` in `state`, handing on to `out` what passes; a private-screen switch that passes
+/// comes back, `true` for an enter.
+fn step<F: FnMut(&[u8])>(state: &mut State, byte: u8, out: &mut Out<'_, F>) -> Option<bool> {
+    let mut switch = None;
+    *state = match std::mem::take(state) {
+        State::Text => text(byte, out),
+        State::Utf8(mut bytes, mut length, needed) => {
+            if !(0x80..=0xBF).contains(&byte) {
+                // A character cut short is dropped, and the byte read as text.
+                text(byte, out)
+            } else {
+                bytes[length] = byte;
+                length += 1;
+                if length < needed {
+                    State::Utf8(bytes, length, needed)
+                } else {
+                    character(&bytes[..length], out)
+                }
+            }
+        }
+        State::Escape => match byte {
+            b'[' => State::Csi([0; LONGEST], 0),
+            b']' | b'P' | b'X' | b'^' | b'_' => State::String,
+            _ => State::Text,
+        },
+        State::Csi(mut body, length) => match byte {
+            0x40..=0x7E => {
+                let body = &body[..length];
+                if allowed(body, byte) {
+                    out.push(&[ESC, b'[']);
+                    out.push(body);
+                    out.push(&[byte]);
+                    if body == PRIVATE {
+                        switch = Some(byte == b'h');
+                    }
+                }
+                State::Text
+            }
+            0x20..=0x3F if length < LONGEST => {
+                body[length] = byte;
+                State::Csi(body, length + 1)
+            }
+            0x20..=0x3F => State::Overlong,
+            ESC => State::Escape,
+            _ => State::Text,
+        },
+        State::Overlong => match byte {
+            0x20..=0x3F => State::Overlong,
+            ESC => State::Escape,
+            _ => State::Text,
+        },
+        State::String => match byte {
+            0x07 => State::Text,
+            ESC => State::StringEscape,
+            _ => State::String,
+        },
+        State::StringEscape => {
+            if byte == b'\\' {
+                State::Text
+            } else {
+                State::String
+            }
+        }
+    };
+    switch
+}
+
+/// `byte` as text: printable ASCII, tab, line feed, carriage return and backspace pass; a byte
+/// that begins a UTF-8 character waits for it; any other is dropped, a lone continuation byte too.
+fn text<F: FnMut(&[u8])>(byte: u8, out: &mut Out<'_, F>) -> State {
+    let begun = |needed| {
+        let mut bytes = [0; 4];
+        bytes[0] = byte;
+        State::Utf8(bytes, 1, needed)
+    };
+    match byte {
+        ESC => State::Escape,
+        b'\t' | b'\n' | b'\r' | 0x08 | 0x20..=0x7E => {
+            out.push(&[byte]);
+            State::Text
+        }
+        0xC2..=0xDF => begun(2),
+        0xE0..=0xEF => begun(3),
+        0xF0..=0xF4 => begun(4),
+        _ => State::Text,
+    }
+}
+
+/// A whole UTF-8 character: it passes, but U+009B, which begins a CSI sequence, U+0090, U+0098
+/// and U+009D to U+009F, which begin strings, and the other C1 controls; bytes that make no
+/// character are dropped.
+fn character<F: FnMut(&[u8])>(bytes: &[u8], out: &mut Out<'_, F>) -> State {
+    let Some(character) = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| text.chars().next())
+    else {
+        return State::Text;
+    };
+    match u32::from(character) {
+        0x9B => State::Csi([0; LONGEST], 0),
+        0x90 | 0x98 | 0x9D..=0x9F => State::String,
+        0x80..=0x9F => State::Text,
+        _ => {
+            out.push(bytes);
+            State::Text
+        }
+    }
+}
+
+/// Whether the CSI sequence of `body` and `last` passes.
+fn allowed(body: &[u8], last: u8) -> bool {
+    if body.starts_with(b"?") {
+        return matches!(last, b'h' | b'l') && body == PRIVATE;
+    }
+    FINALS.contains(&last)
+        && body
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || *byte == b';')
+}
+
+/// Filters `data` as a worker's writes, cut and sent to the two streams as its first byte says,
+/// and checks that what passes passes a new filter unchanged and that a screen given back is
+/// down. For the fuzz target `terminal_filter` and the test below.
+#[cfg(any(test, fuzzing))]
+pub(crate) fn filter_any(data: &[u8]) {
+    let Some((&first, rest)) = data.split_first() else {
+        return;
+    };
+    let mut filter = TerminalFilter::new();
+    let mut passed = [Vec::new(), Vec::new()];
+    for (index, write) in rest.chunks(usize::from(first % 32) + 1).enumerate() {
+        let stream = if (first >> (index % 8)) & 1 == 0 {
+            TerminalStream::Output
+        } else {
+            TerminalStream::Error
+        };
+        filter.filter(stream, write, |piece| {
+            passed[stream.slot()].extend_from_slice(piece);
+        });
+        filter.delivered(stream, index % 3 != 0);
+    }
+    for (stream, _) in filter.left_up() {
+        filter.given_back(stream);
+    }
+    assert!(filter.left_up().is_empty(), "a screen given back stays up");
+    for (stream, all) in [TerminalStream::Output, TerminalStream::Error]
+        .into_iter()
+        .zip(&passed)
+    {
+        let mut again = Vec::new();
+        TerminalFilter::new().filter(stream, all, |piece| again.extend_from_slice(piece));
+        assert!(again == *all, "the filter let through what it drops");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(bytes: &[u8]) -> Vec<u8> {
+        let mut all = Vec::new();
+        TerminalFilter::new().filter(TerminalStream::Output, bytes, |piece| {
+            all.extend_from_slice(piece);
+        });
+        all
+    }
+
+    /// Random writes of sequences that pass and that do not, C1 controls and UTF-8: what passes
+    /// passes again, and nothing panics.
+    #[test]
+    fn what_passes_the_filter_passes_it_again() {
+        let mut state = 0x9FB2_1C65_1E98_DF25_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let alphabet = b"\x1b[]P_\\?1049hlmHJK;0123456789\x07\x9b\x9d\xc2\xe7\x9a\x84a\n";
+        let mut data = Vec::new();
+        for _ in 0..5_000 {
+            data.clear();
+            let length = next() % 200;
+            data.extend((0..length).map(|_| {
+                let pick = next();
+                match pick % 4 {
+                    0 => pick.to_le_bytes()[1],
+                    _ => alphabet[usize::from(pick.to_le_bytes()[2]) % alphabet.len()],
+                }
+            }));
+            filter_any(&data);
+        }
+    }
+
+    /// Text and the sequences that draw pass unchanged, a write longer than the buffer too.
+    #[test]
+    fn what_draws_passes() {
+        let long = "word ".repeat(200);
+        for written in [
+            "plain text, é and 的\r\n\ttab".as_bytes(),
+            b"\x1b[1;36mMnemoCode\x1b[0m",
+            b"\x1b[48;2;10;20;30m \x1b[0m",
+            b"\x1b[?1049h\x1b[2J\x1b[H\x1b[3A\x1b[2B\x1b[4C\x1b[2D\x1b[5G\x1b[J\x1b[2K\x1b[?1049l",
+            long.as_bytes(),
+        ] {
+            assert_eq!(shown(written), written);
+        }
+    }
+
+    /// What a terminal would act on beyond drawing is dropped.
+    #[test]
+    fn what_a_terminal_would_act_on_is_dropped() {
+        // The clipboard and the title, ended by BEL or ST; a query; modes; C1 controls.
+        assert_eq!(shown(b"a\x1b]52;c;cGhyYXNl\x07b"), b"ab");
+        assert_eq!(shown(b"a\x1b]0;title\x1b\\b"), b"ab");
+        assert_eq!(shown(b"a\x1bP1$qm\x1b\\b"), b"ab");
+        assert_eq!(shown(b"a\x1b[6nb\x1b[cc\x1b[21td"), b"abcd");
+        assert_eq!(shown(b"a\x1b[?2004hb\x1b[20hc\x1b[?25ld"), b"abcd");
+        assert_eq!(shown("a\u{9d}52;c;x\u{7}b\u{9b}6nc".as_bytes()), b"abc");
+        assert_eq!(shown(b"a\x07b\x00c\x7fd"), b"abcd");
+        // A lead byte cut short, then a lone continuation byte, make no C1 control.
+        assert_eq!(shown(b"a\xc2\x1bA\x9db"), b"ab");
+        assert_eq!(shown(b"a\x9d\xe7\x9a\x84b"), "a的b".as_bytes());
+        let long = [b"\x1b[".as_slice(), &[b'1'; 40], b"m"].concat();
+        assert_eq!(shown(&long), b"");
+    }
+
+    /// A sequence split between writes is judged whole, and the two streams are apart.
+    #[test]
+    fn a_sequence_split_between_writes_is_judged_whole() {
+        let mut filter = TerminalFilter::new();
+        let mut all = Vec::new();
+        for write in [b"a\x1b]52;c;".as_slice(), b"secret\x07b\x1b[1", b"mc"] {
+            filter.filter(TerminalStream::Output, write, |piece| {
+                all.extend_from_slice(piece);
+            });
+        }
+        assert_eq!(all, b"ab\x1b[1mc");
+        let mut filter = TerminalFilter::new();
+        filter.filter(TerminalStream::Error, b"\x1b]0;", |_| {});
+        let mut output = Vec::new();
+        filter.filter(TerminalStream::Output, b"text", |piece| {
+            output.extend_from_slice(piece);
+        });
+        assert_eq!(output, b"text");
+    }
+
+    /// A private screen left up is cleared and left; a leave not delivered whole is not trusted.
+    #[test]
+    fn a_private_screen_left_up_is_cleared_and_left() {
+        let mut filter = TerminalFilter::new();
+        let send = |filter: &mut TerminalFilter, stream, bytes: &[u8], whole| {
+            filter.filter(stream, bytes, |_| {});
+            filter.delivered(stream, whole);
+        };
+        let error = TerminalStream::Error;
+        send(&mut filter, error, b"\x1b[?10", true);
+        send(&mut filter, error, b"49h\x1b[2J\x1b[Hword word", true);
+        assert_eq!(filter.left_up(), [(error, CLEAR_AND_LEAVE)]);
+        filter.given_back(error);
+        assert!(filter.left_up().is_empty());
+        // A leave on standard output leaves standard error's screen up.
+        send(&mut filter, error, b"\x1b[?1049h", true);
+        send(&mut filter, TerminalStream::Output, b"\x1b[?1049l", true);
+        assert_eq!(filter.left_up(), [(error, CLEAR_AND_LEAVE)]);
+        send(&mut filter, error, b"\x1b[2J\x1b[H\x1b[?1049l", false);
+        assert_eq!(filter.left_up(), [(error, CLEAR_AND_LEAVE)]);
+        send(&mut filter, error, b"\x1b[2J\x1b[H\x1b[?1049l", true);
+        assert!(filter.left_up().is_empty());
+        // An enter that may have reached it counts; a leave inside a dropped string does not.
+        send(&mut filter, error, b"\x1b[?1049hword", false);
+        send(&mut filter, error, b"\x1b]0;\x1b[?1049l\x07", true);
+        assert_eq!(filter.left_up(), [(error, CLEAR_AND_LEAVE)]);
+    }
+}
