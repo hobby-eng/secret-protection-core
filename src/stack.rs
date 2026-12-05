@@ -157,9 +157,9 @@ steps! {
 
 /// Runs `work` in a frame of its own, then overwrites [`CLEARED_STACK_BYTES`] of the calling
 /// thread's stack below the caller's frame, where `work` and what it called kept their locals,
-/// also when `work` panics, as the panic is caught and resumed after the clearing. Best effort:
-/// what `work` captures and returns, registers, heap copies and other threads' stacks stay as
-/// they are. It stays above the stack's end, as [`clear_stack_bytes`] does; more in docs/API.md.
+/// also when `work` panics, as the panic is caught and resumed after the clearing, and zeroes the
+/// registers a call may change. Best effort: what `work` captures and returns, heap copies and
+/// other threads' stacks stay as they are. It stays above the stack's end, as [`clear_stack_bytes`] does; more in docs/API.md.
 /// [`with_cleared_stack_steps`] with [`Step4K`], [`CLEARING_CUSHION_BYTES`] and
 /// [`STACK_END_MARGIN_BYTES`].
 #[inline(never)]
@@ -258,6 +258,9 @@ pub fn clear_stack_bytes(bytes: usize) -> usize {
 /// before it looks.
 #[inline(always)]
 pub fn clear_stack_steps<S: Step>(bytes: usize, margin: usize) -> usize {
+    // What the work left in a register a call may change, a call that saves it would put back
+    // on the stack: before the passes, whose calls could save it under them, and after.
+    crate::os::clear_registers();
     // Each pass is called from the caller's own frame, after the one before has returned: the
     // first pass's frames, the one that plans it included, lie dead under the second's arrays,
     // and what the second leaves unwritten the first has zeroed already.
@@ -265,6 +268,7 @@ pub fn clear_stack_steps<S: Step>(bytes: usize, margin: usize) -> usize {
     if cleared > 0 {
         half_a_step_lower::<S>(cleared / S::BYTES);
     }
+    crate::os::clear_registers();
     cleared
 }
 
