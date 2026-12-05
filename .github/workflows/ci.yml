@@ -72,11 +72,14 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           targets=$(sed -n 's/^  "\(.*\)",$/\1/p' rust-toolchain.toml)
           test -n "$targets"
+          cargo clippy --locked --all-targets --features fault-injection -- -D warnings
           for target in $targets; do
-            cargo clippy --locked --all-targets --target "$target" -- -D warnings
+            cargo clippy --locked --all-targets --features fault-injection --target "$target" -- -D warnings
           done
       - name: Run the tests
-        run: cargo test --locked --no-fail-fast
+        run: |
+          cargo test --locked --no-fail-fast
+          cargo test --locked --features fault-injection --doc fault_injection
       # Only a build that aborts on a panic runs the crate's panic hook for real: the release
       # profile does, and the isolation tests run it on a pseudo-terminal.
       - name: Run a build that aborts on a panic on a terminal

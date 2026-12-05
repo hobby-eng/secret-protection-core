@@ -196,9 +196,10 @@ pub(crate) fn evidence(
     None
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "fault-injection"), any(unix, windows)))]
 thread_local! {
-    /// How many changes of access the tests have still to see refused on this thread.
+    /// How many changes of access are still to be refused on this thread, for the crate's tests
+    /// and for a program's own with the feature `fault-injection`.
     #[cfg_attr(
         target_os = "android",
         allow(
@@ -211,8 +212,9 @@ thread_local! {
 }
 
 /// Fault: the next `count` changes of access on this thread are refused, as the system refuses
-/// `mprotect` under a policy or without memory. No input causes that, so the tests ask for it.
-#[cfg(all(test, unix))]
+/// `mprotect` or `VirtualProtect` under a policy or without memory. No input causes that, so the
+/// tests ask for it.
+#[cfg(all(any(test, feature = "fault-injection"), any(unix, windows)))]
 pub(crate) fn refuse_changes(count: u32) {
     REFUSALS.set(count);
 }
@@ -227,7 +229,7 @@ pub(crate) fn own_descriptor_table() -> bool {
 }
 
 /// Whether a test asked for this change of access to be refused.
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "fault-injection"), any(unix, windows)))]
 fn refused_for_a_test() -> bool {
     let left = REFUSALS.get();
     REFUSALS.set(left.saturating_sub(1));

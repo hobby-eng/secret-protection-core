@@ -155,7 +155,7 @@ impl Region {
         if self.generation != forks::generation() {
             return false;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "fault-injection"))]
         if super::refused_for_a_test() {
             return false;
         }

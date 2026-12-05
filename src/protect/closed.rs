@@ -285,7 +285,7 @@ mod tests {
     /// Fault: the system refuses a change of access, as it does under a policy or without
     /// memory. When it refuses to close the pages after a read, the secret says it is open and
     /// remembers that it is open for reading only; later uses work, and the next close counts.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_refused_close_is_remembered() {
         let mut secret = ClosedSecret::with_capacity(8);

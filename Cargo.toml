@@ -7,6 +7,11 @@ description = "Wipe-on-drop buffers, platform-specific memory protection and iso
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/hobby-eng/secret-protection-core"
 
+[features]
+# Refusals of the system's changes of a buffer's page access, for a program's own tests of what
+# it does when a closing is refused (`fault_injection`). Name it among dev-dependencies alone.
+fault-injection = []
+
 [dependencies]
 # Wiping secret bytes with writes the compiler keeps.
 zeroize = "1.9.2"
