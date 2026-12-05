@@ -533,6 +533,88 @@ mod tests {
         assert!(shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{shown:?}");
     }
 
+    /// While isolation is entered the session's thread gives way: the writes go out from their
+    /// callers, this thread and another, and the guard's drop starts a new thread, which writes
+    /// after them. Asked from a thread that did not start the session, or behind a write that
+    /// waits on a stopped terminal, the thread stays and goes on. Run in a process of its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_held_session_writes_from_its_callers_until_a_new_thread_takes_it() {
+        use std::os::fd::AsRawFd;
+        if !alone(
+            "screen::tests::a_held_session_writes_from_its_callers_until_a_new_thread_takes_it",
+        ) {
+            return;
+        }
+        let screen_threads = || {
+            std::fs::read_dir("/proc/self/task")
+                .unwrap()
+                .filter(|task| {
+                    std::fs::read_to_string(task.as_ref().unwrap().path().join("comm"))
+                        .is_ok_and(|name| name.trim() == "private-screen")
+                })
+                .count()
+        };
+        let (controller, terminal) = crate::os::pseudo_terminal();
+        let error = crate::os::ErrorTo::new(terminal.as_raw_fd());
+        let screen = PrivateScreen::enter().unwrap();
+        let elsewhere = std::thread::scope(|scope| {
+            scope
+                .spawn(|| crate::os::screen_pause().is_some())
+                .join()
+                .unwrap()
+        });
+        let paused = crate::os::screen_pause();
+        let held = (paused.is_some(), screen_threads());
+        let own = screen.write("held words");
+        let other =
+            std::thread::scope(|scope| scope.spawn(|| screen.write("other words")).join().unwrap());
+        drop(paused);
+        // The new thread names itself once it runs.
+        let named = Instant::now() + Duration::from_secs(2);
+        while screen_threads() == 0 && Instant::now() < named {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let resumed = screen_threads();
+        let after = screen.write("resumed words");
+        crate::os::stop_output_for_test(&terminal, true);
+        let (stayed, waited, threads, waiting) = std::thread::scope(|scope| {
+            let writer = scope.spawn(|| screen.write("waiting words"));
+            std::thread::sleep(Duration::from_millis(200));
+            let start = Instant::now();
+            let stayed = crate::os::screen_pause().is_none();
+            let waited = start.elapsed();
+            let threads = screen_threads();
+            crate::os::stop_output_for_test(&terminal, false);
+            (stayed, waited, threads, writer.join().unwrap())
+        });
+        let last = screen.write("last words");
+        let left = screen.leave();
+        let gone = screen_threads();
+        drop(error);
+        let shown = shown(&controller);
+        assert!(!elsewhere);
+        assert_eq!(held, (true, 0), "{shown:?}");
+        assert!(own.is_ok() && other.is_ok() && after.is_ok(), "{shown:?}");
+        assert_eq!(resumed, 1);
+        assert!(stayed && threads == 1, "{waited:?}");
+        assert!(waited >= Duration::from_millis(900), "{waited:?}");
+        assert!(waited < Duration::from_secs(3), "{waited:?}");
+        assert!(waiting.is_ok() && last.is_ok() && left.is_ok(), "{shown:?}");
+        assert_eq!(gone, 0);
+        let order = [
+            "held words",
+            "other words",
+            "resumed words",
+            "waiting words",
+            "last words",
+        ]
+        .map(|words| shown.find(words));
+        assert!(order.iter().all(Option::is_some), "{shown:?}");
+        assert!(order.is_sorted(), "{shown:?}");
+        assert!(shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{shown:?}");
+    }
+
     /// A screen already up, its output not yet open, when the panic hook seals, the hook held
     /// before it stops the session: its switch never goes out, as the seal alone refuses the
     /// write, the entry is refused, and nothing but a clearing follows. Run in a process of its own.

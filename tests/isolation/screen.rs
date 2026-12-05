@@ -356,7 +356,7 @@ pub(crate) fn screen_prepared_role() {
 
 /// The numbers of this process's threads.
 #[cfg(target_os = "linux")]
-fn threads() -> Vec<String> {
+pub(crate) fn threads() -> Vec<String> {
     std::fs::read_dir("/proc/self/task")
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -366,7 +366,7 @@ fn threads() -> Vec<String> {
 /// What the kernel says restricts the thread `thread`: its seccomp mode, its filter count and
 /// `no_new_privs`.
 #[cfg(target_os = "linux")]
-fn restrictions(thread: &str) -> Vec<String> {
+pub(crate) fn restrictions(thread: &str) -> Vec<String> {
     let status = std::fs::read_to_string(format!("/proc/self/task/{thread}/status")).unwrap();
     status
         .lines()
