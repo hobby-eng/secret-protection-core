@@ -297,7 +297,9 @@ pub(crate) mod cgroup {
                 (limit, text(1), Some(stat), &b"total_inactive_file"[..])
             }
         };
-        let used = used.and_then(number).unwrap_or(limit);
+        let Some(used) = used.and_then(number) else {
+            return Some(0);
+        };
         let dropped = stat.and_then(|stat| stat_value(stat, cache)).unwrap_or(0);
         Some(limit.saturating_sub(used.saturating_sub(dropped)))
     }

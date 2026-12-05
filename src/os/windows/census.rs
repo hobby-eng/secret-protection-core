@@ -15,9 +15,12 @@ use std::time::Duration;
 
 use windows_sys::Wdk::Foundation::NtQueryObject;
 use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
-use windows_sys::Win32::Foundation::{HANDLE, STATUS_INFO_LENGTH_MISMATCH};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, STATUS_INFO_LENGTH_MISMATCH,
+};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileInformationByHandle, GetFileType,
+    FILE_STANDARD_INFO, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FileStandardInfo,
+    GetFileInformationByHandleEx, GetFileType,
 };
 use windows_sys::Win32::System::Console::{
     GetConsoleMode, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -31,7 +34,7 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetProcessId, GetProcessIdOfThread,
 };
 
-use crate::{Channel, ChannelKind, OpenChannels, SharedMapping};
+use crate::{Channel, ChannelKind, InheritedError, Keep, OpenChannels, SharedMapping};
 
 /// PROCESSINFOCLASS's ProcessHandleInformation (Windows 8 and later).
 const PROCESS_HANDLE_INFORMATION: i32 = 51;
@@ -40,6 +43,8 @@ const OBJECT_TYPE_INFORMATION: i32 = 2;
 /// How long the files' kinds may take: a query of a file opened for synchronous calls waits while
 /// another thread waits on it, such as on a pipe or a console read.
 const FILE_QUERIES: Duration = Duration::from_secs(2);
+/// How long one file's kind may take before the next thread takes the rest.
+const FILE_STEP: Duration = Duration::from_millis(200);
 /// The access rights that write: FILE_WRITE_DATA, FILE_APPEND_DATA, GENERIC_ALL and
 /// GENERIC_WRITE for a file; SECTION_MAP_WRITE for shared memory; KEY_SET_VALUE and
 /// KEY_CREATE_SUB_KEY for a registry key; PROCESS_VM_WRITE, PROCESS_CREATE_THREAD and
@@ -145,13 +150,19 @@ fn file_kind(handle: HANDLE) -> ChannelKind {
     unsafe {
         match GetFileType(handle) {
             FILE_TYPE_DISK => {
-                let mut information = std::mem::zeroed();
-                if GetFileInformationByHandle(handle, &raw mut information) == 0 {
-                    ChannelKind::Unknown
-                } else if information.dwFileAttributes & 0x10 != 0 {
-                    ChannelKind::Directory
-                } else {
-                    ChannelKind::File
+                // The standard information needs no right: a folder opened only to pass through,
+                // as the current folder is, tells it too.
+                let mut information: FILE_STANDARD_INFO = std::mem::zeroed();
+                let read = GetFileInformationByHandleEx(
+                    handle,
+                    FileStandardInfo,
+                    (&raw mut information).cast(),
+                    size_of::<FILE_STANDARD_INFO>() as u32,
+                ) != 0;
+                match (read, information.Directory) {
+                    (false, _) => ChannelKind::Unknown,
+                    (true, false) => ChannelKind::File,
+                    (true, true) => ChannelKind::Directory,
                 }
             }
             FILE_TYPE_PIPE => {
@@ -182,36 +193,54 @@ fn file_kind(handle: HANDLE) -> ChannelKind {
     }
 }
 
-/// The kinds of the file handles `files`, asked on a thread of their own that is given up after
-/// [`FILE_QUERIES`]: a query that waits leaves the rest unknown, and the census incomplete.
-fn file_kinds(files: Vec<usize>) -> (HashMap<usize, ChannelKind>, bool) {
-    let (sender, receiver) = mpsc::channel();
-    let total = files.len();
-    let started = std::thread::Builder::new()
-        .name("channel-census".to_owned())
-        .spawn(move || {
-            for handle in files {
-                let kind = file_kind(ptr::without_provenance_mut(handle));
-                if sender.send((handle, kind)).is_err() {
-                    return;
-                }
-            }
-        });
-    if started.is_err() {
-        return (HashMap::new(), false);
-    }
+/// The kinds of the file handles `files`. A thread asks about them in turn; one that waits on a
+/// handle longer than [`FILE_STEP`] is left there, that handle's kind unknown, and a new thread
+/// takes the handles after it, all within [`FILE_QUERIES`]: a file opened for synchronous calls,
+/// such as a pipe inherited from a parent that reads it, waits while another reads it. The
+/// handle is listed all the same, with its rights; only a census cut short by the deadline is
+/// incomplete. A thread left behind ends once the call it waits on does.
+fn file_kinds(files: &[usize]) -> (HashMap<usize, ChannelKind>, bool) {
     let deadline = std::time::Instant::now() + FILE_QUERIES;
     let mut kinds = HashMap::new();
-    while kinds.len() < total {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        match receiver.recv_timeout(left) {
-            Ok((handle, kind)) => {
-                kinds.insert(handle, kind);
+    let complete = true;
+    let mut next = 0;
+    while next < files.len() {
+        let batch = files[next..].to_vec();
+        let (sender, receiver) = mpsc::channel();
+        let started = std::thread::Builder::new()
+            .name("channel-census".to_owned())
+            .spawn(move || {
+                for handle in batch {
+                    let kind = file_kind(ptr::without_provenance_mut(handle));
+                    if sender.send((handle, kind)).is_err() {
+                        return;
+                    }
+                }
+            });
+        if started.is_err() {
+            return (kinds, false);
+        }
+        loop {
+            let now = std::time::Instant::now();
+            let left = deadline.saturating_duration_since(now).min(FILE_STEP);
+            match receiver.recv_timeout(left) {
+                Ok((handle, kind)) => {
+                    kinds.insert(handle, kind);
+                    next += 1;
+                    if next == files.len() {
+                        return (kinds, complete);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < deadline => {
+                    // The handle at `next` waits: it stays unknown, and the rest go on.
+                    next += 1;
+                    break;
+                }
+                Err(_) => return (kinds, false),
             }
-            Err(_) => return (kinds, false),
         }
     }
-    (kinds, true)
+    (kinds, complete)
 }
 
 /// The standard handles, which come as descriptors 0, 1 and 2, as on Unix.
@@ -276,7 +305,7 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
             found.push((handle, kind, writable));
         }
     }
-    let (kinds, all_asked) = file_kinds(files);
+    let (kinds, all_asked) = file_kinds(&files);
     complete &= all_asked;
     let standard = standard_numbers();
     let mut channels: Vec<Channel> = found
@@ -303,6 +332,80 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
         shared_mappings: shared_mappings(),
         complete,
     })
+}
+
+/// Whether the process inherited `handle`: Windows keeps the flag that let it pass, and the
+/// handles a process opens for itself, its loader's and its libraries' among them, lack it.
+fn inherited(handle: HANDLE) -> Option<bool> {
+    let mut flags = 0;
+    // SAFETY: asks about a handle of this process, writing one word.
+    (unsafe { GetHandleInformation(handle, &raw mut flags) } != 0)
+        .then_some(flags & HANDLE_FLAG_INHERIT != 0)
+}
+
+/// Closes the handles the process inherited, but the standard ones and those `keep` keeps, then
+/// reads the table back; answers the kept ones, sorted by value.
+///
+/// # Safety
+///
+/// As for [`crate::close_inherited`]: nothing in the process owns an inherited handle but the
+/// standard ones.
+pub(crate) unsafe fn close_inherited(keep: Keep) -> Result<Vec<i32>, InheritedError> {
+    let standard: Vec<usize> = standard_numbers().iter().map(|(value, _)| *value).collect();
+    let Some(entries) = handles() else {
+        return Err(InheritedError::NoTable);
+    };
+    let mut types: HashMap<u32, Option<String>> = HashMap::new();
+    let mut kept = Vec::new();
+    let mut unknown = Vec::new();
+    for entry in &entries {
+        let value = entry.handle.addr();
+        if standard.contains(&value) {
+            continue;
+        }
+        let number = i32::try_from(value).unwrap_or(i32::MAX);
+        match inherited(entry.handle) {
+            Some(false) => continue,
+            None => {
+                unknown.push(number);
+                continue;
+            }
+            Some(true) => {}
+        }
+        let name = types
+            .entry(entry.object_type_index)
+            .or_insert_with(|| type_name(entry.handle))
+            .clone();
+        // A file open with no right to write stays where only those are closed.
+        let read_only = name.as_deref() == Some("File") && entry.granted_access & FILE_WRITES == 0;
+        if keep == Keep::ReadOnly && read_only {
+            kept.push(number);
+        } else {
+            // SAFETY: closes a handle the process inherited, which the caller vouches nothing
+            // owns.
+            unsafe { CloseHandle(entry.handle) };
+        }
+    }
+    let Some(after) = handles() else {
+        return Err(InheritedError::NoTable);
+    };
+    let mut still: Vec<i32> = after
+        .iter()
+        .filter(|entry| !standard.contains(&entry.handle.addr()))
+        .filter(|entry| inherited(entry.handle) == Some(true))
+        .map(|entry| i32::try_from(entry.handle.addr()).unwrap_or(i32::MAX))
+        .filter(|number| !kept.contains(number))
+        .collect();
+    still.sort_unstable();
+    if !still.is_empty() {
+        return Err(InheritedError::StillOpen(still));
+    }
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        return Err(InheritedError::Unreadable(unknown));
+    }
+    kept.sort_unstable();
+    Ok(kept)
 }
 
 /// The views of shared memory the process can write: mapped, read-write.
@@ -355,8 +458,7 @@ fn mapped_name(address: *const core::ffi::c_void) -> String {
 mod tests {
     use super::*;
 
-    /// The census lists the standard handles as 0, 1 and 2 where they are open, and a file this
-    /// test opens for writing, as writable; and it is whole.
+    /// The census lists a file this test opens for writing, as a writable file.
     #[test]
     fn the_census_finds_a_file_opened_for_writing() {
         use std::os::windows::io::AsRawHandle;
@@ -373,7 +475,8 @@ mod tests {
             Some((ChannelKind::File, Some(true))),
             "{census:?}"
         );
-        assert!(census.complete, "{census:?}");
+        // Other tests of this process may wait on pipes, which leaves the census incomplete
+        // here; the `census` role checks a whole one in a process of its own.
         drop(file);
         std::fs::remove_file(&path).unwrap();
     }

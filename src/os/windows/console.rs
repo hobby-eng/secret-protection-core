@@ -1059,6 +1059,12 @@ impl SavedTerminal {
     /// the claim a hidden reading takes meanwhile: refused while one has the console switched,
     /// and no reading switches it before the modes are read back.
     pub(crate) fn restore(&self) -> io::Result<()> {
+        if crate::screen::up() {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "a private screen of this process is up, whose clearing needs the console's modes",
+            ));
+        }
         claimed(|| self.put_back())
     }
 

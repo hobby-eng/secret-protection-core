@@ -371,6 +371,15 @@ pub fn restore_terminal_on_signal() {
     });
 }
 
+/// Whether a private screen this process entered is up or being entered.
+#[cfg(windows)]
+pub(crate) fn up() -> bool {
+    let now = STATE.load(Ordering::SeqCst);
+    now & !SEALED != 0
+        && matches!(now & 3, ENTERING | UP)
+        && ENTERED_BY.load(Ordering::SeqCst) == std::process::id()
+}
+
 /// In a build that aborts on a panic, where no drop runs, a panic hook put ahead of the program's
 /// own puts the terminal back and leaves the private screen, giving up after a second: a clearing
 /// not taken by then was tried, not confirmed. The first private screen or hidden reading installs
