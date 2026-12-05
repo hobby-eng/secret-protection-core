@@ -1,7 +1,8 @@
 //! What `swap_forbidden` makes of /proc/self/cgroup and /proc/self/mountinfo, whose group names and
 //! mount points a user may choose. The first byte picks the form: raw files, the second byte
 //! splitting the rest between them, or the group, a mount's root and point, and a later mount's
-//! point, apart at each 0xFF byte, put in files of the kernel's form.
+//! point, apart at each 0xFF byte, put in files of the kernel's form, the later mount's point
+//! also as the object of a namespace bound to a path.
 #![no_main]
 
 use std::ffi::OsStr;
@@ -36,6 +37,9 @@ fuzz_target!(|bytes: &[u8]| {
         .concat();
         if form & 2 != 0 {
             mounts.extend([b"40 30 0:50 / /", later, b" rw - tmpfs tmpfs rw\n"].concat());
+        }
+        if form & 4 != 0 {
+            mounts.extend([b"50 22 0:5 mnt:[", later, b"] /run/ns rw - nsfs nsfs rw\n"].concat());
         }
         (membership, mounts)
     };

@@ -230,8 +230,9 @@ pub(crate) mod cgroup {
         }
         let (_parent, _device) = (fields.next()?, fields.next()?);
         let (root, point) = (unescape(fields.next()?)?, unescape(fields.next()?)?);
-        // The kernel writes both from the root down; another form is no line of its own.
-        if !root.starts_with(b"/") || !point.starts_with(b"/") {
+        // The kernel writes both from the root down, but a root as a pseudo filesystem names its
+        // object; another form is no line of its own.
+        if !(root.starts_with(b"/") || pseudo_object(&root)) || !point.starts_with(b"/") {
             return None;
         }
         // After the separator, the type, the source and the super-options, as the kernel writes.
@@ -245,6 +246,21 @@ pub(crate) mod cgroup {
             point: PathBuf::from(OsStr::from_bytes(&point)),
             kind,
         })
+    }
+
+    /// Whether `root` names an object of a pseudo filesystem, as nsfs writes a namespace bound to a
+    /// path, `mnt:[4026531841]`: snapd and `ip netns` make such mounts.
+    fn pseudo_object(root: &[u8]) -> bool {
+        let Some(colon) = root.iter().position(|&byte| byte == b':') else {
+            return false;
+        };
+        let (name, rest) = root.split_at(colon);
+        let object = (rest.strip_prefix(b":[")).and_then(|rest| rest.strip_suffix(b"]"));
+        !name.is_empty()
+            && name
+                .iter()
+                .all(|&byte| byte.is_ascii_lowercase() || byte == b'_')
+            && object.is_some_and(|object| !object.is_empty())
     }
 
     /// A path as mountinfo writes it, a space, tab, line break and backslash as \040, \011, \012
@@ -328,10 +344,28 @@ pub(crate) mod cgroup {
             ] {
                 assert_eq!(at(refused, MOUNTS), None, "{refused:?}");
             }
+            // A namespace bound to a path, as snapd binds them, is a line of the kernel's, and the
+            // group is still found.
+            let namespace = b"40 22 0:5 mnt:[4026533218] /run/snapd/ns/a.mnt rw - nsfs nsfs rw\n";
+            assert_eq!(
+                at(b"0::/\n", &[MOUNTS, namespace].concat()),
+                Some((30, b"/sys/fs/cgroup/".to_vec(), 0))
+            );
             // A root or a mount point not from the root down, or an ID of another form, is no line
             // of the kernel's.
             let relative = b"30 22 0:27  /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n";
             assert_eq!(at(b"0::/\n", relative), None);
+            for root in [
+                &b"mnt"[..],
+                b"mnt:[]",
+                b":[1]",
+                b"Mnt:[1]",
+                b"mnt:[1",
+                b"mnt:1]",
+            ] {
+                let line = [b"40 22 0:5 ", root, b" /run/a rw - nsfs nsfs rw\n"].concat();
+                assert_eq!(at(b"0::/\n", &[MOUNTS, &line].concat()), None, "{root:?}");
+            }
             assert_eq!(at(b"0::/\n", b"30 22 0:27 / /x rw - cgroup2"), None);
             for id in [&b"030"[..], b"+30", b" 30"] {
                 let line = [id, b" 22 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n"].concat();
