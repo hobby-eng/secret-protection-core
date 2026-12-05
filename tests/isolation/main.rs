@@ -815,6 +815,7 @@ fn writer() {
     print!("public ");
     protect::write_secret("test words").unwrap();
     protect::write_secret("\n").unwrap();
+    protect::write_secret_to_stderr("error words\n").unwrap();
 }
 
 fn webassembly_applies_nothing_and_says_so() {
@@ -868,6 +869,7 @@ fn a_secret_is_written_after_the_buffered_public_output() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout, b"public test words\n");
+    assert_eq!(output.stderr, b"error words\n");
 }
 
 /// Work started after the isolation, as a password hash starts its lanes and maps its memory:
