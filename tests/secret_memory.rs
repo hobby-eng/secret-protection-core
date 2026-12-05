@@ -1191,6 +1191,10 @@ mod linux {
                 holds,
                 "{pages} pages"
             );
+            // One that prefers the lock has it where the limit holds it, and is closed either way.
+            let preferring = ClosedSecret::preferring_lock(public.len());
+            assert_eq!(preferring.is_locked(), holds, "{pages} pages");
+            assert!(preferring.is_closed(), "{pages} pages");
             if pages == 0 {
                 assert_eq!(WorkArea::locked(1).err(), Some(SecretError::NotLocked));
                 a_stack_that_must_be_locked_is_refused();
