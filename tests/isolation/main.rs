@@ -90,6 +90,8 @@ fn main() {
         #[cfg(windows)]
         Ok("limited-windows") => windows::limited_role(),
         #[cfg(windows)]
+        Ok("census") => windows::census_role(),
+        #[cfg(windows)]
         Ok("limited-later-windows") => windows::limited_later_role(),
         #[cfg(windows)]
         Ok("console-keys") => console::console_keys_role(),
@@ -271,8 +273,8 @@ fn linux_role_checks() {
     );
 }
 
-/// Every check, in a process that plays no role.
-fn checks() {
+/// The roles of what 0.4.0 took into the crate: the stop signals, and the Windows census.
+fn roles_of_0_4_0() {
     #[cfg(unix)]
     run(
         "the stop signals are recorded, handed to their thread and passed on to a command",
@@ -281,6 +283,19 @@ fn checks() {
             support::role_ended("stop-signals", output.status, &output.stderr);
         },
     );
+    #[cfg(windows)]
+    run(
+        "the census of a quiet process is whole and names each kind",
+        || {
+            let output = child("census").wait_with_output().unwrap();
+            support::role_ended("census", output.status, &output.stderr);
+        },
+    );
+}
+
+/// Every check, in a process that plays no role.
+fn checks() {
+    roles_of_0_4_0();
     #[cfg(windows)]
     run("low integrity includes impersonating threads", || {
         let output = child("impersonating-sibling").wait_with_output().unwrap();
