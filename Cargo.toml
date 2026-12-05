@@ -11,10 +11,15 @@ repository = "https://github.com/hobby-eng/secret-protection-core"
 # Refusals of the system's changes of a buffer's page access, for a program's own tests of what
 # it does when a closing is refused (`fault_injection`). Name it among dev-dependencies alone.
 fault-injection = []
+# `Nfkd`: the Unicode NFKD of a secret text written straight into a `Secret`, as a password or a
+# passphrase is normalized, through `unicode-normalization`'s tables.
+nfkd = ["dep:unicode-normalization"]
 
 [dependencies]
 # Wiping secret bytes with writes the compiler keeps.
 zeroize = "1.9.2"
+# The decompositions and combining classes of `Nfkd`, with the feature `nfkd`.
+unicode-normalization = { version = "0.1.26", default-features = false, optional = true }
 
 # Pages, locking, advice to the kernel, the core-dump limit, seccomp, Landlock and the sandbox.
 [target.'cfg(unix)'.dependencies]

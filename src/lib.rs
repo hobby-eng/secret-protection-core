@@ -14,6 +14,8 @@ pub mod fault_injection;
 pub mod fuzzing;
 mod input;
 mod memory;
+#[cfg(feature = "nfkd")]
+mod nfkd;
 mod os;
 mod protect;
 #[cfg(any(unix, windows))]
@@ -35,6 +37,8 @@ pub use input::{
 };
 pub use input::{Keystroke, KeystrokeBytes, SecretLine};
 pub use memory::{UnlockedCounts, available_memory, lockable_bytes, unlocked_counts};
+#[cfg(feature = "nfkd")]
+pub use nfkd::Nfkd;
 pub use os::ZeroingAllocator;
 #[cfg(unix)]
 pub use protect::WritableFolder;
