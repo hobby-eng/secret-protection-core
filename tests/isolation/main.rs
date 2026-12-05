@@ -131,6 +131,8 @@ fn main() {
         Ok("screen-lent") => screen::screen_lent_role(),
         #[cfg(target_os = "linux")]
         Ok("screen-prepared") => screen::screen_prepared_role(),
+        #[cfg(target_os = "linux")]
+        Ok("screen-up") => giving_way::screen_up_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("screen-controlling") => screen::screen_controlling_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -479,6 +481,11 @@ fn started_and_terminal_checks() {
     run(
         "a screen prepared before isolation writes without waiting after it",
         screen::a_screen_prepared_before_isolation_writes_without_waiting,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a screen up gives way to isolation, which reaches the whole process",
+        giving_way::a_screen_up_gives_way_to_isolation,
     );
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     run(
@@ -958,6 +965,8 @@ fn cannot_be_read_from_outside(pid: u32) {
     target_os = "macos"
 ))]
 mod folders;
+#[cfg(target_os = "linux")]
+mod giving_way;
 #[cfg(unix)]
 mod inherited;
 #[cfg(not(target_arch = "wasm32"))]

@@ -921,8 +921,12 @@ fn thread_count() -> Option<usize> {
 /// One isolation of the process at a time: two at once would put the layer and the filter of
 /// one over the other's. A flag, not a lock, carrying the mark of the process that holds it, so
 /// that a child of `fork` made while another thread held it takes it over instead of waiting
-/// forever.
-struct Entering;
+/// forever. A private screen's thread gives way meanwhile, so that the entry can find one thread,
+/// and a new one, which takes the isolation, starts before the flag goes.
+struct Entering {
+    #[cfg(target_os = "linux")]
+    screen: Option<super::unix::Resume>,
+}
 
 static ENTERING: super::unix::forks::AtomicMark = super::unix::forks::AtomicMark::new(0);
 
@@ -937,7 +941,10 @@ impl Entering {
                     .compare_exchange(holder, own, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
             {
-                return Self;
+                return Self {
+                    #[cfg(target_os = "linux")]
+                    screen: super::unix::screen_pause(),
+                };
             }
             std::thread::yield_now();
         }
@@ -946,6 +953,8 @@ impl Entering {
 
 impl Drop for Entering {
     fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        drop(self.screen.take());
         ENTERING.store(0, Ordering::Release);
     }
 }

@@ -1,7 +1,8 @@
 //! The private screen on Unix ([`crate::PrivateScreen`]): each session's writes are made by a
 //! thread of its own, through a descriptor of the terminal it was entered on that the thread
-//! alone holds, so that no other thread's descriptor table matters. A signal handler writes
-//! nothing here.
+//! alone holds, so that no other thread's descriptor table matters. While isolation is entered on
+//! Linux the thread gives way, so that the process can have one thread then ([`screen_pause`]). A
+//! signal handler writes nothing here.
 #![allow(
     unsafe_code,
     reason = "isatty, fstat, fcntl, pselect, ttyname_r, open and write are foreign functions"
@@ -10,6 +11,10 @@
 use std::ffi::CStr;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::{JoinHandle, ThreadId};
@@ -42,8 +47,36 @@ struct LentCopy {
     terminal: Node,
 }
 
-/// The thread of the session up now, where one is.
-static LINK: Mutex<Option<Link>> = Mutex::new(None);
+/// The session up now, where one is: its thread, or its descriptor held while isolation is
+/// entered.
+static LINK: Mutex<Option<Session>> = Mutex::new(None);
+
+/// How a session's writes go out.
+enum Session {
+    Thread(Link),
+    /// While isolation is entered on Linux: each caller writes in turn, holding [`LINK`].
+    #[cfg(target_os = "linux")]
+    Held(Held),
+}
+
+impl Session {
+    const fn owner(&self) -> usize {
+        match self {
+            Self::Thread(link) => link.owner,
+            #[cfg(target_os = "linux")]
+            Self::Held(held) => held.owner,
+        }
+    }
+
+    /// The process the session belongs to: a child of `fork` has a copy and no thread.
+    const fn pid(&self) -> u32 {
+        match self {
+            Self::Thread(link) => link.pid,
+            #[cfg(target_os = "linux")]
+            Self::Held(held) => held.pid,
+        }
+    }
+}
 
 /// A session's thread: it holds the session's descriptor, takes the writes in the order they
 /// come, and closes the descriptor and ends once its queue closes.
@@ -52,10 +85,93 @@ struct Link {
     /// The process that started it: a child of `fork` has a copy of the queue and no thread.
     pid: u32,
     thread: ThreadId,
+    /// The thread that started it, whose descriptor table it shares.
+    #[cfg(target_os = "linux")]
+    starter: ThreadId,
+    /// The session's descriptor, by its number in the thread's table, and its node.
+    #[cfg(target_os = "linux")]
+    output: libc::c_int,
+    #[cfg(target_os = "linux")]
+    own: Node,
     /// The thread's number as `/proc` names it, on Linux; 0 elsewhere or where it cannot be read.
     task: u64,
-    requests: mpsc::Sender<Request>,
+    requests: mpsc::Sender<Ask>,
     handle: JoinHandle<()>,
+}
+
+/// A session's descriptor, given back by its thread for isolation, and its node.
+#[cfg(target_os = "linux")]
+struct Held {
+    owner: usize,
+    pid: u32,
+    output: OwnedFd,
+    own: Node,
+}
+
+/// What a session's thread is asked.
+enum Ask {
+    Write(Request),
+    /// To give its descriptor back and end ([`screen_pause`]).
+    #[cfg(target_os = "linux")]
+    Hand(Handing),
+}
+
+/// A request that the session's thread give its descriptor back, unless the one who asked gave up
+/// by the time the thread comes to it: [`ASKED`], then [`TAKEN`] by the thread or [`GIVEN_UP`].
+#[cfg(target_os = "linux")]
+struct Handing {
+    state: Arc<AtomicU8>,
+    back: mpsc::Sender<OwnedFd>,
+}
+
+#[cfg(target_os = "linux")]
+const ASKED: u8 = 0;
+#[cfg(target_os = "linux")]
+const TAKEN: u8 = 1;
+#[cfg(target_os = "linux")]
+const GIVEN_UP: u8 = 2;
+
+/// How long isolation waits for the session's thread to give its descriptor back, behind the
+/// writes asked of it before: one waiting on a stopped terminal may hold it longer, and then the
+/// thread stays, and isolation finds it.
+#[cfg(target_os = "linux")]
+const HAND_WITHIN: Duration = Duration::from_secs(1);
+
+/// Where a session's thread takes its descriptor from.
+enum Start {
+    /// Opened for a new session: the prepared descriptor's copy where it is the one to use.
+    Open(Option<LentCopy>),
+    /// A held session's own, after isolation.
+    #[cfg(target_os = "linux")]
+    Again(OwnedFd),
+}
+
+impl Start {
+    /// The held descriptor, which a start that failed gives back.
+    fn into_held(self) -> Option<OwnedFd> {
+        match self {
+            Self::Open(_) => None,
+            #[cfg(target_os = "linux")]
+            Self::Again(output) => Some(output),
+        }
+    }
+}
+
+/// What a session's thread tells once it holds its descriptor: its own number as `/proc` names
+/// it, and the descriptor's number and node, or why it could not.
+type Opened = (u64, Result<(libc::c_int, Node), Refused>);
+
+/// A thread's start that failed, and the held descriptor it gives back.
+struct Refused {
+    error: io::Error,
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "a descriptor is held for isolation on Linux alone"
+        )
+    )]
+    output: Option<OwnedFd>,
 }
 
 /// A write for the session's thread, and where its outcome goes.
@@ -75,7 +191,8 @@ enum Bytes {
 }
 
 // SAFETY: a borrowed text is read only by the session's thread, through a request a [`Lent`]
-// waits on: the text outlives the request on every way out of its caller (below).
+// waits on, or by its caller itself while the session is held: the text outlives the request on
+// every way out of its caller (below).
 unsafe impl Send for Bytes {}
 
 impl Bytes {
@@ -158,13 +275,13 @@ fn standard_error_copy() -> io::Result<(OwnedFd, Node)> {
 
 /// Starts the session `id`'s thread from the calling one, whose descriptor table it shares, and
 /// returns once the thread holds its descriptor, or with the reason it could not. An earlier
-/// session's thread, let go without its close, ends first.
+/// session, let go without its close, ends first.
 pub(crate) fn screen_open(id: usize) -> io::Result<()> {
-    let mut link = LINK.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(old) = link.take()
-        && old.pid == std::process::id()
+    let mut slot = LINK.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(old) = slot.take()
+        && old.pid() == std::process::id()
     {
-        finish(old);
+        let_go(old);
     }
     // A copy of the prepared descriptor, taken here only by the thread that prepared it.
     let lent = {
@@ -181,65 +298,160 @@ pub(crate) fn screen_open(id: usize) -> io::Result<()> {
                 })
             })
     };
-    let (opened, ready) = mpsc::channel();
-    let (requests, queue) = mpsc::channel();
-    // Every signal blocked for the thread, which keeps the mask and opens SIGTTOU itself: no
-    // handler of the program runs there but one for SIGTTOU, and a background job that writes
-    // where `stty tostop` is set still stops. Nothing is opened here meanwhile.
-    let blocked = SignalsBlocked::new()?;
-    let handle = std::thread::Builder::new()
-        .name("private-screen".into())
-        .spawn(move || serve(lent, &opened, &queue));
-    drop(blocked);
-    let handle = handle?;
-    let (task, started) = ready.recv().unwrap_or_else(|_| {
-        (
-            0,
-            Err(io::Error::other("the private screen's thread ended")),
-        )
-    });
-    if let Err(error) = started {
-        let _ = handle.join();
-        task_gone(task);
-        return Err(error);
-    }
-    *link = Some(Link {
-        owner: id,
-        pid: std::process::id(),
-        thread: handle.thread().id(),
-        task,
-        requests,
-        handle,
-    });
+    let link = start_thread(id, Start::Open(lent)).map_err(|refused| refused.error)?;
+    *slot = Some(Session::Thread(link));
     Ok(())
 }
 
-/// The session's thread: takes its descriptor, the prepared one's copy `lent` where it is the
-/// one to use, tells whether it could and its own number, then makes the writes asked of it, in
-/// turn, until its queue closes; the descriptor closes with it.
-fn serve(
-    lent: Option<LentCopy>,
-    opened: &mpsc::Sender<(u64, io::Result<()>)>,
-    queue: &mpsc::Receiver<Request>,
-) {
-    let output = match open_output_stop().and_then(|()| session_output(lent)) {
-        Ok(output) => output,
+/// Starts a thread for the session `id` that takes its descriptor from `start`, once the thread
+/// is there, so that a start that fails gives a held descriptor back.
+fn start_thread(id: usize, start: Start) -> Result<Link, Refused> {
+    let (opened, ready) = mpsc::channel();
+    let (requests, queue) = mpsc::channel();
+    let (given, taken) = mpsc::channel();
+    // Every signal blocked for the thread, which keeps the mask and opens SIGTTOU itself: no
+    // handler of the program runs there but one for SIGTTOU, and a background job that writes
+    // where `stty tostop` is set still stops. Nothing is opened here meanwhile.
+    let blocked = match SignalsBlocked::new() {
+        Ok(blocked) => blocked,
         Err(error) => {
-            let _ = opened.send((own_task(), Err(error)));
+            return Err(Refused {
+                error,
+                output: start.into_held(),
+            });
+        }
+    };
+    let handle = std::thread::Builder::new()
+        .name("private-screen".into())
+        .spawn(move || serve(&taken, &opened, &queue));
+    drop(blocked);
+    let handle = match handle {
+        Ok(handle) => handle,
+        Err(error) => {
+            return Err(Refused {
+                error,
+                output: start.into_held(),
+            });
+        }
+    };
+    if let Err(mpsc::SendError(start)) = given.send(start) {
+        let _ = handle.join();
+        return Err(Refused {
+            error: ended(),
+            output: start.into_held(),
+        });
+    }
+    let (task, started) = ready.recv().unwrap_or_else(|_| {
+        (
+            0,
+            Err(Refused {
+                error: ended(),
+                output: None,
+            }),
+        )
+    });
+    match started {
+        #[cfg_attr(
+            not(target_os = "linux"),
+            expect(
+                unused_variables,
+                reason = "the descriptor is held for isolation on Linux"
+            )
+        )]
+        Ok((output, own)) => Ok(Link {
+            owner: id,
+            pid: std::process::id(),
+            thread: handle.thread().id(),
+            #[cfg(target_os = "linux")]
+            starter: std::thread::current().id(),
+            #[cfg(target_os = "linux")]
+            output,
+            #[cfg(target_os = "linux")]
+            own,
+            task,
+            requests,
+            handle,
+        }),
+        Err(refused) => {
+            let _ = handle.join();
+            task_gone(task);
+            Err(refused)
+        }
+    }
+}
+
+/// The session's thread: takes its descriptor from what `taken` brings, tells whether it could,
+/// its own number and the descriptor's, then makes the writes asked of it, in turn, until its
+/// queue closes; the descriptor closes with it, unless it is asked to give it back.
+fn serve(
+    taken: &mpsc::Receiver<Start>,
+    opened: &mpsc::Sender<Opened>,
+    queue: &mpsc::Receiver<Ask>,
+) {
+    let Ok(start) = taken.recv() else {
+        return;
+    };
+    let output = match session_from(start) {
+        Ok((output, own)) => {
+            let _ = opened.send((own_task(), Ok((output.as_raw_fd(), own))));
+            output
+        }
+        Err(refused) => {
+            let _ = opened.send((own_task(), Err(refused)));
             return;
         }
     };
-    let _ = opened.send((own_task(), Ok(())));
-    for request in queue {
-        let outcome = write_whole(
-            &output,
-            request.bytes.as_slice(),
-            &*request.session,
-            request.written,
-            request.deadline,
-        );
-        // A caller that gave up by its deadline has no ear for it.
-        let _ = request.reply.send(outcome);
+    for ask in queue {
+        match ask {
+            Ask::Write(request) => {
+                let outcome = write_whole(
+                    &output,
+                    request.bytes.as_slice(),
+                    &*request.session,
+                    request.written,
+                    request.deadline,
+                );
+                // A caller that gave up by its deadline has no ear for it.
+                let _ = request.reply.send(outcome);
+            }
+            #[cfg(target_os = "linux")]
+            Ask::Hand(handing) => {
+                if handing
+                    .state
+                    .compare_exchange(ASKED, TAKEN, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    let _ = handing.back.send(output);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// The session's descriptor and its node, from `start`, with SIGTTOU opened on this thread first;
+/// a refusal gives a held descriptor back.
+fn session_from(start: Start) -> Result<(OwnedFd, Node), Refused> {
+    if let Err(error) = open_output_stop() {
+        return Err(Refused {
+            error,
+            output: start.into_held(),
+        });
+    }
+    let output = match start {
+        Start::Open(lent) => session_output(lent).map_err(|error| Refused {
+            error,
+            output: None,
+        })?,
+        #[cfg(target_os = "linux")]
+        Start::Again(output) => output,
+    };
+    match terminal_node(output.as_raw_fd()) {
+        Some(own) => Ok((output, own)),
+        None => Err(Refused {
+            error: io::Error::other("the private screen's descriptor is no terminal"),
+            output: Some(output),
+        }),
     }
 }
 
@@ -250,7 +462,8 @@ fn serve(
 /// writes.
 fn session_output(lent: Option<LentCopy>) -> io::Result<OwnedFd> {
     let (copy, node) = standard_error_copy()?;
-    let output = match lent.filter(|lent| lent.terminal == node && as_opened(&lent.copy, lent.own))
+    let output = match lent
+        .filter(|lent| lent.terminal == node && as_opened(lent.copy.as_raw_fd(), lent.own))
     {
         Some(lent) => lent.copy,
         None => open_anew(&copy, node).ok_or_else(|| {
@@ -333,10 +546,10 @@ fn controls_session(descriptor: libc::c_int) -> bool {
 }
 
 /// Whether `output` is the node `node` open for writing alone and without waiting.
-fn as_opened(output: &OwnedFd, node: Node) -> bool {
+fn as_opened(output: libc::c_int, node: Node) -> bool {
     // SAFETY: fcntl with F_GETFL takes integers and only asks.
-    let flags = unsafe { libc::fcntl(output.as_raw_fd(), libc::F_GETFL) };
-    terminal_node(output.as_raw_fd()) == Some(node)
+    let flags = unsafe { libc::fcntl(output, libc::F_GETFL) };
+    terminal_node(output) == Some(node)
         && flags != -1
         && flags & libc::O_NONBLOCK != 0
         && flags & libc::O_ACCMODE == libc::O_WRONLY
@@ -484,11 +697,28 @@ fn ask(
     if !session() {
         return Err(io::Error::other("the private screen was left"));
     }
-    let link = lock_by(&LINK, deadline)?;
-    let link = link
-        .as_ref()
-        .filter(|link| link.pid == std::process::id())
-        .ok_or(io::ErrorKind::NotConnected)?;
+    let slot = lock_by(&LINK, deadline)?;
+    let link = match slot.as_ref() {
+        Some(session) if session.pid() != std::process::id() => {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        Some(Session::Thread(link)) => link,
+        #[cfg(target_os = "linux")]
+        Some(Session::Held(held)) => {
+            // While isolation is entered: the write goes out from this thread, in the turn the
+            // lock gives, where its table names the descriptor as the session's thread held it.
+            let outcome = if as_opened(held.output.as_raw_fd(), held.own) {
+                write_whole(&held.output, bytes.as_slice(), &*session, written, deadline)
+            } else {
+                Err(io::Error::other(
+                    "the private screen's descriptor is not this thread's",
+                ))
+            };
+            let _ = reply.send(outcome);
+            return Ok(());
+        }
+        None => return Err(io::ErrorKind::NotConnected.into()),
+    };
     if link.thread == std::thread::current().id() {
         // A panic hook on that very thread: it would wait for itself.
         return Err(io::Error::other(
@@ -503,7 +733,7 @@ fn ask(
         reply,
     };
     // A refused send hands the request back, dropped here unread.
-    link.requests.send(request).map_err(|_| ended())
+    link.requests.send(Ask::Write(request)).map_err(|_| ended())
 }
 
 /// `lock`, by `deadline` where one is given.
@@ -584,16 +814,135 @@ pub(crate) const fn screen_mode_back(_id: usize, _deadline: Option<Instant>) -> 
     true
 }
 
-/// Lets go of the session `id`'s thread, where it is still that session's: its queue closes, and
+/// Lets go of the session `id`, where it is still that session: its thread's queue closes, and
 /// once the writes asked before are done it closes its descriptor and ends, which this waits for.
 pub(crate) fn screen_close(id: usize) {
-    let mut link = LINK.lock().unwrap_or_else(PoisonError::into_inner);
-    if link
+    let mut slot = LINK.lock().unwrap_or_else(PoisonError::into_inner);
+    if slot
         .as_ref()
-        .is_some_and(|link| link.owner == id && link.pid == std::process::id())
-        && let Some(old) = link.take()
+        .is_some_and(|session| session.owner() == id && session.pid() == std::process::id())
+        && let Some(old) = slot.take()
     {
-        finish(old);
+        let_go(old);
+    }
+}
+
+/// Lets go of `session`, this process's: its thread ends ([`finish`]); a held descriptor closes
+/// where this thread's table still names it as the session's, else it stays open, owned by
+/// nothing, as the number there may be another holder's.
+fn let_go(session: Session) {
+    match session {
+        Session::Thread(link) => finish(link),
+        #[cfg(target_os = "linux")]
+        Session::Held(held) => {
+            if !as_opened(held.output.as_raw_fd(), held.own) {
+                let _ = std::os::fd::IntoRawFd::into_raw_fd(held.output);
+            }
+        }
+    }
+}
+
+/// While isolation is entered on Linux: the session's thread, where one is up in this process and
+/// the calling thread started it, gives its descriptor back and ends, so that isolation can find
+/// one thread and reach the whole process. Writes meanwhile go out from their callers' threads in
+/// turn. The guard's drop starts a new thread, which takes the isolation of the calling thread;
+/// where it cannot, the session stays held. `None` where the thread does not give way within
+/// [`HAND_WITHIN`], as behind a write that waits on a stopped terminal: it stays then.
+#[cfg(target_os = "linux")]
+pub(crate) fn screen_pause() -> Option<Resume> {
+    let mut slot = LINK.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(Session::Thread(link)) = slot.as_ref() else {
+        return None;
+    };
+    // The number names the descriptor in this table as in the thread's, which it shares.
+    if link.pid != std::process::id()
+        || link.starter != std::thread::current().id()
+        || !as_opened(link.output, link.own)
+    {
+        return None;
+    }
+    let state = Arc::new(AtomicU8::new(ASKED));
+    let (back, given) = mpsc::channel();
+    let handing = Handing {
+        state: Arc::clone(&state),
+        back,
+    };
+    link.requests.send(Ask::Hand(handing)).ok()?;
+    let output = match given.recv_timeout(HAND_WITHIN) {
+        Ok(output) => output,
+        // Given up, unless the thread took the request meanwhile: its descriptor comes then.
+        Err(_) => {
+            if state
+                .compare_exchange(ASKED, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return None;
+            }
+            given.recv().ok()?
+        }
+    };
+    let Some(Session::Thread(link)) = slot.take() else {
+        return None;
+    };
+    let (owner, own, task) = (link.owner, link.own, link.task);
+    drop(link.requests);
+    let _ = link.handle.join();
+    task_gone(task);
+    *slot = Some(Session::Held(Held {
+        owner,
+        pid: std::process::id(),
+        output,
+        own,
+    }));
+    Some(Resume { owner })
+}
+
+/// The session [`screen_pause`] held, given a thread again on drop.
+#[cfg(target_os = "linux")]
+pub(crate) struct Resume {
+    owner: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Resume {
+    fn drop(&mut self) {
+        let mut slot = LINK.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = match slot.take() {
+            Some(Session::Held(held))
+                if held.owner == self.owner && held.pid == std::process::id() =>
+            {
+                held
+            }
+            // Left meanwhile, or another's.
+            other => {
+                *slot = other;
+                return;
+            }
+        };
+        // The new thread shares this table, which must name the descriptor as it was opened.
+        if !as_opened(held.output.as_raw_fd(), held.own) {
+            *slot = Some(Session::Held(held));
+            return;
+        }
+        let Held {
+            owner,
+            pid,
+            output,
+            own,
+        } = held;
+        *slot = match start_thread(owner, Start::Again(output)) {
+            Ok(link) => Some(Session::Thread(link)),
+            Err(Refused {
+                output: Some(output),
+                ..
+            }) => Some(Session::Held(Held {
+                owner,
+                pid,
+                output,
+                own,
+            })),
+            Err(_) => None,
+        };
     }
 }
 
