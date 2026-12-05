@@ -116,7 +116,7 @@ pub enum Keep {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InheritedError {
     /// Windows and WebAssembly are not closed this way. On Windows a [`crate::Worker`] inherits no
-    /// handle but its channel.
+    /// handle: it opens its channel, a named pipe, by name.
     Unsupported,
     /// The system lists no descriptors, so the closing cannot be read back: `close` was called on
     /// each number below the process's limit but those kept, and none of it is confirmed. One it
