@@ -236,6 +236,24 @@ pub(super) fn raise_lock_limit() {
     });
 }
 
+/// The soft RLIMIT_MEMLOCK in bytes, after [`raise_lock_limit`]; `None` without a limit or where it
+/// cannot be read ([`crate::lockable_bytes`]).
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+pub(crate) fn lock_limit() -> Option<u64> {
+    raise_lock_limit();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes the limit into the struct it is given.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) } == 0;
+    #[allow(
+        clippy::useless_conversion,
+        reason = "rlim_t is 32 bits on 32-bit Linux and Android"
+    )]
+    (read && limit.rlim_cur != libc::RLIM_INFINITY).then(|| u64::from(limit.rlim_cur))
+}
+
 /// Whether to ask for the lock of a work area or a stack of `bytes` bytes: on Linux and Android
 /// always, as the kernel checks RLIMIT_MEMLOCK, or CAP_IPC_LOCK past it, before it fills a page
 /// in; elsewhere where the limit holds them, as a refused lock there may have filled them in.

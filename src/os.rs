@@ -82,6 +82,8 @@ const fn unread_end(here: usize) -> Option<StackEnd> {
 pub use allocator::ZeroingAllocator;
 #[cfg(target_vendor = "apple")]
 pub(crate) use apple::free_memory;
+#[cfg(target_os = "macos")]
+pub(crate) use apple::wired_bytes;
 #[cfg(target_vendor = "apple")]
 pub(crate) use apple::{enter_granting, evidence, shared_mappings};
 #[cfg(target_os = "macos")]
@@ -96,6 +98,8 @@ pub(crate) use linux::{enter_granting, evidence, shared_mappings};
 pub(crate) use typed::Typed;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) use unix::data_and_address_limits;
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+pub(crate) use unix::lock_limit;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use unix::stop_output_for_test;
 #[cfg(all(test, unix))]

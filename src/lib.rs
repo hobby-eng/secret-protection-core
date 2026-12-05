@@ -32,7 +32,7 @@ pub use input::{
     read_secret_line, read_secret_line_with,
 };
 pub use input::{Keystroke, KeystrokeBytes, SecretLine};
-pub use memory::available_memory;
+pub use memory::{available_memory, lockable_bytes};
 pub use os::ZeroingAllocator;
 #[cfg(unix)]
 pub use protect::WritableFolder;

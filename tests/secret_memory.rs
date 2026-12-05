@@ -84,6 +84,11 @@ fn main() {
         "the memory available counts the soft data limit",
         linux::available_memory_counts_the_data_limit,
     );
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    run(
+        "the room to lock falls by what a locked work area takes",
+        the_room_to_lock_falls_by_a_locked_work_area,
+    );
     #[cfg(target_os = "linux")]
     run(
         "no forked child inherits a descriptor of secret memory",
@@ -284,6 +289,32 @@ fn a_secret_lies_on_pages_kept_out_of_swap_and_core_dumps() {
         });
         assert!(!relocked, "Windows kept the lock of a page it closed");
     }
+}
+
+/// Where a limit holds locking, the room `lockable_bytes` tells falls by at least what a locked
+/// work area takes, and comes back when it is dropped. A secret is not used: on Linux it may lie
+/// in secret memory, which newer kernels charge to the user, out of the process's count.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn the_room_to_lock_falls_by_a_locked_work_area() {
+    const SIZE: u64 = 256 << 10;
+    let Some(before) = secret_protection_core::lockable_bytes() else {
+        return support::skip("nothing limits locking here");
+    };
+    if before < 4 * SIZE {
+        return support::skip("less than a mebibyte may be locked");
+    }
+    let area = secret_protection_core::WorkArea::locked(256 << 10).unwrap();
+    let held = secret_protection_core::lockable_bytes();
+    assert!(
+        held.is_some_and(|held| held + SIZE <= before),
+        "{before} {held:?}"
+    );
+    drop(area);
+    let after = secret_protection_core::lockable_bytes();
+    assert!(
+        after.is_some_and(|after| after >= before),
+        "{before} {after:?}"
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]

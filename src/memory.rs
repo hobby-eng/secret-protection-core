@@ -1,5 +1,5 @@
 //! [`available_memory`]: how much memory a new allocation can have now, as the system and the
-//! limits the process is in tell it.
+//! limits the process is in tell it, and [`lockable_bytes`]: how much more the process may lock.
 
 /// The bytes a new allocation can have now without the system swapping or ending the process: the
 /// least of the system's free memory and the room left under each limit the process is in, as far
@@ -34,9 +34,46 @@ pub fn available_memory() -> Option<u64> {
     figures.into_iter().flatten().min()
 }
 
+/// How many more bytes the process may lock now: the soft `RLIMIT_MEMLOCK`, raised to the hard one
+/// as before the crate's first lock, less what the process holds locked, `VmLck` on Linux and
+/// Android, its wired memory on macOS. `None` where nothing limits it: with `CAP_IPC_LOCK` on
+/// Linux and Android, or on Windows, where each buffer grows the working set it is locked in; and
+/// where it cannot be told, as on iOS and WebAssembly. A program can warn before a secret is
+/// typed that it will not be locked.
+pub fn lockable_bytes() -> Option<u64> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let status = std::fs::read("/proc/self/status").unwrap_or_default();
+        if locks_without_limit(&status) {
+            return None;
+        }
+        room(crate::os::lock_limit(), kib_field(&status, b"VmLck:"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        room(crate::os::lock_limit(), crate::os::wired_bytes())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    {
+        None
+    }
+}
+
+/// Whether the effective capabilities in /proc/self/status hold `CAP_IPC_LOCK`, bit 14, which
+/// lets a process lock past its limit; not where they cannot be read.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn locks_without_limit(status: &[u8]) -> bool {
+    const CAP_IPC_LOCK: u32 = 14;
+    (status.split(|&byte| byte == b'\n'))
+        .find_map(|line| line.strip_prefix(b"CapEff:"))
+        .and_then(|caps| std::str::from_utf8(caps).ok())
+        .and_then(|caps| u64::from_str_radix(caps.trim(), 16).ok())
+        .is_some_and(|caps| caps >> CAP_IPC_LOCK & 1 == 1)
+}
+
 /// The room under a process limit, from its use: `None` without a limit; a use that cannot be
 /// read takes the whole limit.
-#[cfg(any(target_os = "linux", target_os = "android", test))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", test))]
 fn room(limit: Option<u64>, used: Option<u64>) -> Option<u64> {
     let limit = limit?;
     Some(limit.saturating_sub(used.unwrap_or(limit)))
@@ -77,6 +114,21 @@ mod tests {
         assert_eq!(room(Some(100), Some(130)), Some(0));
         assert_eq!(room(Some(100), None), Some(0));
         assert_eq!(room(None, Some(30)), None);
+    }
+
+    /// `CAP_IPC_LOCK` is bit 14 of the effective set, read in hexadecimal; a set that cannot be
+    /// read holds none.
+    #[test]
+    fn the_lock_capability_is_read_from_the_effective_set() {
+        assert!(locks_without_limit(
+            b"CapInh:\t0\nCapEff:\t0000000000004000\n"
+        ));
+        assert!(locks_without_limit(b"CapEff:\t000001ffffffffff\n"));
+        assert!(!locks_without_limit(
+            b"CapEff:\t0000000000003fff\nCapBnd:\t4000\n"
+        ));
+        assert!(!locks_without_limit(b"CapPrm:\t4000\n"));
+        assert!(!locks_without_limit(b"CapEff:\tzz\n"));
     }
 
     /// The figure is no more than the system's free memory, where it gives one.

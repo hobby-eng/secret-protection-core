@@ -2,7 +2,8 @@
 //! process's own terminal. Both macOS and iOS check the process core-dump limit.
 #![allow(
     unsafe_code,
-    reason = "sysctl, ptrace, sandbox_init and the Mach statistics are foreign functions"
+    reason = "sysctl, ptrace, sandbox_init, the Mach statistics and the usage of the process are \
+              foreign functions"
 )]
 
 use crate::protect::{Findings, Isolation, Options};
@@ -625,6 +626,23 @@ mod macos {
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{listed_access, owners_ignored};
+
+/// The memory the system keeps wired for the process, which its locks are part of
+/// ([`crate::lockable_bytes`]).
+#[cfg(target_os = "macos")]
+pub(crate) fn wired_bytes() -> Option<u64> {
+    // SAFETY: rusage_info_v4 holds integers alone, for which zero bytes are a value.
+    let mut usage: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    // SAFETY: writes the struct of the flavor named, which lives for the call.
+    let read = unsafe {
+        libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V4,
+            (&raw mut usage).cast(),
+        )
+    } == 0;
+    read.then_some(usage.ri_wired_size)
+}
 
 /// The bytes in the free and inactive pages of the Mach statistics, which the kernel gives a new
 /// allocation without swap ([`crate::available_memory`]). The pages count in the kernel's size: an
