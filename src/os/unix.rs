@@ -29,8 +29,8 @@ pub(crate) use screen::PAUSE;
 #[cfg(target_os = "linux")]
 pub(crate) use screen::{Resume, screen_pause};
 pub(crate) use screen::{
-    keeping_errno, output_on_screen, screen_close, screen_mode_back, screen_open, screen_prepare,
-    screen_text, screen_write,
+    error_on_terminal, keeping_errno, output_on_screen, screen_close, screen_mode_back,
+    screen_open, screen_prepare, screen_text, screen_write,
 };
 pub(crate) use terminal::{
     HiddenTerminal, SavedTerminal, handlers_done, restore_input_finally,

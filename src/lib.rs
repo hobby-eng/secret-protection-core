@@ -50,7 +50,9 @@ pub use protect::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use protect::{write_secret, write_secret_to_stderr};
 #[cfg(any(unix, windows))]
-pub use screen::{PrivateScreen, restore_terminal_on_signal, terminal_size};
+pub use screen::{
+    PrivateScreen, restore_terminal_on_signal, terminal_acts_on_sequences, terminal_size,
+};
 pub use stack::{
     CLEARED_STACK_BYTES, CLEARING_CUSHION_BYTES, STACK_END_MARGIN_BYTES, StackError,
     StackProperties, StackRun, Step, Step1K, Step2K, Step4K, Step8K, Step16K, clear_stack,

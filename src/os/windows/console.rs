@@ -978,6 +978,19 @@ fn write_bytes(output: HANDLE, bytes: &[u8]) -> io::Result<()> {
     (&*output).write_all(bytes)
 }
 
+/// Whether standard error's console screen buffer carries out control sequences once asked to,
+/// as it then keeps doing.
+pub(crate) fn console_acts_on_sequences() -> bool {
+    let error = standard(STD_ERROR_HANDLE);
+    let Some(found) = mode(error).filter(|_| screen_buffer(error)) else {
+        return false;
+    };
+    let wanted = found | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+    // SAFETY: standard error's console handle, which this process keeps open, and a mode.
+    let set = unsafe { SetConsoleMode(error, wanted) } != 0;
+    set && mode(error).is_some_and(|now| now & wanted == wanted)
+}
+
 /// Whether standard output and standard error are one console screen buffer: the same kernel
 /// object, as a console can have several buffers. Handles opened apart count as different.
 pub(crate) fn output_on_screen() -> bool {
