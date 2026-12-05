@@ -158,8 +158,12 @@ fn install(signal: libc::c_int, handler: libc::sighandler_t, flags: libc::c_int)
         libc::sigemptyset(&raw mut action.sa_mask);
         let mut current: libc::sigaction = std::mem::zeroed();
         // The flags asked are read back too; the C library may add its own, such as
-        // SA_RESTORER.
-        let asked = libc::SA_RESTART | libc::SA_RESETHAND;
+        // SA_RESTORER. Apple's systems do not report SA_RESETHAND back.
+        let asked = if cfg!(target_vendor = "apple") {
+            libc::SA_RESTART
+        } else {
+            libc::SA_RESTART | libc::SA_RESETHAND
+        };
         libc::sigaction(signal, &raw const action, std::ptr::null_mut()) == 0
             && libc::sigaction(signal, std::ptr::null(), &raw mut current) == 0
             && current.sa_sigaction == handler
