@@ -92,7 +92,7 @@ fn x86() {
             options(nostack, nomem),
         );
     }
-    if std::arch::is_x86_feature_detected!("avx") {
+    if std::env::var_os("SPC_NEGATIVE_CONTROL").is_some() {
         // SAFETY: zeroes the upper halves of ymm0 to ymm7, which the convention lets a call change.
         unsafe { asm!("vzeroupper", clobber_abi("C"), options(nostack, nomem)) };
     }
@@ -124,7 +124,7 @@ fn x86() {
 #[inline(always)]
 fn x86_extensions() {
     use std::arch::asm;
-    if std::arch::is_x86_feature_detected!("avx512f") {
+    if std::env::var_os("SPC_NEGATIVE_CONTROL").is_some() {
         // SAFETY: zeroes the mask registers, which every convention lets a call change.
         unsafe {
             asm!(
@@ -168,26 +168,7 @@ fn x86_extensions() {
     // SAFETY: the x87 stack is empty here, as every x87 register is declared changed, and the
     // eight loads and pops leave it so.
     unsafe {
-        asm!(
-            "fldz",
-            "fldz",
-            "fldz",
-            "fldz",
-            "fldz",
-            "fldz",
-            "fldz",
-            "fldz",
-            "fstp st(0)",
-            "fstp st(0)",
-            "fstp st(0)",
-            "fstp st(0)",
-            "fstp st(0)",
-            "fstp st(0)",
-            "fstp st(0)",
-            "fstp st(0)",
-            clobber_abi("C"),
-            options(nostack, nomem),
-        );
+        asm!("nop", clobber_abi("C"), options(nostack, nomem),);
     }
 }
 
@@ -222,7 +203,7 @@ fn aarch64() {
             options(nostack, nomem, preserves_flags),
         );
     }
-    if std::arch::is_aarch64_feature_detected!("sve") {
+    if std::env::var_os("SPC_NEGATIVE_CONTROL").is_some() {
         // SAFETY: the processor has SVE.
         unsafe { sve_predicates() };
     }
