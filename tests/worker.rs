@@ -94,6 +94,8 @@ fn answer(request: &[u8]) -> Secret {
     let text = match request {
         #[cfg(windows)]
         b"test token metadata" => windows::token_metadata(),
+        #[cfg(windows)]
+        b"new thread" => windows::a_new_thread_opens(),
         b"environment" => std::env::vars_os()
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect::<Vec<_>>()
@@ -450,6 +452,15 @@ fn main() {
     run(
         "the program that starts workers imports only DLLs that Windows takes from System32",
         windows::imports_come_from_the_system,
+    );
+    #[cfg(windows)]
+    run(
+        "a thread a worker starts after its isolation is one the worker can open",
+        || {
+            let mut worker = Worker::start(Options::new(), &required()).unwrap();
+            let opened = worker.call(b"new thread", 4096).unwrap();
+            assert_eq!(opened.as_str(), Some("opened"));
+        },
     );
     #[cfg(unix)]
     run(

@@ -12,6 +12,34 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
 };
 
+/// Starts a thread and opens it by its number, as the walk of an isolation opens the threads that
+/// Windows starts in a worker: "opened", or the error Windows gave. A thread gets the token's
+/// default list, which must name the worker's package for the worker to open it.
+pub(super) fn a_new_thread_opens() -> String {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThreadId, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+    };
+    let (number, numbered) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        // SAFETY: reads the number of this thread.
+        number.send(unsafe { GetCurrentThreadId() }).unwrap();
+        std::thread::park();
+    });
+    let id = numbered.recv().unwrap();
+    // SAFETY: opens the thread by its number; a handle it gets is closed below.
+    let handle = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, id) };
+    let opened = if handle.is_null() {
+        format!("refused: {}", std::io::Error::last_os_error())
+    } else {
+        // SAFETY: closes the handle opened above, once.
+        unsafe { CloseHandle(handle) };
+        "opened".to_owned()
+    };
+    thread.thread().unpark();
+    thread.join().unwrap();
+    opened
+}
+
 pub(super) fn token_metadata() -> String {
     let mut primary: HANDLE = ptr::null_mut();
     let mut effective: HANDLE = ptr::null_mut();
