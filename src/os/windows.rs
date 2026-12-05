@@ -75,9 +75,10 @@ use windows_sys::core::{PCWSTR, w};
 
 pub(crate) use awake::Awake;
 pub(crate) use console::{
-    HiddenTerminal, SavedTerminal, handlers_done, input_bytes, keeping_errno, output_on_screen,
-    restore_input_finally, restore_on_signal as restore_input_on_signal, screen_close,
-    screen_mode_back, screen_open, screen_prepare, screen_text, screen_write, terminal_size,
+    HiddenTerminal, SavedTerminal, console_acts_on_sequences, handlers_done, input_bytes,
+    keeping_errno, output_on_screen, restore_input_finally,
+    restore_on_signal as restore_input_on_signal, screen_close, screen_mode_back, screen_open,
+    screen_prepare, screen_text, screen_write, terminal_size,
 };
 pub(crate) use memory::memory_figures;
 pub(crate) use worker::{WorkerProcess, leave_terminal, starts_clean, worker_streams};

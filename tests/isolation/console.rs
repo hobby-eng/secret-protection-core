@@ -59,6 +59,7 @@ pub(crate) fn hidden_readings_take_the_keys_typed_on_a_console() {
 /// typed and puts the console's mode back after.
 pub(crate) fn console_keys_role() {
     let input = take_the_console();
+    assert!(secret_protection_core::terminal_acts_on_sequences());
     let mode = || {
         let mut mode = 0;
         // SAFETY: writes the mode of the console input handle into `mode`.
