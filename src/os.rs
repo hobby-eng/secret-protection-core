@@ -141,7 +141,8 @@ pub(crate) use unsupported::{
 pub(crate) use windows::Awake;
 #[cfg(windows)]
 pub(crate) use windows::{
-    Folder, enter_granting, handle_stop_signals, on_stop_signal, pass_stop_signals_to,
+    Folder, close_inherited, enter_granting, handle_stop_signals, on_stop_signal,
+    pass_stop_signals_to,
 };
 #[cfg(windows)]
 pub(crate) use windows::{

@@ -77,7 +77,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::core::{PCWSTR, w};
 
 pub(crate) use awake::Awake;
-pub(crate) use census::open_channels;
+pub(crate) use census::{close_inherited, open_channels};
 pub(crate) use console::{
     HiddenTerminal, SavedTerminal, console_acts_on_sequences, handlers_done, input_bytes,
     keeping_errno, output_on_screen, restore_input_finally,

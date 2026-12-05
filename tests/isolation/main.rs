@@ -92,6 +92,8 @@ fn main() {
         #[cfg(windows)]
         Ok("census") => windows::census_role(),
         #[cfg(windows)]
+        Ok("inherited-windows") => windows::inherited_windows_role(),
+        #[cfg(windows)]
         Ok("limited-later-windows") => windows::limited_later_role(),
         #[cfg(windows)]
         Ok("console-keys") => console::console_keys_role(),
@@ -275,6 +277,11 @@ fn linux_role_checks() {
 
 /// The roles of what 0.4.0 took into the crate: the stop signals, and the Windows census.
 fn roles_of_0_4_0() {
+    #[cfg(windows)]
+    run(
+        "the handles a process inherited are closed, those to read kept where asked",
+        windows::inherited_handles_are_closed,
+    );
     #[cfg(unix)]
     run(
         "the stop signals are recorded, handed to their thread and passed on to a command",

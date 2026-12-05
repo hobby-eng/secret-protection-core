@@ -15,7 +15,9 @@ use std::time::Duration;
 
 use windows_sys::Wdk::Foundation::NtQueryObject;
 use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
-use windows_sys::Win32::Foundation::{HANDLE, STATUS_INFO_LENGTH_MISMATCH};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, STATUS_INFO_LENGTH_MISMATCH,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_STANDARD_INFO, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FileStandardInfo,
     GetFileInformationByHandleEx, GetFileType,
@@ -32,7 +34,7 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetProcessId, GetProcessIdOfThread,
 };
 
-use crate::{Channel, ChannelKind, OpenChannels, SharedMapping};
+use crate::{Channel, ChannelKind, InheritedError, Keep, OpenChannels, SharedMapping};
 
 /// PROCESSINFOCLASS's ProcessHandleInformation (Windows 8 and later).
 const PROCESS_HANDLE_INFORMATION: i32 = 51;
@@ -330,6 +332,80 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
         shared_mappings: shared_mappings(),
         complete,
     })
+}
+
+/// Whether the process inherited `handle`: Windows keeps the flag that let it pass, and the
+/// handles a process opens for itself, its loader's and its libraries' among them, lack it.
+fn inherited(handle: HANDLE) -> Option<bool> {
+    let mut flags = 0;
+    // SAFETY: asks about a handle of this process, writing one word.
+    (unsafe { GetHandleInformation(handle, &raw mut flags) } != 0)
+        .then_some(flags & HANDLE_FLAG_INHERIT != 0)
+}
+
+/// Closes the handles the process inherited, but the standard ones and those `keep` keeps, then
+/// reads the table back; answers the kept ones, sorted by value.
+///
+/// # Safety
+///
+/// As for [`crate::close_inherited`]: nothing in the process owns an inherited handle but the
+/// standard ones.
+pub(crate) unsafe fn close_inherited(keep: Keep) -> Result<Vec<i32>, InheritedError> {
+    let standard: Vec<usize> = standard_numbers().iter().map(|(value, _)| *value).collect();
+    let Some(entries) = handles() else {
+        return Err(InheritedError::NoTable);
+    };
+    let mut types: HashMap<u32, Option<String>> = HashMap::new();
+    let mut kept = Vec::new();
+    let mut unknown = Vec::new();
+    for entry in &entries {
+        let value = entry.handle.addr();
+        if standard.contains(&value) {
+            continue;
+        }
+        let number = i32::try_from(value).unwrap_or(i32::MAX);
+        match inherited(entry.handle) {
+            Some(false) => continue,
+            None => {
+                unknown.push(number);
+                continue;
+            }
+            Some(true) => {}
+        }
+        let name = types
+            .entry(entry.object_type_index)
+            .or_insert_with(|| type_name(entry.handle))
+            .clone();
+        // A file open with no right to write stays where only those are closed.
+        let read_only = name.as_deref() == Some("File") && entry.granted_access & FILE_WRITES == 0;
+        if keep == Keep::ReadOnly && read_only {
+            kept.push(number);
+        } else {
+            // SAFETY: closes a handle the process inherited, which the caller vouches nothing
+            // owns.
+            unsafe { CloseHandle(entry.handle) };
+        }
+    }
+    let Some(after) = handles() else {
+        return Err(InheritedError::NoTable);
+    };
+    let mut still: Vec<i32> = after
+        .iter()
+        .filter(|entry| !standard.contains(&entry.handle.addr()))
+        .filter(|entry| inherited(entry.handle) == Some(true))
+        .map(|entry| i32::try_from(entry.handle.addr()).unwrap_or(i32::MAX))
+        .filter(|number| !kept.contains(number))
+        .collect();
+    still.sort_unstable();
+    if !still.is_empty() {
+        return Err(InheritedError::StillOpen(still));
+    }
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        return Err(InheritedError::Unreadable(unknown));
+    }
+    kept.sort_unstable();
+    Ok(kept)
 }
 
 /// The views of shared memory the process can write: mapped, read-write.

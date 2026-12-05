@@ -358,3 +358,71 @@ pub(super) fn census_role() {
     drop(file);
     std::fs::remove_file(&path).unwrap();
 }
+
+/// The variable that names the two inherited pipe ends to the `inherited-windows` role.
+const INHERITED: &str = "SECRET_PROTECTION_CORE_TEST_INHERITED";
+
+/// A pipe made inheritable before a role starts reaches it, and `close_inherited` closes it: with
+/// `Keep::ReadOnly` the end it may only read stays and the end it may write goes, and with
+/// `Keep::Nothing` both go. The standard handles stay.
+pub(super) fn inherited_handles_are_closed() {
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap(),
+        lpSecurityDescriptor: ptr::null_mut(),
+        bInheritHandle: 1,
+    };
+    let (mut read, mut write) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: writes two new handles, inheritable, into the locals; closed below.
+    let made = unsafe { CreatePipe(&mut read, &mut write, &attributes, 0) };
+    assert_ne!(made, 0);
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(crate::ROLE, "inherited-windows")
+        .env(INHERITED, format!("{} {}", read.addr(), write.addr()))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    // SAFETY: closes the two handles made above, once.
+    unsafe {
+        CloseHandle(read);
+        CloseHandle(write);
+    }
+    crate::support::role_ended("inherited-windows", output.status, &output.stderr);
+}
+
+/// The `inherited-windows` role.
+pub(super) fn inherited_windows_role() {
+    use secret_protection_core::{Keep, close_inherited, open_channels};
+    let ends: Vec<i32> = std::env::var(INHERITED)
+        .unwrap()
+        .split(' ')
+        .map(|value| value.parse().unwrap())
+        .collect();
+    assert_eq!(ends.len(), 2, "{ends:?}");
+    let (read, write) = (ends[0], ends[1]);
+    let listed = |census: &secret_protection_core::OpenChannels, handle: i32| {
+        census
+            .channels
+            .iter()
+            .any(|channel| channel.descriptor == handle)
+    };
+    let before = open_channels().unwrap();
+    assert!(
+        listed(&before, read) && listed(&before, write),
+        "{before:?}"
+    );
+    // SAFETY: nothing in this role owns an inherited handle but the standard ones.
+    let kept = unsafe { close_inherited(Keep::ReadOnly) }.unwrap();
+    assert!(kept.contains(&read) && !kept.contains(&write), "{kept:?}");
+    let after = open_channels().unwrap();
+    assert!(listed(&after, read) && !listed(&after, write), "{after:?}");
+    // SAFETY: as above.
+    assert_eq!(unsafe { close_inherited(Keep::Nothing) }, Ok(Vec::new()));
+    let last = open_channels().unwrap();
+    assert!(!listed(&last, read), "{last:?}");
+    assert!(
+        [0, 1, 2].iter().all(|&number| listed(&last, number)),
+        "{last:?}"
+    );
+}
