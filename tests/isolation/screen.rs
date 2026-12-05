@@ -949,10 +949,11 @@ pub(crate) fn screen_controlling_role() {
         assert_eq!(libc::dup2(other.as_raw_fd(), 2), 2);
         OwnedFd::from_raw_fd(saved)
     };
-    // Root opens a name whatever its mode: there the refusal is not made.
+    // Root opens a name whatever its mode: there the refusal is not tried, as a preparation that
+    // went through would keep the other terminal for the one below.
     // SAFETY: geteuid takes nothing and only asks.
     let root = unsafe { libc::geteuid() } == 0;
-    let refused = PrivateScreen::prepare().map_err(|error| error.kind());
+    let refused = (!root).then(|| PrivateScreen::prepare().map_err(|error| error.kind()));
     // SAFETY: dup2 takes integers.
     unsafe { libc::dup2(terminal.as_raw_fd(), 2) };
     let prepared = PrivateScreen::prepare().map_err(|error| error.to_string());
@@ -990,7 +991,7 @@ pub(crate) fn screen_controlling_role() {
             crate::support::NOT_CHECKED
         );
     } else {
-        assert!(refused.is_err(), "{refused:?}");
+        assert!(refused.as_ref().is_some_and(Result::is_err), "{refused:?}");
         // Through `/dev/tty`, whose node is not the terminal's own.
         assert_ne!(device(prepared), device(terminal.as_raw_fd()));
     }
