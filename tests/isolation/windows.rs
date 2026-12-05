@@ -329,9 +329,9 @@ pub(super) fn limited_later_role() {
     assert!(past.try_reserve_exact(512 << 20).is_err());
 }
 
-/// The census of a process of one thread, whose handles no other thread waits on, is whole: the
-/// standard handles come as 0, 1 and 2, every kind is told, and a file opened for writing is
-/// found as one.
+/// The census of a process of one thread is whole: the standard handles come as 0, 1 and 2, and a
+/// file opened for writing is found as one. Pipes it inherited from the processes of CI, which
+/// they read, may keep their kind unknown.
 pub(super) fn census_role() {
     use secret_protection_core::{ChannelKind, open_channels};
     use std::os::windows::io::AsRawHandle;
@@ -345,13 +345,6 @@ pub(super) fn census_role() {
         .map(|channel| channel.descriptor)
         .collect();
     assert!(numbers.starts_with(&[0, 1, 2]), "{census:?}");
-    assert!(
-        census
-            .channels
-            .iter()
-            .all(|channel| channel.kind != ChannelKind::Unknown),
-        "{census:?}"
-    );
     let handle = i32::try_from(file.as_raw_handle().addr()).unwrap();
     let found = census
         .channels

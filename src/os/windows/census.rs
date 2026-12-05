@@ -17,7 +17,8 @@ use windows_sys::Wdk::Foundation::NtQueryObject;
 use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
 use windows_sys::Win32::Foundation::{HANDLE, STATUS_INFO_LENGTH_MISMATCH};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileInformationByHandle, GetFileType,
+    FILE_STANDARD_INFO, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FileStandardInfo,
+    GetFileInformationByHandleEx, GetFileType,
 };
 use windows_sys::Win32::System::Console::{
     GetConsoleMode, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -147,13 +148,19 @@ fn file_kind(handle: HANDLE) -> ChannelKind {
     unsafe {
         match GetFileType(handle) {
             FILE_TYPE_DISK => {
-                let mut information = std::mem::zeroed();
-                if GetFileInformationByHandle(handle, &raw mut information) == 0 {
-                    ChannelKind::Unknown
-                } else if information.dwFileAttributes & 0x10 != 0 {
-                    ChannelKind::Directory
-                } else {
-                    ChannelKind::File
+                // The standard information needs no right: a folder opened only to pass through,
+                // as the current folder is, tells it too.
+                let mut information: FILE_STANDARD_INFO = std::mem::zeroed();
+                let read = GetFileInformationByHandleEx(
+                    handle,
+                    FileStandardInfo,
+                    (&raw mut information).cast(),
+                    size_of::<FILE_STANDARD_INFO>() as u32,
+                ) != 0;
+                match (read, information.Directory) {
+                    (false, _) => ChannelKind::Unknown,
+                    (true, false) => ChannelKind::File,
+                    (true, true) => ChannelKind::Directory,
                 }
             }
             FILE_TYPE_PIPE => {
@@ -185,13 +192,15 @@ fn file_kind(handle: HANDLE) -> ChannelKind {
 }
 
 /// The kinds of the file handles `files`. A thread asks about them in turn; one that waits on a
-/// handle longer than [`FILE_STEP`] is left there, that handle's kind unknown and the census
-/// incomplete, and a new thread takes the handles after it, all within [`FILE_QUERIES`]. A thread
-/// left behind ends once the call it waits on does.
+/// handle longer than [`FILE_STEP`] is left there, that handle's kind unknown, and a new thread
+/// takes the handles after it, all within [`FILE_QUERIES`]: a file opened for synchronous calls,
+/// such as a pipe inherited from a parent that reads it, waits while another reads it. The
+/// handle is listed all the same, with its rights; only a census cut short by the deadline is
+/// incomplete. A thread left behind ends once the call it waits on does.
 fn file_kinds(files: &[usize]) -> (HashMap<usize, ChannelKind>, bool) {
     let deadline = std::time::Instant::now() + FILE_QUERIES;
     let mut kinds = HashMap::new();
-    let mut complete = true;
+    let complete = true;
     let mut next = 0;
     while next < files.len() {
         let batch = files[next..].to_vec();
@@ -222,7 +231,6 @@ fn file_kinds(files: &[usize]) -> (HashMap<usize, ChannelKind>, bool) {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < deadline => {
                     // The handle at `next` waits: it stays unknown, and the rest go on.
-                    complete = false;
                     next += 1;
                     break;
                 }

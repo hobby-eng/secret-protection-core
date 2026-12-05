@@ -284,13 +284,10 @@ fn roles_of_0_4_0() {
         },
     );
     #[cfg(windows)]
-    run(
-        "the census of a quiet process is whole and names each kind",
-        || {
-            let output = child("census").wait_with_output().unwrap();
-            support::role_ended("census", output.status, &output.stderr);
-        },
-    );
+    run("the census of a process of one thread is whole", || {
+        let output = child("census").wait_with_output().unwrap();
+        support::role_ended("census", output.status, &output.stderr);
+    });
 }
 
 /// Every check, in a process that plays no role.
