@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use std::{mem, ptr};
 
 use secret_protection_core::{
-    CtrlC, HiddenInput, LineEnd, SecretLine, StopHandling, StopSignal, TerminalState,
-    on_stop_signal, read_hidden_line, stop_signal, write_secret_to_stderr,
+    CtrlC, HiddenInput, LineEnd, PrivateScreen, SecretLine, StopHandling, StopSignal,
+    TerminalState, on_stop_signal, read_hidden_line, stop_signal, write_secret_to_stderr,
 };
 use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
@@ -121,6 +121,13 @@ pub(crate) fn console_keys_role() {
     assert_ne!(mode() & ENABLE_ECHO_INPUT, ENABLE_ECHO_INPUT);
     keys.restore().unwrap();
     assert_eq!(mode(), before);
+    // Saved modes do not go back while a private screen is up, whose clearing needs them.
+    let saved = TerminalState::save().unwrap();
+    let screen = PrivateScreen::enter().unwrap();
+    let refused = saved.restore().map_err(|error| error.kind());
+    assert_eq!(refused, Err(std::io::ErrorKind::ResourceBusy));
+    screen.leave().unwrap();
+    saved.restore().unwrap();
     // Ctrl+Break on the console is recorded and handed to the stop thread, and ends nothing.
     StopHandling::new().install().unwrap();
     let (sender, received) = std::sync::mpsc::channel();
