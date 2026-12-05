@@ -1,3 +1,4 @@
+// long: the private screen's roles, which share one pseudo-terminal harness.
 //! The private screen: its session, its prepared descriptor and the descriptor tables it writes
 //! from, a build that aborts on a panic, and the screen after isolation and in a PID namespace
 //! of its own.
