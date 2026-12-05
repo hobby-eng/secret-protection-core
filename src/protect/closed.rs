@@ -56,6 +56,16 @@ impl ClosedSecret {
         Secret::locked(bytes).map(|secret| Self::closing(secret, true))
     }
 
+    /// Locked where the system allows, as [`Self::with_capacity`] is on Unix, where the pages also
+    /// close. On Windows, where a closing takes the lock away, pages that Windows locked stay
+    /// open to keep it, as [`Self::locked`] leaves them, and pages it did not lock are closed: one
+    /// allocation, which a refused [`Self::locked`] and then [`Self::with_capacity`] take two of.
+    pub fn preferring_lock(bytes: usize) -> Self {
+        let secret = Secret::with_capacity(bytes);
+        let locked = secret.is_locked();
+        Self::closing(secret, locked)
+    }
+
     fn closing(secret: Secret, keeps_lock: bool) -> Self {
         // New pages allow reading and writing until the system agrees to close them.
         let mut state = State {
@@ -270,6 +280,19 @@ use reopened::REOPENED;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A buffer that prefers the lock is closed on Unix, and on Windows closed exactly where it is
+    /// not locked.
+    #[test]
+    fn a_buffer_that_prefers_the_lock_closes_where_it_keeps_it() {
+        let preferring = ClosedSecret::preferring_lock(16);
+        let plain = ClosedSecret::with_capacity(16);
+        if cfg!(windows) {
+            assert_eq!(preferring.is_closed(), !preferring.is_locked());
+        } else {
+            assert_eq!(preferring.is_closed(), plain.is_closed());
+        }
+    }
 
     /// On Windows the closing took the lock of the pages: a secret written there counts among
     /// those held unlocked.
