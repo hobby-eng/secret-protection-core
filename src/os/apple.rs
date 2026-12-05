@@ -2,7 +2,7 @@
 //! process's own terminal. Both macOS and iOS check the process core-dump limit.
 #![allow(
     unsafe_code,
-    reason = "sysctl, ptrace and sandbox_init are foreign functions"
+    reason = "sysctl, ptrace, sandbox_init and the Mach statistics are foreign functions"
 )]
 
 use crate::protect::{Findings, Isolation, Options};
@@ -625,6 +625,60 @@ mod macos {
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{listed_access, owners_ignored};
+
+/// The bytes in the free and inactive pages of the Mach statistics, which the kernel gives a new
+/// allocation without swap ([`crate::available_memory`]). The pages count in the kernel's size: an
+/// Intel program under Rosetta 2 has pages of 4 KiB, a quarter of the kernel's, so `sysconf` would
+/// tell a quarter. Speculative pages are among the free ones already, and purgeable ones may be
+/// inactive ones again, so neither is added.
+pub(crate) fn free_memory() -> Option<u64> {
+    unsafe extern "C" {
+        /// Gives a send right back; mach/mach_port.h, which libc does not declare.
+        fn mach_port_deallocate(
+            task: libc::mach_port_t,
+            name: libc::mach_port_t,
+        ) -> libc::kern_return_t;
+        /// The kernel's page size, from mach/vm_page_size.h.
+        static vm_kernel_page_size: libc::vm_size_t;
+    }
+    // SAFETY: vm_statistics64 holds integers alone, for which zero bytes are a value.
+    let mut statistics: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+    let mut count = libc::HOST_VM_INFO64_COUNT;
+    #[allow(
+        deprecated,
+        reason = "libc points the Mach calls to the mach2 crate; the Mach API itself is stable"
+    )]
+    // SAFETY: mach_host_self returns a send right to the host port and takes nothing.
+    let host = unsafe { libc::mach_host_self() };
+    #[allow(
+        deprecated,
+        reason = "libc points the Mach calls to the mach2 crate; the Mach API itself is stable"
+    )]
+    // SAFETY: host_statistics64 writes at most `count` words, the size of vm_statistics64.
+    let result = unsafe {
+        libc::host_statistics64(
+            host,
+            libc::HOST_VM_INFO64,
+            (&raw mut statistics).cast(),
+            &raw mut count,
+        )
+    };
+    // Each mach_host_self adds a send right, which would pile up in a program that asks again
+    // and again; a failed release changes no answer.
+    #[allow(
+        deprecated,
+        reason = "libc points the Mach calls to the mach2 crate; the Mach API itself is stable"
+    )]
+    // SAFETY: gives back the one right taken above, not used after.
+    let _ = unsafe { mach_port_deallocate(libc::mach_task_self(), host) };
+    if result != libc::KERN_SUCCESS {
+        return None;
+    }
+    // SAFETY: the system library sets this constant before any code of the program runs.
+    let page = u64::try_from(unsafe { vm_kernel_page_size }).ok()?;
+    let pages = u64::from(statistics.free_count) + u64::from(statistics.inactive_count);
+    pages.checked_mul(page)
+}
 
 /// The shared mappings the process can write, region by region from the kernel: memory whose
 /// writes reach a file or another holder, or which a child of fork would share, whose highest

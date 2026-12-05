@@ -26,7 +26,7 @@ libc = "0.2.191"
 landlock = "0.4.8"
 
 # Pages, locking and the working set, error-report exclusion, the access lists of the process and
-# its threads, token integrity and console output.
+# its threads, token integrity, console output and the memory free.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
   "Win32_Foundation",
@@ -46,6 +46,7 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_System_JobObjects",
   "Win32_System_LibraryLoader",
   "Win32_System_Pipes",
+  "Win32_System_ProcessStatus",
 ] }
 
 # The tests read the working set of the secret pages (QueryWorkingSetEx).

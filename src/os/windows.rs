@@ -9,6 +9,7 @@
 )]
 
 mod console;
+mod memory;
 mod threads;
 mod worker;
 
@@ -76,6 +77,7 @@ pub(crate) use console::{
     restore_input_finally, restore_on_signal as restore_input_on_signal, screen_close,
     screen_mode_back, screen_open, screen_prepare, screen_text, screen_write,
 };
+pub(crate) use memory::memory_figures;
 pub(crate) use worker::{WorkerProcess, leave_terminal, starts_clean, worker_streams};
 
 use super::{Access, Pages, Region};

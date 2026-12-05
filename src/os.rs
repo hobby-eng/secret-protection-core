@@ -23,6 +23,8 @@ pub(crate) use apple::stack_end;
 pub(crate) use linux::stack_end;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use wasm::stack_end;
+#[cfg(windows)]
+pub(crate) use windows::memory_figures;
 #[cfg(all(test, windows))]
 pub(crate) use windows::on_held_stack;
 #[cfg(windows)]
@@ -79,6 +81,8 @@ const fn unread_end(here: usize) -> Option<StackEnd> {
 
 pub use allocator::ZeroingAllocator;
 #[cfg(target_vendor = "apple")]
+pub(crate) use apple::free_memory;
+#[cfg(target_vendor = "apple")]
 pub(crate) use apple::{enter_granting, evidence, shared_mappings};
 #[cfg(target_os = "macos")]
 pub(crate) use apple::{listed_access, owners_ignored};
@@ -90,6 +94,8 @@ pub(crate) use linux::{attaching_restricted, in_first_user_namespace, one_thread
 pub(crate) use linux::{enter_granting, evidence, shared_mappings};
 #[cfg(any(unix, windows))]
 pub(crate) use typed::Typed;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) use unix::data_and_address_limits;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use unix::stop_output_for_test;
 #[cfg(all(test, unix))]
