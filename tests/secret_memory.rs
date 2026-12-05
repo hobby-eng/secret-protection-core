@@ -101,6 +101,11 @@ fn main() {
         "eight secrets of 512 KiB are each locked",
         eight_secrets_of_512_kib_are_each_locked,
     );
+    #[cfg(windows)]
+    run(
+        "work on a protected stack runs on locked pages as deep as the size asked",
+        work_on_a_protected_stack_runs_on_locked_pages,
+    );
     run(
         "six hundred secrets made one after another each report their core-dump exclusion",
         six_hundred_secrets_made_one_after_another_report_their_core_dump_exclusion,
@@ -289,6 +294,45 @@ fn eight_secrets_of_512_kib_are_each_locked() {
         assert!(secret.is_locked(), "secret {index} is not locked");
         assert!(windows::locked(secret.as_bytes().as_ptr()));
     }
+}
+
+/// The thread's own stack, held for the work: its pages are locked as far down as the size asked,
+/// and a panic of the work comes back to the caller.
+#[cfg(windows)]
+fn work_on_a_protected_stack_runs_on_locked_pages() {
+    use secret_protection_core::{StackProperties, run_on_protected_stack};
+    let every = StackProperties {
+        locked: true,
+        out_of_dumps: true,
+        out_of_children: true,
+    };
+    let run = run_on_protected_stack(512 << 10, every, || {
+        let near = [0x5a_u8; 64];
+        (
+            windows::locked(std::hint::black_box(&near).as_ptr()),
+            deep_page_locked(),
+        )
+    })
+    .unwrap();
+    assert_eq!(run.properties, every);
+    assert_eq!(run.value, (true, true));
+    let panicked = std::panic::catch_unwind(|| {
+        let none = StackProperties::default();
+        #[allow(
+            clippy::panic,
+            reason = "the work fails on purpose, so that its panic comes back"
+        )]
+        let _ = run_on_protected_stack(64 << 10, none, || panic!("work that fails"));
+    });
+    assert!(panicked.is_err());
+}
+
+/// Whether the lowest page of a frame that takes most of the 512 KiB asked is locked.
+#[cfg(windows)]
+#[inline(never)]
+fn deep_page_locked() -> bool {
+    let deep = [0_u8; 448 << 10];
+    windows::locked(std::hint::black_box(&deep).as_ptr())
 }
 
 #[cfg(unix)]

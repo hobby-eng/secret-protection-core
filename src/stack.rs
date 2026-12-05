@@ -11,8 +11,9 @@ use std::io;
 pub struct StackProperties {
     /// Locked against swap.
     pub locked: bool,
-    /// Left out of core dumps. Never on macOS and iOS, where no call does that for single pages:
-    /// there only [`crate::Isolation::no_core_dumps`] keeps a stack out of a dump.
+    /// Left out of core dumps, on Windows out of the reports of Windows Error Reporting. Never on
+    /// macOS and iOS, where no call does that for single pages: there only
+    /// [`crate::Isolation::no_core_dumps`] keeps a stack out of a dump.
     pub out_of_dumps: bool,
     /// Not given to a child process: it gets zeros, or no pages.
     pub out_of_children: bool,
@@ -20,7 +21,7 @@ pub struct StackProperties {
 
 impl StackProperties {
     /// Whether every property that `required` names is there.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(crate) fn covers(self, required: Self) -> bool {
         (self.locked || !required.locked)
             && (self.out_of_dumps || !required.out_of_dumps)
@@ -31,7 +32,7 @@ impl StackProperties {
 /// Why work did not run on a protected stack. It did not start.
 #[derive(Debug)]
 pub enum StackError {
-    /// Windows and WebAssembly give a thread no stack of the program's choosing.
+    /// WebAssembly gives a thread no stack of the program's choosing.
     Unsupported,
     /// The size asked for cannot be rounded up to whole pages. A size the system cannot reserve,
     /// such as one past `isize::MAX`, gives `System` with `OutOfMemory`.
@@ -64,11 +65,13 @@ pub struct StackRun<R> {
     pub properties: StackProperties,
 }
 
-/// Runs `work` on a new thread only when its stack has every property in `required`.
-/// After the thread exits the library wipes the supplied stack. With unwinding enabled,
-/// a panic propagates to the caller. A panic-abort build exits immediately. Avoid `fork`
-/// anywhere in the process while this stack is active. Registers and heap copies have
-/// separate lifetimes.
+/// Runs `work` on a new thread only when its stack, of `stack_bytes` at least, has every property
+/// in `required`. On Unix the stack is pages of the crate's own, wiped after the thread exits. On
+/// Windows, which makes every stack itself, the thread commits, locks and keeps its own out of
+/// error reports before the work, and overwrites it after, but for the margin a clearing leaves
+/// above its end. With unwinding enabled, a panic propagates to the caller. A panic-abort build
+/// exits immediately. Avoid `fork` anywhere in the process while this stack is active. Registers
+/// and heap copies have separate lifetimes.
 pub fn run_on_protected_stack<R: Send>(
     stack_bytes: usize,
     required: StackProperties,
@@ -272,15 +275,7 @@ fn first_pass<S: Step>(bytes: usize, margin: usize) -> usize {
     // Written whole, so that this frame keeps none of what lay where it is.
     let here = [0_u64; 4];
     let here = std::hint::black_box(&raw const here) as usize;
-    // The frame that stops at the floor is entered a step lower before it looks, so the floor lies
-    // a step above the margin, which stays free for every step.
-    let margin = margin.max(STACK_END_MARGIN_BYTES);
-    let floor = crate::os::stack_end(here, S::BYTES).map_or(0, |at| {
-        at.end
-            .saturating_add(margin)
-            .saturating_add(S::BYTES)
-            .max(at.reached)
-    });
+    let floor = floor_below(here, S::BYTES, margin);
     let steps = bytes.div_ceil(S::BYTES);
     // Where the first step's array cannot lie above the floor, no frame is entered, as it could
     // write nothing; one that is entered stays a step and its own bytes above the margin.
@@ -289,6 +284,19 @@ fn first_pass<S: Step>(bytes: usize, margin: usize) -> usize {
     }
     FLOOR.set(floor);
     clear_steps::<S>(steps) * S::BYTES
+}
+
+/// The lowest address a clearing below `here` in steps of `step` lets an array start at, 0 where
+/// nothing bounds it. The frame that stops at the floor is entered a step lower before it looks,
+/// so the floor lies a step above the margin, which stays free for every step.
+pub(crate) fn floor_below(here: usize, step: usize, margin: usize) -> usize {
+    let margin = margin.max(STACK_END_MARGIN_BYTES);
+    crate::os::stack_end(here, step).map_or(0, |at| {
+        at.end
+            .saturating_add(margin)
+            .saturating_add(step)
+            .max(at.reached)
+    })
 }
 
 /// The second pass of a clearing, the frames of [`clear_steps`] half a step lower than the first
@@ -397,6 +405,29 @@ mod clearing {
         let mut words = [black_box(mark); 1024];
         black_box(&mut words);
         !words[17]
+    }
+
+    /// On Windows a protected stack is the thread's own, which Windows gives back when the thread
+    /// ends: the work's bytes are gone from it when the work ends, before the thread does.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_stack_holds_none_of_the_work_after_it() {
+        /// "SPC_HLD!" and "SPC_SEE!".
+        const MARK: u64 = 0x5350_435f_484c_4421;
+        const SEEN: u64 = 0x5350_435f_5345_4521;
+        std::thread::Builder::new()
+            .stack_size(512 << 10)
+            .spawn(|| {
+                assert_eq!(work(SEEN), !SEEN);
+                assert!(stack_holds(!SEEN));
+                let none = StackProperties::default();
+                let (value, _) = crate::os::on_held_stack(256 << 10, none, || work(MARK)).unwrap();
+                assert_eq!(value, !MARK);
+                assert!(!stack_holds(!MARK));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     /// A depth past the thread's stack is cut short above its end, not taken past it; a depth
