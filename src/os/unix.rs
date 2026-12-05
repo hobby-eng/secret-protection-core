@@ -32,7 +32,7 @@ pub(crate) use screen::{
 };
 pub(crate) use terminal::{
     HiddenTerminal, handlers_done, restore_input_finally,
-    restore_on_signal as restore_input_on_signal,
+    restore_on_signal as restore_input_on_signal, terminal_size,
 };
 pub(crate) use worker::WorkerProcess;
 
