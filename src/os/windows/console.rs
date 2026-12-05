@@ -1014,6 +1014,66 @@ fn screen_info(
     (unsafe { GetConsoleScreenBufferInfo(handle, &raw mut info) } != 0).then_some(info)
 }
 
+/// The modes of the console, with copies of its handles, kept for [`crate::TerminalState`].
+pub(crate) struct SavedTerminal {
+    input: OwnedHandle,
+    input_mode: CONSOLE_MODE,
+    /// The screen buffer of standard error, else of standard output, where one is a console.
+    output: Option<(OwnedHandle, CONSOLE_MODE)>,
+}
+
+impl SavedTerminal {
+    pub(crate) fn save() -> io::Result<Self> {
+        let no_console = || io::Error::new(io::ErrorKind::NotFound, "standard input is no console");
+        let input = owned_handle(standard(STD_INPUT_HANDLE))
+            .ok()
+            .filter(|owned| input_buffer(owned.as_raw_handle()))
+            .ok_or_else(no_console)?;
+        let input_mode = mode(input.as_raw_handle()).ok_or_else(no_console)?;
+        let output = [STD_ERROR_HANDLE, STD_OUTPUT_HANDLE]
+            .into_iter()
+            .filter_map(|which| owned_handle(standard(which)).ok())
+            .filter(|owned| screen_buffer(owned.as_raw_handle()))
+            .find_map(|owned| mode(owned.as_raw_handle()).map(|mode| (owned, mode)));
+        Ok(Self {
+            input,
+            input_mode,
+            output,
+        })
+    }
+
+    /// Drops the input waiting unread, then sets the modes back, and reads them back. Refused
+    /// while a hidden reading of this process has the console switched.
+    pub(crate) fn restore(&self) -> io::Result<()> {
+        if SWITCHED.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "a hidden reading of this process has the console switched",
+            ));
+        }
+        let input = self.input.as_raw_handle();
+        // SAFETY: a console input handle this value owns a copy of.
+        if unsafe { FlushConsoleInputBuffer(input) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let both = [(input, self.input_mode)].into_iter().chain(
+            self.output
+                .as_ref()
+                .map(|(output, mode)| (output.as_raw_handle(), *mode)),
+        );
+        for (handle, wanted) in both {
+            // SAFETY: a console handle this value owns a copy of, and a mode read from it.
+            if unsafe { SetConsoleMode(handle, wanted) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if mode(handle) != Some(wanted) {
+                return Err(io::Error::other("the console did not take its modes back"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The columns and rows of the window of the console on standard error, else on standard output
 /// ([`crate::terminal_size`]).
 pub(crate) fn terminal_size() -> Option<(u16, u16)> {

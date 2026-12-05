@@ -1127,6 +1127,59 @@ fn reads_back(
             .all(|(&key, value)| now.c_cc[key] == value)
 }
 
+/// The settings of a terminal, with a copy of its descriptor, kept for [`crate::TerminalState`].
+pub(crate) struct SavedTerminal {
+    terminal: std::os::fd::OwnedFd,
+    settings: libc::termios,
+}
+
+impl SavedTerminal {
+    /// The terminal of standard input, else of standard error, as a hidden reading takes it.
+    pub(crate) fn save() -> io::Result<Self> {
+        use std::os::fd::AsRawFd;
+        for stream in [libc::STDIN_FILENO, libc::STDERR_FILENO] {
+            if let Some(copy) = copy_of(stream)?
+                && terminal_for(copy.as_raw_fd(), libc::O_RDONLY)
+            {
+                return Self::of(copy);
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "neither standard input nor standard error is a terminal to read",
+        ))
+    }
+
+    pub(crate) fn of(terminal: std::os::fd::OwnedFd) -> io::Result<Self> {
+        use std::os::fd::AsRawFd;
+        let settings = settings(terminal.as_raw_fd())?;
+        Ok(Self { terminal, settings })
+    }
+
+    /// Drops the input waiting unread, then sets the settings at once, without waiting for the
+    /// output to drain, which a stopped terminal never does, and reads them back. Refused while a
+    /// hidden reading of this process has the terminal switched.
+    pub(crate) fn restore(&self) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        if SWITCHED.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "a hidden reading of this process has the terminal switched",
+            ));
+        }
+        let terminal = self.terminal.as_raw_fd();
+        flush_input(terminal)?;
+        set(terminal, &self.settings)?;
+        if same(&settings(terminal)?, &self.settings) {
+            Ok(())
+        } else {
+            Err(io::Error::other(
+                "the terminal did not take its settings back",
+            ))
+        }
+    }
+}
+
 /// A copy of `descriptor` that the caller owns; `None` where the stream is closed.
 fn copy_of(descriptor: RawFd) -> io::Result<Option<std::os::fd::OwnedFd>> {
     // SAFETY: F_DUPFD_CLOEXEC takes a descriptor and a number and makes a new descriptor.
@@ -1337,6 +1390,35 @@ mod tests {
         // SAFETY: FIONREAD writes the number of bytes waiting into an int that lives for the call.
         unsafe { libc::ioctl(terminal.as_raw_fd(), libc::FIONREAD, &raw mut waiting) };
         waiting
+    }
+
+    /// A saved terminal comes back as it was after a step left it switched: the settings read
+    /// back and what was typed and not read is dropped; while a hidden reading of the process has
+    /// the terminal, the restore is refused.
+    #[test]
+    fn a_saved_terminal_comes_back_and_drops_what_was_typed() -> io::Result<()> {
+        let _one = one_reading();
+        let (controller, terminal) = pseudo_terminal();
+        let before = settings(terminal.as_raw_fd())?;
+        let saved = SavedTerminal::of(terminal.try_clone()?)?;
+        let mut switched = before;
+        switched.c_lflag &= !(libc::ECHO | libc::ICANON);
+        set(terminal.as_raw_fd(), &switched)?;
+        let paste = b"the rest of a paste";
+        type_keys(&controller, paste);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while waiting(&terminal) < 19 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(usize::try_from(waiting(&terminal)), Ok(paste.len()));
+        saved.restore()?;
+        assert!(same(&settings(terminal.as_raw_fd())?, &before));
+        assert_eq!(waiting(&terminal), 0);
+        let mut hidden = hidden(&terminal)?;
+        let refused = saved.restore().map_err(|error| error.kind());
+        assert_eq!(refused, Err(io::ErrorKind::ResourceBusy));
+        hidden.restore()?;
+        saved.restore()
     }
 
     /// The keys come back as the line they make, the terminal shows none of them, and its
