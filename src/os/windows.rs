@@ -1274,7 +1274,8 @@ pub(crate) fn run_on_stack<R: Send, F: FnOnce() -> R + Send>(
 }
 
 /// On a new thread: holds its stack, runs `work` if the stack has every property in `required`,
-/// and overwrites what the work left below this frame before it lets the stack go.
+/// below a cushion as `with_cleared_stack` does, and overwrites what the work left below this
+/// frame before it lets the stack go: a closure that would run in this frame runs below it.
 pub(crate) fn on_held_stack<R, F: FnOnce() -> R>(
     bytes: usize,
     required: crate::StackProperties,
@@ -1288,7 +1289,9 @@ pub(crate) fn on_held_stack<R, F: FnOnce() -> R>(
     if !has.locked {
         crate::memory::count_unlocked(crate::memory::Unlocked::Stack);
     }
-    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::stack::below_cushion::<{ crate::CLEARING_CUSHION_BYTES }, R>(work)
+    }));
     crate::clear_stack_bytes(usize::MAX);
     drop(held);
     match done {
