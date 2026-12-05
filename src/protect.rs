@@ -15,6 +15,7 @@ mod closed;
 mod folder;
 mod options;
 mod patience;
+mod read;
 mod vec;
 
 pub use closed::ClosedSecret;
