@@ -20,6 +20,7 @@ mod child;
 pub(super) mod forks;
 mod inherited;
 mod screen;
+mod signals;
 mod terminal;
 mod worker;
 
@@ -31,6 +32,9 @@ pub(crate) use screen::{Resume, screen_pause};
 pub(crate) use screen::{
     error_on_terminal, keeping_errno, output_on_screen, screen_close, screen_mode_back,
     screen_open, screen_prepare, screen_text, screen_write,
+};
+pub(crate) use signals::{
+    handle_stop_signals, on_stop_signal, pass_stop_signals_to, stop_job, wait_unreaped,
 };
 pub(crate) use terminal::{
     HiddenTerminal, SavedTerminal, handlers_done, restore_input_finally,

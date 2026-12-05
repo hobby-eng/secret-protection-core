@@ -103,6 +103,14 @@ test = false
 doc = false
 bench = false
 
+# What a worker writes to the terminal, as its parent filters it.
+[[bin]]
+name = "terminal_filter"
+path = "fuzz_targets/terminal_filter.rs"
+test = false
+doc = false
+bench = false
+
 [lints.rust]
 unsafe_code = "forbid"
 
