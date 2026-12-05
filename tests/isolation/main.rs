@@ -91,6 +91,8 @@ fn main() {
         Ok("limited-windows") => windows::limited_role(),
         #[cfg(windows)]
         Ok("limited-later-windows") => windows::limited_later_role(),
+        #[cfg(windows)]
+        Ok("console-keys") => console::console_keys_role(),
         #[cfg(target_os = "linux")]
         Ok("traced") => linux::traced_role(false),
         #[cfg(target_os = "linux")]
@@ -279,6 +281,11 @@ fn checks() {
             let output = child("limited-windows").wait_with_output().unwrap();
             support::role_ended("limited-windows", output.status, &output.stderr);
         },
+    );
+    #[cfg(windows)]
+    run(
+        "hidden readings take the keys typed on a console, which shows none of them",
+        console::hidden_readings_take_the_keys_typed_on_a_console,
     );
     #[cfg(windows)]
     run(
@@ -956,6 +963,8 @@ fn cannot_be_read_from_outside(pid: u32) {
     let _ = pid;
 }
 
+#[cfg(windows)]
+mod console;
 #[cfg(any(
     all(
         target_os = "linux",
