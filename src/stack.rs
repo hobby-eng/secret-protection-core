@@ -404,7 +404,13 @@ mod clearing {
     fn work(mark: u64) -> u64 {
         let mut words = [black_box(mark); 1024];
         black_box(&mut words);
+        WORDS.with(|words_at| words_at.set(words.as_ptr().addr()));
         !words[17]
+    }
+
+    thread_local! {
+        /// Where the last `work` of this thread put its words, for a failed check's report.
+        static WORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     /// On Windows a protected stack is the thread's own, which Windows gives back when the thread
@@ -463,6 +469,8 @@ mod clearing {
         const MARK: u64 = 0x5350_435f_5354_5021; // "SPC_STP!"
         clear_stack();
         fn cleared<S: Step>(mark: u64) {
+            let caller = 0_u8;
+            let caller = black_box(&raw const caller) as usize;
             let result = with_cleared_stack_steps::<S, CLEARING_CUSHION_BYTES, u64>(
                 CLEARED_STACK_BYTES,
                 STACK_END_MARGIN_BYTES,
@@ -470,12 +478,12 @@ mod clearing {
             );
             assert_eq!(result, !mark);
             let left = held_at(!mark);
-            assert!(left.is_empty(), "{}", left_over::<S>(&left));
+            assert!(left.is_empty(), "{}", left_over::<S>(&left, caller));
             assert_eq!(work(mark), !mark);
             assert!(stack_holds(!mark), "{} bytes", S::BYTES);
             clear_stack_steps::<S>(CLEARED_STACK_BYTES, STACK_END_MARGIN_BYTES);
             let left = held_at(!mark);
-            assert!(left.is_empty(), "{}", left_over::<S>(&left));
+            assert!(left.is_empty(), "{}", left_over::<S>(&left, caller));
         }
         cleared::<Step1K>(MARK ^ 1);
         cleared::<Step2K>(MARK ^ 2);
@@ -770,23 +778,25 @@ mod clearing {
     }
 
     /// Where a clearing in steps of `S` left the copies at `held`, for a failed check: how far
-    /// below the caller's frame, and where the stack's end and the floor lie.
+    /// each lies below `caller`, a local of the frame that called the clearing, where the last
+    /// work's words began, and where the stack's end and the floor lie.
     #[inline(never)]
-    fn left_over<S: Step>(held: &[usize]) -> String {
-        let here = [0_u64; 4];
-        let here = black_box(&raw const here) as usize;
-        let below: Vec<usize> = held
+    fn left_over<S: Step>(held: &[usize], caller: usize) -> String {
+        let below: Vec<isize> = held
             .iter()
             .take(16)
-            .map(|at| here.wrapping_sub(*at))
+            .map(|at| caller.wrapping_sub(*at).cast_signed())
             .collect();
+        let words = caller
+            .wrapping_sub(WORDS.with(std::cell::Cell::get))
+            .cast_signed();
         format!(
-            "{} bytes: {} copies left, {below:?} bytes below the report's frame; stack end {:?}, \
-             floor {} bytes below",
+            "{} bytes: {} copies left, {below:?} bytes below the caller's local; the work's words \
+             began {words} bytes below it; stack end {:?}, floor {} bytes below",
             S::BYTES,
             held.len(),
-            crate::os::stack_end(here, S::BYTES),
-            here.saturating_sub(floor_below(here, S::BYTES, STACK_END_MARGIN_BYTES)),
+            crate::os::stack_end(caller, S::BYTES),
+            caller.saturating_sub(floor_below(caller, S::BYTES, STACK_END_MARGIN_BYTES)),
         )
     }
 
