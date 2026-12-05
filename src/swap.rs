@@ -63,6 +63,111 @@ pub fn swap_forbidden() -> bool {
     }
 }
 
+/// What [`restart_without_swap`] found where it did not start the program again.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoSwap {
+    /// The process's group lets it use no swap, as [`swap_forbidden`] reads it: as the program
+    /// was started, or as it was started again.
+    Forbidden,
+    /// Started again in a scope asked to allow no swap, whose limit does not read back, as under
+    /// cgroup v1 or where the kernel does not count swap.
+    NotTaken,
+    /// The user's systemd made no scope that allows no swap: no user manager, as over SSH without
+    /// lingering, in a container or WSL, or no `/usr/bin/systemd-run`.
+    NoScope,
+    /// The program was not started again: `marker` is no variable name, or its file or
+    /// systemd-run did not start.
+    NotStarted,
+    /// Swap is kept off on Linux only.
+    Unsupported,
+}
+
+/// On Linux, where the process's group lets it use swap, starts this program again with its
+/// arguments in a scope of the user's systemd that allows it none (`systemd-run --user --scope
+/// -p MemorySwapMax=0`), with the variable `marker` set, a name of the program's own; started
+/// again, it says what holds there. Call it first in `main`: the process is replaced, and what it
+/// held or had not written out goes. Where it cannot, it says why. [`unencrypted_swap`] then tells
+/// what swap may still take.
+pub fn restart_without_swap(marker: &str) -> NoSwap {
+    #[cfg(target_os = "linux")]
+    {
+        restart::without_swap(marker)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = marker;
+        NoSwap::Unsupported
+    }
+}
+
+/// The start in a scope without swap.
+#[cfg(target_os = "linux")]
+mod restart {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    use super::NoSwap;
+
+    /// The program that asks the user's systemd for a scope, by its own path: no search of PATH.
+    const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
+    /// A scope of the user's whose processes may use no swap; its name and the program follow.
+    const NO_SWAP_SCOPE: [&str; 6] = [
+        "--user",
+        "--scope",
+        "--quiet",
+        "--collect",
+        "-p",
+        "MemorySwapMax=0",
+    ];
+
+    pub(super) fn without_swap(marker: &str) -> NoSwap {
+        if marker.is_empty() || marker.contains(['=', '\0']) {
+            return NoSwap::NotStarted;
+        }
+        if super::swap_forbidden() {
+            return NoSwap::Forbidden;
+        }
+        // Started again already: a limit that did not take does not start it again and again.
+        if std::env::var_os(marker).is_some() {
+            return NoSwap::NotTaken;
+        }
+        let scope = |name: Option<String>| {
+            let mut command = Command::new(SYSTEMD_RUN);
+            command.args(NO_SWAP_SCOPE).args(name).arg("--");
+            command
+        };
+        // A scope tried first, as the program is gone once systemd-run has taken its place.
+        let made = scope(None)
+            .arg("/bin/true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !made {
+            return NoSwap::NoScope;
+        }
+        // A program file replaced since its start reads as deleted, and is not started again.
+        let Some(program) = std::env::current_exe().ok().filter(|path| path.is_file()) else {
+            return NoSwap::NotStarted;
+        };
+        // A name of its own: systemd names a scope after the process, which keeps its number and
+        // may already be in the scope of that name.
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let name = format!("--unit=no-swap-{}-{started}", std::process::id());
+        // Comes back only where the start failed.
+        let _ = scope(Some(name))
+            .arg(program)
+            .args(std::env::args_os().skip(1))
+            .env(marker, "1")
+            .exec();
+        NoSwap::NotStarted
+    }
+}
+
 /// The process's group in cgroup v2, the only version that says in one file that a group may use
 /// no swap. The /proc files are read as bytes, split at line breaks alone: a group's name keeps
 /// every byte, a carriage return too, and a record of another form answers false.

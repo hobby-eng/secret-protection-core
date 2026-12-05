@@ -49,5 +49,5 @@ pub use stack::{
     clear_stack_bytes, clear_stack_steps, run_on_protected_stack, with_cleared_stack,
     with_cleared_stack_steps,
 };
-pub use swap::{SwapError, swap_forbidden, unencrypted_swap};
+pub use swap::{NoSwap, SwapError, restart_without_swap, swap_forbidden, unencrypted_swap};
 pub use worker::{Worker, WorkerError, serve};

@@ -86,6 +86,11 @@ pub(crate) fn skip(reason: &str) {
     *MARK.lock().unwrap() = Some(Mark::Whole(reason.to_owned()));
 }
 
+/// Marks the check now running as made but for `part`, which this system cannot check.
+pub(crate) fn not_checked(part: &str) {
+    *MARK.lock().unwrap() = Some(Mark::Part(part.to_owned()));
+}
+
 /// Ends a role that cannot make its check on this system: its parent reports the check skipped.
 #[allow(
     clippy::print_stderr,
