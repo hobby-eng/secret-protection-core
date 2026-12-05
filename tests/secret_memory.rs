@@ -49,6 +49,8 @@ fn main() {
         Ok("unwritten") => return linux::buffers_let_go_unwritten(),
         Ok("raised") => return linux::the_first_lock_raises_the_soft_limit(),
         Ok("no-swap") => return linux::restarted_without_swap(),
+        Ok("memory") => return linux::tells_available_memory(),
+        Ok("memory-data") => return linux::tells_available_memory_under_a_data_limit(),
         _ => {}
     }
     // WebAssembly has no pages of its own to give a secret: it is a heap buffer there.
@@ -71,6 +73,16 @@ fn main() {
     run(
         "a program starts again without swap where the user's systemd can, and says why not",
         linux::a_program_starts_again_without_swap,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "the memory available counts the limit of the process's group",
+        linux::available_memory_counts_the_group,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "the memory available counts the soft data limit",
+        linux::available_memory_counts_the_data_limit,
     );
     #[cfg(target_os = "linux")]
     run(
@@ -695,6 +707,73 @@ mod linux {
         } else {
             crate::support::not_checked("no scope of the user's: the start without swap");
         }
+    }
+
+    /// Says how much memory `available_memory` finds.
+    pub(super) fn tells_available_memory() {
+        eprintln!("{:?}", secret_protection_core::available_memory());
+    }
+
+    /// Says how much memory `available_memory` finds under a soft `RLIMIT_DATA` of 128 MiB.
+    pub(super) fn tells_available_memory_under_a_data_limit() {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes and setrlimit reads the struct, which lives for the calls.
+        unsafe {
+            assert_eq!(libc::getrlimit(libc::RLIMIT_DATA, &mut limit), 0);
+            limit.rlim_cur = libc::rlim_t::try_from(128_u64 << 20)
+                .unwrap()
+                .min(limit.rlim_max);
+            assert_eq!(libc::setrlimit(libc::RLIMIT_DATA, &limit), 0);
+        }
+        tells_available_memory();
+    }
+
+    /// Under a data limit of 128 MiB the figure is no more than that, less what the process
+    /// holds already, and more than nothing.
+    pub(super) fn available_memory_counts_the_data_limit() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .env(ROLE, "memory-data")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        assert!(output.status.success(), "{said}");
+        let figure = (said
+            .strip_prefix("Some(")
+            .and_then(|rest| rest.strip_suffix(')')))
+        .and_then(|figure| figure.parse::<u64>().ok());
+        assert!(
+            figure.is_some_and(|figure| figure > 0 && figure < 128 << 20),
+            "{said}"
+        );
+    }
+
+    /// In a scope of the user's limited to 256 MiB the figure is no more than that, and more than
+    /// nothing.
+    pub(super) fn available_memory_counts_the_group() {
+        const LIMIT: u64 = 256 << 20;
+        let output = Command::new("/usr/bin/systemd-run")
+            .args(["--user", "--scope", "--quiet", "--collect", "-p"])
+            .arg(format!("MemoryMax={LIMIT}"))
+            .args(["-p", "MemorySwapMax=0", "--"])
+            .arg(std::env::current_exe().unwrap())
+            .env(ROLE, "memory")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if !output.status.success() {
+            return crate::support::not_checked(&format!("no scope of the user's: {said}"));
+        }
+        let figure = (said
+            .strip_prefix("Some(")
+            .and_then(|rest| rest.strip_suffix(')')))
+        .and_then(|figure| figure.parse::<u64>().ok());
+        assert!(
+            figure.is_some_and(|figure| figure > 0 && figure <= LIMIT),
+            "{said}"
+        );
     }
 
     /// Starts this program again in `role` and expects it to end well within two minutes of the

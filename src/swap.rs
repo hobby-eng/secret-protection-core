@@ -169,8 +169,9 @@ mod restart {
 }
 
 /// The process's group in cgroup v2, the only version that says in one file that a group may use
-/// no swap. The /proc files are read as bytes, split at line breaks alone: a group's name keeps
-/// every byte, a carriage return too, and a record of another form answers false.
+/// no swap, and the room its memory controller leaves, in v1 or v2. The /proc files are read as
+/// bytes, split at line breaks alone: a group's name keeps every byte, a carriage return too, and
+/// a record of another form answers false or tells no room.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) mod cgroup {
     use std::ffi::OsStr;
@@ -178,8 +179,9 @@ pub(crate) mod cgroup {
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Component, Path, PathBuf};
 
-    /// Where the process's group lies: the cgroup2 mount, by the ID mountinfo gives it, the
-    /// group's folder under that mount's point, and how many groups above it the mount shows.
+    /// Where the process's group lies: the cgroup2 mount, or v1's of the memory controller, by
+    /// the ID mountinfo gives it, the group's folder under that mount's point, and how many groups
+    /// above it the mount shows.
     #[derive(Debug, PartialEq, Eq)]
     pub(crate) struct Place {
         pub(crate) mount: u64,
@@ -198,11 +200,22 @@ pub(crate) mod cgroup {
             .is_some_and(|limits| limits.iter().any(|max| max.trim_ascii() == b"0"))
     }
 
-    /// The `memory.swap.max` of the group at `place` and of each group above it on that mount,
-    /// read through the group's folder, opened once: `None` unless the folder lies on that mount
-    /// and lists this process in `cgroup.procs`, so that no mount moved or bound over the path,
-    /// and no link above it, puts another folder there. A group without the file is passed over.
+    /// The `memory.swap.max` of the group at `place` and of each group above it on that mount, as
+    /// [`files_up`] reads them; a group without the file is passed over.
     pub(super) fn limits_at(place: &Place) -> Option<Vec<Vec<u8>>> {
+        let levels = files_up(place, &["memory.swap.max"])?;
+        Some(levels.into_iter().flatten().flatten().collect())
+    }
+
+    /// Files of each group, the group's own first: `None` for one a group lacks.
+    pub(crate) type Levels = Vec<Vec<Option<Vec<u8>>>>;
+
+    /// The files `names` of the group at `place` and of each group above it on that mount, the
+    /// group's own first, read through the group's folder, opened once: `None` unless the folder
+    /// lies on that mount and lists this process in `cgroup.procs`, so that no mount moved or bound
+    /// over the path, and no link above it, puts another folder there. A file a group lacks, or one
+    /// on another mount, is `None`.
+    pub(crate) fn files_up(place: &Place, names: &[&str]) -> Option<Levels> {
         use std::os::fd::AsRawFd;
         let on_mount = |file: &File| mount_of_file(file) == Some(place.mount);
         let folder = open(&place.folder, libc::O_DIRECTORY)?;
@@ -218,14 +231,88 @@ pub(crate) mod cgroup {
         {
             return None;
         }
-        let mut limits = Vec::new();
+        let mut levels = Vec::with_capacity(place.above + 1);
         for _ in 0..=place.above {
-            if let Some(max) = open(&up.join("memory.swap.max"), 0).filter(on_mount) {
-                limits.push(read(max)?);
+            let mut files = Vec::with_capacity(names.len());
+            for name in names {
+                files.push(match open(&up.join(name), 0).filter(on_mount) {
+                    Some(file) => Some(read(file)?),
+                    None => None,
+                });
             }
+            levels.push(files);
             up.push("..");
         }
-        Some(limits)
+        Some(levels)
+    }
+
+    /// Which cgroup version holds the memory controller of the process.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Version {
+        V1,
+        V2,
+    }
+
+    /// Without a limit, cgroup v1 shows `PAGE_COUNTER_MAX` pages, near 2^63 bytes: from 2^62 up a
+    /// limit is none.
+    const V1_NO_LIMIT_FROM: u64 = 1 << 62;
+
+    /// The least room the process's groups leave for new memory, from its own up: a group's limit
+    /// less what it uses, but for the file cache the kernel drops before it runs out; `None` where
+    /// no group has a limit or the groups cannot be read for sure.
+    pub(crate) fn memory_room() -> Option<u64> {
+        let membership = std::fs::read("/proc/self/cgroup").unwrap_or_default();
+        let mounts = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
+        memory_room_with(&membership, &mounts, files_up)
+    }
+
+    /// [`memory_room`] for the given /proc files, with `files` reading a group's files as
+    /// [`files_up`] does.
+    pub(super) fn memory_room_with(
+        membership: &[u8],
+        mounts: &[u8],
+        files: impl Fn(&Place, &[&str]) -> Option<Levels>,
+    ) -> Option<u64> {
+        let (version, place) = memory_place(membership, mounts)?;
+        let names: &[&str] = match version {
+            Version::V2 => &["memory.max", "memory.current", "memory.stat"],
+            Version::V1 => &["memory.stat", "memory.usage_in_bytes"],
+        };
+        let levels = files(&place, names)?;
+        levels.iter().filter_map(|level| room(version, level)).min()
+    }
+
+    /// The room one group leaves, from its files as [`memory_room_with`] names them: `None` for a
+    /// group without a limit. A use that cannot be read takes the whole limit.
+    fn room(version: Version, files: &[Option<Vec<u8>>]) -> Option<u64> {
+        let text = |at: usize| files.get(at).and_then(Option::as_deref);
+        let (limit, used, stat, cache) = match version {
+            Version::V2 => (number(text(0)?)?, text(1), text(2), &b"inactive_file"[..]),
+            Version::V1 => {
+                let stat = text(0)?;
+                let limit = stat_value(stat, b"hierarchical_memory_limit")?;
+                if limit >= V1_NO_LIMIT_FROM {
+                    return None;
+                }
+                (limit, text(1), Some(stat), &b"total_inactive_file"[..])
+            }
+        };
+        let used = used.and_then(number).unwrap_or(limit);
+        let dropped = stat.and_then(|stat| stat_value(stat, cache)).unwrap_or(0);
+        Some(limit.saturating_sub(used.saturating_sub(dropped)))
+    }
+
+    /// A number as the kernel writes it in a control file, decimal and then a line break.
+    fn number(text: &[u8]) -> Option<u64> {
+        std::str::from_utf8(text).ok()?.trim_ascii().parse().ok()
+    }
+
+    /// A value of memory.stat, whose lines are "name value".
+    fn stat_value(stat: &[u8], name: &[u8]) -> Option<u64> {
+        stat.split(|&byte| byte == b'\n').find_map(|line| {
+            let value = line.strip_prefix(name)?.strip_prefix(b" ")?;
+            number(value)
+        })
     }
 
     /// `path` opened for reading as it is, no link, without waiting and as no controlling
@@ -259,17 +346,49 @@ pub(crate) mod cgroup {
     /// cgroup v1's memory controller holds the process, or the group is outside the namespace
     /// (`..`) or every mount.
     pub(crate) fn place(membership: &[u8], mounts: &[u8]) -> Option<Place> {
-        let group = Path::new(OsStr::from_bytes(unified_group(membership)?));
+        let groups = groups(membership)?;
+        if groups.memory_v1.is_some() {
+            return None;
+        }
+        place_under(groups.unified?, &mounts_of(mounts)?, |mount| {
+            mount.kind == b"cgroup2"
+        })
+    }
+
+    /// Where the process's memory controller lies: under the last mount of v1's memory hierarchy
+    /// that holds its group there, where a v1 record names the controller, else under the last
+    /// cgroup2 mount, as [`place`] finds it.
+    pub(crate) fn memory_place(membership: &[u8], mounts: &[u8]) -> Option<(Version, Place)> {
+        let groups = groups(membership)?;
+        let mounts = mounts_of(mounts)?;
+        match groups.memory_v1 {
+            Some(group) => place_under(group, &mounts, |mount| {
+                mount.kind == b"cgroup"
+                    && (mount.options.split(|&byte| byte == b',')).any(|option| option == b"memory")
+            })
+            .map(|place| (Version::V1, place)),
+            None => place_under(groups.unified?, &mounts, |mount| mount.kind == b"cgroup2")
+                .map(|place| (Version::V2, place)),
+        }
+    }
+
+    /// Where `group` lies under the last mount that `takes` and whose root holds it; `None` for a
+    /// group outside the namespace (`..`) or every such mount.
+    fn place_under(
+        group: &[u8],
+        mounts: &[Mount],
+        takes: impl Fn(&Mount) -> bool,
+    ) -> Option<Place> {
+        let group = Path::new(OsStr::from_bytes(group));
         if (group.components()).any(|part| matches!(part, Component::ParentDir | Component::CurDir))
         {
             return None;
         }
-        let mounts = mounts_of(mounts)?;
         let (mount, below) = mounts.iter().rev().find_map(|mount| {
             let below = group
                 .strip_prefix(Path::new(OsStr::from_bytes(&mount.root)))
                 .ok()?;
-            (mount.kind == b"cgroup2").then_some((mount, below))
+            takes(mount).then_some((mount, below))
         })?;
         Some(Place {
             mount: mount.id,
@@ -278,12 +397,21 @@ pub(crate) mod cgroup {
         })
     }
 
-    /// The process's group path in cgroup v2, from /proc/self/cgroup's one `0::path` record;
-    /// `None` where cgroup v1's memory controller holds the process, where a record has another
-    /// form, as a name with a line break would make, or where there is not exactly one such record.
-    fn unified_group(membership: &[u8]) -> Option<&[u8]> {
+    /// The process's groups, from /proc/self/cgroup: cgroup v2's one `0::path` record, and the
+    /// path of a v1 hierarchy that holds the memory controller.
+    struct Groups<'a> {
+        unified: Option<&'a [u8]>,
+        memory_v1: Option<&'a [u8]>,
+    }
+
+    /// [`Groups`] from /proc/self/cgroup; `None` where a record has another form, as a name with
+    /// a line break would make, or where either comes twice.
+    fn groups(membership: &[u8]) -> Option<Groups<'_>> {
         let records = membership.strip_suffix(b"\n").unwrap_or(membership);
-        let mut unified = None;
+        let mut groups = Groups {
+            unified: None,
+            memory_v1: None,
+        };
         for record in records.split(|&byte| byte == b'\n') {
             let mut fields = record.splitn(3, |&byte| byte == b':');
             let (Some(hierarchy), Some(controllers), Some(path)) =
@@ -297,17 +425,19 @@ pub(crate) mod cgroup {
             {
                 return None;
             }
-            if controllers
-                .split(|&byte| byte == b',')
-                .any(|name| name == b"memory")
-            {
-                return None;
-            }
-            if hierarchy == b"0" && controllers.is_empty() && unified.replace(path).is_some() {
+            let memory = (controllers.split(|&byte| byte == b',')).any(|name| name == b"memory");
+            let twice = if memory {
+                groups.memory_v1.replace(path).is_some()
+            } else {
+                hierarchy == b"0"
+                    && controllers.is_empty()
+                    && groups.unified.replace(path).is_some()
+            };
+            if twice {
                 return None;
             }
         }
-        unified
+        Some(groups)
     }
 
     /// A mount, from a line of /proc/self/mountinfo: "id parent major:minor root mount-point
@@ -317,6 +447,7 @@ pub(crate) mod cgroup {
         root: Vec<u8>,
         point: PathBuf,
         kind: Vec<u8>,
+        options: Vec<u8>,
     }
 
     /// Every mount of mountinfo; `None` where a line has another form.
@@ -344,12 +475,13 @@ pub(crate) mod cgroup {
         let mut after = fields.skip_while(|&field| field != b"-");
         after.next()?;
         let kind = after.next()?.to_vec();
-        let (_source, _options) = (after.next()?, after.next()?);
+        let (_source, options) = (after.next()?, after.next()?);
         Some(Mount {
             id,
             root,
             point: PathBuf::from(OsStr::from_bytes(&point)),
             kind,
+            options: options.to_vec(),
         })
     }
 
@@ -498,6 +630,90 @@ pub(crate) mod cgroup {
                 MOUNTS,
                 limits(&["0\n"])
             ));
+        }
+
+        /// Files of each group, the group's own first, as `files_up` gives them.
+        fn levels(
+            levels: &'static [&'static [Option<&'static str>]],
+        ) -> impl Fn(&Place, &[&str]) -> Option<Levels> {
+            move |_: &Place, names: &[&str]| {
+                assert!(levels.iter().all(|level| level.len() == names.len()));
+                let text = |file: &Option<&str>| file.map(|text| text.as_bytes().to_vec());
+                Some(
+                    levels
+                        .iter()
+                        .map(|level| level.iter().map(text).collect())
+                        .collect(),
+                )
+            }
+        }
+
+        /// In cgroup v2 a group leaves its limit less its use, but for the file cache the kernel
+        /// drops; the least of the group and those above it counts, and none without a limit. A
+        /// use that cannot be read takes the whole limit.
+        #[test]
+        fn the_room_is_the_least_any_group_leaves() {
+            let run = b"0::/user.slice/run.scope\n";
+            let room = |files| memory_room_with(run, MOUNTS, files);
+            const CACHE: Option<&str> = Some("anon 1\ninactive_file 104857600\nactive_file 5\n");
+            assert_eq!(
+                room(levels(&[
+                    &[Some("1073741824\n"), Some("629145600\n"), CACHE],
+                    &[Some("max\n"), Some("1\n"), None],
+                    &[None, None, None],
+                ])),
+                Some(1_073_741_824 - 524_288_000)
+            );
+            assert_eq!(
+                room(levels(&[
+                    &[Some("1073741824\n"), Some("104857600\n"), None],
+                    &[Some("2147483648\n"), Some("2040109465\n"), None],
+                ])),
+                Some(2_147_483_648 - 2_040_109_465)
+            );
+            assert_eq!(room(levels(&[&[Some("max\n"), Some("9\n"), None]])), None);
+            assert_eq!(room(levels(&[&[Some("4096\n"), None, None]])), Some(0));
+            assert_eq!(
+                room(levels(&[&[Some("4096\n"), Some("8192\n"), None]])),
+                Some(0)
+            );
+            assert_eq!(
+                memory_room_with(run, MOUNTS, |_: &Place, _: &[&str]| None),
+                None
+            );
+        }
+
+        /// Where a v1 hierarchy holds the memory controller, its mount and its group count, with
+        /// the limit that holds with every group above and the cache of the group and its
+        /// children; a v1 record without such a mount gives no place.
+        #[test]
+        fn cgroup_v1_memory_counts_where_it_holds_the_controller() {
+            let v1 = b"35 22 0:30 / /sys/fs/cgroup/memory rw - cgroup cgroup rw,cpu,memory\n";
+            let mounts = [MOUNTS, v1].concat();
+            let membership = b"5:cpu,memory:/docker/abc\n0::/\n";
+            let (version, found) = memory_place(membership, &mounts).unwrap();
+            assert_eq!(
+                (version, found.mount, found.folder, found.above),
+                (
+                    Version::V1,
+                    35,
+                    PathBuf::from("/sys/fs/cgroup/memory/docker/abc"),
+                    2
+                )
+            );
+            assert_eq!(place(membership, &mounts), None);
+            assert_eq!(memory_place(membership, MOUNTS), None);
+            let stat =
+                "cache 1\nhierarchical_memory_limit 1073741824\ntotal_inactive_file 1048576\n";
+            let none = "hierarchical_memory_limit 9223372036854771712\n";
+            let room = memory_room_with(membership, &mounts, |_: &Place, names: &[&str]| {
+                assert_eq!(names, ["memory.stat", "memory.usage_in_bytes"]);
+                let level = |stat: &str, used: &str| vec![Some(stat.into()), Some(used.into())];
+                Some(vec![level(stat, "537919488\n"), level(none, "1\n")])
+            });
+            assert_eq!(room, Some(1_073_741_824 - 536_870_912));
+            let (version, found) = memory_place(b"0::/job\n", MOUNTS).unwrap();
+            assert_eq!((version, found.mount, found.above), (Version::V2, 30, 1));
         }
 
         /// The limits are read only through a folder on the mount named that lists this process,

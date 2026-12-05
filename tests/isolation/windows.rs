@@ -298,6 +298,12 @@ pub(super) fn limited_role() {
     assert!(within.try_reserve_exact(64 << 20).is_ok());
     let mut past: Vec<u8> = Vec::new();
     assert!(past.try_reserve_exact(512 << 20).is_err());
+    // The memory free counts the job's limit, less what the process has committed.
+    let available = secret_protection_core::available_memory();
+    assert!(
+        available.is_some_and(|bytes| bytes > 0 && bytes <= 192 << 20),
+        "{available:?}"
+    );
     // Not asked again, it is not reported as asked.
     let again = Isolation::enter();
     assert_eq!(

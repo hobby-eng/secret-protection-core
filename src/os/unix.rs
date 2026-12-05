@@ -763,6 +763,26 @@ pub(super) fn forbid_core_dumps() -> bool {
     read && (limit.rlim_cur, limit.rlim_max) == (0, 0)
 }
 
+/// The soft limits of RLIMIT_DATA and RLIMIT_AS, in bytes; `None` for one without a limit or
+/// that cannot be read ([`crate::available_memory`]).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn data_and_address_limits() -> [Option<u64>; 2] {
+    let soft = |resource| {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes the struct, which lives for the call.
+        let read = unsafe { libc::getrlimit(resource, &mut limit) } == 0;
+        #[allow(
+            clippy::useless_conversion,
+            reason = "rlim_t is 32 bits on 32-bit Linux and Android"
+        )]
+        (read && limit.rlim_cur != libc::RLIM_INFINITY).then(|| u64::from(limit.rlim_cur))
+    };
+    [soft(libc::RLIMIT_DATA), soft(libc::RLIMIT_AS)]
+}
+
 /// Lowers both limits of RLIMIT_DATA to `mebibytes` MiB, which on Linux counts private mappings
 /// too, keeping either where it is lower already, and returns whether both read back at most that
 /// ([`crate::Options::limit_memory`]).

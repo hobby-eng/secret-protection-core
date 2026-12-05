@@ -163,6 +163,25 @@ pub fn cgroup_place(membership: &[u8], mounts: &[u8]) -> Option<(u64, std::path:
         .map(|place| (place.mount, place.folder, place.above))
 }
 
+/// Where `available_memory` looks for the process's memory controller in the given /proc files:
+/// whether cgroup v1 holds it, the mount's ID, the group's folder, and how many groups above it the
+/// mount shows; `None` where it counts no group.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn cgroup_memory_place(
+    membership: &[u8],
+    mounts: &[u8],
+) -> Option<(bool, u64, std::path::PathBuf, usize)> {
+    use crate::swap::cgroup::Version;
+    crate::swap::cgroup::memory_place(membership, mounts).map(|(version, place)| {
+        (
+            version == Version::V1,
+            place.mount,
+            place.folder,
+            place.above,
+        )
+    })
+}
+
 /// A worker's channel in memory: it reads `input` and keeps what is written.
 struct Stream<'a> {
     input: &'a [u8],
