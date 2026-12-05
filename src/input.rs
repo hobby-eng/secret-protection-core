@@ -24,15 +24,32 @@ pub(crate) use piped::{DROPPED_BYTES, line_of};
 pub use piped::{read_secret_line, read_secret_line_with};
 
 /// The sizes a reading of a secret works with: the stack it wipes below itself after it, the
-/// margin that wiping leaves above the stack's end, and the most bytes it drops. The short forms
-/// ([`read_hidden_line`], [`read_secret_line`], [`HiddenInput::open`]) take the least of each; a
-/// program may raise them, never lower them.
+/// margin that wiping leaves above the stack's end, and the most bytes it drops; and what a
+/// hidden line does with control keys. The short forms ([`read_hidden_line`],
+/// [`read_secret_line`], [`HiddenInput::open`]) take the least of each size and refuse control
+/// keys; a program may raise the sizes, never lower them.
 #[cfg(any(unix, windows))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reading {
     cleared_stack: usize,
     stack_margin: usize,
     dropped: usize,
+    control_keys: ControlKeys,
+}
+
+/// What [`read_hidden_line_with`] does with a control key it has no use for, such as Tab, NUL or
+/// Ctrl+W: the keys that edit, take, cancel or end the line, and Escape with the sequences that
+/// arrow and function keys send, keep their meaning in every choice.
+#[cfg(any(unix, windows))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlKeys {
+    /// The line is refused at Enter, with `InvalidData`, while it holds one, so that a pasted
+    /// secret is never taken as another one; Backspace or Ctrl+U can take it out first.
+    Refuse,
+    /// It goes into the line as typed, for a program that checks the line itself.
+    Keep,
+    /// It leaves nothing, as 0.3.1 did.
+    Drop,
 }
 
 #[cfg(any(unix, windows))]
@@ -52,6 +69,7 @@ impl Reading {
             cleared_stack: Self::LEAST_CLEARED_STACK_BYTES,
             stack_margin: crate::STACK_END_MARGIN_BYTES,
             dropped: Self::LEAST_DROPPED_BYTES,
+            control_keys: ControlKeys::Refuse,
         }
     }
 
@@ -95,6 +113,14 @@ impl Reading {
         self
     }
 
+    /// Does with the control keys of a hidden line what `keys` says; a [`HiddenInput`] hands
+    /// every key over, and [`read_secret_line`] takes every byte as it comes.
+    #[must_use]
+    pub const fn control_keys(mut self, keys: ControlKeys) -> Self {
+        self.control_keys = keys;
+        self
+    }
+
     /// The stack wiped after a reading that holds a whole line.
     #[must_use]
     pub const fn cleared_stack_bytes(&self) -> usize {
@@ -111,6 +137,12 @@ impl Reading {
     #[must_use]
     pub const fn dropped_bytes(&self) -> usize {
         self.dropped
+    }
+
+    /// What a hidden line does with control keys.
+    #[must_use]
+    pub const fn control_key_handling(&self) -> ControlKeys {
+        self.control_keys
     }
 }
 
@@ -312,7 +344,8 @@ pub fn read_hidden_line(prompt: &str, line: &mut SecretLine) -> io::Result<LineE
 }
 
 /// [`read_hidden_line`] with the sizes of `reading`: the stack wiped below the reading after it,
-/// and the most of the waiting keys dropped before and after it on Unix.
+/// and the most of the waiting keys dropped before and after it on Unix; and what it does with
+/// control keys.
 #[cfg(any(unix, windows))]
 pub fn read_hidden_line_with(
     prompt: &str,
@@ -338,7 +371,7 @@ pub fn read_hidden_line_with(
         let mut terminal = crate::os::HiddenTerminal::open(CtrlC::Key, reading.dropped)?;
         let edited = terminal
             .write(prompt)
-            .and_then(|()| edit(line, || terminal.next_char(false)));
+            .and_then(|()| edit(line, reading.control_keys, || terminal.next_char(false)));
         // Back first, so that output that cannot drain keeps no key hidden; a terminal left
         // changed is the error that counts most, and is returned before anything is written.
         let restored = terminal.restore();
@@ -416,12 +449,13 @@ impl Sequence {
 }
 
 /// Edits `line` with the keys that `next` reads, until Enter, Ctrl+C or the end of the input.
-/// Escape sequences and the control keys it has no use for are dropped. Keys typed once the line
-/// is full are counted: Backspace takes them back first, and a line is taken only when it fits
-/// whole.
+/// Escape sequences are dropped, and the control keys it has no use for go as `controls` says.
+/// Keys typed once the line is full are counted: Backspace takes them back first, and a line is
+/// taken only when it fits whole.
 #[cfg(any(unix, windows))]
 pub(crate) fn edit(
     line: &mut SecretLine,
+    controls: ControlKeys,
     mut next: impl FnMut() -> io::Result<Option<char>>,
 ) -> io::Result<LineEnd> {
     let mut sequence = Sequence::Outside;
@@ -431,6 +465,17 @@ pub(crate) fn edit(
         sequence = after;
         match key {
             None => {}
+            // Read at Enter, so that Backspace and Ctrl+U take a control key out as any other.
+            Some('\r' | '\n')
+                if over == 0
+                    && controls == ControlKeys::Refuse
+                    && line.as_str().chars().any(char::is_control) =>
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the line holds a control key, such as a tab, which this reading refuses",
+                ));
+            }
             Some('\r' | '\n') if over == 0 => return Ok(LineEnd::Entered),
             Some('\r' | '\n') => return Err(too_long()),
             Some('\u{7f}' | '\u{8}') if over > 0 => over -= 1,
@@ -444,7 +489,7 @@ pub(crate) fn edit(
                 return Ok(LineEnd::EndOfInput);
             }
             Some('\u{1b}') => sequence = Sequence::Escape,
-            Some(key) if key.is_control() => {}
+            Some(key) if key.is_control() && controls == ControlKeys::Drop => {}
             Some(_) if over > 0 => over = one_more(over)?,
             // A key that does not fit stays out, and so does every key after it.
             Some(key) => over += usize::from(line.push(key).is_err()),
@@ -607,17 +652,28 @@ mod tests {
         assert_eq!(Keystroke::from_bytes(&[4]), None);
     }
 
-    /// How typing `keys` into a line of `capacity` bytes ended, and the line it left.
+    /// How typing `keys` into a line of `capacity` bytes ended, and the line it left, control
+    /// keys refused.
     #[cfg(any(unix, windows))]
     fn typed(keys: &str, capacity: usize) -> (Result<LineEnd, std::io::ErrorKind>, String) {
+        typed_with(keys, capacity, ControlKeys::Refuse)
+    }
+
+    /// As [`typed`], with control keys as `controls` says.
+    #[cfg(any(unix, windows))]
+    fn typed_with(
+        keys: &str,
+        capacity: usize,
+        controls: ControlKeys,
+    ) -> (Result<LineEnd, std::io::ErrorKind>, String) {
         let mut line = SecretLine::with_capacity(capacity);
         let mut keys = keys.chars();
-        let ended = edit(&mut line, || Ok(keys.next())).map_err(|error| error.kind());
+        let ended = edit(&mut line, controls, || Ok(keys.next())).map_err(|error| error.kind());
         (ended, line.as_str().to_owned())
     }
 
     /// Enter takes the line; Backspace and Ctrl+U edit it; the keys that send escape sequences
-    /// leave nothing, and neither does any other control key.
+    /// leave nothing.
     #[cfg(any(unix, windows))]
     #[test]
     fn keys_edit_a_line_until_enter() {
@@ -650,13 +706,49 @@ mod tests {
             typed("a\x1b[<0;300;240Mb\x1b[<0;300;240mc\r", 64),
             taken("abc")
         );
-        // Tab, Ctrl+W, NUL and a C1 control.
-        assert_eq!(typed("a\tb\u{17}c\u{0}d\u{85}e\r", 64), taken("abcde"));
         assert_eq!(typed("пароль é\r", 64), taken("пароль é"));
     }
 
+    /// Tab, Ctrl+W, NUL and a C1 control refuse the line at Enter unless Backspace or Ctrl+U
+    /// took them out, go into it, or leave nothing, as the reading says; the keys that edit,
+    /// cancel or end the line, and the escape sequences, mean the same in every choice.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn control_keys_are_refused_kept_or_dropped() {
+        let taken = |line: &str| (Ok(LineEnd::Entered), line.to_owned());
+        let controls = "a\tb\u{17}c\u{0}d\u{85}e\r";
+        assert_eq!(typed(controls, 64).0, Err(std::io::ErrorKind::InvalidData));
+        assert_eq!(typed("ab\tc\u{7f}\u{7f}d\r", 64), taken("abd"));
+        assert_eq!(typed("a\tb\u{15}cd\r", 64), taken("cd"));
+        assert_eq!(
+            typed_with(controls, 64, ControlKeys::Keep),
+            taken("a\tb\u{17}c\u{0}d\u{85}e")
+        );
+        assert_eq!(typed_with(controls, 64, ControlKeys::Drop), taken("abcde"));
+        for choice in [ControlKeys::Refuse, ControlKeys::Keep, ControlKeys::Drop] {
+            assert_eq!(
+                typed_with("a\x1b[Ab\x1bxc\u{7f}\r", 64, choice),
+                taken("abx")
+            );
+            assert_eq!(typed_with("\t\u{3}", 64, choice).0, Ok(LineEnd::Cancelled));
+            assert_eq!(typed_with("\u{4}", 64, choice).0, Ok(LineEnd::EndOfInput));
+        }
+        // A key kept that does not fit is counted as any other.
+        assert_eq!(
+            typed_with("abc\t\r", 3, ControlKeys::Keep).0,
+            Err(std::io::ErrorKind::InvalidInput)
+        );
+        assert_eq!(Reading::new().control_key_handling(), ControlKeys::Refuse);
+        assert_eq!(
+            Reading::new()
+                .control_keys(ControlKeys::Keep)
+                .control_key_handling(),
+            ControlKeys::Keep
+        );
+    }
+
     /// Ctrl+C cancels; Ctrl+D or Ctrl+Z on an empty line, or no more keys, end the input; on a
-    /// line with text, Ctrl+D and Ctrl+Z are dropped.
+    /// line with text, Ctrl+D and Ctrl+Z are control keys as any other.
     #[cfg(any(unix, windows))]
     #[test]
     fn keys_cancel_or_end_the_input() {
@@ -666,8 +758,12 @@ mod tests {
         assert_eq!(typed("\u{1a}", 64), ended(""));
         assert_eq!(typed("ab", 64), ended("ab"));
         assert_eq!(
-            typed("a\u{4}b\u{1a}c\r", 64),
+            typed_with("a\u{4}b\u{1a}c\r", 64, ControlKeys::Drop),
             (Ok(LineEnd::Entered), "abc".to_owned())
+        );
+        assert_eq!(
+            typed("a\u{4}b\r", 64).0,
+            Err(std::io::ErrorKind::InvalidData)
         );
         assert_eq!(typed("ab\u{15}\u{4}", 64), ended(""));
     }
@@ -695,7 +791,9 @@ mod tests {
     #[test]
     fn a_failed_read_ends_the_editing() {
         let mut line = SecretLine::with_capacity(8);
-        let failed = edit(&mut line, || Err(std::io::Error::other("gone")));
+        let failed = edit(&mut line, ControlKeys::Refuse, || {
+            Err(std::io::Error::other("gone"))
+        });
         assert_eq!(
             failed.map_err(|error| error.to_string()),
             Err("gone".to_owned())
