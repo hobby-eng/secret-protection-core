@@ -418,6 +418,8 @@ mod clearing {
         std::thread::Builder::new()
             .stack_size(512 << 10)
             .spawn(|| {
+                // Commits the pages that the checks read.
+                clear_stack();
                 assert_eq!(work(SEEN), !SEEN);
                 assert!(stack_holds(!SEEN));
                 let none = StackProperties::default();
