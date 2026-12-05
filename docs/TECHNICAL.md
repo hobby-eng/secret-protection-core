@@ -26,6 +26,10 @@ A fork gate keeps an ordinary `fork` from inheriting the open descriptor. Regist
 
 For anonymous secrets and protected stacks, Linux requests small, unmergeable pages. These are advisory requests. Work areas can use transparent huge pages. A successful memory lock covers the allocated pages, including on the anonymous fallback. When the kernel joins a work area's pages into a huge page, or moves locked anonymous pages to compact memory, it copies them and frees the old pages without wiping them. Booting with `init_on_free=1` wipes freed pages, and `vm.compact_unevictable_allowed=0` keeps locked pages in place.
 
+### The lock limit
+
+Before the first lock of the process, the crate raises the soft `RLIMIT_MEMLOCK` to the hard one where it is lower, as any process may, so that a secret is locked wherever the process may lock it; Linux charges `memfd_secret` pages and `mlockall` against that limit too. A program that lowers it afterwards keeps its choice, and a child inherits the raised limit. On Linux and Android every work area and protected stack asks for its lock: the kernel checks the limit, counting every page the process holds locked, or `CAP_IPC_LOCK` past it, before it fills a page in, so a process with that capability locks beyond the limit. Elsewhere a work area or a stack asks only where the limit holds it alone, as a refused lock may have filled its pages in.
+
 ### Using buffers after fork
 
 Unix allocations carry a generation number. The registered `pthread_atfork` handler changes it in a continuing child. An owner inherited from the parent then reports false for its memory protections. Its destructor skips the parent's mapping, and a fresh attempt to borrow its bytes aborts the child. The child can allocate and use a new secret of its own when the parent had one thread at the fork; after a fork from a process with threads the child may inherit a lock held by a thread that does not exist in it, so it should only call `exec` or `_exit`.
