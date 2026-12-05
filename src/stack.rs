@@ -398,18 +398,36 @@ mod clearing {
         const MARK: u64 = 0x5350_435f_5354_4b21;
         const SEEN: u64 = 0x5350_435f_5345_4521;
         clear_stack();
-        assert_eq!(work(SEEN), !SEEN);
+        assert_eq!(work(SEEN), returned(SEEN));
         assert!(stack_holds(!SEEN));
-        assert_eq!(with_cleared_stack(|| work(MARK)), !MARK);
+        assert_eq!(with_cleared_stack(|| work(MARK)), returned(MARK));
         assert!(!stack_holds(!MARK));
     }
 
     /// Fills a frame with `mark` and returns its complement, so that only that frame holds it.
     #[inline(never)]
     fn work(mark: u64) -> u64 {
-        let mut words = [black_box(mark); 1024];
+        let mut words = [black_box(inside(mark)); 1024];
         black_box(&mut words);
+        WORDS.with(|words_at| words_at.set(words.as_ptr().addr()));
         !words[17]
+    }
+
+    /// The word a work writes for `mark`: never made by the frame that checks the stack, which
+    /// holds `mark` itself, and whose registers the calls of a check save below it.
+    fn inside(mark: u64) -> u64 {
+        mark.rotate_left(29) ^ 0x6b5f_3c1d_9e2a_7f40
+    }
+
+    /// What a work returns for `mark`, its word's complement, made on another thread, so that
+    /// the checking frame never holds the word.
+    fn returned(mark: u64) -> u64 {
+        std::thread::spawn(move || !inside(mark)).join().unwrap()
+    }
+
+    thread_local! {
+        /// Where the last `work` of this thread put its words, for a failed check's report.
+        static WORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     /// On Windows a protected stack is the thread's own, which Windows gives back when the thread
@@ -425,11 +443,11 @@ mod clearing {
             .spawn(|| {
                 // Commits the pages that the checks read.
                 clear_stack();
-                assert_eq!(work(SEEN), !SEEN);
+                assert_eq!(work(SEEN), returned(SEEN));
                 assert!(stack_holds(!SEEN));
                 let none = StackProperties::default();
                 let (value, _) = crate::os::on_held_stack(256 << 10, none, || work(MARK)).unwrap();
-                assert_eq!(value, !MARK);
+                assert_eq!(value, returned(MARK));
                 assert!(!stack_holds(!MARK));
             })
             .unwrap()
@@ -451,21 +469,24 @@ mod clearing {
                 clear_stack();
                 let none = StackProperties::default();
                 let (value, _) = crate::os::on_held_stack(256 << 10, none, || {
-                    let mut words = [black_box(MARK); 1024];
+                    let mut words = [black_box(inside(MARK)); 1024];
                     black_box(&mut words);
                     !words[5]
                 })
                 .unwrap();
-                assert_eq!(value, !MARK);
+                assert_eq!(value, returned(MARK));
                 assert!(!stack_holds(!MARK));
                 let caught = std::panic::catch_unwind(|| {
                     crate::os::on_held_stack(256 << 10, none, || {
-                        let mut words = [black_box(PANIC); 1024];
+                        let mut words = [black_box(inside(PANIC)); 1024];
                         black_box(&mut words);
                         std::panic::panic_any(!words[3]);
                     })
                 });
-                assert_eq!(caught.unwrap_err().downcast_ref::<u64>(), Some(&!PANIC));
+                assert_eq!(
+                    caught.unwrap_err().downcast_ref::<u64>(),
+                    Some(&returned(PANIC))
+                );
                 assert!(!stack_holds(!PANIC));
             })
             .unwrap()
@@ -504,17 +525,21 @@ mod clearing {
         const MARK: u64 = 0x5350_435f_5354_5021; // "SPC_STP!"
         clear_stack();
         fn cleared<S: Step>(mark: u64) {
+            let caller = 0_u8;
+            let caller = black_box(&raw const caller) as usize;
             let result = with_cleared_stack_steps::<S, CLEARING_CUSHION_BYTES, u64>(
                 CLEARED_STACK_BYTES,
                 STACK_END_MARGIN_BYTES,
                 || work(mark),
             );
-            assert_eq!(result, !mark);
-            assert!(!stack_holds(!mark), "{} bytes", S::BYTES);
-            assert_eq!(work(mark), !mark);
+            assert_eq!(result, returned(mark));
+            let left = held_at(!mark);
+            assert!(left.is_empty(), "{}", left_over::<S>(&left, caller));
+            assert_eq!(work(mark), returned(mark));
             assert!(stack_holds(!mark), "{} bytes", S::BYTES);
             clear_stack_steps::<S>(CLEARED_STACK_BYTES, STACK_END_MARGIN_BYTES);
-            assert!(!stack_holds(!mark), "{} bytes", S::BYTES);
+            let left = held_at(!mark);
+            assert!(left.is_empty(), "{}", left_over::<S>(&left, caller));
         }
         cleared::<Step1K>(MARK ^ 1);
         cleared::<Step2K>(MARK ^ 2);
@@ -546,8 +571,15 @@ mod clearing {
                 .join()
                 .unwrap()
         };
+        // The same floor for the same frame; across threads the depth may differ by a step, as
+        // a new thread's stack need not start at the same place in its page.
+        let here = 0_u8;
+        let here = black_box(&raw const here) as usize;
+        let floor = |margin| floor_below(here, Step4K::BYTES, margin);
+        assert_eq!(floor(0), floor(STACK_END_MARGIN_BYTES));
         let least = on_a_small_stack(STACK_END_MARGIN_BYTES);
-        assert_eq!(on_a_small_stack(0), least);
+        let raised = on_a_small_stack(0);
+        assert!(raised.abs_diff(least) <= Step4K::BYTES, "{raised} {least}");
         let wider = on_a_small_stack(STACK_END_MARGIN_BYTES + (64 << 10));
         assert!(
             wider < least && wider + (32 << 10) <= least,
@@ -619,7 +651,7 @@ mod clearing {
             },
         );
         assert!(depth >= CUSHION, "{depth}");
-        assert_eq!(result, !MARK);
+        assert_eq!(result, returned(MARK));
         assert!(!stack_holds(!MARK));
     }
 
@@ -709,8 +741,8 @@ mod clearing {
         const NEAR: u64 = 0x5350_435f_4e45_4121; // "SPC_NEA!"
         const FAR: u64 = 0x5350_435f_4641_5221; // "SPC_FAR!"
         clear_stack();
-        assert_eq!(below(10, FAR), !FAR);
-        assert_eq!(work(NEAR), !NEAR);
+        assert_eq!(below(10, FAR), returned(FAR));
+        assert_eq!(work(NEAR), returned(NEAR));
         assert_eq!(clear_stack_bytes(16 << 10), 16 << 10);
         assert!(!stack_holds(!NEAR));
         assert!(stack_holds(!FAR));
@@ -734,7 +766,7 @@ mod clearing {
     #[test]
     fn clear_stack_alone_clears_what_the_work_left() {
         const MARK: u64 = 0x5350_435f_504f_4f21; // "SPC_POO!"
-        assert_eq!(work(MARK), !MARK);
+        assert_eq!(work(MARK), returned(MARK));
         clear_stack();
         assert!(!stack_holds(!MARK));
     }
@@ -745,11 +777,11 @@ mod clearing {
     fn locals_of_the_closure_itself_are_cleared_too() {
         const MARK: u64 = 0x5350_435f_434c_4f21; // "SPC_CLO!"
         let result = with_cleared_stack(|| {
-            let mut words = [black_box(MARK); 1024];
+            let mut words = [black_box(inside(MARK)); 1024];
             black_box(&mut words);
             !words[5]
         });
-        assert_eq!(result, !MARK);
+        assert_eq!(result, returned(MARK));
         assert!(!stack_holds(!MARK));
     }
 
@@ -759,12 +791,15 @@ mod clearing {
         const MARK: u64 = 0x5350_435f_504e_4321; // "SPC_PNC!"
         #[inline(never)]
         fn failing() -> u64 {
-            let mut words = [black_box(MARK); 1024];
+            let mut words = [black_box(inside(MARK)); 1024];
             black_box(&mut words);
             std::panic::panic_any(!words[3]);
         }
         let caught = std::panic::catch_unwind(|| with_cleared_stack(failing));
-        assert_eq!(caught.unwrap_err().downcast_ref::<u64>(), Some(&!MARK));
+        assert_eq!(
+            caught.unwrap_err().downcast_ref::<u64>(),
+            Some(&returned(MARK))
+        );
         assert!(!stack_holds(!MARK));
     }
 
@@ -776,14 +811,52 @@ mod clearing {
     /// written to.
     #[inline(never)]
     fn stack_holds(complement: u64) -> bool {
+        !held_at(complement).is_empty()
+    }
+
+    /// The addresses of the copies of the word whose complement is `complement` in the window
+    /// below this check's frame. The word is made on another thread and kept on the heap, so that
+    /// no frame of the check holds a copy of it in the window.
+    #[inline(never)]
+    fn held_at(complement: u64) -> Vec<usize> {
+        let word = std::thread::spawn(move || Box::new(inside(!complement).to_ne_bytes()))
+            .join()
+            .unwrap();
         let frame = 0u64;
         let end = black_box(&raw const frame) as usize;
         let mut below = vec![0u8; CLEARED_STACK_BYTES - (16 << 10)];
-        read_own(end - below.len(), &mut below);
-        let word = (!black_box(complement)).to_ne_bytes();
+        let start = end - below.len();
+        read_own(start, &mut below);
         // At every byte: 32-bit x86 aligns a `u64` to 4 bytes only, so the frames' words need not
         // start where 8-byte steps from the window's start would look.
-        below.windows(word.len()).any(|bytes| bytes == word)
+        let found = below.windows(word.len()).enumerate();
+        found
+            .filter(|(_, bytes)| *bytes == &word[..])
+            .map(|(at, _)| start + at)
+            .collect()
+    }
+
+    /// Where a clearing in steps of `S` left the copies at `held`, for a failed check: how far
+    /// each lies below `caller`, a local of the frame that called the clearing, where the last
+    /// work's words began, and where the stack's end and the floor lie.
+    #[inline(never)]
+    fn left_over<S: Step>(held: &[usize], caller: usize) -> String {
+        let below: Vec<isize> = held
+            .iter()
+            .take(16)
+            .map(|at| caller.wrapping_sub(*at).cast_signed())
+            .collect();
+        let words = caller
+            .wrapping_sub(WORDS.with(std::cell::Cell::get))
+            .cast_signed();
+        format!(
+            "{} bytes: {} copies left, {below:?} bytes below the caller's local; the work's words \
+             began {words} bytes below it; stack end {:?}, floor {} bytes below",
+            S::BYTES,
+            held.len(),
+            crate::os::stack_end(caller, S::BYTES),
+            caller.saturating_sub(floor_below(caller, S::BYTES, STACK_END_MARGIN_BYTES)),
+        )
     }
 
     /// Reads `into.len()` bytes of this process's memory from `start`, through the system.
