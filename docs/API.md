@@ -15,6 +15,7 @@ All application-facing types and functions are exported from the crate root, `se
 | [Worker processes](#run-a-worker)                   | `serve`, `Worker`, `WorkerError`, `Worker::LEAST_END_GRACE`                                                                                                                                                                                                                                                                                                                                                                   |
 | [Protected thread stacks](#protected-thread-stacks) | `run_on_protected_stack`, `StackProperties`, `StackRun`, `StackError`, [`with_cleared_stack`, `clear_stack`, `clear_stack_bytes`, `with_cleared_stack_steps`, `clear_stack_steps`, `Step` and `Step1K` to `Step16K`, `CLEARED_STACK_BYTES`, `STACK_END_MARGIN_BYTES`, `CLEARING_CUSHION_BYTES`](#clearing-the-calling-threads-stack)                                                                                          |
 | [Input and output](#handle-input-and-output)        | `SecretLine`, `Keystroke`, `KeystrokeBytes`, `read_hidden_line`, `read_hidden_line_with`, `Reading`, `ControlKeys`, `LineEnd`, [`HiddenInput`, `CtrlC`](#keys-for-a-programs-own-editor), [`read_secret_line`, `read_secret_line_with`](#secret-lines-from-a-script), `displayable`, `displayable_os`, `undisplayable`, [`PrivateScreen`, `restore_terminal_on_signal`, `terminal_size`](#the-private-screen), `write_secret` |
+| [Normalization](#normalize-a-password)              | [`Nfkd`](#normalize-a-password), with the feature `nfkd`                                                                                                                                                                                                                                                                                                                                                                      |
 
 [Error handling and formatting](#error-handling-and-formatting) covers the standard Rust traits used by these types. [Faults for tests](#faults-for-a-programs-tests) let a program's own tests see a closing refused. [Fuzz builds](#fuzz-builds-only) expose the crate's readers to fuzz targets.
 
@@ -774,6 +775,22 @@ fn main() -> io::Result<()> {
     write_secret("public example\n")
 }
 ```
+
+## Normalize a password
+
+With the feature `nfkd`, `Nfkd` writes the Unicode NFKD of a text straight into a `Secret`, the form in which a password or a BIP39 passphrase is used:
+
+```toml
+secret-protection-core = { version = "0.4.0", features = ["nfkd"] }
+```
+
+| Signature                                          | Contract                                                                                                                                                        |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Nfkd::of(text: &str) -> Nfkd<'_>`                 | Counts the UTF-8 bytes of the NFKD of `text` without writing them, so that a program can refuse a text by its normalized length first.                          |
+| `Nfkd::bytes(&self) -> usize`                      | That length.                                                                                                                                                    |
+| `Nfkd::write(self) -> Result<Secret, SecretError>` | The NFKD in a `Secret` of exactly that length; `NoMemory` where the system gives no pages for it, or for the second buffer that ordering combining marks needs. |
+
+Both passes run with the stack cleared after them. `unicode-normalization`'s own iterator keeps the combining marks it is still ordering in a heap buffer from the fifth on, which nothing wipes; `Nfkd` orders them in a second `Secret` instead, in time linear in the text's length. Spaces and case stay, and nothing is trimmed: which characters a program refuses, such as controls, is its own rule. Keep the text itself in protected memory too, such as a `SecretLine`, and pass `as_str()`. The tests check the result against `unicode-normalization`'s own NFKD for every code point and for long runs of marks out of order. NFKD of an assigned character never changes between Unicode versions, but a code point that a later version assigns may normalize differently then: a program that derives keys from a password can pin the version of `unicode-normalization` in its own `Cargo.toml`.
 
 ## Error handling and formatting
 

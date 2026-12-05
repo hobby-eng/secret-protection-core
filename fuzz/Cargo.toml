@@ -9,7 +9,9 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
-secret-protection-core = { path = ".." }
+secret-protection-core = { path = "..", features = ["nfkd"] }
+# The reference that the nfkd target holds the crate's own writer to.
+unicode-normalization = { version = "=0.1.26", default-features = false }
 
 # The text a worker finds in its setting variable, which whoever starts the program writes.
 [[bin]]
@@ -89,6 +91,14 @@ bench = false
 [[bin]]
 name = "reader"
 path = "fuzz_targets/reader.rs"
+test = false
+doc = false
+bench = false
+
+# A password's text, as Nfkd counts and writes its normalization.
+[[bin]]
+name = "nfkd"
+path = "fuzz_targets/nfkd.rs"
 test = false
 doc = false
 bench = false
