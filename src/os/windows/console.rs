@@ -168,7 +168,7 @@ impl HiddenTerminal {
         if SWITCHED.swap(true, Ordering::AcqRel) {
             return Err(io::Error::new(
                 io::ErrorKind::ResourceBusy,
-                "another hidden reading has the console switched; nothing was read",
+                "another hidden reading or a restore has the console; nothing was read",
             ));
         }
         let Some(original) = mode(input) else {
@@ -1055,15 +1055,14 @@ impl SavedTerminal {
         })
     }
 
-    /// Drops the input waiting unread, then sets the modes back, and reads them back. Refused
-    /// while a hidden reading of this process has the console switched.
+    /// Drops the input waiting unread, then sets the modes back, and reads them back. It holds
+    /// the claim a hidden reading takes meanwhile: refused while one has the console switched,
+    /// and no reading switches it before the modes are read back.
     pub(crate) fn restore(&self) -> io::Result<()> {
-        if SWITCHED.load(Ordering::Acquire) {
-            return Err(io::Error::new(
-                io::ErrorKind::ResourceBusy,
-                "a hidden reading of this process has the console switched",
-            ));
-        }
+        claimed(|| self.put_back())
+    }
+
+    fn put_back(&self) -> io::Result<()> {
         let input = self.input.as_raw_handle();
         // SAFETY: a console input handle this value owns a copy of.
         if unsafe { FlushConsoleInputBuffer(input) } == 0 {
@@ -1085,6 +1084,25 @@ impl SavedTerminal {
         }
         Ok(())
     }
+}
+
+/// Runs `work` with the claim a hidden reading takes, given back on every way out; refused while
+/// a hidden reading or another restore holds it.
+fn claimed<R>(work: impl FnOnce() -> io::Result<R>) -> io::Result<R> {
+    struct Claim;
+    impl Drop for Claim {
+        fn drop(&mut self) {
+            SWITCHED.store(false, Ordering::Release);
+        }
+    }
+    if SWITCHED.swap(true, Ordering::AcqRel) {
+        return Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            "a hidden reading or another restore of this process has the console",
+        ));
+    }
+    let _claim = Claim;
+    work()
 }
 
 /// The columns and rows of the window of the console on standard error, else on standard output
@@ -1158,6 +1176,22 @@ mod tests {
         let lock = Mutex::new(());
         assert!(turn_by(&lock, Instant::now()).is_none());
         assert!(turn_by(&lock, Instant::now() + Duration::from_secs(1)).is_some());
+    }
+
+    /// A restore holds the claim a hidden reading takes, from its check to the read-back: a
+    /// second claim meanwhile, a reading's or a restore's, is refused; it is given back on an
+    /// error too.
+    #[test]
+    fn a_restore_holds_the_reading_claim_throughout() {
+        let held = claimed(|| {
+            let second = claimed(|| Ok(())).map_err(|error| error.kind());
+            assert_eq!(second, Err(io::ErrorKind::ResourceBusy));
+            assert!(SWITCHED.load(Ordering::Acquire));
+            Ok(())
+        });
+        assert!(held.is_ok());
+        assert!(claimed(|| Err::<(), _>(io::Error::other("failed"))).is_err());
+        assert!(!SWITCHED.load(Ordering::Acquire));
     }
 
     /// Leases run from 1 to the last of 31 bits and then end: none is given twice, so a

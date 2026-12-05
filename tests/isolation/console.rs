@@ -114,6 +114,13 @@ pub(crate) fn console_keys_role() {
     state.restore().unwrap();
     assert_eq!(mode(), before);
     assert_eq!(waiting(), 0);
+    // While a hidden reading has the console, its saved modes do not go back over the switch.
+    let keys = HiddenInput::open(CtrlC::Key).unwrap();
+    let refused = state.restore().map_err(|error| error.kind());
+    assert_eq!(refused, Err(std::io::ErrorKind::ResourceBusy));
+    assert_ne!(mode() & ENABLE_ECHO_INPUT, ENABLE_ECHO_INPUT);
+    keys.restore().unwrap();
+    assert_eq!(mode(), before);
 }
 
 /// Makes the console this process is attached to its standard input, output and error, whatever

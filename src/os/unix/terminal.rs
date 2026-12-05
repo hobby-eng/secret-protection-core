@@ -193,7 +193,7 @@ impl HiddenTerminal {
         if SWITCHED.swap(true, Ordering::SeqCst) {
             return Err(io::Error::new(
                 io::ErrorKind::ResourceBusy,
-                "another hidden reading has a terminal switched; nothing was read",
+                "another hidden reading or a restore has the terminal; nothing was read",
             ));
         }
         let mut original = match settings(input) {
@@ -1157,27 +1157,43 @@ impl SavedTerminal {
     }
 
     /// Drops the input waiting unread, then sets the settings at once, without waiting for the
-    /// output to drain, which a stopped terminal never does, and reads them back. Refused while a
-    /// hidden reading of this process has the terminal switched.
+    /// output to drain, which a stopped terminal never does, and reads them back. It holds the
+    /// claim a hidden reading takes meanwhile: refused while one has the terminal switched, and
+    /// no reading switches it before the settings are read back.
     pub(crate) fn restore(&self) -> io::Result<()> {
         use std::os::fd::AsRawFd;
-        if SWITCHED.load(Ordering::Acquire) {
-            return Err(io::Error::new(
-                io::ErrorKind::ResourceBusy,
-                "a hidden reading of this process has the terminal switched",
-            ));
-        }
-        let terminal = self.terminal.as_raw_fd();
-        flush_input(terminal)?;
-        set(terminal, &self.settings)?;
-        if same(&settings(terminal)?, &self.settings) {
-            Ok(())
-        } else {
-            Err(io::Error::other(
-                "the terminal did not take its settings back",
-            ))
+        claimed(|| {
+            let terminal = self.terminal.as_raw_fd();
+            flush_input(terminal)?;
+            set(terminal, &self.settings)?;
+            if same(&settings(terminal)?, &self.settings) {
+                Ok(())
+            } else {
+                Err(io::Error::other(
+                    "the terminal did not take its settings back",
+                ))
+            }
+        })
+    }
+}
+
+/// Runs `work` with the claim a hidden reading takes, given back on every way out; refused while
+/// a hidden reading or another restore holds it.
+fn claimed<R>(work: impl FnOnce() -> io::Result<R>) -> io::Result<R> {
+    struct Claim;
+    impl Drop for Claim {
+        fn drop(&mut self) {
+            SWITCHED.store(false, Ordering::SeqCst);
         }
     }
+    if SWITCHED.swap(true, Ordering::SeqCst) {
+        return Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            "a hidden reading or another restore of this process has the terminal",
+        ));
+    }
+    let _claim = Claim;
+    work()
 }
 
 /// A copy of `descriptor` that the caller owns; `None` where the stream is closed.
@@ -1418,6 +1434,29 @@ mod tests {
         let refused = saved.restore().map_err(|error| error.kind());
         assert_eq!(refused, Err(io::ErrorKind::ResourceBusy));
         hidden.restore()?;
+        saved.restore()
+    }
+
+    /// A restore holds the claim of a hidden reading from its check to the read-back: a reading
+    /// that comes meanwhile is refused and leaves the terminal alone, and a second restore too;
+    /// the claim is given back on an error as well.
+    #[test]
+    fn no_hidden_reading_starts_while_saved_settings_go_back() -> io::Result<()> {
+        let _one = one_reading();
+        let (_controller, terminal) = pseudo_terminal();
+        let saved = SavedTerminal::of(terminal.try_clone()?)?;
+        let before = settings(terminal.as_raw_fd())?;
+        claimed(|| {
+            let refused = hidden(&terminal).map(|_| ()).map_err(|error| error.kind());
+            assert_eq!(refused, Err(io::ErrorKind::ResourceBusy));
+            let again = saved.restore().map_err(|error| error.kind());
+            assert_eq!(again, Err(io::ErrorKind::ResourceBusy));
+            Ok(())
+        })?;
+        assert!(same(&settings(terminal.as_raw_fd())?, &before));
+        let failed = claimed(|| Err::<(), _>(io::Error::other("a failed restore")));
+        assert!(failed.is_err());
+        hidden(&terminal)?.restore()?;
         saved.restore()
     }
 
