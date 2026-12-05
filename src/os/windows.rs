@@ -299,16 +299,17 @@ fn move_working_set(change: isize) -> bool {
 /// PROCESS_QUERY_LIMITED_INFORMATION, with which another process of the user would open the
 /// process's token and change the default list of the threads it starts later.
 const PROCESS_ACCESS: PCWSTR = w!("D:P(A;;0x100001;;;OW)");
-/// The access list of every thread, and the default list of the token, which the threads started
-/// later get: one entry for the owner, as above, granting only READ_CONTROL, SYNCHRONIZE and
-/// THREAD_QUERY_LIMITED_INFORMATION (0x0012_0800). READ_CONTROL lets a later call read the lists
-/// back, which it can no longer change.
+/// The access list of every thread, and outside a worker the default list of the token, which the
+/// threads started later get: one entry for the owner, as above, granting only READ_CONTROL,
+/// SYNCHRONIZE and THREAD_QUERY_LIMITED_INFORMATION (0x0012_0800). READ_CONTROL lets a later call
+/// read the lists back, which it can no longer change.
 const THREAD_ACCESS: PCWSTR = w!("D:P(A;;0x120800;;;OW)");
 
-/// The default list a worker's token has from its start until its census (`worker::Container`):
+/// The default list a worker's token has from its start (`worker::Container`) and keeps:
 /// [`THREAD_ACCESS`], and the same rights for the worker's `package` SID, without which the
-/// worker, an AppContainer process, could not open the threads Windows starts in it meanwhile and
-/// read their lists back. No process gets more than THREAD_ACCESS gives the user.
+/// worker, an AppContainer process, could not open the threads Windows starts in it, before its
+/// census or during it, and read their lists back. No process gets more than THREAD_ACCESS gives
+/// the user.
 fn start_up_access(package: &str) -> Vec<u16> {
     format!("D:P(A;;0x120800;;;OW)(A;;0x120800;;;{package})")
         .encode_utf16()
@@ -378,12 +379,20 @@ fn enter_with_census<E>(
     // SAFETY: the pseudo handle of this process needs no closing and has every right to it,
     // WRITE_DAC included.
     let process = restrict_access(unsafe { GetCurrentProcess() }, PROCESS_ACCESS);
-    let default_list = opened && restrict_default(token, THREAD_ACCESS);
+    // A worker keeps its start-up list as the default: a thread that Windows starts in it between
+    // this change and the walk below would otherwise get a list that its package cannot open.
+    let start_up_text = opened
+        .then(|| package_of(token))
+        .flatten()
+        .map(|package| start_up_access(&package));
+    let default_access = start_up_text
+        .as_ref()
+        .map_or(THREAD_ACCESS, |text| text.as_ptr());
+    let default_list = opened && restrict_default(token, default_access);
     // SAFETY: only a successful token open transfers ownership. Keep the token owned
     // across protocol errors so an interrupted startup cannot leak it.
     let _token_owner = opened.then(|| unsafe { OwnedHandle::from_raw_handle(token.cast()) });
-    // A worker's threads that Windows started before this point keep their start-up list.
-    let start_up = if opened { start_up_list(token) } else { None };
+    let start_up = start_up_text.and_then(|text| Descriptor::of(text.as_ptr()).ok());
     let mut pinned = BTreeMap::new();
     let (threads, _) = inspect_threads(
         census(threads::Phase::Access)?,
@@ -894,9 +903,8 @@ fn restrict_default(token: HANDLE, access: PCWSTR) -> bool {
     })
 }
 
-/// The start-up list ([`start_up_access`]) of a process in an AppContainer, made with the package
-/// SID of its `token`; `None` outside one.
-fn start_up_list(token: HANDLE) -> Option<Descriptor> {
+/// The package SID of a process in an AppContainer, as text, from its `token`; `None` outside one.
+fn package_of(token: HANDLE) -> Option<String> {
     use windows_sys::Win32::Security::{TOKEN_APPCONTAINER_INFORMATION, TokenAppContainerSid};
     // TOKEN_APPCONTAINER_INFORMATION and the SID after it, of eight sub-authorities at most: well
     // within 128 bytes, in words aligned for the pointer.
@@ -921,8 +929,7 @@ fn start_up_list(token: HANDLE) -> Option<Descriptor> {
     if package.is_null() {
         return None;
     }
-    let text = worker::sid_text(package).ok()?;
-    Descriptor::of(start_up_access(&text).as_ptr()).ok()
+    worker::sid_text(package).ok()
 }
 
 /// First pass hardens thread ACLs and pins handles; in a worker it also accepts a thread that keeps
@@ -1036,8 +1043,8 @@ fn inspect_thread(
     } else {
         None
     };
-    // A thread Windows started in a worker before its census keeps the start-up list, which the
-    // worker can read but not change.
+    // A thread Windows starts in a worker keeps the start-up list, which the worker can read but
+    // not change.
     let holds = owner != 0
         && (owner != process
             || !set_acl
