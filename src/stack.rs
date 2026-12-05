@@ -397,19 +397,31 @@ mod clearing {
         const MARK: u64 = 0x5350_435f_5354_4b21;
         const SEEN: u64 = 0x5350_435f_5345_4521;
         clear_stack();
-        assert_eq!(work(SEEN), !SEEN);
+        assert_eq!(work(SEEN), returned(SEEN));
         assert!(stack_holds(!SEEN));
-        assert_eq!(with_cleared_stack(|| work(MARK)), !MARK);
+        assert_eq!(with_cleared_stack(|| work(MARK)), returned(MARK));
         assert!(!stack_holds(!MARK));
     }
 
     /// Fills a frame with `mark` and returns its complement, so that only that frame holds it.
     #[inline(never)]
     fn work(mark: u64) -> u64 {
-        let mut words = [black_box(mark); 1024];
+        let mut words = [black_box(inside(mark)); 1024];
         black_box(&mut words);
         WORDS.with(|words_at| words_at.set(words.as_ptr().addr()));
         !words[17]
+    }
+
+    /// The word a work writes for `mark`: never made by the frame that checks the stack, which
+    /// holds `mark` itself, and whose registers the calls of a check save below it.
+    fn inside(mark: u64) -> u64 {
+        mark.rotate_left(29) ^ 0x6b5f_3c1d_9e2a_7f40
+    }
+
+    /// What a work returns for `mark`, its word's complement, made on another thread, so that
+    /// the checking frame never holds the word.
+    fn returned(mark: u64) -> u64 {
+        std::thread::spawn(move || !inside(mark)).join().unwrap()
     }
 
     thread_local! {
@@ -430,11 +442,11 @@ mod clearing {
             .spawn(|| {
                 // Commits the pages that the checks read.
                 clear_stack();
-                assert_eq!(work(SEEN), !SEEN);
+                assert_eq!(work(SEEN), returned(SEEN));
                 assert!(stack_holds(!SEEN));
                 let none = StackProperties::default();
                 let (value, _) = crate::os::on_held_stack(256 << 10, none, || work(MARK)).unwrap();
-                assert_eq!(value, !MARK);
+                assert_eq!(value, returned(MARK));
                 assert!(!stack_holds(!MARK));
             })
             .unwrap()
@@ -480,10 +492,10 @@ mod clearing {
                 STACK_END_MARGIN_BYTES,
                 || work(mark),
             );
-            assert_eq!(result, !mark);
+            assert_eq!(result, returned(mark));
             let left = held_at(!mark);
             assert!(left.is_empty(), "{}", left_over::<S>(&left, caller));
-            assert_eq!(work(mark), !mark);
+            assert_eq!(work(mark), returned(mark));
             assert!(stack_holds(!mark), "{} bytes", S::BYTES);
             clear_stack_steps::<S>(CLEARED_STACK_BYTES, STACK_END_MARGIN_BYTES);
             let left = held_at(!mark);
@@ -599,7 +611,7 @@ mod clearing {
             },
         );
         assert!(depth >= CUSHION, "{depth}");
-        assert_eq!(result, !MARK);
+        assert_eq!(result, returned(MARK));
         assert!(!stack_holds(!MARK));
     }
 
@@ -689,8 +701,8 @@ mod clearing {
         const NEAR: u64 = 0x5350_435f_4e45_4121; // "SPC_NEA!"
         const FAR: u64 = 0x5350_435f_4641_5221; // "SPC_FAR!"
         clear_stack();
-        assert_eq!(below(10, FAR), !FAR);
-        assert_eq!(work(NEAR), !NEAR);
+        assert_eq!(below(10, FAR), returned(FAR));
+        assert_eq!(work(NEAR), returned(NEAR));
         assert_eq!(clear_stack_bytes(16 << 10), 16 << 10);
         assert!(!stack_holds(!NEAR));
         assert!(stack_holds(!FAR));
@@ -714,7 +726,7 @@ mod clearing {
     #[test]
     fn clear_stack_alone_clears_what_the_work_left() {
         const MARK: u64 = 0x5350_435f_504f_4f21; // "SPC_POO!"
-        assert_eq!(work(MARK), !MARK);
+        assert_eq!(work(MARK), returned(MARK));
         clear_stack();
         assert!(!stack_holds(!MARK));
     }
@@ -725,11 +737,11 @@ mod clearing {
     fn locals_of_the_closure_itself_are_cleared_too() {
         const MARK: u64 = 0x5350_435f_434c_4f21; // "SPC_CLO!"
         let result = with_cleared_stack(|| {
-            let mut words = [black_box(MARK); 1024];
+            let mut words = [black_box(inside(MARK)); 1024];
             black_box(&mut words);
             !words[5]
         });
-        assert_eq!(result, !MARK);
+        assert_eq!(result, returned(MARK));
         assert!(!stack_holds(!MARK));
     }
 
@@ -739,12 +751,15 @@ mod clearing {
         const MARK: u64 = 0x5350_435f_504e_4321; // "SPC_PNC!"
         #[inline(never)]
         fn failing() -> u64 {
-            let mut words = [black_box(MARK); 1024];
+            let mut words = [black_box(inside(MARK)); 1024];
             black_box(&mut words);
             std::panic::panic_any(!words[3]);
         }
         let caught = std::panic::catch_unwind(|| with_cleared_stack(failing));
-        assert_eq!(caught.unwrap_err().downcast_ref::<u64>(), Some(&!MARK));
+        assert_eq!(
+            caught.unwrap_err().downcast_ref::<u64>(),
+            Some(&returned(MARK))
+        );
         assert!(!stack_holds(!MARK));
     }
 
@@ -764,7 +779,7 @@ mod clearing {
     /// no frame of the check holds a copy of it in the window.
     #[inline(never)]
     fn held_at(complement: u64) -> Vec<usize> {
-        let word = std::thread::spawn(move || Box::new((!complement).to_ne_bytes()))
+        let word = std::thread::spawn(move || Box::new(inside(!complement).to_ne_bytes()))
             .join()
             .unwrap();
         let frame = 0u64;
