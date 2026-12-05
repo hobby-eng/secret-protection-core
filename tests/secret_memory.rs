@@ -48,6 +48,7 @@ fn main() {
         Ok("gated") => return linux::a_secret_under_a_fork_handlers_lock(),
         Ok("unwritten") => return linux::buffers_let_go_unwritten(),
         Ok("raised") => return linux::the_first_lock_raises_the_soft_limit(),
+        Ok("no-swap") => return linux::restarted_without_swap(),
         _ => {}
     }
     // WebAssembly has no pages of its own to give a secret: it is a heap buffer there.
@@ -65,6 +66,11 @@ fn main() {
     run(
         "the first lock raises the soft lock limit to the hard one",
         || linux::role_ends_well("raised"),
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a program starts again without swap where the user's systemd can, and says why not",
+        linux::a_program_starts_again_without_swap,
     );
     #[cfg(target_os = "linux")]
     run(
@@ -641,6 +647,54 @@ mod linux {
     /// In a child process, which forks: the test itself keeps to one thread.
     pub(super) fn no_forked_child_inherits_secret_memory() {
         role_ends_well("forks");
+    }
+
+    /// The variable that marks the role's program as started again.
+    const NO_SWAP_MARKER: &str = "SECRET_PROTECTION_CORE_TEST_NO_SWAP";
+
+    /// Says what `restart_without_swap` found, and whether the program was started again.
+    pub(super) fn restarted_without_swap() {
+        let found = secret_protection_core::restart_without_swap(NO_SWAP_MARKER);
+        eprintln!("{found:?} {}", std::env::var_os(NO_SWAP_MARKER).is_some());
+    }
+
+    /// Where its group already forbids swap the role finds that; elsewhere it starts again in a
+    /// scope without swap or says why not. In a scope of the user's that allows swap, where the
+    /// user's systemd makes one, it starts again, and swap is forbidden there.
+    pub(super) fn a_program_starts_again_without_swap() {
+        let program = std::env::current_exe().unwrap();
+        let said = |mut command: Command| {
+            let output = command.env(ROLE, "no-swap").output().unwrap();
+            let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            assert!(output.status.success(), "{said}");
+            said
+        };
+        let direct = said(Command::new(&program));
+        if secret_protection_core::swap_forbidden() {
+            assert_eq!(direct, "Forbidden false");
+        } else {
+            assert!(
+                ["Forbidden true", "NotTaken true", "NoScope false"].contains(&direct.as_str()),
+                "{direct}"
+            );
+        }
+        let scope = |program: &std::path::Path| {
+            let mut command = Command::new("/usr/bin/systemd-run");
+            command
+                .args(["--user", "--scope", "--quiet", "-p", "MemoryMax=256M"])
+                .args(["-p", "MemorySwapMax=infinity", "--"])
+                .arg(program);
+            command
+        };
+        let user_scope = scope(std::path::Path::new("/bin/true"))
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if user_scope {
+            assert_eq!(said(scope(&program)), "Forbidden true");
+        } else {
+            crate::support::not_checked("no scope of the user's: the start without swap");
+        }
     }
 
     /// Starts this program again in `role` and expects it to end well within two minutes of the
