@@ -37,7 +37,7 @@ use windows_sys::Win32::Security::{
     TOKEN_QUERY, TokenCapabilities, TokenDefaultDacl, TokenIntegrityLevel, TokenIsAppContainer,
 };
 use windows_sys::Win32::System::Console::{
-    GetConsoleMode, GetStdHandle, STD_OUTPUT_HANDLE, WriteConsoleW,
+    GetConsoleMode, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, WriteConsoleW,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::CheckRemoteDebuggerPresent;
 use windows_sys::Win32::System::ErrorReporting::{
@@ -1177,12 +1177,18 @@ fn integrity_of(token: HANDLE) -> Option<u32> {
     }
 }
 
-/// Writes `text` to standard output: on a console as UTF-16 with `WriteConsoleW`, from a
-/// [`Secret`], else as UTF-8 through std on a copy of the handle ([`console::owned_copy`]).
-pub(crate) fn write_secret(text: &str) -> io::Result<()> {
-    // SAFETY: returns the handle of standard output, which this process does not own and keeps
-    // open; a missing one makes the writes below fail.
-    let output = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+/// Writes `text` to standard output, or to standard error where `error`: on a console as UTF-16
+/// with `WriteConsoleW`, from a [`Secret`], else as UTF-8 through std on a copy of the handle
+/// ([`console::owned_copy`]).
+pub(crate) fn write_secret(error: bool, text: &str) -> io::Result<()> {
+    let which = if error {
+        STD_ERROR_HANDLE
+    } else {
+        STD_OUTPUT_HANDLE
+    };
+    // SAFETY: returns the handle of the standard stream, which this process does not own and
+    // keeps open; a missing one makes the writes below fail.
+    let output = unsafe { GetStdHandle(which) };
     // A console takes UTF-16. GetConsoleMode tells one, but needs the read right: a console open
     // only for writing answers ACCESS_DENIED, where NUL, a file or a pipe answer otherwise.
     let mut mode = 0;

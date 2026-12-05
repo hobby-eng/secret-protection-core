@@ -898,13 +898,13 @@ fn open_terminal() -> Result<Option<OwnedFd>, ()> {
     }
 }
 
-/// Writes `text` to descriptor 1 with `write(2)`, again after an interruption and for what a
-/// partial write left.
-pub(crate) fn write_secret(text: &str) -> io::Result<()> {
+/// Writes `text` to `descriptor`, standard output or error, with `write(2)`, again after an
+/// interruption and for what a partial write left.
+pub(crate) fn write_secret(descriptor: libc::c_int, text: &str) -> io::Result<()> {
     let mut rest = text.as_bytes();
     while !rest.is_empty() {
         // SAFETY: write reads at most `rest.len()` bytes of `rest`, which lives for the call.
-        let written = unsafe { libc::write(libc::STDOUT_FILENO, rest.as_ptr().cast(), rest.len()) };
+        let written = unsafe { libc::write(descriptor, rest.as_ptr().cast(), rest.len()) };
         match usize::try_from(written) {
             // As `Write::write_all` does: a write that takes nothing would be asked again forever.
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),

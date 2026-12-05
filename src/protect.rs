@@ -736,7 +736,23 @@ pub fn core_dumps_off() -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_secret(text: &str) -> io::Result<()> {
     io::stdout().flush()?;
-    crate::os::write_secret(text)
+    #[cfg(unix)]
+    let written = crate::os::write_secret(libc::STDOUT_FILENO, text);
+    #[cfg(windows)]
+    let written = crate::os::write_secret(false, text);
+    written
+}
+
+/// As [`write_secret`], to standard error, where a program writes what is not its output, such as
+/// a secret shown to the person while the output goes to a file.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_secret_to_stderr(text: &str) -> io::Result<()> {
+    io::stderr().flush()?;
+    #[cfg(unix)]
+    let written = crate::os::write_secret(libc::STDERR_FILENO, text);
+    #[cfg(windows)]
+    let written = crate::os::write_secret(true, text);
+    written
 }
 
 #[cfg(test)]
