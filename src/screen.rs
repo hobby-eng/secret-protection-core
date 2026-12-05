@@ -332,6 +332,27 @@ pub fn terminal_size() -> Option<(u16, u16)> {
     crate::os::terminal_size()
 }
 
+/// Whether the terminal on standard error carries out control sequences, such as colours, cursor
+/// moves and a private screen's switch: on Unix a terminal whose `TERM` is set and not `dumb`; on
+/// Windows a console that reads back as carrying them out once asked to, which it then keeps
+/// doing. A program that cannot redraw a typed line without them can show it otherwise.
+pub fn terminal_acts_on_sequences() -> bool {
+    #[cfg(unix)]
+    let acts = acts_on(
+        crate::os::error_on_terminal(),
+        std::env::var_os("TERM").as_deref(),
+    );
+    #[cfg(windows)]
+    let acts = crate::os::console_acts_on_sequences();
+    acts
+}
+
+/// Whether a terminal with this `TERM` carries out control sequences.
+#[cfg(unix)]
+fn acts_on(terminal: bool, term: Option<&std::ffi::OsStr>) -> bool {
+    terminal && term.is_some_and(|term| !term.is_empty() && term != "dumb")
+}
+
 /// Puts back the terminal that a [`crate::HiddenInput`] or [`crate::read_hidden_line`] switched,
 /// and stops a private screen's writes. On Unix, from a signal handler: atomics and the terminal's
 /// settings only, no lock, no allocation, no wait. On Windows, from a console control handler: it
@@ -766,5 +787,20 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(1));
         drop(held);
         assert!(leaving_turn(Some(Instant::now() + Duration::from_secs(1))).is_some());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod sequences {
+    use std::ffi::OsStr;
+
+    /// Only a terminal whose `TERM` is set and not `dumb` carries out control sequences.
+    #[test]
+    fn only_a_terminal_with_a_term_other_than_dumb_acts_on_sequences() {
+        assert!(super::acts_on(true, Some(OsStr::new("xterm-256color"))));
+        assert!(!super::acts_on(true, Some(OsStr::new("dumb"))));
+        assert!(!super::acts_on(true, Some(OsStr::new(""))));
+        assert!(!super::acts_on(true, None));
+        assert!(!super::acts_on(false, Some(OsStr::new("xterm"))));
     }
 }

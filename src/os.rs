@@ -119,11 +119,11 @@ pub(crate) use unix::lock_limit;
 pub(crate) use unix::{ErrorTo, PAUSE, pseudo_terminal, set_nonblocking_for_test};
 #[cfg(unix)]
 pub(crate) use unix::{
-    HiddenTerminal, SavedTerminal, WorkerProcess, close_inherited, core_dumps_off, handlers_done,
-    input_bytes, keeping_errno, leave_terminal, open_channels, output_on_screen,
-    restore_input_finally, restore_input_on_signal, run_on_stack, screen_close, screen_mode_back,
-    screen_open, screen_prepare, screen_text, screen_write, starts_clean, terminal_size,
-    worker_streams, write_secret,
+    HiddenTerminal, SavedTerminal, WorkerProcess, close_inherited, core_dumps_off,
+    error_on_terminal, handlers_done, input_bytes, keeping_errno, leave_terminal, open_channels,
+    output_on_screen, restore_input_finally, restore_input_on_signal, run_on_stack, screen_close,
+    screen_mode_back, screen_open, screen_prepare, screen_text, screen_write, starts_clean,
+    terminal_size, worker_streams, write_secret,
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use unix::{screen_pause, stop_output_for_test};
@@ -135,11 +135,11 @@ pub(crate) use unsupported::{
 pub(crate) use windows::Awake;
 #[cfg(windows)]
 pub(crate) use windows::{
-    HiddenTerminal, SavedTerminal, WorkerProcess, enter, evidence, handlers_done, input_bytes,
-    keeping_errno, leave_terminal, open_channels, output_on_screen, restore_input_finally,
-    restore_input_on_signal, run_on_stack, screen_close, screen_mode_back, screen_open,
-    screen_prepare, screen_text, screen_write, starts_clean, terminal_size, worker_streams,
-    write_secret,
+    HiddenTerminal, SavedTerminal, WorkerProcess, console_acts_on_sequences, enter, evidence,
+    handlers_done, input_bytes, keeping_errno, leave_terminal, open_channels, output_on_screen,
+    restore_input_finally, restore_input_on_signal, run_on_stack, screen_close, screen_mode_back,
+    screen_open, screen_prepare, screen_text, screen_write, starts_clean, terminal_size,
+    worker_streams, write_secret,
 };
 
 /// Lets the panics `caught` while values were wiped or dropped go: the first goes on unwinding;
