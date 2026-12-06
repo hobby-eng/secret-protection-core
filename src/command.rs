@@ -15,6 +15,7 @@ const SIGNAL_BASE: i32 = 128;
 pub struct CommandEnd {
     code: i32,
     signal: Option<i32>,
+    refused: bool,
 }
 
 impl CommandEnd {
@@ -33,6 +34,15 @@ impl CommandEnd {
     /// it: a signal on Unix, a crash's negative status on Windows.
     pub const fn killed(self) -> bool {
         self.signal.is_some() || (cfg!(windows) && self.code < 0)
+    }
+
+    /// Whether the system refused a stop signal or SIGCONT passed on to the command, so that it may
+    /// have missed one: on Linux and Android a pidfd or a number the kernel would no longer send
+    /// through, on macOS and iOS a `kill` refused; never where the system found the command gone
+    /// (`ESRCH`), nor on Windows. A filter or a security module may refuse before the system looks
+    /// for the command, also for one that has just ended.
+    pub const fn signal_refused(self) -> bool {
+        self.refused
     }
 
     /// The stop signal that ended it outright, as one passed on just after its start, before it
@@ -67,15 +77,21 @@ pub fn own_program() -> io::Result<PathBuf> {
 /// Starts `command` and waits for it, passing the stop signals that [`crate::StopHandling`] takes
 /// on to it meanwhile, one command at a time (`ResourceBusy` while another runs), followed by
 /// SIGCONT, so that it cleans up and ends too. On Unix a stop signal already recorded, which
-/// [`crate::stop_signal`] names, goes to it at once, and a signal that comes goes only to the
-/// command that runs as it comes. The command is reaped only after the signals stop going to it, so
+/// [`crate::stop_signal`] names, goes to it at once, and a signal goes only to the command that
+/// runs when its handler runs. The command is reaped only after the signals stop going to it, so
 /// its number reaches no other process. On Linux and Android a thread of this process passes them
 /// on through a pidfd, which names the process itself, the handler touching no descriptor; where
-/// the kernel has no `pidfd_open` (before Linux 5.3) or a filter refuses it, by the number; any
-/// other failure to hold it ends the command, reaped, and is the error. `Unsupported` where SIGCHLD
-/// is ignored or `SA_NOCLDWAIT` set, so that the system would reap the command by itself; a thread
-/// that reaps any child is the program's to avoid. On Unix a stop of the command, which an isolated
-/// command can make only for itself, stops this job too, so that the shell takes the terminal back;
+/// the kernel has no `pidfd_open` (before Linux 5.3), or a filter or a security module refuses it
+/// or `pidfd_send_signal`, by the number; any other failure to hold it ends the command, reaped,
+/// and is the error; a signal the kernel refuses later is not sent another way, and
+/// [`CommandEnd::signal_refused`] tells of it. `Unsupported` where SIGCHLD is ignored or
+/// `SA_NOCLDWAIT` set, so that the system would reap the command by itself; a thread that reaps
+/// any child is the program's to avoid, as wherever the signals go by number it could let that
+/// number pass to another process. An abort on the thread starting the command, before the
+/// signals go to it, hangs it up by its number while the start holds that number: not during the
+/// spawn itself, before it, nor once a failed start has let it go. On Unix a stop of the command,
+/// which an isolated command can make only for itself, stops this job too, so that the shell
+/// takes the terminal back;
 /// once continued the program sends the command SIGCONT, as one in a group of its own needs, and
 /// waits again, its own Ctrl+Z request cleared. On Windows the console's events reach the command
 /// by themselves as they come, where it shares the program's console, and nothing recorded before
@@ -109,9 +125,16 @@ pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd>
     #[cfg(not(unix))]
     let waited: io::Result<()> = Ok(());
     let _ = crate::os::pass_stop_signals_to(None);
+    #[cfg(unix)]
+    let refused = crate::os::passing_refused();
+    #[cfg(not(unix))]
+    let refused = false;
     crate::signals::clear_suspend();
     waited?;
-    child.wait().map(end_of)
+    child.wait().map(|status| CommandEnd {
+        refused,
+        ..end_of(status)
+    })
 }
 
 /// The one command the stop signals go to, taken while it runs.
@@ -144,10 +167,12 @@ fn end_of(status: ExitStatus) -> CommandEnd {
         Some(signal) => CommandEnd {
             code: SIGNAL_BASE + signal,
             signal: Some(signal),
+            refused: false,
         },
         None => CommandEnd {
             code: status.code().unwrap_or(0),
             signal: None,
+            refused: false,
         },
     }
 }
@@ -157,6 +182,7 @@ fn end_of(status: ExitStatus) -> CommandEnd {
     CommandEnd {
         code: status.code().unwrap_or(SIGNAL_BASE + 1),
         signal: None,
+        refused: false,
     }
 }
 
@@ -174,7 +200,12 @@ mod tests {
             second.map(|_| ()).map_err(|error| error.kind()),
             Err(io::ErrorKind::ResourceBusy)
         );
-        assert!(first.join().unwrap().is_ok_and(|end| end.code() == 0));
+        assert!(
+            first
+                .join()
+                .unwrap()
+                .is_ok_and(|end| end.code() == 0 && !end.signal_refused())
+        );
     }
 
     /// A command a signal ended outright names it; one that cleaned up and exited names none.
@@ -183,12 +214,14 @@ mod tests {
         let killed = CommandEnd {
             code: 143,
             signal: Some(libc::SIGTERM),
+            refused: false,
         };
         assert!(killed.killed());
         assert_eq!(killed.stop_signal(), Some(StopSignal::Terminate));
         let cleaned = CommandEnd {
             code: 130,
             signal: None,
+            refused: false,
         };
         assert!(!cleaned.killed());
         assert_eq!(cleaned.stop_signal(), None);

@@ -37,7 +37,7 @@ pub(crate) use screen::{
 };
 pub(crate) use signals::{
     children_kept, command_starting, handle_stop_signals, on_stop_signal, pass_stop_signals_to,
-    stop_job, wait_unreaped,
+    passing_refused, stop_job, wait_unreaped,
 };
 pub(crate) use terminal::{
     HiddenTerminal, SavedTerminal, handlers_done, restore_input_finally,

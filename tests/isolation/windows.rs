@@ -7,7 +7,8 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_NOT_ALL_ASSIGNED,
-    ERROR_SUCCESS, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LUID,
+    ERROR_SUCCESS, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
+    INVALID_HANDLE_VALUE, LUID, SetHandleInformation,
 };
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME,
@@ -368,6 +369,158 @@ pub(super) fn census_role() {
     drop(file);
     std::fs::remove_file(&path).unwrap();
     a_view_made_read_only_is_still_shared();
+    censuses_while_a_read_waits_leave_few_threads();
+}
+
+/// Censuses taken again and again while reads of pipes wait, each holding every other call on its
+/// pipe's handle, are incomplete. One waiting handle keeps one thread on it, however many censuses
+/// are taken; with more, at most 16 threads wait, and an inherited pipe to read, whose kind no
+/// thread is left to ask, is closed, not kept. Once the reads end, those threads end and a census
+/// is whole again.
+fn censuses_while_a_read_waits_leave_few_threads() {
+    use secret_protection_core::{Keep, close_inherited, open_channels};
+    use std::time::{Duration, Instant};
+    let own = std::process::id();
+    let first = WaitingRead::start();
+    let before = threads_of(own);
+    // The first census that the read holds up, once the read waits.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while open_channels().unwrap().complete {
+        assert!(Instant::now() < deadline, "the read never held a census up");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for _ in 0..12 {
+        assert!(!open_channels().unwrap().complete);
+    }
+    // One left on the pipe, and a few that Windows may start for itself.
+    let during = threads_of(own);
+    assert!(
+        during <= before + 5,
+        "{before} threads before, {during} after"
+    );
+    let more: Vec<WaitingRead> = (0..16).map(|_| WaitingRead::start()).collect();
+    for _ in 0..6 {
+        assert!(!open_channels().unwrap().complete);
+    }
+    let (inherited, other_end) = inherited_read_end();
+    // SAFETY: nothing in this role owns an inherited handle but this check, which hands it over.
+    let kept = unsafe { close_inherited(Keep::ReadOnly) }.unwrap();
+    assert!(
+        !kept.contains(&i32::try_from(inherited.addr()).unwrap()),
+        "{kept:?}"
+    );
+    let mut flags = 0;
+    // SAFETY: asks about a handle value, writing one word; it fails for one closed.
+    assert_eq!(unsafe { GetHandleInformation(inherited, &mut flags) }, 0);
+    // SAFETY: closes the other end, made below and not inherited, once.
+    unsafe { CloseHandle(other_end) };
+    first.release();
+    more.into_iter().for_each(WaitingRead::release);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !open_channels().unwrap().complete {
+        assert!(
+            Instant::now() < deadline,
+            "no whole census once the reads ended"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A read of a new pipe that waits on a thread of its own until `release`: every other call on
+/// the pipe's reading end waits meanwhile, as the pipe takes synchronous calls.
+struct WaitingRead {
+    reading: HANDLE,
+    writing: HANDLE,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl WaitingRead {
+    fn start() -> Self {
+        use windows_sys::Win32::Storage::FileSystem::ReadFile;
+        use windows_sys::Win32::System::Pipes::CreatePipe;
+        let (mut reading, mut writing) = (ptr::null_mut(), ptr::null_mut());
+        // SAFETY: makes an anonymous pipe; `release` closes its ends.
+        let made = unsafe { CreatePipe(&mut reading, &mut writing, ptr::null(), 0) };
+        assert_ne!(made, 0);
+        let reader = reading.addr();
+        let thread = std::thread::spawn(move || {
+            let (mut byte, mut read) = (0_u8, 0);
+            // SAFETY: reads one byte into `byte`, waiting until the other end writes it.
+            unsafe {
+                ReadFile(
+                    ptr::without_provenance_mut(reader),
+                    (&raw mut byte).cast(),
+                    1,
+                    &mut read,
+                    ptr::null_mut(),
+                )
+            };
+        });
+        Self {
+            reading,
+            writing,
+            thread,
+        }
+    }
+
+    /// Writes the byte the read waits for, waits for the read to end and closes both ends.
+    fn release(self) {
+        use windows_sys::Win32::Storage::FileSystem::WriteFile;
+        let mut written = 0;
+        // SAFETY: writes one byte of this frame to the pipe; the read takes it and ends.
+        let wrote = unsafe {
+            WriteFile(
+                self.writing,
+                [1_u8].as_ptr(),
+                1,
+                &mut written,
+                ptr::null_mut(),
+            )
+        };
+        assert_ne!(wrote, 0);
+        self.thread.join().unwrap();
+        // SAFETY: closes the two ends `start` made, once each.
+        unsafe {
+            CloseHandle(self.reading);
+            CloseHandle(self.writing);
+        }
+    }
+}
+
+/// A new pipe whose reading end is marked to pass to children, as one inherited is, and its writing
+/// end, which is not.
+fn inherited_read_end() -> (HANDLE, HANDLE) {
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    let (mut reading, mut writing) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: makes an anonymous pipe; the caller closes its ends.
+    let made = unsafe { CreatePipe(&mut reading, &mut writing, ptr::null(), 0) };
+    assert_ne!(made, 0);
+    // SAFETY: marks the reading end just made, as a handle that passes to children.
+    let marked = unsafe { SetHandleInformation(reading, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
+    assert_ne!(marked, 0);
+    (reading, writing)
+}
+
+/// How many threads the process `pid` has now.
+fn threads_of(pid: u32) -> usize {
+    // SAFETY: takes a snapshot of the threads of the system, closed below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    assert_ne!(snapshot, INVALID_HANDLE_VALUE);
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..THREADENTRY32::default()
+    };
+    let mut threads = 0;
+    // SAFETY: fills `entry`, whose size it names, from the snapshot.
+    let mut more = unsafe { Thread32First(snapshot, &mut entry) } != 0;
+    while more {
+        threads += usize::from(entry.th32OwnerProcessID == pid);
+        // SAFETY: as above.
+        more = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
+    }
+    // SAFETY: closes the snapshot taken above, once.
+    unsafe { CloseHandle(snapshot) };
+    threads
 }
 
 /// A view of shared memory mapped for writing and then made read-only is still listed: its write
