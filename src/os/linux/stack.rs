@@ -116,7 +116,7 @@ impl Stack {
     target_os = "android",
     allow(
         clippy::missing_const_for_thread_local,
-        reason = "the initializer is const; clippy 1.99 reports Android's thread_local! expansion \
+        reason = "the initializer is const; clippy reports Android's thread_local! expansion \
                   in one installation and not in another, so no expectation can hold"
     )
 )]

@@ -136,7 +136,9 @@ impl Place {
                 std::fs::remove_file(entry.path())?;
             }
         }
-        let gone = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let gone = FILE_DISPOSITION_INFO {
+            DeleteFile: u8::from(true),
+        };
         // SAFETY: a live handle opened with DELETE, and a FILE_DISPOSITION_INFO that lives for
         // the call.
         let marked = unsafe {
