@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use secret_protection_core::{
-    StopHandling, StopSignal, Suspend, forget_cancel, on_stop_signal, own_program,
+    StopHandling, StopSignal, Suspend, forget_cancel, on_stop_signal, own_program, record_cancel,
     run_passing_stop_signals, stop_signal, suspend_requested,
 };
 
@@ -49,10 +49,15 @@ pub(crate) fn stop_signals_role() {
     assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
     assert_eq!(next(), StopSignal::Interrupt);
     forget_cancel();
-    // SIGTERM is recorded and stays through a forgotten cancel.
+    // SIGTERM after a cancel: the cancel is the first, and once it is forgotten SIGTERM stays.
+    record_cancel();
     raise(libc::SIGTERM);
-    assert_eq!(stop_signal(), Some(StopSignal::Terminate));
+    assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
     assert_eq!(next(), StopSignal::Terminate);
+    forget_cancel();
+    assert_eq!(stop_signal(), Some(StopSignal::Terminate));
+    // A cancel after SIGTERM: forgotten, it leaves SIGTERM.
+    record_cancel();
     forget_cancel();
     assert_eq!(stop_signal(), Some(StopSignal::Terminate));
     // A command started after it gets it at once, and ends by it.

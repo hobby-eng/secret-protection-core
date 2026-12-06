@@ -64,7 +64,13 @@ impl ClosedSecret {
     /// the pages. On Windows the pages stay open to keep the lock, and [`Self::is_closed`] is
     /// false.
     pub fn locked(bytes: usize) -> Result<Self, SecretError> {
-        Secret::locked(bytes).map(|secret| Self::closing(secret, true))
+        let closed = Self::closed(Secret::locked(bytes)?, true);
+        super::strict::admit(
+            closed.is_locked(),
+            closed.is_out_of_dumps(),
+            closed.is_out_of_children(),
+        )?;
+        Ok(closed)
     }
 
     /// Locked where the system allows, as [`Self::with_capacity`] is on Unix, where the pages also
@@ -77,7 +83,20 @@ impl ClosedSecret {
         Self::closing(secret, locked)
     }
 
-    fn closing(mut secret: Secret, keeps_lock: bool) -> Self {
+    fn closing(secret: Secret, keeps_lock: bool) -> Self {
+        let closed = Self::closed(secret, keeps_lock);
+        // On Windows a closing takes the lock away: strict work asks again.
+        super::strict::admit_or_end(
+            closed.is_locked(),
+            closed.is_out_of_dumps(),
+            closed.is_out_of_children(),
+        );
+        closed
+    }
+
+    /// `secret` with its pages closed where the system agrees, not yet asked again by strict
+    /// work.
+    fn closed(mut secret: Secret, keeps_lock: bool) -> Self {
         // Strict work that requires a lock keeps it: no closing may take it away later.
         let keeps_lock = keeps_lock || super::strict::requires(super::Guarantee::Locked);
         // New pages allow reading and writing until the system agrees to close them.
@@ -90,14 +109,7 @@ impl ClosedSecret {
             counted: false,
         };
         state.close(secret.pages.region());
-        let closed = Self { secret, state };
-        // On Windows a closing takes the lock away: strict work asks again.
-        super::strict::admit_or_end(
-            closed.is_locked(),
-            closed.is_out_of_dumps(),
-            closed.is_out_of_children(),
-        );
-        closed
+        Self { secret, state }
     }
 
     /// Appends `bytes`, as [`Secret::push`].

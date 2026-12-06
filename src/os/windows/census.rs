@@ -16,7 +16,8 @@ use std::time::Duration;
 use windows_sys::Wdk::Foundation::NtQueryObject;
 use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, STATUS_INFO_LENGTH_MISMATCH,
+    CloseHandle, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, NO_ERROR,
+    STATUS_INFO_LENGTH_MISMATCH,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_STANDARD_INFO, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FileStandardInfo,
@@ -38,7 +39,8 @@ use crate::{Channel, ChannelKind, InheritedError, Keep, OpenChannels, SharedMapp
 
 /// PROCESSINFOCLASS's ProcessHandleInformation (Windows 8 and later).
 const PROCESS_HANDLE_INFORMATION: i32 = 51;
-/// OBJECT_INFORMATION_CLASS's ObjectTypeInformation.
+/// OBJECT_INFORMATION_CLASS's ObjectNameInformation and ObjectTypeInformation.
+const OBJECT_NAME_INFORMATION: i32 = 1;
 const OBJECT_TYPE_INFORMATION: i32 = 2;
 /// How long the files' kinds may take: a query of a file opened for synchronous calls waits while
 /// another thread waits on it, such as on a pipe or a console read.
@@ -53,6 +55,9 @@ const FILE_STEP: Duration = Duration::from_millis(200);
 /// which change it without its data.
 const FILE_WRITES: u32 =
     0x2 | 0x4 | 0x10 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000;
+/// A pipe's: all but FILE_WRITE_ATTRIBUTES, which a pipe's reading end carries and which
+/// changes only how the handle waits.
+const PIPE_WRITES: u32 = FILE_WRITES & !0x100;
 const SECTION_WRITES: u32 = 0x2 | 0x1000_0000 | 0x4000_0000;
 const KEY_WRITES: u32 = 0x2 | 0x4 | 0x1000_0000 | 0x4000_0000;
 const PROCESS_WRITES: u32 = 0x20 | 0x2 | 0x40 | 0x1000_0000;
@@ -119,13 +124,19 @@ struct UnicodeString {
 
 /// The name of the type of the object behind `handle`, such as "File" or "Section".
 fn type_name(handle: HANDLE) -> Option<String> {
+    object_text(handle, OBJECT_TYPE_INFORMATION)
+}
+
+/// The text that NtQueryObject gives of `handle` in `class`: OBJECT_NAME_INFORMATION and
+/// OBJECT_TYPE_INFORMATION both begin with it.
+fn object_text(handle: HANDLE, class: i32) -> Option<String> {
     let mut buffer = [0_u64; 128];
     let mut needed = 0_u32;
     // SAFETY: the call writes at most the buffer's length into it, which lives for the call.
     let status = unsafe {
         NtQueryObject(
             handle,
-            OBJECT_TYPE_INFORMATION,
+            class,
             buffer.as_mut_ptr().cast(),
             size_of::<[u64; 128]>() as u32,
             &raw mut needed,
@@ -134,7 +145,7 @@ fn type_name(handle: HANDLE) -> Option<String> {
     if status < 0 {
         return None;
     }
-    // OBJECT_TYPE_INFORMATION begins with the name, whose text lies in the same buffer.
+    // The struct begins with the text, which lies in the same buffer.
     // SAFETY: the call wrote the struct at the buffer's start, aligned for it.
     let name = unsafe { &*buffer.as_ptr().cast::<UnicodeString>() };
     let length = usize::from(name.length / 2);
@@ -177,10 +188,17 @@ fn file_kind(handle: HANDLE) -> ChannelKind {
                     ptr::null_mut(),
                     ptr::null_mut(),
                 ) != 0;
+                // A socket is a pipe to GetFileType; the driver that holds it tells it.
+                let socket = || {
+                    object_text(handle, OBJECT_NAME_INFORMATION)
+                        .is_some_and(|name| name.starts_with(r"\Device\Afd"))
+                };
                 if pipe {
                     ChannelKind::Pipe
-                } else {
+                } else if socket() {
                     ChannelKind::Socket
+                } else {
+                    ChannelKind::Unknown
                 }
             }
             FILE_TYPE_CHAR => {
@@ -191,8 +209,10 @@ fn file_kind(handle: HANDLE) -> ChannelKind {
                     ChannelKind::Terminal
                 }
             }
-            // FILE_TYPE_UNKNOWN, which a failure gives too, and FILE_TYPE_REMOTE.
-            _ => ChannelKind::Unknown,
+            // FILE_TYPE_UNKNOWN is a failure only where the last error says so; a device of a
+            // type Windows does not know is something else.
+            _ if GetLastError() != NO_ERROR => ChannelKind::Unknown,
+            _ => ChannelKind::Other,
         }
     }
 }
@@ -249,6 +269,18 @@ fn file_kinds(files: &[usize]) -> (HashMap<usize, ChannelKind>, bool) {
     (kinds, complete)
 }
 
+/// Whether a file handle of `kind` with `access` writes: by any right that changes it, its data,
+/// attributes, extended attributes, access list, owner or name, but a pipe's right to change
+/// its attributes.
+fn writes(kind: ChannelKind, access: u32) -> bool {
+    let rights = if kind == ChannelKind::Pipe {
+        PIPE_WRITES
+    } else {
+        FILE_WRITES
+    };
+    access & rights != 0
+}
+
 /// The standard handles, which come as descriptors 0, 1 and 2, as on Unix.
 fn standard_numbers() -> [(usize, i32); 3] {
     [
@@ -274,6 +306,7 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
     let mut types: HashMap<u32, Option<String>> = HashMap::new();
     let mut found = Vec::new();
     let mut files = Vec::new();
+    let mut file_rights: HashMap<usize, u32> = HashMap::new();
     let mut complete = true;
     for entry in entries {
         let name = types
@@ -285,6 +318,7 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
         let listed = match name.as_deref() {
             Some("File") => {
                 files.push(handle);
+                file_rights.insert(handle, access);
                 Some((ChannelKind::Unknown, access & FILE_WRITES != 0))
             }
             Some("Section") => Some((ChannelKind::Other, access & SECTION_WRITES != 0)),
@@ -318,6 +352,10 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
         .into_iter()
         .map(|(handle, kind, writable)| {
             let kind = kinds.get(&handle).copied().unwrap_or(kind);
+            let writable = match file_rights.get(&handle) {
+                Some(&access) => writes(kind, access),
+                None => writable,
+            };
             let descriptor = standard
                 .iter()
                 .find(|(value, _)| *value == handle)
@@ -367,6 +405,7 @@ pub(crate) unsafe fn close_inherited(keep: Keep) -> Result<Vec<i32>, InheritedEr
     };
     let mut types: HashMap<u32, Option<String>> = HashMap::new();
     let mut kept = Vec::new();
+    let mut maybe_pipes = Vec::new();
     let mut unknown = Vec::new();
     for entry in &entries {
         let value = entry.handle.addr();
@@ -386,14 +425,31 @@ pub(crate) unsafe fn close_inherited(keep: Keep) -> Result<Vec<i32>, InheritedEr
             .entry(entry.object_type_index)
             .or_insert_with(|| type_name(entry.handle))
             .clone();
-        // A file open with no right to write stays where only those are closed.
-        let read_only = name.as_deref() == Some("File") && entry.granted_access & FILE_WRITES == 0;
-        if keep == Keep::ReadOnly && read_only {
+        // A file open with no right to write stays where only those are closed; one with a
+        // right to change it but not its data stays only where Windows tells it is a pipe.
+        let access = entry.granted_access;
+        let file = name.as_deref() == Some("File");
+        if keep == Keep::ReadOnly && file && access & FILE_WRITES == 0 {
             kept.push(number);
+        } else if keep == Keep::ReadOnly && file && access & PIPE_WRITES == 0 {
+            maybe_pipes.push((entry.handle, number));
         } else {
             // SAFETY: closes a handle the process inherited, which the caller vouches nothing
             // owns.
             unsafe { CloseHandle(entry.handle) };
+        }
+    }
+    let values: Vec<usize> = maybe_pipes
+        .iter()
+        .map(|(handle, _)| handle.addr())
+        .collect();
+    let (kinds, _) = file_kinds(&values);
+    for (handle, number) in maybe_pipes {
+        if kinds.get(&handle.addr()) == Some(&ChannelKind::Pipe) {
+            kept.push(number);
+        } else {
+            // SAFETY: as above; a kind not told in time closes it.
+            unsafe { CloseHandle(handle) };
         }
     }
     let Some(after) = handles() else {

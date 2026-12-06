@@ -959,8 +959,10 @@ pub(crate) fn screen_close(id: usize) {
     let output = SCREEN_OUTPUT.load(Ordering::Acquire);
     if owned.is_ok() && !output.is_null() {
         // A session let go without its leave, as where the clearing could not be written, gives
-        // the mode back all the same.
+        // the mode back all the same; where even that fails, the mode is let go with the handle,
+        // so that `SavedTerminal::restore` can put back the modes it saved.
         mode_back();
+        SCREEN_MODE.store(0, Ordering::Release);
         SCREEN_OUTPUT.store(ptr::null_mut(), Ordering::Release);
         // SAFETY: a copy this module made, which nothing else holds.
         unsafe { CloseHandle(output) };
@@ -1213,5 +1215,25 @@ mod tests {
         assert_eq!(next_lease(&counter), Some((1 << 31) - 1));
         assert_eq!(next_lease(&counter), None);
         assert_eq!(next_lease(&counter), None);
+    }
+
+    /// A session let go whose mode cannot go back, as on a handle that is no console, lets go of
+    /// the mode with its handle, so that the modes saved before can be put back after it.
+    #[test]
+    fn a_session_let_go_lets_go_of_its_mode_even_where_it_cannot_go_back() {
+        use std::os::windows::io::AsRawHandle;
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let id = usize::MAX - 48;
+        {
+            let _turn = turn_of(&SCREEN_TURN);
+            let copy = duplicate(reader.as_raw_handle()).unwrap();
+            SCREEN_MODE.store(HELD | 7, Ordering::Release);
+            SCREEN_OWNER.store(id, Ordering::Release);
+            assert!(SCREEN_OUTPUT.swap(copy, Ordering::AcqRel).is_null());
+        }
+        screen_close(id);
+        assert_eq!(SCREEN_MODE.load(Ordering::Acquire) & HELD, 0);
+        assert!(SCREEN_OUTPUT.load(Ordering::Acquire).is_null());
+        assert_eq!(SCREEN_OWNER.load(Ordering::Acquire), 0);
     }
 }

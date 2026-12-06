@@ -117,13 +117,19 @@ impl StopHandling {
 
 /// The first ending signal received, as [`StopSignal::index`]; 0 for none.
 static PENDING: AtomicU8 = AtomicU8::new(0);
+/// The first signal of the system received, which no cancel forgotten takes away; 0 for none.
+static SYSTEM: AtomicU8 = AtomicU8::new(0);
 /// Whether Ctrl+Z asked the program to stop and it has not yet.
 static SUSPEND: AtomicBool = AtomicBool::new(false);
 /// Whether the program says its cleanup is done, for a Windows console that is closing.
 static CLEANED: AtomicBool = AtomicBool::new(false);
 
-/// Records `signal` unless one came before: atomics only, for a handler.
+/// Records `signal` unless one came before, and a signal of the system apart too, unless one of
+/// those came before: atomics only, for a handler.
 pub(crate) fn record(signal: StopSignal) {
+    if !signal.is_cancel() {
+        let _ = SYSTEM.compare_exchange(0, signal.index(), Ordering::SeqCst, Ordering::SeqCst);
+    }
     let _ = PENDING.compare_exchange(0, signal.index(), Ordering::SeqCst, Ordering::SeqCst);
 }
 
@@ -143,8 +149,8 @@ pub(crate) fn cleaned() -> bool {
     CLEANED.load(Ordering::SeqCst)
 }
 
-/// The first ending signal received since the handlers were installed, or since a cancel was
-/// forgotten; `None` for none.
+/// The first ending signal received since the handlers were installed; after a cancel forgotten,
+/// the first signal of the system, also one that came after the cancel. `None` for none.
 pub fn stop_signal() -> Option<StopSignal> {
     StopSignal::of_index(PENDING.load(Ordering::SeqCst))
 }
@@ -155,12 +161,19 @@ pub fn record_cancel() {
 }
 
 /// Forgets a Ctrl+C or Ctrl+\ that was meant for a step that has ended, such as a command of a
-/// menu: it cancels nothing after. A signal of the system stays.
+/// menu: it cancels nothing after. A signal of the system stays, one that came while the cancel
+/// was recorded too.
 pub fn forget_cancel() {
     let now = PENDING.load(Ordering::SeqCst);
     if StopSignal::of_index(now).is_some_and(StopSignal::is_cancel) {
-        // A signal of the system recorded meanwhile stays.
-        let _ = PENDING.compare_exchange(now, 0, Ordering::SeqCst, Ordering::SeqCst);
+        let system = SYSTEM.load(Ordering::SeqCst);
+        let _ = PENDING.compare_exchange(now, system, Ordering::SeqCst, Ordering::SeqCst);
+        // A handler records its signal apart before it tries the pending one: one that found the
+        // cancel there is read here.
+        let later = SYSTEM.load(Ordering::SeqCst);
+        if system == 0 && later != 0 {
+            let _ = PENDING.compare_exchange(0, later, Ordering::SeqCst, Ordering::SeqCst);
+        }
     }
 }
 
