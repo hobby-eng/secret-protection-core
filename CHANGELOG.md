@@ -1,13 +1,58 @@
 # Changelog
 
-## 0.3.2 (unreleased)
+## 0.4.0 (2026-12-06)
 
-On Windows the crate's own calls no longer make a program import a DLL that Windows looks for beside the program first. Nothing changes for code built for 0.3.1.
+Version 0.4.0 adds private file publication, strict work and stop-signal handling. **Rust 1.100 or newer is required.**
 
-- The worker's pipe name and start-up secret come from `ProcessPrng` in bcryptprimitives.dll, as the standard library's randomness does, and no longer from `BCryptGenRandom` in bcrypt.dll. Windows Server 2025 does not list bcrypt.dll among its KnownDLLs, so a file of that name beside the program loaded into the process there, before any protection.
-- `CreateAppContainerProfile` and `DeriveAppContainerSidFromAppContainerName` are loaded from System32 when the first worker starts, rather than imported from userenv.dll, which is no KnownDLL on any Windows.
-- A test of the worker reads the import table of its program and fails on any DLL other than an API set, one that Windows takes from System32, or the toolchain's own: MSVC's C runtime, and on the GNU target the standard library's call of userenv.dll, which a link without `lto = true` keeps.
-- A program's own imports count too. Build one that ships with `lto = true` on the GNU target, so that the standard library's unused call of userenv.dll is dropped, and with the C runtime linked statically on MSVC (`-C target-feature=+crt-static`).
+### Changes in behavior
+
+- Stack clearing now leaves a minimum margin of 16 KiB, up from 12 KiB. The short forms stop 20 KiB above the end. `clear_stack_bytes` rounds the requested depth up to a whole step.
+- `displayable` escapes more characters and writes escaped characters as code points, such as `\u{202e}`, in place of U+FFFD. Update code that compares the displayed text.
+- `read_hidden_line` returns `InvalidData` on Enter when the line contains an unsupported control key. To discard those keys as before, pass `Reading::new().control_keys(ControlKeys::Drop)` to `read_hidden_line_with`. Use `ControlKeys::Keep` if the caller handles them.
+- On Windows, `run_on_protected_stack`, `open_channels` and `close_inherited` now work. Review callers that fell back on `Unsupported`. Call `close_inherited` before wrapping inherited nonstandard handles in owned values. [Closing inherited descriptors](docs/API.md#close-inherited-descriptors)
+
+### Stack clearing
+
+- `clear_stack_steps` and `with_cleared_stack_steps` let callers choose the depth, step and margin. `with_cleared_stack_steps` also takes a cushion. [Stack-clearing API](docs/API.md#clearing-the-calling-threads-stack)
+- Clearing now wipes caller-saved registers on x86, x86-64 and AArch64, including vector and predicate registers where supported. It also reaches shallow work at the deepest point of the main stack on Linux and Android. On WebAssembly, the clearing code wipes the stack words it used itself. [Stack-clearing details](docs/TECHNICAL.md#clearing-the-stack)
+- The Windows implementation of `run_on_protected_stack` checks the requested stack protections before running the closure and clears the stack after it. [Protected stacks](docs/API.md#protected-thread-stacks)
+
+### Stop signals and commands
+
+- `StopHandling` records stop signals, restores terminal settings and can run cleanup registered through `on_stop_signal`. Unix programs can handle Ctrl+Z as a suspend request or as an interrupt. After `fork`, the child records its own signals. Notification and forwarding stay with the process that registered them. Windows console events depend on the process and console settings. [Stop signals](docs/API.md#stop-signals)
+- `run_passing_stop_signals` waits for a command and forwards stop signals on Unix. Linux and Android use a pidfd when available. On Windows, eligible commands receive events from the shared console. `CommandEnd::signal_refused()` reports a refused Unix send. [Command behavior and limits](docs/API.md#a-command-in-a-fresh-process)
+- `TerminalState` saves terminal settings around a command and restores them without waiting for output to drain. The restore can be refused while a hidden read holds the terminal. [Terminal state](docs/API.md#the-terminal-around-a-command)
+
+### Reading and showing secrets
+
+- `Reading` configures stack clearing and how much excess input to discard. Pass it to `read_hidden_line_with`, `read_secret_line_with` or `HiddenInput::open_with`. Ctrl+C at the start of a hidden read now cancels `read_hidden_line` or arrives as U+0003 through `HiddenInput` in key mode. [Hidden terminal input](docs/API.md#hidden-terminal-input)
+- `PrivateScreen` and `Worker::start_on_terminal` can use `/dev/tty` when the terminal's own path is inaccessible, as after `su`, if it is the controlling terminal. On Linux, a private screen's thread can give way while its owner enters isolation. [Private screen](docs/API.md#the-private-screen)
+- `TerminalFilter` lets worker text and drawing sequences through while dropping controls such as clipboard operations and terminal queries. `TerminalFilter::one_screen` tracks both output streams when they share a screen. [Worker terminal output](docs/API.md#a-workers-writes-to-the-terminal)
+- `terminal_size()` reports terminal dimensions. `terminal_acts_on_sequences()` checks whether standard error's terminal can use control sequences. `write_secret_to_stderr()` writes through the same direct output path as `write_secret()`. [Terminal and output APIs](docs/API.md#handle-input-and-output)
+- `displayable_os` escapes non-UTF-8 bytes in system names. `undisplayable` tells whether a character needs escaping. [Display and error formatting](docs/API.md#error-handling-and-formatting)
+
+### Saving files
+
+- `publish_new_file` and `publish_new_folder` stage private content and refuse to replace an existing destination. `publish_new_file` flushes its data before publication. A folder writer creates entries through `StagedFolder` and flushes its own files. Use `remove_left` to retry staging cleanup. [Save APIs and error handling](docs/API.md#save-files)
+- A failed final name check can return `Replaced` after publication on Unix. Cleanup can fail after an object has been published. `new_private_file`, `new_private_folder` and `rename_new` support callers that need individual steps. [Publication and cleanup details](docs/TECHNICAL.md#saving-files)
+
+### Secrets and memory
+
+- `strict` runs work on a protected stack and refuses buffers that lack the requested guarantees. `strict_required()` returns the requirements to pass to `strict` on another thread. `strict_refused()` reports a refusal during strict work. [Strict work](docs/API.md#strict-work)
+- `Secret::read_from` reads into secret storage, rejects input beyond the caller's limit and checks the required guarantees before using each buffer. The optional `nfkd` feature adds `Nfkd` to normalize passwords or passphrases into a `Secret`. [Secret buffers](docs/API.md#secret) and [password normalization](docs/API.md#normalize-a-password)
+- Small `Secret` and `SecretVec` allocations on Unix and Windows can reuse wiped, locked pages. `ClosedSecret::preferring_lock` prefers a lock on Windows when it cannot keep the pages both locked and closed. `WorkArea` now has 4 KiB alignment on WebAssembly too. [Memory allocation and reuse](docs/TECHNICAL.md#a-secrets-pages)
+- `available_memory()` estimates how much memory is available under the current system and process limits. `lockable_bytes()` estimates the remaining lock budget, and `unlocked_counts()` counts secret storage used without a lock. The crate now raises the soft lock limit to the hard limit where allowed, and large Linux and Android work areas ask for locks too. [Memory queries](docs/API.md#check-free-memory)
+- `restart_without_swap()` can restart a Linux program in a scope that forbids swap. `swap_forbidden()` now recognizes cgroup limits when namespace mounts are present, as on some systems running snapd. `core_dumps_off()` checks whether core dumps are disabled. [Swap](docs/API.md#check-swap) and [core dumps](docs/API.md#check-core-dumps)
+- `KeepAwake` asks the OS to prevent idle sleep while the value is held. User actions and some power conditions can still put the machine to sleep. [Sleep behavior by platform](docs/API.md#keep-the-system-awake)
+- `raise_fork_patience` can increase how long Linux waits for the secret-memory fork gate. The `fault-injection` feature lets tests simulate a refused change in buffer access. [Fork and secret memory](docs/TECHNICAL.md#using-buffers-after-fork) and [fault injection](docs/API.md#faults-for-a-programs-tests)
+
+### Workers and Windows isolation
+
+- `Worker::set_end_grace` sets the grace period for worker shutdown, including shutdown after an exchange error. Windows workers can now complete isolation when a new thread appears during its checks. [Worker shutdown and isolation](docs/TECHNICAL.md#the-worker-process)
+- `WritableFolder` and `Isolation::enter_with_folders` can grant a Windows process access to a private writable folder. Other low-integrity locations can remain writable. [Folder grants](docs/API.md#grant-folders-for-writing)
+- Windows `open_channels` reports handles and writable shared mappings. It marks the inventory incomplete when a handle's type cannot be determined. `close_inherited` keeps the standard handles and can keep eligible read-only files and pipes with `Keep::ReadOnly`. [Channel inspection](docs/API.md#inspect-open-channels)
+- The worker loads its AppContainer APIs from System32 and uses `ProcessPrng` for startup randomness. For Windows GNU builds, `lto = true` removes the standard library's unused `userenv.dll` import. On MSVC, `-C target-feature=+crt-static` links the C runtime statically. Review imports added by the application too. [Windows isolation and DLL loading](docs/TECHNICAL.md#windows)
+- The crate uses `windows-sys` 0.101 and builds with Rust 1.100.1.
 
 ## 0.3.1 (2026-11-30)
 
