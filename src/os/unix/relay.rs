@@ -296,7 +296,7 @@ pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
     MARKED.store(generation << 8, Ordering::SeqCst);
     // The thread takes the mask of this one, the stop signals and SIGABRT blocked from its start:
     // a handler that waits for the command never takes its place.
-    let before = block_stop_signals();
+    let before = block_stop_signals()?;
     let spawned = std::thread::Builder::new()
         .name("command-signals".to_owned())
         .spawn(move || {
@@ -320,8 +320,18 @@ pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
                 futex_wait(&PASSED, seen);
             }
         });
-    set_mask(&before);
-    let thread = spawned?;
+    // The caller's mask back; where it cannot be, the thread is stopped and no relay promised.
+    let thread = match (spawned, set_mask(&before)) {
+        (Ok(thread), Ok(())) => thread,
+        (Ok(thread), Err(error)) => {
+            done.store(true, Ordering::SeqCst);
+            PASSED.fetch_add(1, Ordering::SeqCst);
+            futex_wake(&PASSED);
+            let _ = thread.join();
+            return Err(error);
+        }
+        (Err(error), _) => return Err(error),
+    };
     GENERATION.store(generation, Ordering::SeqCst);
     // A handler that took the generation before has recorded its signal once none is taking:
     // the caller then finds it recorded and passes it on.
@@ -352,7 +362,7 @@ pub(super) fn stop() {
 }
 
 /// Blocks the stop signals and SIGABRT on the calling thread: the mask it had before.
-fn block_stop_signals() -> libc::sigset_t {
+fn block_stop_signals() -> io::Result<libc::sigset_t> {
     // SAFETY: all-zero sets are valid; sigemptyset and sigaddset write the first and
     // pthread_sigmask reads it and writes the second, which live for the calls.
     unsafe {
@@ -369,15 +379,27 @@ fn block_stop_signals() -> libc::sigset_t {
         ] {
             libc::sigaddset(&raw mut stops, number);
         }
-        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const stops, &raw mut before);
-        before
+        mask_answer(libc::pthread_sigmask(
+            libc::SIG_BLOCK,
+            &raw const stops,
+            &raw mut before,
+        ))?;
+        Ok(before)
     }
 }
 
 /// Gives the calling thread the mask `mask` again.
-fn set_mask(mask: &libc::sigset_t) {
+fn set_mask(mask: &libc::sigset_t) -> io::Result<()> {
     // SAFETY: pthread_sigmask reads the set, which lives for the call.
-    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, mask, std::ptr::null_mut()) };
+    mask_answer(unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, mask, std::ptr::null_mut()) })
+}
+
+/// What pthread_sigmask answered: 0, or the error's number itself.
+fn mask_answer(answer: libc::c_int) -> io::Result<()> {
+    match answer {
+        0 => Ok(()),
+        error => Err(io::Error::from_raw_os_error(error)),
+    }
 }
 
 #[cfg(test)]

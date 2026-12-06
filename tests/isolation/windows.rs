@@ -426,6 +426,7 @@ fn censuses_while_a_read_waits_leave_few_threads() {
             .channels
             .iter()
             .filter(|channel| channel.kind == secret_protection_core::ChannelKind::Unknown)
+            .map(|channel| (channel.descriptor, name_of(channel.descriptor)))
             .collect();
         assert!(
             Instant::now() < deadline,
@@ -510,6 +511,42 @@ fn inherited_read_end() -> (HANDLE, HANDLE) {
     let marked = unsafe { SetHandleInformation(reading, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
     assert_ne!(marked, 0);
     (reading, writing)
+}
+
+/// The kernel's name of the object of this process's handle `value`, as far as it reads.
+fn name_of(value: i32) -> String {
+    use windows_sys::Wdk::Foundation::NtQueryObject;
+    let mut buffer = [0_u64; 128];
+    let mut needed = 0_u32;
+    let handle: HANDLE = ptr::without_provenance_mut(usize::try_from(value).unwrap_or(0));
+    // SAFETY: asks for the name (ObjectNameInformation, 1), writing at most the buffer, which
+    // lives for the call.
+    let status = unsafe {
+        NtQueryObject(
+            handle,
+            1,
+            buffer.as_mut_ptr().cast(),
+            size_of::<[u64; 128]>() as u32,
+            &mut needed,
+        )
+    };
+    if status < 0 {
+        return format!("no name: {status:#x}");
+    }
+    // A UNICODE_STRING at the buffer's start: its length in bytes, then a pointer into the buffer.
+    let bytes = buffer[0] as u16;
+    let text = buffer[1] as usize;
+    let start = buffer.as_ptr().addr();
+    let inside = text >= start && text + usize::from(bytes) <= start + size_of::<[u64; 128]>();
+    if !inside {
+        return "a name outside the buffer".to_owned();
+    }
+    let at = (text - start) / 2;
+    // SAFETY: the buffer seen as UTF-16 units, its own size, read where the call wrote the name.
+    let units = unsafe {
+        std::slice::from_raw_parts(buffer.as_ptr().cast::<u16>(), size_of::<[u64; 128]>() / 2)
+    };
+    String::from_utf16_lossy(&units[at..at + usize::from(bytes) / 2])
 }
 
 /// How many threads the process `pid` has now.

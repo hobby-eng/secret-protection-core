@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::io;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use windows_sys::Wdk::Foundation::NtQueryObject;
@@ -59,6 +59,8 @@ const ASKERS: usize = 16;
 static ASKED: [AtomicUsize; ASKERS] = [const { AtomicUsize::new(0) }; ASKERS];
 /// No handle of the table has this value, which stands for INVALID_HANDLE_VALUE.
 const BETWEEN: usize = usize::MAX;
+/// Held from a thread's look at [`ASKED`] to its claim of a handle there.
+static CLAIMING: Mutex<()> = Mutex::new(());
 
 /// One of the [`ASKERS`], held by the thread that asks and given back as it ends.
 struct Asker(usize);
@@ -76,15 +78,19 @@ impl Asker {
     }
 
     /// The kind of the file handle `handle`; `Unknown` without asking where another thread asks
-    /// about it now, as one left waiting on it does.
+    /// about it now, as one left waiting on it does. The look and the claim are one step, so that
+    /// two threads never both wait on one handle.
     fn kind_of(&self, handle: usize) -> ChannelKind {
-        if ASKED
-            .iter()
-            .any(|place| place.load(Ordering::SeqCst) == handle)
         {
-            return ChannelKind::Unknown;
+            let _turn = CLAIMING.lock().unwrap_or_else(PoisonError::into_inner);
+            if ASKED
+                .iter()
+                .any(|place| place.load(Ordering::SeqCst) == handle)
+            {
+                return ChannelKind::Unknown;
+            }
+            ASKED[self.0].store(handle, Ordering::SeqCst);
         }
-        ASKED[self.0].store(handle, Ordering::SeqCst);
         let kind = file_kind(ptr::without_provenance_mut(handle));
         ASKED[self.0].store(BETWEEN, Ordering::SeqCst);
         kind
@@ -237,17 +243,18 @@ fn file_kind(handle: HANDLE) -> ChannelKind {
                     ptr::null_mut(),
                     ptr::null_mut(),
                 ) != 0;
-                // A socket is a pipe to GetFileType; the driver that holds it tells it.
-                let socket = || {
-                    object_text(handle, OBJECT_NAME_INFORMATION)
-                        .is_some_and(|name| name.starts_with(r"\Device\Afd"))
-                };
+                // A socket is a pipe to GetFileType; the driver that holds it tells it. So is the
+                // folder of named pipes itself, which Windows opens for anonymous pipes and keeps.
                 if pipe {
                     ChannelKind::Pipe
-                } else if socket() {
-                    ChannelKind::Socket
                 } else {
-                    ChannelKind::Unknown
+                    match object_text(handle, OBJECT_NAME_INFORMATION).as_deref() {
+                        Some(name) if name.starts_with(r"\Device\Afd") => ChannelKind::Socket,
+                        Some(r"\Device\NamedPipe" | r"\Device\NamedPipe\") => {
+                            ChannelKind::Directory
+                        }
+                        _ => ChannelKind::Unknown,
+                    }
                 }
             }
             FILE_TYPE_CHAR => {
