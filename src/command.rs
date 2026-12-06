@@ -67,13 +67,20 @@ pub fn own_program() -> io::Result<PathBuf> {
 /// Starts `command` and waits for it, passing the stop signals that [`crate::StopHandling`]
 /// takes on to it meanwhile, one command at a time (`ResourceBusy` while another runs), followed by SIGCONT, so that it cleans up and ends too; a signal
 /// that came just before goes to it at once. The command is reaped only after the signals stop
-/// going to it, so its number reaches no other process. On Unix a stop of the command, which an
-/// isolated command can make only for itself, stops this job too, so that the shell takes the
-/// terminal back; the program waits again once continued, its own Ctrl+Z request cleared. On
+/// going to it, so its number reaches no other process; on Linux and Android they go through a
+/// pidfd, which names the process itself. `Unsupported` where SIGCHLD is ignored or
+/// `SA_NOCLDWAIT` set, so that the system would reap the command by itself; a thread that reaps
+/// any child is the program's to avoid. On Unix a stop of the command, which an isolated command
+/// can make only for itself, stops this job too, so that the shell takes the terminal back; once
+/// continued the program sends the command SIGCONT, as one in a group of its own needs, and waits
+/// again, its own Ctrl+Z request cleared. On
 /// Windows the console's events reach the command by themselves.
 pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd> {
     // One command at a time takes the signals: a second is refused while the first runs.
     let _waiting = Waiting::take()?;
+    // A command the system reaps by itself could pass its number on while the signals go to it.
+    #[cfg(unix)]
+    crate::os::children_kept()?;
     let mut child = command.spawn()?;
     crate::os::pass_stop_signals_to(Some(child.id()));
     #[cfg(unix)]

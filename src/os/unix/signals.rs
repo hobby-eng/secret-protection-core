@@ -15,6 +15,15 @@ use crate::signals::{StopSignal, Suspend};
 
 /// The command this process waits for, which the stop signals are passed on to; 0 for none.
 static COMMAND: AtomicI32 = AtomicI32::new(0);
+/// The command's pidfd on Linux and Android, which names that process itself, not its number;
+/// -1 where there is none, and the signals go by the number.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+static COMMAND_FD: AtomicI32 = AtomicI32::new(-1);
+/// SA_NOCLDWAIT, by which the system reaps children by itself.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const NO_CHILD_WAIT: libc::c_int = 0x2;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const NO_CHILD_WAIT: libc::c_int = libc::SA_NOCLDWAIT;
 /// Handlers between reading the command and sending to it: the command is reaped only once none
 /// is.
 static PASSING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -53,14 +62,82 @@ fn pass_on(number: libc::c_int) -> bool {
     PASSING.fetch_add(1, Ordering::SeqCst);
     let command = COMMAND.load(Ordering::SeqCst);
     if command > 0 {
-        // SAFETY: kill takes integers; safe in a handler.
-        unsafe {
-            libc::kill(command, number);
-            libc::kill(command, libc::SIGCONT);
-        }
+        send(command, number);
+        send(command, libc::SIGCONT);
     }
     PASSING.fetch_sub(1, Ordering::SeqCst);
     command > 0
+}
+
+/// Sends `number` to the command `command`: through its pidfd where it has one, else by its
+/// number, which stays its own while this process leaves it unreaped. Safe in a handler.
+fn send(command: libc::pid_t, number: libc::c_int) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let fd = COMMAND_FD.load(Ordering::SeqCst);
+        if fd >= 0 {
+            // SAFETY: pidfd_send_signal takes a descriptor, a number, no siginfo and no flags.
+            unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    fd,
+                    number,
+                    std::ptr::null::<libc::siginfo_t>(),
+                    0,
+                )
+            };
+            return;
+        }
+    }
+    // SAFETY: kill takes integers.
+    unsafe { libc::kill(command, number) };
+}
+
+/// Whether this process leaves its children to their waits: not where SIGCHLD is ignored or
+/// SA_NOCLDWAIT set, by which the system reaps them by itself, and a command's number could pass
+/// to another process while the stop signals still went to it.
+pub(crate) fn children_kept() -> io::Result<()> {
+    // SAFETY: a zeroed sigaction is valid; a null new action only reads the current one.
+    let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    if unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), &raw mut current) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if current.sa_sigaction == libc::SIG_IGN || current.sa_flags & NO_CHILD_WAIT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the system reaps this process's children by itself: SIGCHLD is ignored or \
+             SA_NOCLDWAIT set",
+        ));
+    }
+    Ok(())
+}
+
+/// The pidfd of `id` where it is this process's own child, not yet reaped: `Ok(None)` where the
+/// system gives none, an error where the number is no longer this process's child.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn command_fd(id: libc::pid_t) -> io::Result<Option<libc::c_int>> {
+    // SAFETY: pidfd_open takes a number and flags; the descriptor is closed or kept below.
+    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
+    // A descriptor fits a c_int; -1 stands for any failure.
+    let fd = libc::c_int::try_from(opened).unwrap_or(-1);
+    if fd < 0 {
+        return Ok(None);
+    }
+    // SAFETY: a zeroed siginfo_t is valid to write into; WNOWAIT reaps nothing.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let flags = libc::WEXITED | libc::WSTOPPED | libc::WNOHANG | libc::WNOWAIT;
+    let waited = libc::id_t::try_from(fd).map_or(-1, |idt| {
+        // SAFETY: waitid takes integers and the struct above.
+        unsafe { libc::waitid(libc::P_PIDFD, idt, &raw mut info, flags) }
+    });
+    if waited == 0 {
+        return Ok(Some(fd));
+    }
+    let error = io::Error::last_os_error();
+    // SAFETY: the descriptor opened above, closed once.
+    unsafe { libc::close(fd) };
+    Err(error)
 }
 
 /// Wakes the thread of `on_stop_signal` with the signal's index; a full pipe drops it, a wake
@@ -241,10 +318,28 @@ pub(crate) fn stop_job() {
 /// before, which no handler could pass on, goes to it at once.
 pub(crate) fn pass_stop_signals_to(command: Option<u32>) {
     let id = command.and_then(|id| libc::pid_t::try_from(id).ok());
+    // The pidfd first, so that a handler that finds the number finds it too; a number no longer
+    // this process's child takes no signal.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let id = id.filter(|&id| match command_fd(id) {
+        Ok(fd) => {
+            COMMAND_FD.store(fd.unwrap_or(-1), Ordering::SeqCst);
+            true
+        }
+        Err(_) => false,
+    });
     COMMAND.store(id.unwrap_or(0), Ordering::SeqCst);
     // A handler of another thread that read the old number sends to it before it is reaped.
     while command.is_none() && PASSING.load(Ordering::SeqCst) != 0 {
         std::thread::yield_now();
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if command.is_none() {
+        let fd = COMMAND_FD.swap(-1, Ordering::SeqCst);
+        if fd >= 0 {
+            // SAFETY: the pidfd this module opened, which no handler uses any longer.
+            unsafe { libc::close(fd) };
+        }
     }
     if let Some(signal) = crate::signals::stop_signal() {
         pass_on(number_of(signal));
@@ -290,6 +385,11 @@ pub(crate) fn wait_unreaped(command: u32) -> io::Result<()> {
             );
         }
         stop_job();
+        // Continued with this job: the command, which may lie in a group of its own, too.
+        let command = COMMAND.load(Ordering::SeqCst);
+        if command > 0 {
+            send(command, libc::SIGCONT);
+        }
     }
 }
 

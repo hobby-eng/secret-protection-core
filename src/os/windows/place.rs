@@ -24,8 +24,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use super::folder::{
-    create_folder, create_private_file, final_path, identity_of, keeps_access_lists, not_private,
-    open_folder,
+    Identity, create_folder, create_private_file, device_name, final_path, identity_of,
+    keeps_access_lists, not_private, open_folder,
 };
 use super::wide_path;
 /// The folder a save goes into, held open from the save's start to its end, sharing no right to
@@ -43,14 +43,23 @@ pub(crate) struct Place {
 pub(crate) struct Staged {
     name: OsString,
     held: Option<OwnedHandle>,
-    identity: (u64, u64),
+    identity: Identity,
 }
 
-impl Staged {
-    /// The volume's serial number and the index on it of what was staged.
-    pub(crate) fn identity(&self) -> (u64, u64) {
-        self.identity
-    }
+/// A folder a save staged, or one made in it, held open: what is made in it lies in its path,
+/// which the staged folder held keeps in place, and whose folders only this user may move.
+pub(crate) struct Within {
+    /// Held, never read: holding it keeps the folder's identity checked.
+    _folder: OwnedHandle,
+    path: PathBuf,
+}
+
+/// What a save staged, for a cleanup after the save itself has ended: its path and what it was
+/// made as. Its removal is checked by the name, then made by it: best done while no one else
+/// can change the folder.
+pub(crate) struct Left {
+    path: PathBuf,
+    identity: Identity,
 }
 
 impl Place {
@@ -81,7 +90,7 @@ impl Place {
         ))
     }
 
-    /// The path of what was staged, for a writer that fills a folder by its path.
+    /// The path of what was staged, for messages.
     pub(crate) fn path_of(&self, staged: &Staged) -> PathBuf {
         self.path.join(&staged.name)
     }
@@ -92,11 +101,11 @@ impl Place {
         let path = self.path.join(name);
         let file = create_private_file(&path, DELETE)?;
         match identity_of(file.as_handle()) {
-            Ok((serial, index)) => {
+            Ok(identity) => {
                 let staged = Staged {
                     name: name.to_owned(),
                     held: None,
-                    identity: (u64::from(serial), index),
+                    identity,
                 };
                 Ok((file, staged))
             }
@@ -116,8 +125,8 @@ impl Place {
         let access = DELETE | FILE_LIST_DIRECTORY | READ_CONTROL;
         let held = open_held(&wide, access, FILE_FLAG_OPEN_REPARSE_POINT).and_then(|held| {
             if keeps_access_lists(&held)? && owned_by_user(&held)? {
-                let (serial, index) = identity_of(held.as_handle())?;
-                Ok((held, (u64::from(serial), index)))
+                let identity = identity_of(held.as_handle())?;
+                Ok((held, identity))
             } else {
                 Err(not_private())
             }
@@ -153,6 +162,27 @@ impl Place {
         rename_held(held.as_raw_handle(), &self.path.join(name))
     }
 
+    /// The staged folder, held for a writer to fill, refused where its path no longer leads to it.
+    pub(crate) fn within(&self, staged: &Staged) -> io::Result<Within> {
+        let path = self.path_of(staged);
+        let folder = open_folder(&wide_path(&path)?, FILE_LIST_DIRECTORY)?;
+        if identity_of(folder.as_handle())? != staged.identity {
+            return Err(moved());
+        }
+        Ok(Within {
+            _folder: folder,
+            path,
+        })
+    }
+
+    /// What was staged, for a cleanup after the save.
+    pub(crate) fn left(&self, staged: &Staged) -> io::Result<Left> {
+        Ok(Left {
+            path: self.path_of(staged),
+            identity: staged.identity,
+        })
+    }
+
     /// Removes what was staged: a file, closed, by its name; a folder's contents by their names,
     /// and the folder itself through its handle, gone once the handle is closed.
     pub(crate) fn remove(&self, staged: &Staged) -> io::Result<()> {
@@ -160,9 +190,7 @@ impl Place {
         let Some(held) = &staged.held else {
             // The file, closed, is held no more: its name must still lead to it.
             if identity_at(&path)? != staged.identity {
-                return Err(io::Error::other(
-                    "a name of the save no longer leads to what the save made",
-                ));
+                return Err(moved());
             }
             return std::fs::remove_file(path);
         };
@@ -303,7 +331,90 @@ fn owned_by_user(handle: &OwnedHandle) -> io::Result<bool> {
 }
 
 /// The volume's serial number and the index on it of what `path` names, a link not followed.
-pub(crate) fn identity_at(path: &Path) -> io::Result<(u64, u64)> {
+fn identity_at(path: &Path) -> io::Result<Identity> {
     let held = open_folder(&wide_path(path)?, FILE_READ_ATTRIBUTES)?;
-    identity_of(held.as_handle()).map(|(serial, index)| (u64::from(serial), index))
+    identity_of(held.as_handle())
+}
+
+/// `name` where Windows takes it as a name in the folder: not one it gives to a device, and with
+/// no `:`, which names a stream of a file.
+fn plain(name: &OsStr) -> io::Result<&OsStr> {
+    if device_name(name) || name.as_encoded_bytes().contains(&b':') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a name Windows gives to a device or a stream",
+        ));
+    }
+    Ok(name)
+}
+
+/// The refusal of a name that no longer leads to what was made.
+fn moved() -> io::Error {
+    io::Error::other("a name of the save no longer leads to what the save made")
+}
+
+impl Within {
+    /// The folder's path, for messages.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// A new private file named `name` in the folder, open for writing.
+    pub(crate) fn new_file(&self, name: &OsStr) -> io::Result<std::fs::File> {
+        create_private_file(&self.path.join(plain(name)?), 0)
+    }
+
+    /// A new private folder named `name` in the folder, held as made: this user's, never one put
+    /// at its name meanwhile.
+    pub(crate) fn new_folder(&self, name: &OsStr) -> io::Result<Self> {
+        let path = self.path.join(plain(name)?);
+        let wide = wide_path(&path)?;
+        create_folder(&wide)?;
+        let access = FILE_LIST_DIRECTORY | READ_CONTROL;
+        let held = open_folder(&wide, access).and_then(|held| {
+            if keeps_access_lists(&held)? && owned_by_user(&held)? {
+                Ok(held)
+            } else {
+                Err(not_private())
+            }
+        });
+        match held {
+            Ok(held) => Ok(Self {
+                _folder: held,
+                path,
+            }),
+            Err(error) => {
+                // SAFETY: removes the empty folder made above, by its name.
+                unsafe { RemoveDirectoryW(wide.as_ptr()) };
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Left {
+    /// Where it was staged.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Removes it where its path still leads to it: `Ok(true)` once it is gone, `Ok(false)` where
+    /// the path leads to something else now, an error where the removal failed.
+    pub(crate) fn remove(&self) -> io::Result<bool> {
+        match identity_at(&self.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error),
+            Ok(found) if found != self.identity => return Ok(false),
+            Ok(_) => {}
+        }
+        let removed = if std::fs::symlink_metadata(&self.path)?.is_dir() {
+            std::fs::remove_dir_all(&self.path)
+        } else {
+            std::fs::remove_file(&self.path)
+        };
+        match removed {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(true),
+        }
+    }
 }

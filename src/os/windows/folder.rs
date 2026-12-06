@@ -21,11 +21,10 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{ACL, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION};
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, GetDriveTypeW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
-    GetVolumeInformationByHandleW, OPEN_EXISTING, READ_CONTROL, RemoveDirectoryW, VOLUME_NAME_DOS,
-    WRITE_OWNER,
+    CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
+    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, OPEN_EXISTING, READ_CONTROL,
+    RemoveDirectoryW, VOLUME_NAME_DOS, WRITE_OWNER,
 };
 use windows_sys::Win32::System::WindowsProgramming::{
     DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE,
@@ -41,7 +40,7 @@ pub(crate) struct Folder {
     handle: OwnedHandle,
     path: PathBuf,
     /// The volume's serial number and the folder's index on it, as made.
-    identity: (u32, u64),
+    identity: Identity,
     private: bool,
 }
 
@@ -176,7 +175,7 @@ pub(super) fn open_folder(name: &[u16], access: u32) -> io::Result<OwnedHandle> 
     Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
-fn identity(handle: &OwnedHandle) -> io::Result<(u32, u64)> {
+fn identity(handle: &OwnedHandle) -> io::Result<Identity> {
     // SAFETY: borrows a handle that lives for the call.
     identity_of(unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(handle.as_raw_handle()) })
 }
@@ -315,18 +314,33 @@ fn held_locally(handle: &OwnedHandle) -> bool {
     )
 }
 
-/// The volume's serial number and the file's index on it.
+/// What a file or folder is: its volume's serial number and its 128-bit identifier there, which
+/// ReFS needs whole.
+pub(crate) type Identity = (u64, u128);
+
+/// The [`Identity`] of what `handle` holds.
 pub(super) fn identity_of(
     handle: std::os::windows::io::BorrowedHandle<'_>,
-) -> io::Result<(u32, u64)> {
-    // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is valid; the call fills it.
-    let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: a live handle and a struct that lives for the call.
-    if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &raw mut information) } == 0 {
+) -> io::Result<Identity> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+    // SAFETY: an all-zero FILE_ID_INFO is valid; the call fills it.
+    let mut information: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: a live handle and a struct of the size given, which lives for the call.
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            handle.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut information).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if read == 0 {
         return Err(io::Error::last_os_error());
     }
-    let index = u64::from(information.nFileIndexHigh) << 32 | u64::from(information.nFileIndexLow);
-    Ok((information.dwVolumeSerialNumber, index))
+    let id = u128::from_le_bytes(information.FileId.Identifier);
+    Ok((information.VolumeSerialNumber, id))
 }
 
 /// Whether the volume of `handle` keeps access lists and labels: NTFS and ReFS do; FAT and exFAT
@@ -502,17 +516,21 @@ const STARTUP_FOLDERS: [(&str, &str); 2] = [
 /// Whether `path` lies in a Startup folder: where Windows keeps them, and where the registry
 /// puts them, as Known Folder redirection and policies do.
 pub(crate) fn in_startup_folder(path: &Path) -> bool {
+    // A value the registry holds but does not give counts as everywhere: nothing is made.
+    let Ok(configured) = configured_startup_folders() else {
+        return true;
+    };
     let folders: Vec<PathBuf> = STARTUP_FOLDERS
         .iter()
         .filter_map(|(variable, rest)| Some(Path::new(&std::env::var_os(variable)?).join(rest)))
-        .chain(configured_startup_folders())
+        .chain(configured)
         .collect();
     in_any_of(path, &folders)
 }
 
 /// The Startup folders the registry names, the user's and everyone's, as Known Folder
-/// redirection sets them, their variables expanded.
-fn configured_startup_folders() -> Vec<PathBuf> {
+/// redirection sets them, their variables expanded; an error where one is there but cannot be read.
+fn configured_startup_folders() -> Result<Vec<PathBuf>, ()> {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     use windows_sys::core::w;
     let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
@@ -521,21 +539,22 @@ fn configured_startup_folders() -> Vec<PathBuf> {
         (HKEY_LOCAL_MACHINE, w!("Common Startup")),
     ]
     .into_iter()
-    .filter_map(|(root, value)| registry_text(root, key, value))
-    .map(PathBuf::from)
+    .filter_map(|(root, value)| registry_text(root, key, value).transpose())
+    .map(|text| text.map(PathBuf::from))
     .collect()
 }
 
-/// The text of a registry value, expanded where it holds variables; `None` where there is none.
+/// The text of a registry value, expanded where it holds variables; `None` where there is none,
+/// an error where it cannot be read.
 fn registry_text(
     root: windows_sys::Win32::System::Registry::HKEY,
     key: windows_sys::core::PCWSTR,
     value: windows_sys::core::PCWSTR,
-) -> Option<OsString> {
+) -> Result<Option<OsString>, ()> {
     use windows_sys::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
     let mut text = vec![0_u16; 1024];
     loop {
-        let mut bytes = u32::try_from(text.len() * 2).ok()?;
+        let mut bytes = u32::try_from(text.len() * 2).map_err(|_| ())?;
         // SAFETY: NUL-terminated names and a buffer of `bytes` bytes, which the call fills; an
         // expandable value comes expanded, as a plain one.
         let status = unsafe {
@@ -555,11 +574,13 @@ fn registry_text(
                     .iter()
                     .position(|&unit| unit == 0)
                     .unwrap_or(text.len());
-                return Some(OsString::from_wide(text.get(..length)?));
+                return Ok(text.get(..length).map(OsString::from_wide));
             }
+            // ERROR_FILE_NOT_FOUND: no such key or value, nothing configured.
+            2 => return Ok(None),
             // ERROR_MORE_DATA: more room, up to the longest path.
             234 if text.len() < 32_768 => text.resize(text.len() * 2, 0),
-            _ => return None,
+            _ => return Err(()),
         }
     }
 }
@@ -593,7 +614,7 @@ fn real_location(path: &Path) -> Option<PathBuf> {
 
 /// Whether `name` is a name Windows gives to a device, with or without an extension: CON, PRN,
 /// AUX, NUL, CONIN$, CONOUT$, COM and LPT with a digit or a superscript one, two or three.
-fn device_name(name: &OsStr) -> bool {
+pub(super) fn device_name(name: &OsStr) -> bool {
     let text = name.to_string_lossy().to_uppercase();
     let stem = text
         .split('.')

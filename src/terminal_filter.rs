@@ -46,8 +46,13 @@ impl TerminalStream {
 #[derive(Default)]
 pub struct TerminalFilter {
     states: [State; 2],
-    /// Whether the private screen is up on each stream's terminal, as what reached it set it.
+    /// Whether the private screen is up on each stream's terminal, as what reached it set it; on
+    /// the first alone where both streams reach one screen.
     up: [bool; 2],
+    /// Whether both streams reach one screen ([`TerminalFilter::one_screen`]).
+    one_screen: bool,
+    /// The stream that last switched that one screen.
+    switched_by: Option<TerminalStream>,
     /// The last private-screen switch handed on since the last [`TerminalFilter::delivered`]:
     /// `Some(true)` an enter.
     last_switch: [Option<bool>; 2],
@@ -125,9 +130,26 @@ impl<F: FnMut(&[u8])> Drop for Out<'_, F> {
 }
 
 impl TerminalFilter {
-    /// A filter at the start of both streams, with no private screen up.
+    /// A filter at the start of both streams, with no private screen up, each stream reaching a
+    /// screen of its own.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A filter for a worker whose two streams reach one screen, as they do where both are the
+    /// same terminal: a private screen entered through one stream and left through the other is
+    /// left, and [`TerminalFilter::left_up`] names that screen once, by the stream that last
+    /// switched it. Each stream is still read apart.
+    pub fn one_screen() -> Self {
+        Self {
+            one_screen: true,
+            ..Self::default()
+        }
+    }
+
+    /// The slot of the screen `stream` reaches.
+    fn screen(&self, stream: TerminalStream) -> usize {
+        if self.one_screen { 0 } else { stream.slot() }
     }
 
     /// Filters `bytes`, written to `stream`, and hands what passes to `hand_on`, in one or more
@@ -152,21 +174,26 @@ impl TerminalFilter {
     /// reached the terminal `whole`: an enter of the private screen that may have reached it
     /// counts, a leave only where all did.
     pub fn delivered(&mut self, stream: TerminalStream, whole: bool) {
-        let slot = stream.slot();
+        let (slot, screen) = (stream.slot(), self.screen(stream));
         let last = self.last_switch[slot].take();
         let entered = std::mem::take(&mut self.entered[slot]);
-        if whole {
-            if let Some(up) = last {
-                self.up[slot] = up;
-            }
-        } else if entered {
-            self.up[slot] = true;
+        let up = if whole { last } else { entered.then_some(true) };
+        if let Some(up) = up {
+            self.up[screen] = up;
+            self.switched_by = Some(stream);
         }
     }
 
     /// The streams whose terminal a worker left with the private screen up, and what gives each
     /// back: the screen cleared, so that a secret shown there does not stay, then left.
     pub fn left_up(&self) -> Vec<(TerminalStream, &'static [u8])> {
+        if self.one_screen {
+            let by = self.switched_by.unwrap_or(TerminalStream::Error);
+            return self.up[0]
+                .then_some((by, CLEAR_AND_LEAVE))
+                .into_iter()
+                .collect();
+        }
         [TerminalStream::Output, TerminalStream::Error]
             .into_iter()
             .filter(|stream| self.up[stream.slot()])
@@ -176,7 +203,8 @@ impl TerminalFilter {
 
     /// Records that `stream`'s terminal was given back.
     pub fn given_back(&mut self, stream: TerminalStream) {
-        self.up[stream.slot()] = false;
+        let screen = self.screen(stream);
+        self.up[screen] = false;
     }
 }
 
@@ -473,5 +501,28 @@ mod tests {
         send(&mut filter, error, b"\x1b[?1049hword", false);
         send(&mut filter, error, b"\x1b]0;\x1b[?1049l\x07", true);
         assert_eq!(filter.left_up(), [(error, CLEAR_AND_LEAVE)]);
+    }
+
+    /// Where both streams reach one screen, a leave through the other stream leaves it, and the
+    /// screen is named once, by the stream that last switched it; a leave not delivered whole
+    /// leaves it up.
+    #[test]
+    fn one_screen_is_left_through_either_stream() {
+        let mut filter = TerminalFilter::one_screen();
+        let send = |filter: &mut TerminalFilter, stream, bytes: &[u8], whole| {
+            filter.filter(stream, bytes, |_| {});
+            filter.delivered(stream, whole);
+        };
+        let (output, error) = (TerminalStream::Output, TerminalStream::Error);
+        send(&mut filter, error, b"\x1b[?1049hword word", true);
+        assert_eq!(filter.left_up(), [(error, CLEAR_AND_LEAVE)]);
+        send(&mut filter, output, b"\x1b[2J\x1b[H\x1b[?1049l", false);
+        assert_eq!(filter.left_up(), [(error, CLEAR_AND_LEAVE)]);
+        send(&mut filter, output, b"\x1b[2J\x1b[H\x1b[?1049l", true);
+        assert!(filter.left_up().is_empty());
+        send(&mut filter, output, b"\x1b[?1049h", true);
+        assert_eq!(filter.left_up(), [(output, CLEAR_AND_LEAVE)]);
+        filter.given_back(error);
+        assert!(filter.left_up().is_empty());
     }
 }
