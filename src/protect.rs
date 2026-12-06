@@ -79,9 +79,10 @@ pub enum SecretError {
     /// reason.
     NotLocked,
     /// The system gave no pages for a work area, or for a buffer made with
-    /// [`Secret::try_with_capacity`], [`Secret::try_zeroed`] or [`SecretVec::try_with_capacity`].
+    /// [`Secret::try_with_capacity`], [`Secret::try_zeroed`], [`SecretVec::try_with_capacity`] or
+    /// `Nfkd::write`.
     NoMemory,
-    /// The pages lack this guarantee, which `require` asked for.
+    /// The pages lack this guarantee, which `require` or strict work asked for.
     NotGuaranteed(Guarantee),
 }
 
@@ -346,7 +347,8 @@ impl WorkArea {
     }
 
     /// Like [`WorkArea::new`], but refuses with [`SecretError::NotLocked`] when the system does not
-    /// lock all the pages, and with [`SecretError::NoMemory`] when it gives none. A large area,
+    /// lock all the pages, and with [`SecretError::NoMemory`] when it gives none; in strict work
+    /// with [`SecretError::NotGuaranteed`] first, before it looks at the lock. A large area,
     /// such as the memory of a password hash, often exceeds the lock limit; a program that requires
     /// it locked then stops before it reads the secret, rather than computing with less memory.
     pub fn locked(bytes: usize) -> Result<Self, SecretError> {
@@ -509,7 +511,9 @@ pub struct Isolation {
     pub low_integrity: bool,
     /// This call granted the folders `enter_with_folders` was given: new files and folders can
     /// be made, written, renamed and removed beneath them, on Linux also linked, and no file
-    /// changes anywhere else (Linux with Landlock, and macOS).
+    /// changes anywhere else (Linux with Landlock, and macOS); on Windows the process is low and
+    /// each folder is still the private, empty one made, while other low-labelled places stay
+    /// writable.
     pub folder_writes: bool,
     /// The process may use no more memory for its data than [`Options::limit_memory`] set, as it
     /// read back (Linux and Windows).
@@ -538,10 +542,11 @@ impl Isolation {
 
     /// As [`Isolation::enter_with`], and lets the program make files and folders beneath
     /// `folders`, and nowhere else: [`Protection::FolderWrites`]. Each folder must still be the
-    /// new, empty one [`WritableFolder::create`] made, and this must be the process's first
-    /// isolation, as a later layer only narrows what an earlier one allows. Linux and macOS;
-    /// docs/API.md lists the calls let through. On Windows the low integrity level writes where
-    /// the folders' low label allows it, and in other low-labelled places too.
+    /// new, empty one [`WritableFolder::create`] made, on Windows with its access list and low
+    /// label as made, read again here, and on Linux and macOS this must be the process's first
+    /// isolation, as a later layer only narrows what an earlier one allows; docs/API.md lists the
+    /// calls Linux lets through. On Windows the low integrity level writes where the folders' low
+    /// label allows it, and in other low-labelled places too.
     #[cfg(any(unix, windows))]
     pub fn enter_with_folders(options: Options, folders: &[&WritableFolder]) -> Self {
         crate::os::enter_granting(options, folders)

@@ -51,8 +51,9 @@ impl<'a> Nfkd<'a> {
     }
 
     /// The NFKD in a [`Secret`] of exactly its length, or [`SecretError::NoMemory`] where the
-    /// system gives no pages for it or for the second one that ordering needs. The stack is
-    /// cleared after the writing.
+    /// system gives no pages for it or for the second one that ordering needs; in strict work
+    /// [`SecretError::NotGuaranteed`] where its pages lack a guarantee asked. The stack is cleared
+    /// after the writing.
     pub fn write(self) -> Result<Secret, SecretError> {
         with_cleared_stack(|| self.written())
     }

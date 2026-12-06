@@ -4,7 +4,7 @@ Read the workspace `AGENTS.md` and the coding guides it names before changing th
 
 ## Where to work
 
-The public buffer and isolation APIs live in `src/protect.rs` and its submodules. The worker protocol is in `src/worker.rs`. The page abstraction lives in `src/os.rs`, and the platform calls are in the modules under `src/os/`. Keep unsafe production code in the OS modules, and in `src/protect/folder.rs` for its directory calls, with a `SAFETY` comment for each unsafe block.
+The public buffer and isolation APIs live in `src/protect.rs` and its submodules. The worker protocol is in `src/worker.rs`. The page abstraction lives in `src/os.rs`, and the platform calls are in the modules under `src/os/`. Keep unsafe production code in the OS modules, in `src/protect/folder.rs` for its directory calls and in `src/channels.rs` for the `unsafe fn close_inherited`, with a `SAFETY` comment for each unsafe block.
 
 Secret owners use fixed-capacity storage, wipe it on normal destruction in its owning process, and keep the contents out of debug output. Best-effort APIs report the protections the OS granted. Strict calls return errors when required properties are missing. Check the [platform contracts](docs/TECHNICAL.md) when changing an allocation, worker or isolation guarantee. Update the [API description](docs/API.md) if the change affects a caller, and the [security policy](SECURITY.md) if it changes what an application can protect.
 
@@ -15,8 +15,8 @@ An audit, a review of findings or a remediation follow-up of this library follow
 The main crate uses these fast gates (CORE-43).
 
 - `cargo fmt --check`
-- `cargo clippy --locked --all-targets -- -D warnings` for the host. Add `--target <triple>` before `--` for each target in `rust-toolchain.toml`.
-- `cargo test --locked`. The integration binaries `isolation`, `secret_memory` and `worker` each use a custom main and run parts of the suite in child processes.
+- `cargo clippy --locked --all-targets -- -D warnings` for the host, and again with `--all-features`. Add `--target <triple>` before `--` for each target in `rust-toolchain.toml`.
+- `cargo test --locked`, `cargo test --locked --features fault-injection --doc fault_injection` and `cargo test --locked --features nfkd --lib nfkd::`. The integration binaries `isolation`, `secret_memory` and `worker` each use a custom main and run parts of the suite in child processes.
 - On Linux, `cargo test --locked --lib limits_come_only_from_the_process_own_folder -- --nocapture`, which libtest otherwise hides: it prints `skipped` where a thread cannot have a descriptor table of its own, as a sandbox may refuse, and a run that counts as evidence shows no such line.
 - On Linux, a build that aborts on a panic under a terminal: `cargo build --locked --release --example abort_on_panic`, then `cargo test --locked --test isolation` with `SECRET_PROTECTION_CORE_ABORT_EXAMPLE` set to `target/release/examples/abort_on_panic`; without the variable the check reports itself ignored.
 - `dprint check` for the Markdown, JSON, TOML and YAML, with the plugins `dprint.json` pins.
@@ -37,4 +37,4 @@ Before a release or after changing data exchanged between processes, read from a
 )
 ```
 
-Every target but keystrokes uses `--cfg fuzzing` to reach its reader through `src/fuzzing.rs`; the keystrokes target calls the public input API. Follow [the coverage procedure](docs/COVERAGE.md) to include the worker and isolated subprocesses in a Linux line-coverage measurement.
+Every target but keystrokes, reader and nfkd uses `--cfg fuzzing` to reach its reader through `src/fuzzing.rs`; those three call the public API. Follow [the coverage procedure](docs/COVERAGE.md) to include the worker and isolated subprocesses in a Linux line-coverage measurement.

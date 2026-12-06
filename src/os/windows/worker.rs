@@ -204,8 +204,8 @@ impl WorkerProcess {
     }
 
     /// Closes both pipes and waits for the worker; one still running after `grace` is ended and
-    /// given as long again. Returns whether the worker ended. A grace of 49 days or more waits
-    /// without end, as `INFINITE` does.
+    /// given as long again. Returns whether the worker ended. A grace of 2³² − 1 ms (about 49.7
+    /// days) or more waits without end, as `INFINITE` does.
     pub(crate) fn finish(&mut self, grace: Duration) -> bool {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
