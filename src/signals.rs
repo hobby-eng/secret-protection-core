@@ -102,7 +102,12 @@ impl StopHandling {
     /// private screen's writes, passes the signal on to the command being waited for and wakes
     /// [`on_stop_signal`]. SIGABRT, once, puts the terminal back and hangs the command up before
     /// the process ends. On Windows a console control handler does the same for Ctrl+C, Ctrl+Break
-    /// and the console's closing, the last waiting up to 4.5 s for [`cleanup_done`]. On Unix each
+    /// and the console's closing, the last waiting up to 4.5 s for [`cleanup_done`]; Ctrl+C reaches
+    /// it only where the process takes it: one that ignores Ctrl+C, as a process started in a new
+    /// process group does until it calls `SetConsoleCtrlHandler(NULL, FALSE)`, gets none, and a
+    /// console whose input mode lacks `ENABLE_PROCESSED_INPUT` reads Ctrl+C as a key, as
+    /// [`crate::read_hidden_line`] and a [`crate::HiddenInput`] opened with [`crate::CtrlC::Key`]
+    /// make it while they read, Ctrl+C then cancelling the reading. The install changes neither. On Unix each
     /// handler is read back with its flags, and an error names the first that did not take, after
     /// all were tried; Windows lists no console handlers, so there its call's answer is all that is
     /// confirmed. An install that leaves Ctrl+Z alone ([`Suspend::Unhandled`]) leaves what an

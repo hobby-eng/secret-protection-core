@@ -430,8 +430,8 @@ fn censuses_while_a_read_waits_leave_few_threads() {
             .collect();
         assert!(
             Instant::now() < deadline,
-            "no whole census once the reads ended: {} threads, {before} before; unknown {unknown:?}; \
-             {census:?}",
+            "no whole census once the reads ended: {} threads, {before} before; \
+             unknown {unknown:?}; {census:?}",
             threads_of(own)
         );
         std::thread::sleep(Duration::from_millis(100));

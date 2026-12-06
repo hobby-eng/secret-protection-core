@@ -83,15 +83,15 @@ pub(crate) fn stop_signals_role() {
     a_refused_signal_is_told_for_its_command_alone();
 }
 
-/// SIGTERM, still recorded, goes to each command at its start. Where a filter of the starting
-/// thread, which the thread passing them on takes too, refuses every way to send it, the command,
-/// which lives long enough for the relay to try, runs to its end and says the signal was refused;
-/// the next command, without the filter, does not.
+/// SIGTERM, still recorded, goes to each command at its start, and the end of a command waits for
+/// the relay to try what was marked for it. Where a filter of the starting thread, which the
+/// thread passing them on takes too, refuses every way to send it, the command runs to its end and
+/// says the signal was refused; the next command, without the filter, does not.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn a_refused_signal_is_told_for_its_command_alone() {
     let refused = std::thread::spawn(|| {
         refuse_sending_signals();
-        run_passing_stop_signals(Command::new("sleep").arg("0.5")).unwrap()
+        run_passing_stop_signals(&mut Command::new("true")).unwrap()
     })
     .join()
     .unwrap();
