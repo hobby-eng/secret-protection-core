@@ -568,7 +568,7 @@ pub(crate) use awake::Awake;
 #[cfg(target_os = "macos")]
 mod acl;
 #[cfg(target_os = "macos")]
-pub(crate) use acl::{listed_access, others_may_change, owners_ignored};
+pub(crate) use acl::{listed_access, owners_ignored};
 
 /// The memory the system keeps wired for the process, which its locks are part of
 /// ([`crate::lockable_bytes`]).
