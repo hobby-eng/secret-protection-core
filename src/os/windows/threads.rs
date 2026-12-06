@@ -19,7 +19,8 @@ use windows_sys::core::w;
 const PROCESS_INFORMATION: i32 = 5;
 // The inventory includes all system records; refuse an oversized reply before allocating it.
 const MAX_BYTES: usize = 64 * 1024 * 1024;
-pub(super) const MAX_THREADS: usize = 65_536;
+/// As many as a roster carries, which the worker reads with the same limit.
+pub(super) const MAX_THREADS: usize = crate::worker::ROSTER_LIMIT;
 #[derive(Clone, Copy)]
 pub(super) enum Phase {
     Access,
