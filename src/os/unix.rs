@@ -732,13 +732,7 @@ impl Drop for WorkerStreams {
 /// written to it. It stands in for /dev/null where that cannot be opened, so that the numbers of
 /// the worker's streams stay taken and no later descriptor of the program gets them.
 fn ended_pipe() -> Option<OwnedFd> {
-    let mut ends = [0; 2];
-    // SAFETY: pipe writes two new descriptors into the array it is given.
-    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: both descriptors were just made and nothing else owns them.
-    let [read, write] = ends.map(|end| unsafe { OwnedFd::from_raw_fd(end) });
+    let (read, write) = signals::closed_on_exec_pipe().ok()?;
     drop(write);
     Some(read)
 }
