@@ -224,7 +224,7 @@ pub(crate) enum Given {
     Linked,
     /// A rename: the staged name went with it.
     Renamed,
-    /// The name leads to something else than what was staged.
+    /// The name leads to something else than what was staged, or to nothing that can be read.
     Replaced,
 }
 

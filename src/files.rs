@@ -180,7 +180,9 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 /// it, never a path looked up again; as only the user may change the private folder, the name
 /// selects what the save made. `path` ends with the file's name: one that ends as a folder's
 /// path may, with a separator, `.` or `..`, is refused (`InvalidInput`). On Windows the save
-/// holds the file, shared with no one, until its private folder is marked for removal.
+/// holds the file, shared with no one, until its private folder is marked for removal. Where a
+/// policy refuses every move between folders, as a Landlock layer of ABI 1 (Linux 5.13 to 5.18)
+/// does even beneath a granted folder, the save is refused (`Unsupported`), nothing published.
 /// [`PublishError`] tells what each answer leaves at the name; the docs (Save files) tell each
 /// step.
 pub fn publish_new_file(
@@ -273,7 +275,7 @@ pub fn publish_new_folder<T>(
 
 /// Ends a save that gave its name: its private folder removed, with the staged name a hard link
 /// left in it; where that fails, `LeftStagingLink`, the record kept for [`remove_left`]. Where the
-/// name leads to something else, `Replaced`.
+/// name leads to something else, or to nothing that can be read, `Replaced`.
 fn finished(
     place: &Place,
     staged: &Staged,

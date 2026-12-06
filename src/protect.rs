@@ -540,7 +540,8 @@ impl Isolation {
 
     /// As [`Isolation::enter_with`], and lets the program make files and folders beneath
     /// `folders`, and nowhere else: [`Protection::FolderWrites`]. Each folder must still be the
-    /// new, empty one [`WritableFolder::create`] made, and this must be the process's first
+    /// new, empty one [`WritableFolder::create`] made, on Windows with its access list and low
+    /// label as made, read again here, and this must be the process's first
     /// isolation, as a later layer only narrows what an earlier one allows. Linux and macOS;
     /// docs/API.md lists the calls let through. On Windows the low integrity level writes where
     /// the folders' low label allows it, and in other low-labelled places too.

@@ -340,7 +340,7 @@ pub(crate) fn enter(options: Options) -> Isolation {
 
 /// As [`enter`], granting `folders`: low integrity writes where their low label allows it, so
 /// the grant holds where the process is low and each folder is still the new, empty, labelled one
-/// made. Other low-labelled places stay writable too.
+/// made, its access list and label read again. Other low-labelled places stay writable too.
 pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder]) -> Isolation {
     let granted = match folders {
         [] => Outcome::NotRequested,

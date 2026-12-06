@@ -407,7 +407,7 @@ impl Place {
     /// Gives the staged file the name `name` in the place by a hard link from the private folder,
     /// which a taken name refuses; where the file system has no hard links, or a sandbox refuses
     /// them, by a rename that refuses a taken name. The name is looked at then: `Replaced` where
-    /// it leads to something else already.
+    /// it leads to something else already, or to nothing that can be read.
     pub(crate) fn give_file(
         &self,
         staged: &Staged,
@@ -432,7 +432,8 @@ impl Place {
     }
 
     /// Gives the staged folder the name `name` in the place by a rename from the private folder,
-    /// refused where it is taken; `Replaced` where the name leads to something else already.
+    /// refused where it is taken; `Replaced` where the name leads to something else already, or
+    /// to nothing that can be read.
     pub(crate) fn give_folder(&self, staged: &Staged, name: &OsStr) -> io::Result<Given> {
         let to = c_name(name)?;
         renameat_new(staged.container.as_raw_fd(), &staged.name, self.dir(), &to)
