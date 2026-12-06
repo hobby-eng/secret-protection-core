@@ -1,31 +1,68 @@
 # Security audits
 
-Each report identifies the source revision it examined. The [fix history](HISTORY.md) tracks the status of each finding and its verification.
+One record per version holds every audit of that version: the audits in order, the register of every finding with its fix and its verification, and each audit's report. Each record has a JSON twin in [json](json/), and the scripts the audits ran are in [harnesses](harnesses/), by version and audit. Each audit's own evidence (`AUD-NNN-evidence/`) stays local and is not committed.
 
-| Report | Date (UTC) | Source reviewed | What the review found or verified |
-| --- | --- | --- | --- |
-| [AUD-001](AUD-001-2026-11-15.md) · [JSON](AUD-001-2026-11-15.json) | 2026-11-15 | `8081d01` | Linux could pass an open secret-memory descriptor across a concurrent fork. A Unix worker could accept requests after incomplete descriptor cleanup. |
-| [AUD-002](AUD-002-2026-11-15.md) · [JSON](AUD-002-2026-11-15.json) | 2026-11-15 | `8081d01` | Network isolation could leave IPC shared with the parent. Rejecting an oversized reply could leave the parent and worker waiting on each other. |
-| [AUD-003](AUD-003-2026-11-15.md) · [JSON](AUD-003-2026-11-15.json) | 2026-11-15 | `960647c` | A host policy could make a socket probe pass without the crate’s filter. A PID namespace could hide an attached debugger. |
-| [AUD-004](AUD-004-2026-11-15.md) · [JSON](AUD-004-2026-11-15.json) | 2026-11-15 | `960647c` | Concurrent macOS calls could lose evidence of sandbox entry. Windows could report a child-process ban even with an exception enabled. |
-| [AUD-005](AUD-005-2026-11-15.md) · [JSON](AUD-005-2026-11-15.json) | 2026-11-15 | `960647c` | An existing Windows job could pass the desktop check without limiting the job to one process. The Linux signal regression still reproduced. |
-| [AUD-006](AUD-006-2026-11-15.md) · [JSON](AUD-006-2026-11-15.json) | 2026-11-15 | `c57018a` | Worker shutdown could run twice. Unix startup could close descriptors owned by application code. Terminal echo remained the caller’s responsibility. |
-| [AUD-007](AUD-007-2026-11-15.md) · [JSON](AUD-007-2026-11-15.json) | 2026-11-15 | `c57018a` | Retested the Linux fixes, including failed signal-filter installation. The Windows pipe inheritance window remained open at this revision. |
-| [AUD-008](AUD-008-2026-11-15.md) · [JSON](AUD-008-2026-11-15.json) | 2026-11-15 | `2f28cb3` | The named pipe removed the Windows handle inheritance window. Its access list still admitted other processes of the same user, and malformed settings could activate worker mode. |
-| [AUD-009](AUD-009-2026-11-15.md) · [JSON](AUD-009-2026-11-15.json) | 2026-11-15 | Source matched to `0b0aa7f`; the reviewer recorded no commit | A worker could report a clean start without inspecting its open descriptors. A competing client could prevent the Windows worker from starting. |
-| [AUD-010](AUD-010-2026-11-15.md) · [JSON](AUD-010-2026-11-15.json) | 2026-11-15 | `39e462e` | A continuing Unix child could still use Rust owners for pages the OS had removed or unlocked. Some fork tests could pass without observing a successful child exit. |
-| [AUD-011](AUD-011-2026-11-15.md) · [JSON](AUD-011-2026-11-15.json) | 2026-11-15 | `2747028` | An inherited `ClosedSecret` could report closed pages after fork. The coverage report also named the wrong source revision. |
-| [AUD-012](AUD-012-2026-11-15.md) · [JSON](AUD-012-2026-11-15.json) | 2026-11-15 | `2747028` | Worker cleanup before main could close a descriptor that a linked library had already reused for another file. |
-| [AUD-013](AUD-013-2026-11-15.md) · [JSON](AUD-013-2026-11-15.json) | 2026-11-15 | `2747028` | Independently confirmed the descriptor-reuse bug and the stale `ClosedSecret` status in a forked child. |
-| [AUD-014](AUD-014-2026-11-15.md) · [JSON](AUD-014-2026-11-15.json) | 2026-11-15 | `fb2a6d3` | Five release blockers: a forked callback could change permissions on a reused address, Unix startup could leak descriptors, shutdown could signal a reused PID, admission could accept thread-only isolation, and Windows could miss a higher-privilege thread token. |
-| [AUD-015](AUD-015-2026-11-15.md) · [JSON](AUD-015-2026-11-15.json) | 2026-11-15 | Working tree on `fb2a6d3`; native follow-up at `3d914c8` and `e7b0d38` | Verified the fixes with a fork inside a callback, descriptor and worker-admission tests, and native Windows token checks. Unix shutdown now signals only through a stable handle. On macOS, `end()` can return false while a worker is alive; CI verified that the library collected it after exit. |
-| [AUD-016](AUD-016-2026-11-24.md) · [JSON](AUD-016-2026-11-24.json) | 2026-11-24 | `fcca0b2`; the remediation working tree for reviews 3 and 4 | Four reviews (Copilot, an independent Claude agent, Gemini, Codex) of 0.1.1 and its remediation: 3 High, 10 Medium and 19 Low findings, fixed in `74bd189`. A process of the same user could open the Windows worker before its access lists were set, a macOS terminal worker could type into the user's shell, and Linux entered its user namespace before it forbade reading its memory. |
-| [AUD-017](AUD-017-2026-11-25.md) · [JSON](AUD-017-2026-11-25.json) | 2026-11-25 | `a0fad15`; the remediation commits `3ae1764` to `f3da0e2` | Four reviews (Codex, Gemini, an independent Claude agent, Codex again) of the changes since 0.1.1: 2 High, 28 Medium and 36 Low findings. TSYNC could carry folder permissions to threads without their Landlock layer, concurrent isolation calls raced, and stack clearing skipped an unwinding panic. |
-| [AUD-018](AUD-018-2026-11-25.md) · [JSON](AUD-018-2026-11-25.json) | 2026-11-25 | `cd06231`; the remediation commit `4cac7e6` | An outside review (Gemini) of 0.2.0 before its release: 1 High, 4 Medium and 7 Low findings. A Windows worker could not open its own first thread, a symbolic link on a folder's path escaped the macOS privacy check, and a missing TMPDIR read as file writes allowed. |
-| [AUD-021](AUD-021-2026-11-25.md) · [JSON](AUD-021-2026-11-25.json) | 2026-11-25 | `5cea35f` | Pre-release audit of 0.2.0. Same-user Linux worker IPC exposure and missing native allocation bounds block the release. Tested the local package and verified native CI for this revision. |
-| [AUD-024](AUD-024-2026-11-26.md) · [JSON](AUD-024-2026-11-26.json) | 2026-11-26 | `d54e1db`; the fix commits `ebfb348`, `51cf835`, `1a90855` and `f5e8fc2`, CI at `f5e8fc2` | The one record of AUD-022 and AUD-023 (Codex) and AUD-024 (Claude), with the findings of AUD-021: one register and one release decision, INCOMPLETE. Every finding is fixed; an independent re-audit at the final commit and the checks at the tag decide the release. |
-| [AUD-025](AUD-025-2026-11-26.md) · [JSON](AUD-025-2026-11-26.json) | 2026-11-26 | `e2a78d1` | Whole-source release audit. Exact CI passed and Linux terminal restore was verified by its ioctl trace. Four Low findings and pending release evidence. |
-| [0.3.0](0.3.0.md) · [JSON](0.3.0.json) | 2026-11-27 to 2026-11-30 | AUD-026 at `d409b76`, AUD-027 at `2e005ae`, AUD-028 at `1c37f67`, AUD-029 at `9966e16`, AUD-030 at `9e834f2`, AUD-031 at `b3ae239`, AUD-032 at `145ed8a`, AUD-033 at `c3b6313`, `ed00ea9` and `96e4fdb`, AUD-034 at `96e4fdb`, AUD-035 at `96e4fdb` + dirty diff `22764f5e`, [AUD-036 at `24da405`](0.3.0.md#aud-036), [AUD-038 at `5616745`](0.3.0.md#aud-038), [AUD-039 at `a10f5de`](0.3.0.md#aud-039), [AUD-040 at `90fa1d8`](0.3.0.md#aud-040) | AUD-040: Kimi's full V2 release audit is INCOMPLETE with no new finding. All local checks pass, including the ASan fork role that timed out in AUD-039. Native CI of the exact commit, the hosted 90-second fuzz, the signed tag, the package and its attestation remain for the release run. |
-| [0.3.1](0.3.1.md) · [JSON](0.3.1.json) | 2026-11-30 | [AUD-041 at `be8f098`](0.3.1.md#aud-041), [AUD-042 at `2ccf030`](0.3.1.md#aud-042) | AUD-042: full V2 audit INCOMPLETE because fuzzing was excluded. The three AUD-041 Low fixes are verified; one new Low finding records two summaries that still omit the pristine-buffer cleanup exception. No Critical, High or Medium finding. |
+Reports keep the paths of the day they were written: an `AUD-NNN-<date>.md` report and its JSON are now a section of its version's record and a round of its JSON, `HISTORY.md` is now the register and the notes of the 0.1.0, 0.1.1 and 0.2.0 records, and `AUD-NNN-harnesses/` is now `harnesses/<version>/AUD-NNN/`.
 
-The [fix history](HISTORY.md) gives finding IDs, fix commits and corrections to older reports. The [native CI run of 0.1.1](https://github.com/hobby-eng/secret-protection-core/actions/runs/43745920704) covered Linux x86-64, Linux ARM64, macOS and Windows. The [native CI run of 0.2.0](https://github.com/hobby-eng/secret-protection-core/actions/runs/45691047894) covered them at `ccec213`, after the fixes of what the first native runs found: [Native verification of 0.2.0](HISTORY.md#native-verification-of-020).
+| Audit | Version | Completed (UTC) | Reviewed commit | Verdict |
+| --- | --- | --- | --- | --- |
+| [AUD-001](0.1.0.md#aud-001) | [0.1.0](0.1.0.md) | 2026-11-15 | `8081d01` | NOT RECORDED |
+| [AUD-002](0.1.0.md#aud-002) | [0.1.0](0.1.0.md) | 2026-11-15 | `8081d01` | NOT RECORDED |
+| [AUD-003](0.1.0.md#aud-003) | [0.1.0](0.1.0.md) | 2026-11-15 | `960647c` | NOT RECORDED |
+| [AUD-004](0.1.0.md#aud-004) | [0.1.0](0.1.0.md) | 2026-11-15 | `960647c` | NOT RECORDED |
+| [AUD-005](0.1.0.md#aud-005) | [0.1.0](0.1.0.md) | 2026-11-15 | `960647c` | NOT RECORDED |
+| [AUD-006](0.1.0.md#aud-006) | [0.1.0](0.1.0.md) | 2026-11-15 | `c57018a` | NOT RECORDED |
+| [AUD-007](0.1.0.md#aud-007) | [0.1.0](0.1.0.md) | 2026-11-15 | `c57018a` | NOT RECORDED |
+| [AUD-008](0.1.0.md#aud-008) | [0.1.0](0.1.0.md) | 2026-11-15 | `2f28cb3` | NOT RECORDED |
+| [AUD-009](0.1.0.md#aud-009) | [0.1.0](0.1.0.md) | 2026-11-15 | `0b0aa7f` | NOT RECORDED |
+| [AUD-010](0.1.0.md#aud-010) | [0.1.0](0.1.0.md) | 2026-11-15 | `39e462e` | NOT RECORDED |
+| [AUD-011](0.1.0.md#aud-011) | [0.1.0](0.1.0.md) | 2026-11-15 | `2747028` | NOT RECORDED |
+| [AUD-012](0.1.0.md#aud-012) | [0.1.0](0.1.0.md) | 2026-11-15 | `2747028` | NOT RECORDED |
+| [AUD-013](0.1.0.md#aud-013) | [0.1.0](0.1.0.md) | 2026-11-15 | `2747028` | NOT RECORDED |
+| [AUD-014](0.1.0.md#aud-014) | [0.1.0](0.1.0.md) | 2026-11-15 | `fb2a6d3` | NOT RECORDED |
+| [AUD-015](0.1.0.md#aud-015) | [0.1.0](0.1.0.md) | 2026-11-15 | `fb2a6d3` | NOT RECORDED |
+| [AUD-016](0.1.1.md#aud-016) | [0.1.1](0.1.1.md) | 2026-11-24 | `fcca0b2` | NOT RECORDED |
+| [AUD-017](0.2.0.md#aud-017) | [0.2.0](0.2.0.md) | 2026-11-25 | `a0fad15` | HOLD |
+| [AUD-018](0.2.0.md#aud-018) | [0.2.0](0.2.0.md) | 2026-11-25 | `cd06231` | HOLD |
+| [AUD-019](0.2.0.md#aud-019) | [0.2.0](0.2.0.md) | 2026-11-25 | `de56be8` | STOPPED |
+| [AUD-020](0.2.0.md#aud-020) | [0.2.0](0.2.0.md) | 2026-11-25 | `5cea35f` | STOPPED |
+| [AUD-021](0.2.0.md#aud-021) | [0.2.0](0.2.0.md) | 2026-11-25 | `5cea35f` | FAIL |
+| [AUD-022](0.2.0.md#aud-022) | [0.2.0](0.2.0.md) | 2026-11-25 | `2c312c6` | FAIL |
+| [AUD-023](0.2.0.md#aud-023) | [0.2.0](0.2.0.md) | 2026-11-26 | `d54e1db` | FAIL |
+| [AUD-024](0.2.0.md#aud-024) | [0.2.0](0.2.0.md) | 2026-11-26 | `d54e1db` | INCOMPLETE |
+| [AUD-025](0.2.0.md#aud-025) | [0.2.0](0.2.0.md) | 2026-11-26 | `e2a78d1` | INCOMPLETE |
+| [AUD-026](0.3.0.md#aud-026) | [0.3.0](0.3.0.md) | 2026-11-27 | `d409b76` | FAIL |
+| [AUD-027](0.3.0.md#aud-027) | [0.3.0](0.3.0.md) | 2026-11-27 | `2e005ae` | FAIL |
+| [AUD-028](0.3.0.md#aud-028) | [0.3.0](0.3.0.md) | 2026-11-27 | `1c37f67` | FAIL |
+| [AUD-029](0.3.0.md#aud-029) | [0.3.0](0.3.0.md) | 2026-11-27 | `9966e16` | FAIL |
+| [AUD-030](0.3.0.md#aud-030) | [0.3.0](0.3.0.md) | 2026-11-27 | `9e834f2` | FAIL |
+| [AUD-031](0.3.0.md#aud-031) | [0.3.0](0.3.0.md) | 2026-11-27 | `b3ae239` | FAIL |
+| [AUD-032](0.3.0.md#aud-032) | [0.3.0](0.3.0.md) | 2026-11-28 | `145ed8a` | FAIL |
+| [AUD-033](0.3.0.md#aud-033) | [0.3.0](0.3.0.md) | 2026-11-29 | `c3b6313`, `ed00ea9`, `96e4fdb` | INCOMPLETE |
+| [AUD-034](0.3.0.md#aud-034) | [0.3.0](0.3.0.md) | 2026-11-29 | `96e4fdb` | INCOMPLETE |
+| [AUD-035](0.3.0.md#aud-035) | [0.3.0](0.3.0.md) | 2026-11-29 | `96e4fdb` + dirty diff `22764f5e` | INCOMPLETE |
+| [AUD-036](0.3.0.md#aud-036) | [0.3.0](0.3.0.md) | 2026-11-29 | `24da405` | FAIL |
+| [AUD-037](0.3.0.md#aud-037) | [0.3.0](0.3.0.md) | 2026-11-30 | `4acca1a` | FAIL |
+| [AUD-038](0.3.0.md#aud-038) | [0.3.0](0.3.0.md) | 2026-11-30 | `5616745` | FAIL |
+| [AUD-039](0.3.0.md#aud-039) | [0.3.0](0.3.0.md) | 2026-11-30 | `a10f5de` | FAIL |
+| [AUD-040](0.3.0.md#aud-040) | [0.3.0](0.3.0.md) | 2026-11-30 | `90fa1d8` | INCOMPLETE |
+| [AUD-041](0.3.1.md#aud-041) | [0.3.1](0.3.1.md) | 2026-11-30 | `be8f098` | FAIL |
+| [AUD-042](0.3.1.md#aud-042) | [0.3.1](0.3.1.md) | 2026-11-30 | `2ccf030` | INCOMPLETE |
+| [AUD-043](0.4.0.md#aud-043) | [0.4.0](0.4.0.md) | 2026-12-05 | `d0ad644` | FAIL |
+| [AUD-044](0.4.0.md#aud-044) | [0.4.0](0.4.0.md) | 2026-12-05 | `2ffda41` | FAIL |
+| [AUD-045](0.4.0.md#aud-045) | [0.4.0](0.4.0.md) | 2026-12-05 | `4960956` | FAIL |
+| [AUD-046](0.4.0.md#aud-046) | [0.4.0](0.4.0.md) | 2026-12-05 | `4960956` | FAIL |
+| [AUD-047](0.4.0.md#aud-047) | [0.4.0](0.4.0.md) | 2026-12-05 | `6b09f8b` | PASS |
+| [AUD-048](0.4.0.md#aud-048) | [0.4.0](0.4.0.md) | 2026-12-06 | `cdf87d0` | FAIL |
+| [AUD-049](0.4.0.md#aud-049) | [0.4.0](0.4.0.md) | 2026-12-06 | `9cd061c` | FAIL |
+| [AUD-050](0.4.0.md#aud-050) | [0.4.0](0.4.0.md) | 2026-12-06 | `0bfe11c` | FAIL |
+| [AUD-051](0.4.0.md#aud-051) | [0.4.0](0.4.0.md) | 2026-12-06 | `4429e40` | FAIL |
+| [AUD-052](0.4.0.md#aud-052) | [0.4.0](0.4.0.md) | 2026-12-06 | `e3e4b5d` | FAIL |
+| [AUD-053](0.4.0.md#aud-053) | [0.4.0](0.4.0.md) | 2026-12-06 | `f762839` | INCOMPLETE |
+| [AUD-054](0.4.0.md#aud-054) | [0.4.0](0.4.0.md) | 2026-12-06 | `b8a9113` | INCOMPLETE |
+| [AUD-055](0.4.0.md#aud-055) | [0.4.0](0.4.0.md) | 2026-12-06 | `bb3cb50` | INCOMPLETE |
+| [AUD-056](0.4.0.md#aud-056) | [0.4.0](0.4.0.md) | 2026-12-06 | `bb3cb50` | FAIL |
+| [AUD-057](0.4.0.md#aud-057) | [0.4.0](0.4.0.md) | 2026-12-06 | `498c0a0` | FAIL |
+| [AUD-058](0.4.0.md#aud-058) | [0.4.0](0.4.0.md) | 2026-12-06 | `f1e2c0f` | INCOMPLETE |
+
+Each record's register gives finding IDs, fix commits and verification; the 0.1.0 and 0.2.0 records also list corrections to older reports. The [native CI run of 0.1.1](https://github.com/hobby-eng/secret-protection-core/actions/runs/43745920704) covered Linux x86-64, Linux ARM64, macOS and Windows. The [native CI run of 0.2.0](https://github.com/hobby-eng/secret-protection-core/actions/runs/45691047894) covered them at `ccec213`, after the fixes of what the first native runs found: [Native verification of 0.2.0](0.2.0.md#native-verification-of-020).

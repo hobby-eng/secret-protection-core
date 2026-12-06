@@ -1,0 +1,8 @@
+[package]
+name = "secret-protection-core-kimi-aud-046"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+secret-protection-core = { path = "../../../../.." }
