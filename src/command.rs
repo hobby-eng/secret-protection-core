@@ -67,8 +67,10 @@ pub fn own_program() -> io::Result<PathBuf> {
 /// Starts `command` and waits for it, passing the stop signals that [`crate::StopHandling`]
 /// takes on to it meanwhile, one command at a time (`ResourceBusy` while another runs), followed by SIGCONT, so that it cleans up and ends too; a signal
 /// that came just before goes to it at once. The command is reaped only after the signals stop
-/// going to it, so its number reaches no other process; on Linux and Android they go through a
-/// pidfd, which names the process itself. `Unsupported` where SIGCHLD is ignored or
+/// going to it, so its number reaches no other process. On Linux and Android a thread of this
+/// process passes them on through a pidfd, which names the process itself, the handler touching
+/// no descriptor; where the kernel has no `pidfd_open` (before Linux 5.3) or a filter refuses it,
+/// by the number; any other failure to hold it ends the command, reaped, and is the error. `Unsupported` where SIGCHLD is ignored or
 /// `SA_NOCLDWAIT` set, so that the system would reap the command by itself; a thread that reaps
 /// any child is the program's to avoid. On Unix a stop of the command, which an isolated command
 /// can make only for itself, stops this job too, so that the shell takes the terminal back; once
@@ -82,12 +84,17 @@ pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd>
     #[cfg(unix)]
     crate::os::children_kept()?;
     let mut child = command.spawn()?;
-    crate::os::pass_stop_signals_to(Some(child.id()));
+    if let Err(error) = crate::os::pass_stop_signals_to(Some(child.id())) {
+        // No relay can be held for it: the command ends here, reaped, before the error goes back.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
     #[cfg(unix)]
     let waited = crate::os::wait_unreaped(child.id());
     #[cfg(not(unix))]
     let waited: io::Result<()> = Ok(());
-    crate::os::pass_stop_signals_to(None);
+    let _ = crate::os::pass_stop_signals_to(None);
     crate::signals::clear_suspend();
     waited?;
     child.wait().map(end_of)

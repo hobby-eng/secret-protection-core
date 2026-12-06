@@ -34,7 +34,9 @@ pub(crate) use windows::on_held_stack;
 #[cfg(windows)]
 pub(crate) use windows::stack_end;
 
-pub(crate) use files::{Left, Place, Staged, Within, private_file, private_folder, rename_new};
+pub(crate) use files::{
+    Given, Left, Place, Staged, Within, private_file, private_folder, rename_new,
+};
 #[cfg(any(unix, windows))]
 pub(crate) use kept::clear as give_back_kept;
 pub(crate) use registers::clear_registers;

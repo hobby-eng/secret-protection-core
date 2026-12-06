@@ -13,7 +13,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::{c_name, c_path, no_hard_links, not_private, own_alone, past_the_mode, renameat_new};
+use super::{
+    Given, c_name, c_path, no_hard_links, not_private, own_alone, past_the_mode, renameat_new,
+};
 
 /// What an object was made as: its device and inode.
 pub(crate) type Identity = (u64, u128);
@@ -72,9 +74,24 @@ fn identity_of(found: &std::fs::Metadata) -> Identity {
     (found.dev(), u128::from(found.ino()))
 }
 
-/// The refusal of a name that no longer leads to what was made.
+/// A name of the save that no longer leads to what the save made.
+#[derive(Debug)]
+struct Moved;
+
+impl std::fmt::Display for Moved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a name of the save no longer leads to what the save made")
+    }
+}
+
+impl std::error::Error for Moved {}
+
 fn moved() -> io::Error {
-    io::Error::other("a name of the save no longer leads to what the save made")
+    io::Error::other(Moved)
+}
+
+fn is_moved(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Moved>())
 }
 
 /// What `name` in the folder `dir` leads to now, refused where it is not `identity`.
@@ -115,7 +132,12 @@ fn new_folder_at(dir: libc::c_int, name: &CStr) -> io::Result<(File, Identity)> 
     let made = open_at(dir, name, FOLDER)
         .and_then(|folder| Ok((folder.metadata()?, past_the_mode(&folder), folder)));
     match made {
-        Ok((made, false, folder)) if made.is_dir() && own_alone(&made, 0o700) => {
+        // Empty too, as a folder just made is: not one put at its name meanwhile with things in it.
+        Ok((made, false, folder))
+            if made.is_dir()
+                && own_alone(&made, 0o700)
+                && entries(&folder).is_ok_and(|names| names.is_empty()) =>
+        {
             Ok((folder, identity_of(&made)))
         }
         made => {
@@ -160,17 +182,25 @@ fn entries(folder: &File) -> io::Result<Vec<CString>> {
 }
 
 /// Removes the folder `name` in the folder `dir` and all it holds, each step relative to the
-/// folder above it and no link followed: a link in it is removed, not what it leads to. A reading
-/// cut short leaves the folder, which then refuses to go.
-fn remove_tree_at(dir: libc::c_int, name: &CStr) -> io::Result<()> {
+/// folder above it and no link followed: a link in it is removed, not what it leads to. With
+/// `identity`, only the folder opened as that: what it holds is removed through it. A reading cut
+/// short leaves the folder, which then refuses to go.
+fn remove_tree_at(dir: libc::c_int, name: &CStr, identity: Option<Identity>) -> io::Result<()> {
     let folder = open_at(dir, name, FOLDER)?;
+    if identity
+        .is_some_and(|identity| folder.metadata().map(|m| identity_of(&m)).ok() != Some(identity))
+    {
+        return Err(moved());
+    }
     for entry in entries(&folder)? {
         // SAFETY: C strings that live for the call; flags 0 remove a file or a link.
         if unsafe { libc::unlinkat(folder.as_raw_fd(), entry.as_ptr(), 0) } != 0 {
             let error = io::Error::last_os_error();
             match error.raw_os_error() {
                 // A folder: Linux says EISDIR, macOS EPERM.
-                Some(libc::EISDIR | libc::EPERM) => remove_tree_at(folder.as_raw_fd(), &entry)?,
+                Some(libc::EISDIR | libc::EPERM) => {
+                    remove_tree_at(folder.as_raw_fd(), &entry, None)?
+                }
                 Some(libc::ENOENT) => {}
                 _ => return Err(error),
             }
@@ -188,7 +218,7 @@ fn remove_tree_at(dir: libc::c_int, name: &CStr) -> io::Result<()> {
 /// all it holds. `NotFound` where nothing is there.
 fn remove_at(dir: libc::c_int, name: &CStr, identity: Identity) -> io::Result<()> {
     if still(dir, name, identity)?.is_dir() {
-        return remove_tree_at(dir, name);
+        return remove_tree_at(dir, name, Some(identity));
     }
     // SAFETY: a C string that lives for the call.
     if unsafe { libc::unlinkat(dir, name.as_ptr(), 0) } != 0 {
@@ -248,34 +278,52 @@ impl Place {
         Ok(Within { folder, path })
     }
 
-    /// Gives the staged file the name `name` by a hard link, which a taken name refuses: `true`,
-    /// its staged name stays to be removed. Where the file system has no hard links, or a sandbox
-    /// refuses them, by a rename that refuses a taken name: `false`.
+    /// Gives the staged file the name `name` by a hard link, which a taken name refuses, its
+    /// staged name left to remove; where the file system has no hard links, or a sandbox refuses
+    /// them, by a rename that refuses a taken name. The name is then looked at: `Replaced` where
+    /// it leads to something else than what was staged.
     pub(crate) fn give_file(
         &self,
         staged: &Staged,
         _file: &File,
         name: &OsStr,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Given> {
         still(self.dir(), &staged.name, staged.identity)?;
         let to = c_name(name)?;
         // SAFETY: C strings that live for the call; flags 0 follow no link.
-        if unsafe { libc::linkat(self.dir(), staged.name.as_ptr(), self.dir(), to.as_ptr(), 0) }
-            == 0
+        let given = if unsafe {
+            libc::linkat(self.dir(), staged.name.as_ptr(), self.dir(), to.as_ptr(), 0)
+        } == 0
         {
-            return Ok(true);
-        }
-        let error = io::Error::last_os_error();
-        if !no_hard_links(&error) {
-            return Err(error);
-        }
-        renameat_new(self.dir(), &staged.name, self.dir(), &to).map(|()| false)
+            Given::Linked
+        } else {
+            let error = io::Error::last_os_error();
+            if !no_hard_links(&error) {
+                return Err(error);
+            }
+            renameat_new(self.dir(), &staged.name, self.dir(), &to)?;
+            Given::Renamed
+        };
+        Ok(self.checked(&to, staged.identity, given))
     }
 
-    /// Gives the staged folder the name `name`, refused where it is taken.
-    pub(crate) fn give_folder(&self, staged: &Staged, name: &OsStr) -> io::Result<()> {
+    /// Gives the staged folder the name `name`, refused where it is taken, and looks at the name
+    /// then: `Replaced` where it leads to something else than what was staged.
+    pub(crate) fn give_folder(&self, staged: &Staged, name: &OsStr) -> io::Result<Given> {
         still(self.dir(), &staged.name, staged.identity)?;
-        renameat_new(self.dir(), &staged.name, self.dir(), &c_name(name)?)
+        let to = c_name(name)?;
+        renameat_new(self.dir(), &staged.name, self.dir(), &to)?;
+        Ok(self.checked(&to, staged.identity, Given::Renamed))
+    }
+
+    /// `given` where the name `to` leads to `identity`, else `Replaced`: someone who can change
+    /// the folder's entries put something else at the staged name between its check and its
+    /// naming, or at the name since.
+    fn checked(&self, to: &CStr, identity: Identity, given: Given) -> Given {
+        match open_at(self.dir(), to, LOOK).and_then(|found| found.metadata()) {
+            Ok(found) if identity_of(&found) == identity => given,
+            _ => Given::Replaced,
+        }
     }
 
     /// Removes what was staged, where its name still leads to it; `NotFound` where it is gone.
@@ -331,7 +379,7 @@ impl Left {
             Ok(found) => found,
         };
         let removed = if found.is_dir() {
-            remove_tree_at(dir, &self.name)
+            remove_tree_at(dir, &self.name, Some(self.identity))
         } else {
             // SAFETY: a C string that lives for the call.
             match unsafe { libc::unlinkat(dir, self.name.as_ptr(), 0) } {
@@ -340,8 +388,39 @@ impl Left {
             }
         };
         match removed {
+            Err(error) if is_moved(&error) => Ok(false),
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(true),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A name that leads to something else than what was staged is told as replaced, and the
+    /// folder opened for a removal is checked before anything in it goes.
+    #[test]
+    fn a_name_that_leads_elsewhere_is_replaced() {
+        let folder =
+            std::env::temp_dir().join(format!("spc-place-{}-replaced", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let (place, _) = Place::of(&folder.join("export")).unwrap();
+        let staged = place.new_folder(OsStr::new(".export.staged")).unwrap();
+        // Another folder takes the name; the staged one, renamed, keeps what is in it.
+        std::fs::create_dir(folder.join("export")).unwrap();
+        std::fs::write(folder.join("export").join("theirs"), b"someone else's").unwrap();
+        let to = c_name(OsStr::new("export")).unwrap();
+        assert!(matches!(
+            place.checked(&to, staged.identity, Given::Renamed),
+            Given::Replaced
+        ));
+        let removed = remove_tree_at(place.dir(), &to, Some(staged.identity));
+        assert!(removed.is_err_and(|error| is_moved(&error)));
+        assert!(folder.join("export").join("theirs").exists());
+        drop(place);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

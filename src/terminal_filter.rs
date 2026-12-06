@@ -139,7 +139,9 @@ impl TerminalFilter {
     /// A filter for a worker whose two streams reach one screen, as they do where both are the
     /// same terminal: a private screen entered through one stream and left through the other is
     /// left, and [`TerminalFilter::left_up`] names that screen once, by the stream that last
-    /// switched it. Each stream is still read apart.
+    /// switched it. Each stream is still read apart. Each write is acknowledged with
+    /// [`TerminalFilter::delivered`] before the next one on either stream, in the order they
+    /// reached the screen.
     pub fn one_screen() -> Self {
         Self {
             one_screen: true,
@@ -172,7 +174,9 @@ impl TerminalFilter {
 
     /// Records whether what [`TerminalFilter::filter`] handed on for `stream` since the last call
     /// reached the terminal `whole`: an enter of the private screen that may have reached it
-    /// counts, a leave only where all did.
+    /// counts, a leave only where all did. Call it after each write, before the next one on either
+    /// stream: with [`TerminalFilter::one_screen`] the screen is taken to be as the last write
+    /// acknowledged left it, so the writes must be acknowledged in the order they reached it.
     pub fn delivered(&mut self, stream: TerminalStream, whole: bool) {
         let (slot, screen) = (stream.slot(), self.screen(stream));
         let last = self.last_switch[slot].take();

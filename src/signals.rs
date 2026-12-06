@@ -199,11 +199,14 @@ pub fn suspend_now() {
 
 /// Runs `work` on a thread of its own with each stop signal that comes, also while the program
 /// is deep in a computation: the handler only wakes the thread, which may do what a handler may
-/// not, such as take locks, write and end the program. On Unix the wake goes through a pipe: one
-/// that finds it full, behind thousands of signals not yet taken, is dropped, and the work runs
-/// fewer times than signals came; [`stop_signal`] still names the first. No program started later
-/// inherits the pipe; on macOS, which marks it so a moment after making it, a program that starts
-/// programs from other threads calls this before them. On Windows the console's own handler
+/// not, such as take locks, write and end the program. On Linux and Android the handler counts the
+/// signal and wakes the thread through a futex, touching no descriptor, as a thread of a table of
+/// descriptors of its own could take it: the work runs once for each signal, those that came
+/// together by kind. On macOS and iOS the wake goes through a pipe: one that finds it full, behind
+/// thousands of signals not yet taken, is dropped, and the work runs fewer times than signals
+/// came; [`stop_signal`] still names the first. No program started later inherits the pipe, which
+/// macOS marks so a moment after making it: a program that starts programs from other threads
+/// calls this before them. On Windows the console's own handler
 /// thread runs it. Once per process; a second call is `AlreadyExists`.
 pub fn on_stop_signal(work: impl Fn(StopSignal) + Send + Sync + 'static) -> io::Result<()> {
     #[cfg(any(unix, windows))]

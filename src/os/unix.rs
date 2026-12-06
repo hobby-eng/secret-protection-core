@@ -19,6 +19,8 @@ use super::{Access, Pages, Region};
 mod child;
 pub(super) mod forks;
 mod inherited;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod relay;
 mod screen;
 mod signals;
 mod terminal;

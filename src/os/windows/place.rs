@@ -10,12 +10,11 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
-use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
@@ -124,7 +123,7 @@ impl Place {
         create_folder(&wide)?;
         let access = DELETE | FILE_LIST_DIRECTORY | READ_CONTROL;
         let held = open_held(&wide, access, FILE_FLAG_OPEN_REPARSE_POINT).and_then(|held| {
-            if keeps_access_lists(&held)? && owned_by_user(&held)? {
+            if keeps_access_lists(&held)? && user_alone(held.as_raw_handle())? {
                 let identity = identity_of(held.as_handle())?;
                 Ok((held, identity))
             } else {
@@ -145,21 +144,25 @@ impl Place {
         }
     }
 
-    /// Gives the staged file the name `name` through its handle, refused where it is taken:
-    /// `false`, as no second name stays.
+    /// Gives the staged file the name `name` through its handle, refused where it is taken: what
+    /// is renamed is the object the handle holds, so no other can take the name.
     pub(crate) fn give_file(
         &self,
         _staged: &Staged,
         file: &std::fs::File,
         name: &OsStr,
-    ) -> io::Result<bool> {
-        rename_held(file.as_raw_handle(), &self.path.join(name)).map(|()| false)
+    ) -> io::Result<crate::os::Given> {
+        rename_held(file.as_raw_handle(), &self.path.join(name)).map(|()| crate::os::Given::Renamed)
     }
 
     /// Gives the staged folder the name `name` through its handle, refused where it is taken.
-    pub(crate) fn give_folder(&self, staged: &Staged, name: &OsStr) -> io::Result<()> {
+    pub(crate) fn give_folder(
+        &self,
+        staged: &Staged,
+        name: &OsStr,
+    ) -> io::Result<crate::os::Given> {
         let held = staged.held.as_ref().ok_or(io::ErrorKind::NotFound)?;
-        rename_held(held.as_raw_handle(), &self.path.join(name))
+        rename_held(held.as_raw_handle(), &self.path.join(name)).map(|()| crate::os::Given::Renamed)
     }
 
     /// The staged folder, held for a writer to fill, refused where its path no longer leads to it.
@@ -302,34 +305,6 @@ fn rename_held(handle: std::os::windows::io::RawHandle, to: &Path) -> io::Result
     Ok(())
 }
 
-/// Whether the owner of what `handle` holds, opened with READ_CONTROL, is this user, as a file
-/// or folder this crate makes is: one made by another user is not.
-fn owned_by_user(handle: &OwnedHandle) -> io::Result<bool> {
-    let (mut owner, mut descriptor) = (ptr::null_mut(), ptr::null_mut());
-    // SAFETY: a live handle; the call allocates the descriptor `owner` points into, freed below.
-    let status = unsafe {
-        GetSecurityInfo(
-            handle.as_raw_handle(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &raw mut owner,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            &raw mut descriptor,
-        )
-    };
-    if status != 0 {
-        return Err(io::Error::from_raw_os_error(
-            i32::try_from(status).unwrap_or(i32::MAX),
-        ));
-    }
-    let owner = super::worker::sid_text(owner);
-    // SAFETY: frees the descriptor allocated above, once.
-    unsafe { LocalFree(descriptor) };
-    Ok(owner? == super::worker::user()?)
-}
-
 /// The volume's serial number and the index on it of what `path` names, a link not followed.
 fn identity_at(path: &Path) -> io::Result<Identity> {
     let held = open_folder(&wide_path(path)?, FILE_READ_ATTRIBUTES)?;
@@ -372,7 +347,7 @@ impl Within {
         create_folder(&wide)?;
         let access = FILE_LIST_DIRECTORY | READ_CONTROL;
         let held = open_folder(&wide, access).and_then(|held| {
-            if keeps_access_lists(&held)? && owned_by_user(&held)? {
+            if keeps_access_lists(&held)? && user_alone(held.as_raw_handle())? {
                 Ok(held)
             } else {
                 Err(not_private())
@@ -417,4 +392,103 @@ impl Left {
             _ => Ok(true),
         }
     }
+}
+/// `path` where each of its names is a plain one: not a device's name, and with no `:`, which
+/// names a stream of a file, whose access list is that file's.
+pub(super) fn plain_path(path: &Path) -> io::Result<()> {
+    let plain = path.components().all(|part| match part {
+        Component::Normal(name) => !device_name(name) && !name.as_encoded_bytes().contains(&b':'),
+        _ => true,
+    });
+    if plain {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a path that names a device or a stream of a file",
+        ))
+    }
+}
+
+/// Whether what `handle`, opened with READ_CONTROL, holds is this user's alone: owned by this user,
+/// its access list protected from what is above it and allowing all to this user and nothing to
+/// anyone else, as this crate makes it.
+pub(super) fn user_alone(handle: std::os::windows::io::RawHandle) -> io::Result<bool> {
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL_SIZE_INFORMATION, AclSizeInformation,
+        DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, GetSecurityDescriptorControl,
+        OWNER_SECURITY_INFORMATION, SE_DACL_PROTECTED,
+    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+    /// ACCESS_ALLOWED_ACE_TYPE of winnt.h.
+    const ALLOWED: u8 = 0;
+    let (mut owner, mut list, mut descriptor) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+    // SAFETY: a live handle; the call allocates the descriptor that `owner` and `list` point
+    // into, freed below.
+    let status = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &raw mut owner,
+            ptr::null_mut(),
+            &raw mut list,
+            ptr::null_mut(),
+            &raw mut descriptor,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(
+            i32::try_from(status).unwrap_or(i32::MAX),
+        ));
+    }
+    let read = || -> io::Result<bool> {
+        let user = super::worker::user()?;
+        if list.is_null() || super::worker::sid_text(owner)? != user {
+            return Ok(false);
+        }
+        let (mut control, mut revision) = (0_u16, 0_u32);
+        // SAFETY: the descriptor read above, and two numbers that live for the call.
+        if unsafe { GetSecurityDescriptorControl(descriptor, &raw mut control, &raw mut revision) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: an all-zero ACL_SIZE_INFORMATION is valid; the call fills it.
+        let mut size: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the list of the descriptor, and a struct of the size given.
+        let sized = unsafe {
+            GetAclInformation(
+                list,
+                (&raw mut size).cast(),
+                size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+        } != 0;
+        if !sized {
+            return Err(io::Error::last_os_error());
+        }
+        if control & SE_DACL_PROTECTED == 0 || size.AceCount != 1 {
+            return Ok(false);
+        }
+        let mut entry = ptr::null_mut();
+        // SAFETY: the list's one entry, which lives with the descriptor.
+        if unsafe { GetAce(list, 0, &raw mut entry) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: every entry begins with an ACE_HEADER, and an allowing one is ACCESS_ALLOWED_ACE.
+        let header = unsafe { &*entry.cast::<ACE_HEADER>() };
+        if header.AceType != ALLOWED {
+            return Ok(false);
+        }
+        // SAFETY: as above; its SID begins at SidStart, within the entry.
+        let allowed = unsafe { &*entry.cast::<ACCESS_ALLOWED_ACE>() };
+        let sid = (&raw const allowed.SidStart).cast_mut().cast();
+        Ok(allowed.Mask & FILE_ALL_ACCESS == FILE_ALL_ACCESS
+            && super::worker::sid_text(sid)? == user)
+    };
+    let alone = read();
+    // SAFETY: frees the descriptor allocated above, once.
+    unsafe { LocalFree(descriptor) };
+    alone
 }

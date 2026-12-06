@@ -31,6 +31,7 @@ use windows_sys::Win32::System::WindowsProgramming::{
 };
 
 use super::Descriptor;
+use super::place::{plain_path, user_alone};
 
 /// The flag of a volume that keeps access lists and integrity labels (winnt.h).
 const FILE_PERSISTENT_ACLS: u32 = 0x8;
@@ -212,9 +213,11 @@ pub(super) fn not_private() -> io::Error {
 /// A new folder at `path` that this user alone may open; `AlreadyExists` where something is
 /// there, and refused, the folder removed, on a volume that keeps no access lists.
 pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
+    plain_path(path)?;
     let name = wide_path(path)?;
     create_folder(&name)?;
-    let kept = open_folder(&name, FILE_LIST_DIRECTORY).and_then(|held| keeps_access_lists(&held));
+    let kept = open_folder(&name, FILE_LIST_DIRECTORY | READ_CONTROL)
+        .and_then(|held| Ok(keeps_access_lists(&held)? && user_alone(held.as_raw_handle())?));
     if kept.as_ref().is_ok_and(|&keeps| keeps) {
         return Ok(());
     }
@@ -233,6 +236,7 @@ pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
 pub(super) fn create_private_file(path: &Path, more: u32) -> io::Result<std::fs::File> {
     use windows_sys::Win32::Foundation::GENERIC_WRITE;
     use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, FILE_ATTRIBUTE_NORMAL};
+    plain_path(path)?;
     let name = wide_path(path)?;
     let descriptor = only_user()?;
     let attributes = descriptor.attributes();
@@ -241,7 +245,7 @@ pub(super) fn create_private_file(path: &Path, more: u32) -> io::Result<std::fs:
     let raw = unsafe {
         CreateFileW(
             name.as_ptr(),
-            GENERIC_WRITE | more,
+            GENERIC_WRITE | READ_CONTROL | more,
             0,
             &raw const attributes,
             CREATE_NEW,
@@ -254,7 +258,11 @@ pub(super) fn create_private_file(path: &Path, more: u32) -> io::Result<std::fs:
     }
     // SAFETY: a handle the call just opened, which nothing else owns.
     let held = unsafe { OwnedHandle::from_raw_handle(raw) };
-    match keeps_access_lists(&held) {
+    // The file made is checked, not the volume alone: a name of a stream of a file that is there
+    // would take that file's access list.
+    let alone =
+        keeps_access_lists(&held).and_then(|keeps| Ok(keeps && user_alone(held.as_raw_handle())?));
+    match alone {
         Ok(true) => Ok(std::fs::File::from(held)),
         kept => {
             drop(held);
@@ -586,16 +594,17 @@ fn registry_text(
 }
 
 /// Whether `path` lies in one of `folders`, each where it really is: links and short names
-/// resolved from the nearest folder of each that exists, letters compared without case.
+/// resolved from the nearest folder of each that exists, letters compared without case. A folder
+/// that cannot be told where it lies counts as holding it.
 fn in_any_of(path: &Path, folders: &[PathBuf]) -> bool {
     let Some(real) = real_location(path) else {
         return false;
     };
     let real = PathBuf::from(real.to_string_lossy().to_lowercase());
-    folders
-        .iter()
-        .filter_map(|folder| real_location(folder))
-        .any(|folder| real.starts_with(folder.to_string_lossy().to_lowercase()))
+    folders.iter().any(|folder| {
+        real_location(folder)
+            .is_none_or(|folder| real.starts_with(folder.to_string_lossy().to_lowercase()))
+    })
 }
 
 /// Where `path` really lies: its nearest folder that exists, resolved, and the rest of it after.

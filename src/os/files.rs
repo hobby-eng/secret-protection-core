@@ -211,6 +211,23 @@ pub(crate) fn private_folder(_path: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+/// What became of the name a save gave.
+#[cfg_attr(
+    not(unix),
+    allow(
+        dead_code,
+        reason = "Windows renames through a handle and never links or loses a name"
+    )
+)]
+pub(crate) enum Given {
+    /// A hard link: the staged name stays, to be removed.
+    Linked,
+    /// A rename: the staged name went with it.
+    Renamed,
+    /// The name leads to something else than what was staged.
+    Replaced,
+}
+
 #[cfg(unix)]
 mod place;
 #[cfg(unix)]
@@ -272,11 +289,15 @@ impl Place {
         _staged: &Staged,
         _file: &std::fs::File,
         _name: &std::ffi::OsStr,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Given> {
         match *self {}
     }
 
-    pub(crate) fn give_folder(&self, _staged: &Staged, _name: &std::ffi::OsStr) -> io::Result<()> {
+    pub(crate) fn give_folder(
+        &self,
+        _staged: &Staged,
+        _name: &std::ffi::OsStr,
+    ) -> io::Result<Given> {
         match *self {}
     }
 

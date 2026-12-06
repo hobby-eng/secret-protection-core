@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::os::{Left, Place, Staged, Within};
+use crate::os::{Given, Left, Place, Staged, Within};
 
 /// Why a save published nothing, or what it left behind.
 #[non_exhaustive]
@@ -30,6 +30,11 @@ pub enum PublishError {
         /// Why the save failed.
         cause: Box<PublishError>,
     },
+    /// What took the name is not what the save made: someone who can change the folder's entries
+    /// put something else at the staged name before it was given, or at the name since. It stays
+    /// there, as nothing of another is removed; what the save wrote, private, may lie elsewhere in
+    /// the folder.
+    Replaced(PathBuf),
     /// The file was published, whole, but the second name it was staged under, a link to the
     /// same file, could not be removed.
     LeftStagingLink {
@@ -47,6 +52,11 @@ impl std::fmt::Display for PublishError {
                 write!(f, "{} exists already; nothing was replaced", path.display())
             }
             Self::Stopped => f.write_str("a stop signal came; nothing was saved"),
+            Self::Replaced(path) => write!(
+                f,
+                "{} leads to something else than what the save made",
+                path.display()
+            ),
             Self::Io(error) => write!(f, "nothing was saved: {error}"),
             Self::LeftCopy { staging, cause } => {
                 write!(f, "{cause}; its staged copy stays at {}", staging.display())
@@ -73,21 +83,29 @@ impl From<io::Error> for PublishError {
 /// and, on Unix, the folder it lies in, held open.
 static STAGED: Mutex<Vec<Left>> = Mutex::new(Vec::new());
 
-fn note(place: &Place, staged: &Staged) {
-    if let (Ok(left), Ok(mut noted)) = (place.left(staged), STAGED.lock()) {
-        noted.push(left);
-    }
+/// Records what was staged for [`remove_left`], before the save goes on with it: a save whose
+/// record cannot be held does not go on.
+fn note(place: &Place, staged: &Staged) -> io::Result<()> {
+    let left = place.left(staged)?;
+    STAGED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(left);
+    Ok(())
 }
 
 fn forget(path: &Path) {
-    if let Ok(mut staged) = STAGED.lock() {
-        staged.retain(|noted| noted.path() != path);
-    }
+    STAGED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|noted| noted.path() != path);
 }
 
 /// The folder a save stages, which [`publish_new_folder`]'s writer fills: each file and folder it
-/// makes is made new and private in this folder itself, held open, never through a path that
-/// another process could point elsewhere.
+/// makes is made new and private in this folder. On Unix through the folder itself, held open,
+/// never through a path that another process could point elsewhere; on Windows in the path
+/// Windows gives the folder held, which with the folders above it no one may move meanwhile, and
+/// whose access list allows this user alone.
 pub struct StagedFolder(Within);
 
 impl StagedFolder {
@@ -155,8 +173,10 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 /// Writes a new private file at `path` that `write` fills, and nothing at `path` unless all of it
 /// went through: `write` fills a file staged beside it, made new and private and flushed to the
 /// disk, which then takes the name without replacing anything, or the save is refused. The
-/// folder of `path` is held open throughout, and on Unix it and every folder above it must be
-/// ones only the user and the system may change. The docs (Save files) tell each step.
+/// folder of `path` is held open throughout, and every step goes through it, never a path looked
+/// up again: the folders above need not be trusted. Where others may change that folder's
+/// entries, the name is checked once given: [`PublishError::Replaced`] where it leads to something
+/// else. The docs (Save files) tell each step.
 pub fn publish_new_file(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
@@ -181,11 +201,16 @@ pub fn publish_new_file(
     };
     match published {
         Err(failure) => Err(after_failure(&place, &staged, failure)),
-        Ok(false) => {
+        Ok(Given::Renamed) => {
             forget(&place.path_of(&staged));
             Ok(())
         }
-        Ok(true) => match remove_staged(&place, &staged) {
+        // Nothing is removed: what is at either name is not this save's.
+        Ok(Given::Replaced) => {
+            forget(&place.path_of(&staged));
+            Err(PublishError::Replaced(path.to_owned()))
+        }
+        Ok(Given::Linked) => match remove_staged(&place, &staged) {
             Ok(()) => Ok(()),
             Err(_) => Err(PublishError::LeftStagingLink {
                 saved: path.to_owned(),
@@ -214,17 +239,27 @@ pub fn publish_new_folder<T>(
         .within(&staged)
         .and_then(|within| write(&StagedFolder(within)));
     std::mem::forget(guard);
-    let result = written
+    let given = written
         .map_err(PublishError::Io)
         .and_then(|value| stopped().map(|()| value))
-        .and_then(|value| match place.give_folder(&staged, &name) {
-            Ok(()) => {
-                forget(&place.path_of(&staged));
-                Ok(value)
-            }
-            Err(error) => Err(taken_or(error, target)),
+        .and_then(|value| {
+            place
+                .give_folder(&staged, &name)
+                .map(|given| (value, given))
+                .map_err(|error| taken_or(error, target))
         });
-    result.map_err(|failure| after_failure(&place, &staged, failure))
+    match given {
+        Err(failure) => Err(after_failure(&place, &staged, failure)),
+        Ok((value, Given::Renamed | Given::Linked)) => {
+            forget(&place.path_of(&staged));
+            Ok(value)
+        }
+        // Nothing is removed: what is at the name is not this save's.
+        Ok((_, Given::Replaced)) => {
+            forget(&place.path_of(&staged));
+            Err(PublishError::Replaced(target.to_owned()))
+        }
+    }
 }
 
 /// Removes every staged file and folder that a save has not removed, for a process about to end
@@ -232,11 +267,14 @@ pub fn publish_new_folder<T>(
 /// what was staged there is left alone and returned, as the copy may lie elsewhere now; one whose
 /// removal failed stays recorded, for a later call.
 pub fn remove_left() -> Vec<PathBuf> {
-    let staged = STAGED.lock().map(|mut staged| std::mem::take(&mut *staged));
-    let (left, again) = remove_listed(staged.unwrap_or_default());
-    if let Ok(mut staged) = STAGED.lock() {
-        staged.extend(again);
-    }
+    let held = || {
+        STAGED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let staged = std::mem::take(&mut *held());
+    let (left, again) = remove_listed(staged);
+    held().extend(again);
     left
 }
 
@@ -326,12 +364,18 @@ fn staged_name(name: &OsStr) -> OsString {
     staged
 }
 
+/// Closes `file`, before what was staged is removed.
+fn close(_file: File) {}
+
 /// A new private file staged beside `name` in `place`, recorded until it is removed.
 fn staged_file(place: &Place, name: &OsStr) -> Result<(File, Staged), PublishError> {
     loop {
         match place.new_file(&staged_name(name)) {
             Ok((file, staged)) => {
-                note(place, &staged);
+                if let Err(error) = note(place, &staged) {
+                    close(file);
+                    return Err(after_failure(place, &staged, PublishError::Io(error)));
+                }
                 return Ok((file, staged));
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -345,7 +389,9 @@ fn staged_folder(place: &Place, name: &OsStr) -> Result<Staged, PublishError> {
     loop {
         match place.new_folder(&staged_name(name)) {
             Ok(staged) => {
-                note(place, &staged);
+                if let Err(error) = note(place, &staged) {
+                    return Err(after_failure(place, &staged, PublishError::Io(error)));
+                }
                 return Ok(staged);
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}

@@ -15,10 +15,6 @@ use crate::signals::{StopSignal, Suspend};
 
 /// The command this process waits for, which the stop signals are passed on to; 0 for none.
 static COMMAND: AtomicI32 = AtomicI32::new(0);
-/// The command's pidfd on Linux and Android, which names that process itself, not its number;
-/// -1 where there is none, and the signals go by the number.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-static COMMAND_FD: AtomicI32 = AtomicI32::new(-1);
 /// SA_NOCLDWAIT, by which the system reaps children by itself.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const NO_CHILD_WAIT: libc::c_int = 0x2;
@@ -26,8 +22,10 @@ const NO_CHILD_WAIT: libc::c_int = 0x2;
 const NO_CHILD_WAIT: libc::c_int = libc::SA_NOCLDWAIT;
 /// Handlers between reading the command and sending to it: the command is reaped only once none
 /// is.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 static PASSING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The write end of the pipe that wakes the thread of `on_stop_signal`; -1 before it is made.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 static WAKE: AtomicI32 = AtomicI32::new(-1);
 /// What SIGTSTP does, as `Suspend`'s index: 0 a request, 1 as SIGINT.
 static SUSPEND_MODE: AtomicU8 = AtomicU8::new(0);
@@ -59,6 +57,17 @@ fn signal_of(number: libc::c_int) -> Option<StopSignal> {
 /// set its own handlers takes it; whether there was a command. Its number stays its own until
 /// this process reaps it, which it does only after it forgot it.
 fn pass_on(number: libc::c_int) -> bool {
+    // On Linux and Android a thread of this process passes them on: no descriptor here.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    return super::relay::pass_on(number);
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    pass_by_number(number)
+}
+
+/// [`pass_on`] by the command's number, where a thread shares the process's one table of
+/// descriptors.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn pass_by_number(number: libc::c_int) -> bool {
     PASSING.fetch_add(1, Ordering::SeqCst);
     let command = COMMAND.load(Ordering::SeqCst);
     if command > 0 {
@@ -69,26 +78,10 @@ fn pass_on(number: libc::c_int) -> bool {
     command > 0
 }
 
-/// Sends `number` to the command `command`: through its pidfd where it has one, else by its
-/// number, which stays its own while this process leaves it unreaped. Safe in a handler.
+/// Sends `number` to the command `command` by its number, which stays its own while this process
+/// leaves it unreaped. Safe in a handler.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn send(command: libc::pid_t, number: libc::c_int) {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        let fd = COMMAND_FD.load(Ordering::SeqCst);
-        if fd >= 0 {
-            // SAFETY: pidfd_send_signal takes a descriptor, a number, no siginfo and no flags.
-            unsafe {
-                libc::syscall(
-                    libc::SYS_pidfd_send_signal,
-                    fd,
-                    number,
-                    std::ptr::null::<libc::siginfo_t>(),
-                    0,
-                )
-            };
-            return;
-        }
-    }
     // SAFETY: kill takes integers.
     unsafe { libc::kill(command, number) };
 }
@@ -113,36 +106,17 @@ pub(crate) fn children_kept() -> io::Result<()> {
     Ok(())
 }
 
-/// The pidfd of `id` where it is this process's own child, not yet reaped: `Ok(None)` where the
-/// system gives none, an error where the number is no longer this process's child.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn command_fd(id: libc::pid_t) -> io::Result<Option<libc::c_int>> {
-    // SAFETY: pidfd_open takes a number and flags; the descriptor is closed or kept below.
-    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
-    // A descriptor fits a c_int; -1 stands for any failure.
-    let fd = libc::c_int::try_from(opened).unwrap_or(-1);
-    if fd < 0 {
-        return Ok(None);
-    }
-    // SAFETY: a zeroed siginfo_t is valid to write into; WNOWAIT reaps nothing.
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let flags = libc::WEXITED | libc::WSTOPPED | libc::WNOHANG | libc::WNOWAIT;
-    let waited = libc::id_t::try_from(fd).map_or(-1, |idt| {
-        // SAFETY: waitid takes integers and the struct above.
-        unsafe { libc::waitid(libc::P_PIDFD, idt, &raw mut info, flags) }
-    });
-    if waited == 0 {
-        return Ok(Some(fd));
-    }
-    let error = io::Error::last_os_error();
-    // SAFETY: the descriptor opened above, closed once.
-    unsafe { libc::close(fd) };
-    Err(error)
+/// Wakes the thread of `on_stop_signal` with the signal's index: on Linux and Android through a
+/// futex, elsewhere through its pipe, which drops it where full, a wake being on its way already.
+fn wake(signal: StopSignal) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    super::relay::wake(signal);
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    wake_by_pipe(signal);
 }
 
-/// Wakes the thread of `on_stop_signal` with the signal's index; a full pipe drops it, a wake
-/// being on its way already.
-fn wake(signal: StopSignal) {
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn wake_by_pipe(signal: StopSignal) {
     let end = WAKE.load(Ordering::SeqCst);
     if end >= 0 {
         let byte = signal.index();
@@ -315,35 +289,25 @@ pub(crate) fn stop_job() {
 }
 
 /// Passes the stop signals on to `command` from now, none after `None`; a signal that came
-/// before, which no handler could pass on, goes to it at once.
-pub(crate) fn pass_stop_signals_to(command: Option<u32>) {
+/// before, which no handler could pass on, goes to it at once. On Linux and Android an error where
+/// no relay can be held for the command (see `relay`).
+pub(crate) fn pass_stop_signals_to(command: Option<u32>) -> io::Result<()> {
     let id = command.and_then(|id| libc::pid_t::try_from(id).ok());
-    // The pidfd first, so that a handler that finds the number finds it too; a number no longer
-    // this process's child takes no signal.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    let id = id.filter(|&id| match command_fd(id) {
-        Ok(fd) => {
-            COMMAND_FD.store(fd.unwrap_or(-1), Ordering::SeqCst);
-            true
-        }
-        Err(_) => false,
-    });
+    match id {
+        Some(id) => super::relay::start(id)?,
+        None => super::relay::stop(),
+    }
     COMMAND.store(id.unwrap_or(0), Ordering::SeqCst);
     // A handler of another thread that read the old number sends to it before it is reaped.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     while command.is_none() && PASSING.load(Ordering::SeqCst) != 0 {
         std::thread::yield_now();
-    }
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    if command.is_none() {
-        let fd = COMMAND_FD.swap(-1, Ordering::SeqCst);
-        if fd >= 0 {
-            // SAFETY: the pidfd this module opened, which no handler uses any longer.
-            unsafe { libc::close(fd) };
-        }
     }
     if let Some(signal) = crate::signals::stop_signal() {
         pass_on(number_of(signal));
     }
+    Ok(())
 }
 
 /// Waits until `command`, a child of this process, ends, and leaves it to be reaped; a stop of it
@@ -386,20 +350,58 @@ pub(crate) fn wait_unreaped(command: u32) -> io::Result<()> {
         }
         stop_job();
         // Continued with this job: the command, which may lie in a group of its own, too.
-        let command = COMMAND.load(Ordering::SeqCst);
-        if command > 0 {
-            send(command, libc::SIGCONT);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        super::relay::continue_command();
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let command = COMMAND.load(Ordering::SeqCst);
+            if command > 0 {
+                send(command, libc::SIGCONT);
+            }
         }
     }
 }
 
 /// Starts the thread that runs `work` with each signal the handlers wake it for.
 pub(crate) fn on_stop_signal(work: Box<dyn Fn(StopSignal) + Send + Sync>) -> io::Result<()> {
-    use std::os::fd::{AsRawFd, IntoRawFd};
     let taken = || io::Error::new(io::ErrorKind::AlreadyExists, "a stop thread runs already");
     if WORK.get().is_some() {
         return Err(taken());
     }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if STARTED.swap(true, Ordering::SeqCst) {
+            return Err(taken());
+        }
+        super::relay::forget_woken();
+        let started = std::thread::Builder::new()
+            .name("stop-signals".to_owned())
+            .spawn(|| {
+                super::relay::run_woken(&|signal| {
+                    if let Some(work) = WORK.get() {
+                        work(signal);
+                    }
+                })
+            });
+        if let Err(error) = started {
+            STARTED.store(false, Ordering::SeqCst);
+            return Err(error);
+        }
+        WORK.set(work).map_err(|_| taken())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    on_stop_signal_by_pipe(work, taken)
+}
+
+/// [`on_stop_signal`] with a pipe that wakes its thread, where every thread shares the process's one
+/// table of descriptors.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn on_stop_signal_by_pipe(
+    work: Box<dyn Fn(StopSignal) + Send + Sync>,
+    taken: impl Fn() -> io::Error,
+) -> io::Result<()> {
+    use std::os::fd::{AsRawFd, IntoRawFd};
     let (reader, writer) = closed_on_exec_pipe()?;
     // SAFETY: fcntl takes integers on this process's own descriptor: a write never blocks.
     if unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
