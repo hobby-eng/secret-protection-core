@@ -1,10 +1,10 @@
 # Test coverage
 
-The Linux x86-64 run on 2026-12-06 covered **90.60%** (11,040 of 12,186 measured source lines), 90.07% of the regions and 92.05% of the functions. All 310 checks that ran passed (207 unit tests, 56 isolation checks, 17 secret-memory checks, 25 worker checks and 5 documentation tests).
+The Linux x86-64 run on 2026-12-06 covered **90.76%** (11,260 of 12,407 measured source lines), 90.16% of the regions and 92.21% of the functions. All 313 checks that ran passed (210 unit tests, 56 isolation checks, 17 secret-memory checks, 25 worker checks and 5 documentation tests).
 
 ## Measurement
 
-Rust 1.100.1 and cargo-llvm-cov 0.9.1 measured the source of version 0.4.0, with two test threads. The SHA-256 of its measured input manifest is `c20f9a3dff5161cff18bf96da32eb0a4ba4256f0d953a9d87a3c0827b1acf21f` (87 files), which names that source exactly. LLVM reported mismatched profile data for 12 functions. The isolation check that aborts a release build of `examples/abort_on_panic.rs` on a panic ran too, given that build in `SECRET_PROTECTION_CORE_ABORT_EXAMPLE`, as CI makes it in a step of its own.
+Rust 1.100.1 and cargo-llvm-cov 0.9.1 measured the source of version 0.4.0, with two test threads. The SHA-256 of its measured input manifest is `f700320488b50a3da484f4674445fe8464af13a100e0c4f40b8f5ee674abee7e` (87 files), which names that source exactly. LLVM reported mismatched profile data for 12 functions. The isolation check that aborts a release build of `examples/abort_on_panic.rs` on a panic ran too, given that build in `SECRET_PROTECTION_CORE_ABORT_EXAMPLE`, as CI makes it in a step of its own.
 
 ## Scope and exclusions
 
@@ -54,7 +54,7 @@ git ls-files -- 'src/*.rs' 'tests/*.rs' Cargo.toml Cargo.lock rust-toolchain.tom
 | -------------------------------- | ------------: | -------------: | -------: |
 | `src/awake.rs`                   |             0 |             10 |    0.00% |
 | `src/channels.rs`                |            54 |             61 |   88.52% |
-| `src/command.rs`                 |            85 |             94 |   90.43% |
+| `src/command.rs`                 |           103 |            108 |   95.37% |
 | `src/display.rs`                 |           152 |            152 |  100.00% |
 | `src/files.rs`                   |           426 |            493 |   86.41% |
 | `src/input.rs`                   |           470 |            480 |   97.92% |
@@ -76,12 +76,12 @@ git ls-files -- 'src/*.rs' 'tests/*.rs' Cargo.toml Cargo.lock rust-toolchain.tom
 | `src/os/registers.rs`            |           176 |            242 |   72.73% |
 | `src/os/typed.rs`                |           167 |            170 |   98.24% |
 | `src/os/unix.rs`                 |           470 |            526 |   89.35% |
-| `src/os/unix/child.rs`           |           126 |            147 |   85.71% |
+| `src/os/unix/child.rs`           |           127 |            155 |   81.94% |
 | `src/os/unix/forks.rs`           |            23 |             23 |  100.00% |
 | `src/os/unix/inherited.rs`       |            89 |             98 |   90.82% |
-| `src/os/unix/relay.rs`           |           186 |            210 |   88.57% |
+| `src/os/unix/relay.rs`           |           278 |            313 |   88.82% |
 | `src/os/unix/screen.rs`          |           542 |            641 |   84.56% |
-| `src/os/unix/signals.rs`         |           142 |            244 |   58.20% |
+| `src/os/unix/signals.rs`         |           231 |            315 |   73.33% |
 | `src/os/unix/terminal.rs`        |          1188 |           1328 |   89.46% |
 | `src/os/unix/worker.rs`          |           360 |            415 |   86.75% |
 | `src/protect.rs`                 |           633 |            639 |   99.06% |
@@ -92,9 +92,9 @@ git ls-files -- 'src/*.rs' 'tests/*.rs' Cargo.toml Cargo.lock rust-toolchain.tom
 | `src/protect/read.rs`            |           110 |            122 |   90.16% |
 | `src/protect/strict.rs`          |           274 |            293 |   93.52% |
 | `src/protect/vec.rs`             |           230 |            258 |   89.15% |
-| `src/screen.rs`                  |           473 |            522 |   90.61% |
+| `src/screen.rs`                  |           475 |            525 |   90.48% |
 | `src/signals.rs`                 |            93 |            104 |   89.42% |
 | `src/stack.rs`                   |           425 |            444 |   95.72% |
 | `src/swap.rs`                    |           631 |            685 |   92.12% |
 | `src/terminal_filter.rs`         |           316 |            327 |   96.64% |
-| `src/worker.rs`                  |           339 |            364 |   93.13% |
+| `src/worker.rs`                  |           357 |            386 |   92.49% |
