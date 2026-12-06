@@ -417,10 +417,21 @@ fn censuses_while_a_read_waits_leave_few_threads() {
     first.release();
     more.into_iter().for_each(WaitingRead::release);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !open_channels().unwrap().complete {
+    loop {
+        let census = open_channels().unwrap();
+        if census.complete {
+            break;
+        }
+        let unknown: Vec<_> = census
+            .channels
+            .iter()
+            .filter(|channel| channel.kind == secret_protection_core::ChannelKind::Unknown)
+            .collect();
         assert!(
             Instant::now() < deadline,
-            "no whole census once the reads ended"
+            "no whole census once the reads ended: {} threads, {before} before; unknown {unknown:?}; \
+             {census:?}",
+            threads_of(own)
         );
         std::thread::sleep(Duration::from_millis(100));
     }
