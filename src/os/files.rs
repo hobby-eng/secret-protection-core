@@ -7,14 +7,14 @@
 )]
 
 use std::io;
+#[cfg(target_os = "macos")]
+use std::os::fd::AsRawFd;
 use std::path::Path;
 #[cfg(unix)]
 use std::{
-    ffi::{CStr, CString, OsStr, OsString},
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    ffi::{CStr, CString, OsStr},
     os::unix::ffi::OsStrExt,
     os::unix::fs::MetadataExt,
-    path::PathBuf,
 };
 
 #[cfg(unix)]
@@ -198,14 +198,8 @@ fn not_private() -> io::Error {
     )
 }
 
-/// The refusal of a staged name that no longer leads to what was staged.
-#[cfg(unix)]
-fn moved() -> io::Error {
-    io::Error::other("a name of the save no longer leads to what the save made")
-}
-
 #[cfg(windows)]
-pub(crate) use super::windows::{Place, Staged, private_file, private_folder};
+pub(crate) use super::windows::{Left, Place, Staged, Within, private_file, private_folder};
 
 #[cfg(not(any(unix, windows)))]
 pub(crate) fn private_file(_path: &Path) -> io::Result<std::fs::File> {
@@ -217,198 +211,27 @@ pub(crate) fn private_folder(_path: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-/// The folder a save goes into, held open from the save's start to its end: every name the save
-/// makes, checks, gives and removes lies in this one folder, never in one a path leads to later.
-#[cfg(unix)]
-pub(crate) struct Place {
-    folder: std::fs::File,
-    path: PathBuf,
-}
-
-/// A file or folder that a save staged in its place: its name there, and the object made.
-#[cfg(unix)]
-pub(crate) struct Staged {
-    name: CString,
-    identity: (u64, u64),
-}
-
-/// Opens `name` in the folder `dir` with `flags`, closed on `exec`; a new file gets mode 0600.
-#[cfg(unix)]
-fn open_at(dir: libc::c_int, name: &CStr, flags: libc::c_int) -> io::Result<std::fs::File> {
-    let mode: libc::c_uint = 0o600;
-    // SAFETY: a C string that lives for the call; the mode is read only with O_CREAT.
-    let raw = unsafe { libc::openat(dir, name.as_ptr(), flags | libc::O_CLOEXEC, mode) };
-    if raw < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: a descriptor the call just opened, which nothing else owns.
-    Ok(std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw) }))
-}
-
-/// How a folder or a name is held to be looked at: on Linux by its place alone, which reads
-/// nothing and is so open even where Landlock lets nothing be read.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const LOOK: libc::c_int = libc::O_PATH | libc::O_NOFOLLOW;
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-const LOOK: libc::c_int = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-
-/// Whether no one but this user and the system may change what the folder `found` holds: owned
-/// by the user or by root, on Android by a user of the system too, and writable by no one else
-/// unless sticky, where only an entry's owner moves it. Its group may write where the group is
-/// the user's own, as systems that give each user a group of the same number make it.
-#[cfg(unix)]
-fn trusted(found: &std::fs::Metadata) -> bool {
-    // SAFETY: geteuid and getegid take nothing and answer.
-    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
-    // Android's users below 10000, and its groups root and system, are the system's own.
-    let system_user = |id: u32| id == 0 || (cfg!(target_os = "android") && id < 10_000);
-    let system_group = |id: u32| id == 0 || (cfg!(target_os = "android") && id == 1000);
-    let (mode, sticky) = (found.mode(), found.mode() & 0o1000 != 0);
-    let own_group = found.gid() == group && group == user;
-    found.is_dir()
-        && (found.uid() == user || system_user(found.uid()))
-        && (sticky || mode & 0o002 == 0)
-        && (sticky || mode & 0o020 == 0 || own_group || system_group(found.gid()))
+/// What became of the name a save gave.
+#[cfg_attr(
+    not(unix),
+    allow(
+        dead_code,
+        reason = "Windows renames through a handle and never links or loses a name"
+    )
+)]
+pub(crate) enum Given {
+    /// A hard link: the staged name stays, to be removed.
+    Linked,
+    /// A rename: the staged name went with it.
+    Renamed,
+    /// The look at the name did not find what was staged there: something else, or a failed look.
+    Replaced,
 }
 
 #[cfg(unix)]
-impl Place {
-    /// Holds the folder of `target`, and gives the name that `target` takes in it. That folder
-    /// and every folder above it must be ones that no one but this user and the system may
-    /// change, so that no one else can move what a save makes or writes beneath them:
-    /// `PermissionDenied` otherwise.
-    pub(crate) fn of(target: &Path) -> io::Result<(Self, OsString)> {
-        let name = target
-            .file_name()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
-        let parent = target
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let path = std::fs::canonicalize(parent)?;
-        let folder = open_at(libc::AT_FDCWD, &c_path(&path)?, LOOK | libc::O_DIRECTORY)?;
-        let held = folder.metadata()?;
-        for (at, above) in path.ancestors().enumerate() {
-            let found = std::fs::symlink_metadata(above)?;
-            if at == 0 && (found.dev(), found.ino()) != (held.dev(), held.ino()) {
-                return Err(moved());
-            }
-            if !trusted(&found) {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!(
-                        "others may change {}: what is saved beneath it would not stay private",
-                        above.display()
-                    ),
-                ));
-            }
-        }
-        Ok((Self { folder, path }, name.to_owned()))
-    }
-
-    fn dir(&self) -> libc::c_int {
-        self.folder.as_raw_fd()
-    }
-
-    /// The path of what was staged, for a writer that fills a folder by its path.
-    pub(crate) fn path_of(&self, staged: &Staged) -> PathBuf {
-        self.path.join(OsStr::from_bytes(staged.name.to_bytes()))
-    }
-
-    /// A new private file named `name` in the place, as [`private_file`] makes one.
-    pub(crate) fn new_file(&self, name: &OsStr) -> io::Result<(std::fs::File, Staged)> {
-        let name = c_name(name)?;
-        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
-        let file = open_at(self.dir(), &name, flags)?;
-        match file.metadata() {
-            Ok(made) if own_alone(&made, 0o600) && !past_the_mode(&file) => {
-                let identity = (made.dev(), made.ino());
-                Ok((file, Staged { name, identity }))
-            }
-            made => {
-                drop(file);
-                // SAFETY: a C string that lives for the call; removes the file made above.
-                unsafe { libc::unlinkat(self.dir(), name.as_ptr(), 0) };
-                Err(made.err().unwrap_or_else(not_private))
-            }
-        }
-    }
-
-    /// A new private folder named `name` in the place, as [`private_folder`] makes one.
-    pub(crate) fn new_folder(&self, name: &OsStr) -> io::Result<Staged> {
-        let name = c_name(name)?;
-        // SAFETY: a C string that lives for the call.
-        if unsafe { libc::mkdirat(self.dir(), name.as_ptr(), 0o700) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
-        let made = open_at(self.dir(), &name, flags)
-            .and_then(|folder| Ok((folder.metadata()?, past_the_mode(&folder))));
-        match made {
-            Ok((made, false)) if made.is_dir() && own_alone(&made, 0o700) => {
-                let identity = (made.dev(), made.ino());
-                Ok(Staged { name, identity })
-            }
-            made => {
-                // SAFETY: as above; removes the empty folder made above.
-                unsafe { libc::unlinkat(self.dir(), name.as_ptr(), libc::AT_REMOVEDIR) };
-                Err(made.err().unwrap_or_else(not_private))
-            }
-        }
-    }
-
-    /// What the staged name leads to now, refused where it is no longer what was staged.
-    fn still(&self, staged: &Staged) -> io::Result<std::fs::Metadata> {
-        let found = open_at(self.dir(), &staged.name, LOOK)?.metadata()?;
-        if (found.dev(), found.ino()) == staged.identity {
-            Ok(found)
-        } else {
-            Err(moved())
-        }
-    }
-
-    /// Gives the staged file the name `name` by a hard link, which a taken name refuses: `true`,
-    /// its staged name stays to be removed. Where the file system has no hard links, or a sandbox
-    /// refuses them, by a rename that refuses a taken name: `false`.
-    pub(crate) fn give_file(
-        &self,
-        staged: &Staged,
-        _file: &std::fs::File,
-        name: &OsStr,
-    ) -> io::Result<bool> {
-        self.still(staged)?;
-        let to = c_name(name)?;
-        // SAFETY: C strings that live for the call; flags 0 follow no link.
-        if unsafe { libc::linkat(self.dir(), staged.name.as_ptr(), self.dir(), to.as_ptr(), 0) }
-            == 0
-        {
-            return Ok(true);
-        }
-        let error = io::Error::last_os_error();
-        if !no_hard_links(&error) {
-            return Err(error);
-        }
-        renameat_new(self.dir(), &staged.name, self.dir(), &to).map(|()| false)
-    }
-
-    /// Gives the staged folder the name `name`, refused where it is taken.
-    pub(crate) fn give_folder(&self, staged: &Staged, name: &OsStr) -> io::Result<()> {
-        self.still(staged)?;
-        renameat_new(self.dir(), &staged.name, self.dir(), &c_name(name)?)
-    }
-
-    /// Removes what was staged, where its name still leads to it; `NotFound` where it is gone.
-    pub(crate) fn remove(&self, staged: &Staged) -> io::Result<()> {
-        if self.still(staged)?.is_dir() {
-            return std::fs::remove_dir_all(self.path_of(staged));
-        }
-        // SAFETY: a C string that lives for the call.
-        if unsafe { libc::unlinkat(self.dir(), staged.name.as_ptr(), 0) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-}
+mod place;
+#[cfg(unix)]
+pub(crate) use place::{Left, Place, Staged, Within};
 
 /// Whether a link failed because the file system has no hard links, such as FAT and exFAT, or a
 /// sandbox refuses them, as macOS's isolation does.
@@ -426,12 +249,18 @@ fn no_hard_links(error: &io::Error) -> bool {
         .is_some_and(|code| codes.contains(&code))
 }
 
-/// No save on a system with no files of its own.
+/// No save on a system with no files of its own: none of these is ever made.
 #[cfg(not(any(unix, windows)))]
-pub(crate) struct Place;
+pub(crate) enum Place {}
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) struct Staged;
+pub(crate) enum Staged {}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) enum Within {}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) enum Left {}
 
 #[cfg(not(any(unix, windows)))]
 impl Place {
@@ -440,15 +269,31 @@ impl Place {
     }
 
     pub(crate) fn path_of(&self, _staged: &Staged) -> std::path::PathBuf {
-        std::path::PathBuf::new()
+        match *self {}
     }
 
-    pub(crate) fn new_file(&self, _name: &std::ffi::OsStr) -> io::Result<(std::fs::File, Staged)> {
-        Err(io::ErrorKind::Unsupported.into())
+    pub(crate) fn new_file(
+        &self,
+        _container: &std::ffi::OsStr,
+        _name: &std::ffi::OsStr,
+    ) -> io::Result<(std::fs::File, Staged)> {
+        match *self {}
     }
 
-    pub(crate) fn new_folder(&self, _name: &std::ffi::OsStr) -> io::Result<Staged> {
-        Err(io::ErrorKind::Unsupported.into())
+    pub(crate) fn new_folder(
+        &self,
+        _container: &std::ffi::OsStr,
+        _name: &std::ffi::OsStr,
+    ) -> io::Result<Staged> {
+        match *self {}
+    }
+
+    pub(crate) fn finish(&self, _staged: &Staged) -> io::Result<()> {
+        match *self {}
+    }
+
+    pub(crate) fn within(&self, _staged: &Staged) -> io::Result<Within> {
+        match *self {}
     }
 
     pub(crate) fn give_file(
@@ -456,15 +301,49 @@ impl Place {
         _staged: &Staged,
         _file: &std::fs::File,
         _name: &std::ffi::OsStr,
-    ) -> io::Result<bool> {
-        Err(io::ErrorKind::Unsupported.into())
+    ) -> io::Result<Given> {
+        match *self {}
     }
 
-    pub(crate) fn give_folder(&self, _staged: &Staged, _name: &std::ffi::OsStr) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
+    pub(crate) fn give_folder(
+        &self,
+        _staged: &Staged,
+        _name: &std::ffi::OsStr,
+    ) -> io::Result<Given> {
+        match *self {}
     }
 
     pub(crate) fn remove(&self, _staged: &Staged) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
+        match *self {}
+    }
+
+    pub(crate) fn left(&self, _staged: &Staged) -> io::Result<Left> {
+        match *self {}
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+impl Within {
+    pub(crate) fn path(&self) -> &Path {
+        match *self {}
+    }
+
+    pub(crate) fn new_file(&self, _name: &std::ffi::OsStr) -> io::Result<std::fs::File> {
+        match *self {}
+    }
+
+    pub(crate) fn new_folder(&self, _name: &std::ffi::OsStr) -> io::Result<Self> {
+        match *self {}
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+impl Left {
+    pub(crate) fn path(&self) -> &Path {
+        match *self {}
+    }
+
+    pub(crate) fn remove(&self) -> io::Result<bool> {
+        match *self {}
     }
 }

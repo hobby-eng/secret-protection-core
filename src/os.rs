@@ -34,7 +34,9 @@ pub(crate) use windows::on_held_stack;
 #[cfg(windows)]
 pub(crate) use windows::stack_end;
 
-pub(crate) use files::{Place, Staged, private_file, private_folder, rename_new};
+pub(crate) use files::{
+    Given, Left, Place, Staged, Within, private_file, private_folder, rename_new,
+};
 #[cfg(any(unix, windows))]
 pub(crate) use kept::clear as give_back_kept;
 pub(crate) use registers::clear_registers;
@@ -129,7 +131,8 @@ pub(crate) use unix::{
 };
 #[cfg(unix)]
 pub(crate) use unix::{
-    handle_stop_signals, on_stop_signal, pass_stop_signals_to, stop_job, wait_unreaped,
+    children_kept, command_starting, handle_stop_signals, on_stop_signal, pass_stop_signals_to,
+    stop_job, wait_unreaped,
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use unix::{screen_pause, stop_output_for_test};

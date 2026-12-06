@@ -87,7 +87,7 @@ pub(crate) use console::{
 };
 pub(crate) use folder::{Folder, private_file, private_folder, wide_path};
 pub(crate) use memory::memory_figures;
-pub(crate) use place::{Place, Staged};
+pub(crate) use place::{Left, Place, Staged, Within};
 pub(crate) use signals::{handle_stop_signals, on_stop_signal, pass_stop_signals_to};
 pub(crate) use worker::{WorkerProcess, leave_terminal, starts_clean, worker_streams};
 
@@ -340,7 +340,7 @@ pub(crate) fn enter(options: Options) -> Isolation {
 
 /// As [`enter`], granting `folders`: low integrity writes where their low label allows it, so
 /// the grant holds where the process is low and each folder is still the new, empty, labelled one
-/// made. Other low-labelled places stay writable too.
+/// made, its access list and label read again. Other low-labelled places stay writable too.
 pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder]) -> Isolation {
     let granted = match folders {
         [] => Outcome::NotRequested,

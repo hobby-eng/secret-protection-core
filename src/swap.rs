@@ -84,11 +84,12 @@ pub enum NoSwap {
 }
 
 /// On Linux, where the process's group lets it use swap, starts this program again with its
-/// arguments in a scope of the user's systemd that allows it none (`systemd-run --user --scope
-/// -p MemorySwapMax=0`), with the variable `marker` set, a name of the program's own; started
-/// again, it says what holds there. Call it first in `main`: the process is replaced, and what it
-/// held or had not written out goes. Where it cannot, it says why. [`unencrypted_swap`] then tells
-/// what swap may still take.
+/// arguments in a scope of the user's systemd that allows it none (`systemd-run --user --scope -p
+/// MemorySwapMax=0`), with the variable `marker` set, a name of the program's own; started again,
+/// it says what holds there. Call it first in `main`: the process is replaced, and what it held or
+/// had not written out goes. It is started again by its path: a file put there since the check, as
+/// an update does, starts instead, with the same arguments. Where it cannot, it says why.
+/// [`unencrypted_swap`] then tells what swap may still take.
 pub fn restart_without_swap(marker: &str) -> NoSwap {
     #[cfg(target_os = "linux")]
     {
@@ -148,7 +149,8 @@ mod restart {
         if !made {
             return NoSwap::NoScope;
         }
-        // A program file replaced since its start reads as deleted, and is not started again.
+        // A program file replaced since its start reads as deleted, and is not started again. The
+        // file is started by its path: one put there meanwhile, as an update does, starts instead.
         let Some(program) = std::env::current_exe().ok().filter(|path| path.is_file()) else {
             return NoSwap::NotStarted;
         };

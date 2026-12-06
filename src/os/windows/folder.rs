@@ -7,9 +7,9 @@
               functions"
 )]
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr;
@@ -21,17 +21,17 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{ACL, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION};
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, GetDriveTypeW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
-    GetVolumeInformationByHandleW, OPEN_EXISTING, READ_CONTROL, RemoveDirectoryW, VOLUME_NAME_DOS,
-    WRITE_OWNER,
+    CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
+    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, OPEN_EXISTING, READ_CONTROL,
+    RemoveDirectoryW, VOLUME_NAME_DOS, WRITE_OWNER,
 };
 use windows_sys::Win32::System::WindowsProgramming::{
     DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE,
 };
 
 use super::Descriptor;
+use super::place::{folder_user_alone, is_folder, is_made, plain_path, user_alone};
 
 /// The flag of a volume that keeps access lists and integrity labels (winnt.h).
 const FILE_PERSISTENT_ACLS: u32 = 0x8;
@@ -41,7 +41,7 @@ pub(crate) struct Folder {
     handle: OwnedHandle,
     path: PathBuf,
     /// The volume's serial number and the folder's index on it, as made.
-    identity: (u32, u64),
+    identity: Identity,
     private: bool,
 }
 
@@ -98,8 +98,28 @@ impl Folder {
                 "the folder does not lie on a local drive",
             ));
         }
+        // Where the folder held really lies, which no link above it changes now.
+        let real = final_path(&handle).map(|units| PathBuf::from(OsString::from_wide(&units)));
+        if real.is_none_or(|real| in_startup_folder(&real)) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the folder lies where a logon opens what is in it",
+            ));
+        }
         let identity = identity(&handle)?;
         let keeps = keeps_access_lists(&handle)?;
+        // The folder held is the one just made: a folder and no link, and where the volume keeps
+        // access lists, this user's alone and empty, as no folder put at its name meanwhile is.
+        let made = is_folder(&handle)?
+            && (!keeps
+                || (folder_user_alone(handle.as_raw_handle())?
+                    && std::fs::read_dir(path)?.next().is_none()));
+        if !made {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the folder at the name is not the one made",
+            ));
+        }
         if keeps {
             label_low(&handle)?;
             if !labelled_low(&handle)? {
@@ -122,14 +142,20 @@ impl Folder {
         self.private
     }
 
-    /// Whether its path still leads to the folder held, and it is empty.
+    /// Whether its path still leads to the folder held, it is empty, and, where private, its
+    /// access list, with what is made in it inheriting it, and its low label read back now as
+    /// they were made.
     pub(crate) fn still_new(&self) -> bool {
         let Ok(name) = wide_path(&self.path) else {
             return false;
         };
         let same = open_folder(&name, FILE_LIST_DIRECTORY)
             .is_ok_and(|now| identity(&now).is_ok_and(|now| now == self.identity));
-        same && std::fs::read_dir(&self.path).is_ok_and(|mut entries| entries.next().is_none())
+        let kept = !self.private
+            || (folder_user_alone(self.handle.as_raw_handle()).unwrap_or(false)
+                && labelled_low(&self.handle).unwrap_or(false));
+        same && kept
+            && std::fs::read_dir(&self.path).is_ok_and(|mut entries| entries.next().is_none())
     }
 
     /// The handle it is held by.
@@ -148,7 +174,7 @@ impl std::fmt::Debug for Folder {
 }
 
 /// Opens the folder named `name` with `access`, a link at it not followed.
-fn open_folder(name: &[u16], access: u32) -> io::Result<OwnedHandle> {
+pub(super) fn open_folder(name: &[u16], access: u32) -> io::Result<OwnedHandle> {
     // SAFETY: a NUL-terminated name; the handle is owned below.
     let raw = unsafe {
         CreateFileW(
@@ -168,7 +194,7 @@ fn open_folder(name: &[u16], access: u32) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
-fn identity(handle: &OwnedHandle) -> io::Result<(u32, u64)> {
+fn identity(handle: &OwnedHandle) -> io::Result<Identity> {
     // SAFETY: borrows a handle that lives for the call.
     identity_of(unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(handle.as_raw_handle()) })
 }
@@ -205,10 +231,14 @@ pub(super) fn not_private() -> io::Error {
 /// A new folder at `path` that this user alone may open; `AlreadyExists` where something is
 /// there, and refused, the folder removed, on a volume that keeps no access lists.
 pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
+    plain_path(path)?;
     let name = wide_path(path)?;
     create_folder(&name)?;
-    let kept = open_folder(&name, FILE_LIST_DIRECTORY).and_then(|held| keeps_access_lists(&held));
-    if kept.as_ref().is_ok_and(|&keeps| keeps) {
+    // A folder and no link, on a volume that keeps access lists, this user's alone and empty, as
+    // the folders of a save are checked.
+    let kept = open_folder(&name, FILE_LIST_DIRECTORY | READ_CONTROL)
+        .and_then(|held| is_made(&held, path));
+    if kept.as_ref().is_ok_and(|&made| made) {
         return Ok(());
     }
     // SAFETY: removes the empty folder this call made, by its name.
@@ -226,6 +256,7 @@ pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
 pub(super) fn create_private_file(path: &Path, more: u32) -> io::Result<std::fs::File> {
     use windows_sys::Win32::Foundation::GENERIC_WRITE;
     use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, FILE_ATTRIBUTE_NORMAL};
+    plain_path(path)?;
     let name = wide_path(path)?;
     let descriptor = only_user()?;
     let attributes = descriptor.attributes();
@@ -234,7 +265,7 @@ pub(super) fn create_private_file(path: &Path, more: u32) -> io::Result<std::fs:
     let raw = unsafe {
         CreateFileW(
             name.as_ptr(),
-            GENERIC_WRITE | more,
+            GENERIC_WRITE | READ_CONTROL | more,
             0,
             &raw const attributes,
             CREATE_NEW,
@@ -247,7 +278,11 @@ pub(super) fn create_private_file(path: &Path, more: u32) -> io::Result<std::fs:
     }
     // SAFETY: a handle the call just opened, which nothing else owns.
     let held = unsafe { OwnedHandle::from_raw_handle(raw) };
-    match keeps_access_lists(&held) {
+    // The file made is checked, not the volume alone: a name of a stream of a file that is there
+    // would take that file's access list.
+    let alone =
+        keeps_access_lists(&held).and_then(|keeps| Ok(keeps && user_alone(held.as_raw_handle())?));
+    match alone {
         Ok(true) => Ok(std::fs::File::from(held)),
         kept => {
             drop(held);
@@ -259,7 +294,7 @@ pub(super) fn create_private_file(path: &Path, more: u32) -> io::Result<std::fs:
 
 /// The path Windows gives the handle, through every link and junction, with its drive letter
 /// where it has one: `\\?\C:\…`, or `\\?\UNC\…` on a share.
-fn final_path(handle: &OwnedHandle) -> Option<Vec<u16>> {
+pub(super) fn final_path(handle: &OwnedHandle) -> Option<Vec<u16>> {
     let mut path = vec![0_u16; 512];
     loop {
         let room = u32::try_from(path.len()).ok()?;
@@ -307,16 +342,33 @@ fn held_locally(handle: &OwnedHandle) -> bool {
     )
 }
 
-/// The volume's serial number and the file's index on it.
-fn identity_of(handle: std::os::windows::io::BorrowedHandle<'_>) -> io::Result<(u32, u64)> {
-    // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is valid; the call fills it.
-    let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: a live handle and a struct that lives for the call.
-    if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &raw mut information) } == 0 {
+/// What a file or folder is: its volume's serial number and its 128-bit identifier there, which
+/// ReFS needs whole.
+pub(crate) type Identity = (u64, u128);
+
+/// The [`Identity`] of what `handle` holds.
+pub(super) fn identity_of(
+    handle: std::os::windows::io::BorrowedHandle<'_>,
+) -> io::Result<Identity> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+    // SAFETY: an all-zero FILE_ID_INFO is valid; the call fills it.
+    let mut information: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: a live handle and a struct of the size given, which lives for the call.
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            handle.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut information).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if read == 0 {
         return Err(io::Error::last_os_error());
     }
-    let index = u64::from(information.nFileIndexHigh) << 32 | u64::from(information.nFileIndexLow);
-    Ok((information.dwVolumeSerialNumber, index))
+    let id = u128::from_le_bytes(information.FileId.Identifier);
+    Ok((information.VolumeSerialNumber, id))
 }
 
 /// Whether the volume of `handle` keeps access lists and labels: NTFS and ReFS do; FAT and exFAT
@@ -489,26 +541,90 @@ const STARTUP_FOLDERS: [(&str, &str); 2] = [
     ),
 ];
 
-/// Whether `path` lies in a Startup folder.
+/// Whether `path` lies in a Startup folder: where Windows keeps them, and where the registry
+/// puts them, as Known Folder redirection and policies do.
 pub(crate) fn in_startup_folder(path: &Path) -> bool {
+    // A value the registry holds but does not give counts as everywhere: nothing is made.
+    let Ok(configured) = configured_startup_folders() else {
+        return true;
+    };
     let folders: Vec<PathBuf> = STARTUP_FOLDERS
         .iter()
         .filter_map(|(variable, rest)| Some(Path::new(&std::env::var_os(variable)?).join(rest)))
+        .chain(configured)
         .collect();
     in_any_of(path, &folders)
 }
 
+/// The Startup folders the registry names, the user's and everyone's, as Known Folder
+/// redirection sets them, their variables expanded; an error where one is there but cannot be read.
+fn configured_startup_folders() -> Result<Vec<PathBuf>, ()> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use windows_sys::core::w;
+    let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
+    [
+        (HKEY_CURRENT_USER, w!("Startup")),
+        (HKEY_LOCAL_MACHINE, w!("Common Startup")),
+    ]
+    .into_iter()
+    .filter_map(|(root, value)| registry_text(root, key, value).transpose())
+    .map(|text| text.map(PathBuf::from))
+    .collect()
+}
+
+/// The text of a registry value, expanded where it holds variables; `None` where there is none,
+/// an error where it cannot be read.
+fn registry_text(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    key: windows_sys::core::PCWSTR,
+    value: windows_sys::core::PCWSTR,
+) -> Result<Option<OsString>, ()> {
+    use windows_sys::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
+    let mut text = vec![0_u16; 1024];
+    loop {
+        let mut bytes = u32::try_from(text.len() * 2).map_err(|_| ())?;
+        // SAFETY: NUL-terminated names and a buffer of `bytes` bytes, which the call fills; an
+        // expandable value comes expanded, as a plain one.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                key,
+                value,
+                RRF_RT_REG_SZ,
+                ptr::null_mut(),
+                text.as_mut_ptr().cast(),
+                &raw mut bytes,
+            )
+        };
+        match status {
+            0 => {
+                let length = text
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(text.len());
+                return Ok(text.get(..length).map(OsString::from_wide));
+            }
+            // ERROR_FILE_NOT_FOUND: no such key or value, nothing configured.
+            2 => return Ok(None),
+            // ERROR_MORE_DATA: more room, up to the longest path.
+            234 if text.len() < 32_768 => text.resize(text.len() * 2, 0),
+            _ => return Err(()),
+        }
+    }
+}
+
 /// Whether `path` lies in one of `folders`, each where it really is: links and short names
-/// resolved from the nearest folder of each that exists, letters compared without case.
+/// resolved from the nearest folder of each that exists, letters compared without case. A folder
+/// that cannot be told where it lies counts as holding it.
 fn in_any_of(path: &Path, folders: &[PathBuf]) -> bool {
     let Some(real) = real_location(path) else {
         return false;
     };
     let real = PathBuf::from(real.to_string_lossy().to_lowercase());
-    folders
-        .iter()
-        .filter_map(|folder| real_location(folder))
-        .any(|folder| real.starts_with(folder.to_string_lossy().to_lowercase()))
+    folders.iter().any(|folder| {
+        real_location(folder)
+            .is_none_or(|folder| real.starts_with(folder.to_string_lossy().to_lowercase()))
+    })
 }
 
 /// Where `path` really lies: its nearest folder that exists, resolved, and the rest of it after.
@@ -527,7 +643,7 @@ fn real_location(path: &Path) -> Option<PathBuf> {
 
 /// Whether `name` is a name Windows gives to a device, with or without an extension: CON, PRN,
 /// AUX, NUL, CONIN$, CONOUT$, COM and LPT with a digit or a superscript one, two or three.
-fn device_name(name: &OsStr) -> bool {
+pub(super) fn device_name(name: &OsStr) -> bool {
     let text = name.to_string_lossy().to_uppercase();
     let stem = text
         .split('.')
@@ -606,6 +722,43 @@ mod tests {
         assert!(folder.still_new());
         assert!(Folder::create(&path).is_err());
         std::fs::write(path.join("x"), b"public").unwrap();
+        assert!(!folder.still_new());
+        drop(folder);
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    /// A folder whose access list someone widened after it was made is no longer granted.
+    #[test]
+    fn a_folder_widened_after_its_making_is_not_new() {
+        let path = std::env::temp_dir().join(format!("spc-widened-{}", std::process::id()));
+        let folder = Folder::create(&path).unwrap();
+        assert!(folder.still_new());
+        let widened = std::process::Command::new("icacls")
+            .arg(&path)
+            .args(["/grant", "*S-1-1-0:(R)"])
+            .output()
+            .unwrap();
+        assert!(widened.status.success(), "{widened:?}");
+        assert!(!folder.still_new());
+        drop(folder);
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    /// A folder whose one entry no longer passes to what is made in it is no longer granted:
+    /// what the program makes there would take another access list.
+    #[test]
+    fn a_folder_whose_entry_no_longer_passes_on_is_not_new() {
+        let path = std::env::temp_dir().join(format!("spc-uninherited-{}", std::process::id()));
+        let folder = Folder::create(&path).unwrap();
+        assert!(folder.still_new());
+        let user = super::super::worker::user().unwrap();
+        let narrowed = std::process::Command::new("icacls")
+            .arg(&path)
+            .arg("/grant:r")
+            .arg(format!("*{user}:(F)"))
+            .output()
+            .unwrap();
+        assert!(narrowed.status.success(), "{narrowed:?}");
         assert!(!folder.still_new());
         drop(folder);
         std::fs::remove_dir_all(&path).unwrap();

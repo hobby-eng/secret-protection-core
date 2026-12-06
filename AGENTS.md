@@ -37,4 +37,4 @@ Before a release or after changing data exchanged between processes, read from a
 )
 ```
 
-Every target but keystrokes uses `--cfg fuzzing` to reach its reader through `src/fuzzing.rs`; the keystrokes target calls the public input API. Follow [the coverage procedure](docs/COVERAGE.md) to include the worker and isolated subprocesses in a Linux line-coverage measurement.
+Every target but keystrokes, reader and nfkd uses `--cfg fuzzing` to reach its reader through `src/fuzzing.rs`; those three call the public API. Follow [the coverage procedure](docs/COVERAGE.md) to include the worker and isolated subprocesses in a Linux line-coverage measurement.

@@ -38,8 +38,8 @@ pub use channels::{
 pub use command::{CommandEnd, own_program, run_passing_stop_signals};
 pub use display::{displayable, displayable_os, undisplayable};
 pub use files::{
-    PublishError, new_private_file, new_private_folder, publish_new_file, publish_new_folder,
-    remove_left, rename_new,
+    PublishError, StagedFolder, new_private_file, new_private_folder, publish_new_file,
+    publish_new_folder, remove_left, rename_new,
 };
 #[cfg(any(unix, windows))]
 pub use input::{

@@ -64,4 +64,6 @@ pub(crate) fn on_stop_signal(work: Box<dyn Fn(StopSignal) + Send + Sync>) -> io:
 }
 
 /// Nothing: the console's events reach every process attached to it.
-pub(crate) fn pass_stop_signals_to(_command: Option<u32>) {}
+pub(crate) fn pass_stop_signals_to(_command: Option<u32>) -> io::Result<()> {
+    Ok(())
+}

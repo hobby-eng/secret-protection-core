@@ -64,23 +64,51 @@ pub fn own_program() -> io::Result<PathBuf> {
     std::env::current_exe()
 }
 
-/// Starts `command` and waits for it, passing the stop signals that [`crate::StopHandling`]
-/// takes on to it meanwhile, one command at a time (`ResourceBusy` while another runs), followed by SIGCONT, so that it cleans up and ends too; a signal
-/// that came just before goes to it at once. The command is reaped only after the signals stop
-/// going to it, so its number reaches no other process. On Unix a stop of the command, which an
-/// isolated command can make only for itself, stops this job too, so that the shell takes the
-/// terminal back; the program waits again once continued, its own Ctrl+Z request cleared. On
-/// Windows the console's events reach the command by themselves.
+/// Starts `command` and waits for it, passing the stop signals that [`crate::StopHandling`] takes
+/// on to it meanwhile, one command at a time (`ResourceBusy` while another runs), followed by
+/// SIGCONT, so that it cleans up and ends too. On Unix a stop signal already recorded, which
+/// [`crate::stop_signal`] names, goes to it at once, and a signal that comes goes only to the
+/// command that runs as it comes. The command is reaped only after the signals stop going to it, so
+/// its number reaches no other process. On Linux and Android a thread of this process passes them
+/// on through a pidfd, which names the process itself, the handler touching no descriptor; where
+/// the kernel has no `pidfd_open` (before Linux 5.3) or a filter refuses it, by the number; any
+/// other failure to hold it ends the command, reaped, and is the error. `Unsupported` where SIGCHLD
+/// is ignored or `SA_NOCLDWAIT` set, so that the system would reap the command by itself; a thread
+/// that reaps any child is the program's to avoid. On Unix a stop of the command, which an isolated
+/// command can make only for itself, stops this job too, so that the shell takes the terminal back;
+/// once continued the program sends the command SIGCONT, as one in a group of its own needs, and
+/// waits again, its own Ctrl+Z request cleared. On Windows the console's events reach the command
+/// by themselves as they come, where it shares the program's console, and nothing recorded before
+/// is sent again: one started with `CREATE_NEW_CONSOLE` or `DETACHED_PROCESS` gets none of them;
+/// one with `CREATE_NEW_PROCESS_GROUP` starts with Ctrl+C ignored, which it may take again
+/// (`SetConsoleCtrlHandler(NULL, FALSE)`), and gets Ctrl+Break and the console's closing either
+/// way; whether a process ignores Ctrl+C passes on to the processes it starts, so a program that
+/// ignores it, as one started in a new process group does until it takes it again, starts its
+/// commands ignoring it too.
 pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd> {
     // One command at a time takes the signals: a second is refused while the first runs.
     let _waiting = Waiting::take()?;
+    // A command the system reaps by itself could pass its number on while the signals go to it.
+    #[cfg(unix)]
+    crate::os::children_kept()?;
+    // An abort from now until the signals go to the command waits for that, to hang it up.
+    #[cfg(unix)]
+    let starting = crate::os::command_starting();
     let mut child = command.spawn()?;
-    crate::os::pass_stop_signals_to(Some(child.id()));
+    let passed = crate::os::pass_stop_signals_to(Some(child.id()));
+    #[cfg(unix)]
+    drop(starting);
+    if let Err(error) = passed {
+        // No relay can be held for it: the command ends here, reaped, before the error goes back.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
     #[cfg(unix)]
     let waited = crate::os::wait_unreaped(child.id());
     #[cfg(not(unix))]
     let waited: io::Result<()> = Ok(());
-    crate::os::pass_stop_signals_to(None);
+    let _ = crate::os::pass_stop_signals_to(None);
     crate::signals::clear_suspend();
     waited?;
     child.wait().map(end_of)

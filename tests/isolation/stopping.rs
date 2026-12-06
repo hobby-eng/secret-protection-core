@@ -1,6 +1,6 @@
 //! The stop signals in a process of their own: recorded, handed to the thread of
 //! `on_stop_signal`, Ctrl+Z as a request or as Ctrl+C, and passed on to a command.
-#![allow(unsafe_code, reason = "raise is a foreign function")]
+#![allow(unsafe_code, reason = "raise and signal are foreign functions")]
 
 use std::process::Command;
 use std::sync::Mutex;
@@ -60,6 +60,17 @@ pub(crate) fn stop_signals_role() {
     record_cancel();
     forget_cancel();
     assert_eq!(stop_signal(), Some(StopSignal::Terminate));
+    // A program whose children the system reaps by itself is refused a command: the number of
+    // one could pass to another process while the signals still went to it.
+    // SAFETY: signal takes a number and a disposition, put back below.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    let refused = run_passing_stop_signals(&mut Command::new("true")).map(|_| ());
+    // SAFETY: as above.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
+    assert_eq!(
+        refused.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::Unsupported)
+    );
     // A command started after it gets it at once, and ends by it.
     let mut command = Command::new(own_program().unwrap());
     command.env(crate::ROLE, "stop-waiter");

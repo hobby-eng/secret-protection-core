@@ -6,7 +6,8 @@ use std::path::Path;
 
 /// A folder that [`WritableFolder::create`] made new, this user's alone and labelled low
 /// integrity, and held open, so that an isolated program, lowered to low integrity, can make
-/// files beneath it. Isolation grants it only while its path still leads to it and it is empty.
+/// files beneath it. Isolation grants it only while its path still leads to it, it is empty and
+/// its access list and low label read back as made.
 pub struct WritableFolder(crate::os::Folder);
 
 impl WritableFolder {
@@ -15,7 +16,8 @@ impl WritableFolder {
     /// with no writing up, both inherited by what is made in it, the label read back. A drive
     /// that keeps no access lists (FAT32, exFAT) takes neither: [`WritableFolder::is_private`]
     /// says so. Refused, and removed again, unless the path Windows gives the folder's handle
-    /// lies on a local drive.
+    /// lies on a local drive and outside the Startup folders, where Windows keeps them and where
+    /// the registry puts them; refused too where the registry names one it cannot give.
     pub fn create(path: impl AsRef<Path>) -> io::Result<Self> {
         crate::os::Folder::create(path.as_ref()).map(Self)
     }
@@ -31,7 +33,8 @@ impl WritableFolder {
         self.0.is_private()
     }
 
-    /// Whether its path still leads to the folder held, and it is empty.
+    /// Whether its path still leads to the folder held, it is empty, and its access list and low
+    /// label read back as made.
     pub(crate) fn still_new(&self) -> bool {
         self.0.still_new()
     }

@@ -54,6 +54,7 @@ windows-sys = { version = "0.101.0", features = [
   "Win32_System_Pipes",
   "Win32_System_Power",
   "Win32_System_ProcessStatus",
+  "Win32_System_Registry",
 ] }
 
 # The tests read the working set of the secret pages (QueryWorkingSetEx).

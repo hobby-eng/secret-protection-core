@@ -19,6 +19,8 @@ use super::{Access, Pages, Region};
 mod child;
 pub(super) mod forks;
 mod inherited;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod relay;
 mod screen;
 mod signals;
 mod terminal;
@@ -34,7 +36,8 @@ pub(crate) use screen::{
     screen_open, screen_prepare, screen_text, screen_write,
 };
 pub(crate) use signals::{
-    handle_stop_signals, on_stop_signal, pass_stop_signals_to, stop_job, wait_unreaped,
+    children_kept, command_starting, handle_stop_signals, on_stop_signal, pass_stop_signals_to,
+    stop_job, wait_unreaped,
 };
 pub(crate) use terminal::{
     HiddenTerminal, SavedTerminal, handlers_done, restore_input_finally,
