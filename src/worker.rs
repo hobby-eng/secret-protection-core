@@ -317,9 +317,14 @@ pub(crate) fn read_answer(
     Ok(answer)
 }
 
+/// The most thread IDs a roster carries, as many as a Windows census lists: its bytes then fit in
+/// a `usize` on every target, 32-bit ones too.
+pub(crate) const ROSTER_LIMIT: usize = 1 << 16;
+
 /// Reads the list of thread IDs a Windows worker's census asks its parent for: a count, then as
 /// many IDs, all four bytes little-endian. Zero stands for no observation; any other list must be
-/// at most `most` long, of distinct, nonzero, ascending IDs. Portable, so that it is fuzzed.
+/// at most `most` and [`ROSTER_LIMIT`] long, of distinct, nonzero, ascending IDs; memory that
+/// cannot be had for it is `OutOfMemory`. Portable, so that it is fuzzed.
 #[cfg_attr(
     not(any(windows, fuzzing, test)),
     expect(dead_code, reason = "only Windows workers take a census")
@@ -331,12 +336,18 @@ pub(crate) fn read_roster(reader: &mut impl Read, most: usize) -> io::Result<Opt
     if count == 0 {
         return Ok(None);
     }
-    if count > most {
+    if count > most.min(ROSTER_LIMIT) {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut bytes = vec![0; 4 * count];
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(4 * count)
+        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+    bytes.resize(4 * count, 0);
     reader.read_exact(&mut bytes)?;
-    let mut ids = Vec::with_capacity(count);
+    let mut ids = Vec::new();
+    ids.try_reserve_exact(count)
+        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
     let mut previous = 0;
     for &word in bytes.as_chunks::<4>().0 {
         let id = u32::from_le_bytes(word);
@@ -570,6 +581,26 @@ mod tests {
         for bad in [&[2, 1][..], &[1, 0], &[2, 1, 1], &[2, 9, 8], &[65_537]] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    /// A count past the limit is refused before anything is reserved for it, whatever the caller
+    /// allows, on 32-bit targets too, where four bytes for each of `u32::MAX` would not fit a
+    /// `usize`; a full roster at the limit is read.
+    #[test]
+    fn a_roster_is_held_to_its_limit_whatever_the_caller_allows() {
+        for count in [u32::MAX, u32::try_from(ROSTER_LIMIT + 1).unwrap()] {
+            let refused = read_roster(&mut &count.to_le_bytes()[..], usize::MAX);
+            assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+        let full = u32::try_from(ROSTER_LIMIT).unwrap();
+        let mut bytes = full.to_le_bytes().to_vec();
+        bytes.extend((1..=full).flat_map(u32::to_le_bytes));
+        let ids = read_roster(&mut bytes.as_slice(), usize::MAX)
+            .unwrap()
+            .unwrap();
+        assert_eq!((ids.len(), ids.last()), (ROSTER_LIMIT, Some(&full)));
+        let fewer = read_roster(&mut bytes.as_slice(), ROSTER_LIMIT - 1);
+        assert_eq!(fewer.unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
