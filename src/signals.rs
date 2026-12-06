@@ -101,12 +101,20 @@ impl StopHandling {
     /// signal ([`stop_signal`]), puts back a terminal that a hidden reading switched, stops a
     /// private screen's writes, passes the signal on to the command being waited for and wakes
     /// [`on_stop_signal`]. SIGABRT, once, puts the terminal back and hangs the command up before
-    /// the process ends. On Windows a console control handler does the same for Ctrl+C, Ctrl+Break
-    /// and the console's closing, the last waiting up to 4.5 s for [`cleanup_done`]. On Unix each
-    /// handler is read back with its flags, and an error names the first that did not take, after
-    /// all were tried; Windows lists no console handlers, so there its call's answer is all that is
-    /// confirmed. An install that leaves Ctrl+Z alone ([`Suspend::Unhandled`]) leaves what an
-    /// earlier one set for it.
+    /// the process ends. On Windows a console control handler takes Ctrl+C, Ctrl+Break and the
+    /// console's closing: it records the first, puts the terminal back, stops a private screen's
+    /// writes and runs the work of [`on_stop_signal`], the closing waiting up to 4.5 s for
+    /// [`cleanup_done`]; it passes nothing on, as a command that shares the console gets the
+    /// console's events by itself. Ctrl+C reaches the handler only where the process takes it: one
+    /// that ignores Ctrl+C, as a process started in a new process group does until it calls
+    /// `SetConsoleCtrlHandler(NULL, FALSE)`, gets none, and a console whose input mode lacks
+    /// `ENABLE_PROCESSED_INPUT` reads Ctrl+C as a key, as [`crate::read_hidden_line`], which takes
+    /// it as a cancel, and a [`crate::HiddenInput`] opened with [`crate::CtrlC::Key`], which hands
+    /// it to its caller as U+0003, make it while they read. The install changes neither. On Unix
+    /// each handler is read back with its flags, and an error names the first that did not take,
+    /// after all were tried; Windows lists no console handlers, so there its call's answer is all
+    /// that is confirmed. An install that leaves Ctrl+Z alone ([`Suspend::Unhandled`]) leaves what
+    /// an earlier one set for it.
     pub fn install(self) -> io::Result<()> {
         #[cfg(any(unix, windows))]
         return crate::os::handle_stop_signals(self.suspend, self.restart_calls);

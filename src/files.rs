@@ -34,10 +34,12 @@ pub enum PublishError {
     /// there: the name leads to something else, as when someone who may change the folder's entries
     /// moved what was published and put something else there, or the look failed, as when the name
     /// is gone or the system refused the look, and what the save made may still lie at the name.
-    /// Nothing of anyone else's is removed; what the save wrote, private, may lie at the name or
-    /// elsewhere in the folder. Its private staging folder is removed, as on success, where it can
-    /// be; else it stays for [`remove_left`]. Unix only: on Windows the save holds what it named
-    /// until then and reads no name back.
+    /// Nothing that holds data of anyone else's is removed; what the save wrote, private, may lie
+    /// at the name or elsewhere in the folder. Its private staging folder is removed, as on
+    /// success, where it can be, on Unix by its name, so that an empty folder someone put at that
+    /// name just then goes instead where the place's permissions allow, a limit accepted; else it
+    /// stays for [`remove_left`]. Unix only: on Windows the save holds what it named until then and
+    /// reads no name back.
     Replaced(PathBuf),
     /// The file or folder was published, whole, but the private folder it was staged in, which
     /// may hold a second name of the same file, could not be removed: [`remove_left`] tries again.
@@ -177,10 +179,12 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 /// Writes a new private file at `path` that `write` fills, and nothing at `path` unless all of it
 /// went through: `write` fills a file staged in a private folder of the save beside it, made new
 /// and private and flushed to the disk, which then takes the name without replacing anything, or
-/// the save is refused. The folder of `path` is held open throughout and every step goes through
-/// it, never a path looked up again; as only the user may change the private folder, the name
-/// selects what the save made. `path` ends with the file's name: one that ends as a folder's
-/// path may, with a separator, `.` or `..`, is refused (`InvalidInput`). On Windows the save
+/// the save is refused. The folder of `path` is held open throughout: on Unix every step goes
+/// through it, never a path looked up again; on Windows, where it is held so that no one may move
+/// it, each step takes the path Windows gives the folder held. As only the user may change the
+/// private folder, the name selects what the save made. `path` ends with the file's name: one
+/// that ends as a folder's path may, with a separator, `.` or `..`, is refused (`InvalidInput`).
+/// On Windows the save
 /// holds the file, shared with no one, until its private folder is marked for removal. Where a
 /// policy refuses every move between folders, as a Landlock layer of ABI 1 (Linux 5.13 to 5.18)
 /// does even beneath a granted folder, the save is refused (`Unsupported`), nothing published.
@@ -239,12 +243,12 @@ fn file_shaped(path: &Path) -> io::Result<()> {
 
 /// Fills a new private folder at `target` with what `write` makes in it, and publishes it whole:
 /// `write` fills a [`StagedFolder`] staged in a private folder of the save beside it, made new and
-/// private, through the folder itself, which then takes the name in one step that replaces
-/// nothing, or the save is refused. Its folders are held as [`publish_new_file`] says, and on
-/// Windows the folder named until its private folder is marked for removal. On Windows, which
-/// renames no folder while a file in it is open, `T` holds no file or
-/// [`StagedFolder`] the writer made: the save then publishes nothing (`Io`), and lets `T` go
-/// before it removes what was staged.
+/// private, on Unix through the folder itself and on Windows in the path Windows gives the folder
+/// held; the staged folder then takes the name in one step that replaces nothing, or the save is
+/// refused. Its folders are held as [`publish_new_file`] says, and on Windows the folder named
+/// until its private folder is marked for removal. On Windows, which renames no folder while a
+/// file in it is open, `T` holds no file or [`StagedFolder`] the writer made: the save then
+/// publishes nothing (`Io`), and lets `T` go before it removes what was staged.
 pub fn publish_new_folder<T>(
     target: &Path,
     write: impl FnOnce(&StagedFolder) -> io::Result<T>,

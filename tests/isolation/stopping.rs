@@ -60,6 +60,7 @@ pub(crate) fn stop_signals_role() {
     record_cancel();
     forget_cancel();
     assert_eq!(stop_signal(), Some(StopSignal::Terminate));
+    a_child_of_fork_wakes_nothing_of_its_parent(&received);
     // A program whose children the system reaps by itself is refused a command: the number of
     // one could pass to another process while the signals still went to it.
     // SAFETY: signal takes a number and a disposition, put back below.
@@ -83,15 +84,15 @@ pub(crate) fn stop_signals_role() {
     a_refused_signal_is_told_for_its_command_alone();
 }
 
-/// SIGTERM, still recorded, goes to each command at its start. Where a filter of the starting
-/// thread, which the thread passing them on takes too, refuses every way to send it, the command,
-/// which lives long enough for the relay to try, runs to its end and says the signal was refused;
-/// the next command, without the filter, does not.
+/// SIGTERM, still recorded, goes to each command at its start, and the end of a command waits for
+/// the relay to try what was marked for it. Where a filter of the starting thread, which the
+/// thread passing them on takes too, refuses every way to send it, the command runs to its end and
+/// says the signal was refused; the next command, without the filter, does not.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn a_refused_signal_is_told_for_its_command_alone() {
     let refused = std::thread::spawn(|| {
         refuse_sending_signals();
-        run_passing_stop_signals(Command::new("sleep").arg("0.5")).unwrap()
+        run_passing_stop_signals(&mut Command::new("true")).unwrap()
     })
     .join()
     .unwrap();
@@ -142,6 +143,37 @@ fn refuse_sending_signals() {
             0
         );
     }
+}
+
+/// A child of `fork` inherits the handlers and what they wake: its signal is its own, and the
+/// parent's work does not run for it; the parent's own signal still wakes it.
+fn a_child_of_fork_wakes_nothing_of_its_parent(received: &mpsc::Receiver<StopSignal>) {
+    // SAFETY: the child calls only raise and `_exit`, which a child of `fork` may.
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        // SAFETY: raise takes a signal number, the handlers inherited take it; `_exit` ends the
+        // child at once.
+        unsafe {
+            libc::raise(libc::SIGHUP);
+            libc::_exit(0);
+        }
+    }
+    let mut status = 0;
+    // SAFETY: waits for the child just made, writing its status.
+    assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);
+    assert!(
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+        "{status:#x}"
+    );
+    assert_eq!(
+        received.recv_timeout(Duration::from_millis(500)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+    raise(libc::SIGHUP);
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(5)),
+        Ok(StopSignal::Hangup)
+    );
 }
 
 /// Waits for a signal that ends it.

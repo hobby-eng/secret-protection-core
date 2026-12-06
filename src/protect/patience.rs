@@ -18,10 +18,10 @@ static PATIENCE: AtomicUsize = AtomicUsize::new(100);
 /// whole milliseconds rounded up, `Duration::MAX` once it has no end. The same wait holds
 /// isolation across all threads ([`crate::Options::all_threads`]) while a fork holds the gate.
 /// It is never below [`LEAST_FORK_PATIENCE`] and never lowered, so that each library of a process
-/// can only lengthen it, for every fork handler of the process. A wait of 49 days or more on a
-/// 32-bit system, where only isolation waits, or one too long for the clock, waits until the fork
-/// is done, which a fork handler waiting for a lock the waiting thread holds turns into a
-/// deadlock. Elsewhere nothing waits for a fork.
+/// can only lengthen it, for every fork handler of the process. A wait of 2³² − 1 ms (about 49.7
+/// days) or more on a 32-bit system, where only isolation waits, or one too long for the clock,
+/// waits until the fork is done, which a fork handler waiting for a lock the waiting thread holds
+/// turns into a deadlock. Elsewhere nothing waits for a fork.
 pub fn raise_fork_patience(patience: Duration) -> Duration {
     raised(&PATIENCE, patience)
 }

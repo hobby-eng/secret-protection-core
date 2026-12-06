@@ -302,6 +302,9 @@ pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
         .spawn(move || {
             loop {
                 let seen = PASSED.load(Ordering::SeqCst);
+                // Read before the marks are taken: the pass that ends takes every mark made
+                // before the end was asked.
+                let ending = finished.load(Ordering::SeqCst);
                 let bits = MARKED
                     .try_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
                         (word >> 8 == generation).then_some(word & !0xFF)
@@ -314,13 +317,14 @@ pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
                         super::signals::note_refused(error.raw_os_error());
                     }
                 }
-                if finished.load(Ordering::SeqCst) {
+                if ending {
                     return;
                 }
                 futex_wait(&PASSED, seen);
             }
         });
-    // The caller's mask back; where it cannot be, the thread is stopped and no relay promised.
+    // The caller's mask back; where it cannot be, the thread is stopped and no relay promised, and
+    // the caller's stop signals stay blocked: pthread_sigmask gives no other way back.
     let thread = match (spawned, set_mask(&before)) {
         (Ok(thread), Ok(())) => thread,
         (Ok(thread), Err(error)) => {
@@ -346,12 +350,13 @@ pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
 /// as nothing sends to it any longer.
 pub(super) fn stop() {
     GENERATION.store(0, Ordering::SeqCst);
-    MARKED.store(0, Ordering::SeqCst);
     // A handler that took the generation before has recorded its signal once none is taking:
     // the program finds it recorded once the command has ended, before it starts another.
     while TAKING.load(Ordering::SeqCst) != 0 {
         std::thread::yield_now();
     }
+    // The thread's last pass sends what is marked, or notes its refusal, before the end returns;
+    // what a handler marks after it reaches no command.
     let relay = RELAY.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some(relay) = relay {
         relay.done.store(true, Ordering::SeqCst);
@@ -359,6 +364,7 @@ pub(super) fn stop() {
         futex_wake(&PASSED);
         let _ = relay.thread.join();
     }
+    MARKED.store(0, Ordering::SeqCst);
 }
 
 /// Blocks the stop signals and SIGABRT on the calling thread: the mask it had before.
@@ -462,11 +468,12 @@ mod tests {
         .join()
         .unwrap();
         assert!(matches!(filtered, Target::Number(number) if number == id));
-        filtered.send(libc::SIGTERM).unwrap();
+        // SIGKILL, which no disposition the command inherits can turn away.
+        filtered.send(libc::SIGKILL).unwrap();
         let ended = command.wait().unwrap();
         assert_eq!(
             std::os::unix::process::ExitStatusExt::signal(&ended),
-            Some(libc::SIGTERM)
+            Some(libc::SIGKILL)
         );
         let mut command = std::process::Command::new("sleep")
             .arg("30")

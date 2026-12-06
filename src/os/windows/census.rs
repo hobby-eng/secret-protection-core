@@ -10,8 +10,8 @@
 use std::collections::HashMap;
 use std::io;
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use windows_sys::Wdk::Foundation::NtQueryObject;
@@ -78,22 +78,37 @@ impl Asker {
     }
 
     /// The kind of the file handle `handle`; `Unknown` without asking where another thread asks
-    /// about it now, as one left waiting on it does. The look and the claim are one step, so that
-    /// two threads never both wait on one handle.
-    fn kind_of(&self, handle: usize) -> ChannelKind {
+    /// about it now, as one left waiting on it does; `None` once the census has `retired` this
+    /// thread's work. The look and the claim are one step, so that two threads never both wait on
+    /// one handle, nor a thread left behind on a handle its census gave to the next.
+    fn kind_of(&self, handle: usize, retired: &AtomicBool) -> Option<ChannelKind> {
         {
             let _turn = CLAIMING.lock().unwrap_or_else(PoisonError::into_inner);
+            if retired.load(Ordering::SeqCst) {
+                return None;
+            }
             if ASKED
                 .iter()
                 .any(|place| place.load(Ordering::SeqCst) == handle)
             {
-                return ChannelKind::Unknown;
+                return Some(ChannelKind::Unknown);
             }
             ASKED[self.0].store(handle, Ordering::SeqCst);
         }
         let kind = file_kind(ptr::without_provenance_mut(handle));
         ASKED[self.0].store(BETWEEN, Ordering::SeqCst);
-        kind
+        Some(kind)
+    }
+}
+
+/// A census thread's work taken from it as its census goes on without it or ends, under the
+/// claim's lock, so that the thread claims no handle after that.
+struct Retire(Arc<AtomicBool>);
+
+impl Drop for Retire {
+    fn drop(&mut self) {
+        let _turn = CLAIMING.lock().unwrap_or_else(PoisonError::into_inner);
+        self.0.store(true, Ordering::SeqCst);
     }
 }
 
@@ -290,6 +305,8 @@ fn file_kinds(files: &[usize]) -> (HashMap<usize, ChannelKind>, bool) {
         let Some(asker) = Asker::take() else {
             return (kinds, false);
         };
+        let retired = Arc::new(AtomicBool::new(false));
+        let _retire = Retire(Arc::clone(&retired));
         let batch = files[next..].to_vec();
         let (sender, receiver) = mpsc::channel();
         // A thread that does not start drops its closure, and the asker with it.
@@ -297,7 +314,9 @@ fn file_kinds(files: &[usize]) -> (HashMap<usize, ChannelKind>, bool) {
             .name("channel-census".to_owned())
             .spawn(move || {
                 for handle in batch {
-                    let kind = asker.kind_of(handle);
+                    let Some(kind) = asker.kind_of(handle, &retired) else {
+                        return;
+                    };
                     if sender.send((handle, kind)).is_err() {
                         return;
                     }

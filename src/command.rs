@@ -60,9 +60,9 @@ impl CommandEnd {
     }
 }
 
-/// This program's executable. On Linux the kernel's link to the running one, which starts even
-/// once a newer build replaced its file, as when it is rebuilt while a menu is open; elsewhere
-/// [`std::env::current_exe`].
+/// This program's executable. On Linux and Android the kernel's link to the running one, which
+/// starts even once a newer build replaced its file, as when it is rebuilt while a menu is open;
+/// elsewhere [`std::env::current_exe`].
 pub fn own_program() -> io::Result<PathBuf> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {

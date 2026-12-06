@@ -27,6 +27,13 @@ static PASSING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new
 /// The write end of the pipe that wakes the thread of `on_stop_signal`; -1 before it is made.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 static WAKE: AtomicI32 = AtomicI32::new(-1);
+/// The process that made [`WAKE`], stored before it: a child of `fork` inherits the pipe and the
+/// handlers, and its signals must not wake its parent's thread.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+static WAKE_OWNER: AtomicI32 = AtomicI32::new(0);
+/// The process whose command [`COMMAND`] and [`STARTING`] name, stored before them: a child of
+/// `fork` inherits them, and must neither send to nor wait for its parent's command.
+static COMMAND_OWNER: AtomicI32 = AtomicI32::new(0);
 /// Whether the system refused a signal passed on to the command since its start, other than for
 /// a command already gone, so that it may have missed one.
 static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -87,9 +94,26 @@ fn pass_to(target: u32, number: libc::c_int) -> bool {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn taken_then(record: impl FnOnce()) -> libc::pid_t {
     PASSING.fetch_add(1, Ordering::SeqCst);
-    let command = COMMAND.load(Ordering::SeqCst);
+    let command = if ours(&COMMAND_OWNER) {
+        COMMAND.load(Ordering::SeqCst)
+    } else {
+        0
+    };
     record();
     command
+}
+
+/// Whether this process is `owner`, and not a child of `fork` that inherited what it names. Safe
+/// in a handler.
+fn ours(owner: &AtomicI32) -> bool {
+    // SAFETY: getpid takes nothing and answers.
+    owner.load(Ordering::SeqCst) == unsafe { libc::getpid() }
+}
+
+/// Stores this process as `owner`, before what it owns is stored.
+fn own(owner: &AtomicI32) {
+    // SAFETY: getpid takes nothing and answers.
+    owner.store(unsafe { libc::getpid() }, Ordering::SeqCst);
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -158,7 +182,7 @@ fn wake(signal: StopSignal) {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn wake_by_pipe(signal: StopSignal) {
     let end = WAKE.load(Ordering::SeqCst);
-    if end >= 0 {
+    if end >= 0 && ours(&WAKE_OWNER) {
         let byte = signal.index();
         // SAFETY: write reads one byte of this frame; the end does not block.
         unsafe { libc::write(end, (&raw const byte).cast(), 1) };
@@ -190,12 +214,15 @@ extern "C" fn on_signal(number: libc::c_int) {
 /// its default once the handler returns, the handler being reset as it ran.
 extern "C" fn on_abort(number: libc::c_int) {
     crate::restore_terminal_on_signal();
-    // A command another thread is starting is waited for until the signals go to it, within the
-    // second; the thread starting it goes on only once this handler returns.
+    // A child of `fork` leaves its parent's command alone. A command another thread is starting
+    // is waited for until the signals go to it, within the second; the thread starting it goes on
+    // only once this handler returns.
+    let ours = ours(&COMMAND_OWNER);
     let starter = STARTING.load(Ordering::SeqCst);
-    let starting_here = starter != 0 && starter == this_thread();
+    let starting_here = ours && starter != 0 && starter == this_thread();
     let mut steps = 0;
-    while !starting_here
+    while ours
+        && !starting_here
         && STARTING.load(Ordering::SeqCst) != 0
         && !command_taken()
         && steps < COMMAND_END_STEPS
@@ -203,7 +230,7 @@ extern "C" fn on_abort(number: libc::c_int) {
         pause();
         steps += 1;
     }
-    if pass_on(libc::SIGHUP) || (starting_here && hang_up_by_number()) {
+    if ours && (pass_on(libc::SIGHUP) || (starting_here && hang_up_by_number())) {
         wait_for_command_briefly(COMMAND_END_STEPS - steps);
     }
     // SAFETY: raise takes a signal number; blocked while its handler runs, it waits for it.
@@ -271,6 +298,7 @@ fn wait_for_command_briefly(steps: u32) {
 /// Marks a command as being started by this thread until the value is dropped, once the signals
 /// go to it or its start failed: an abort on another thread meanwhile waits for it.
 pub(crate) fn command_starting() -> Starting {
+    own(&COMMAND_OWNER);
     STARTING.store(this_thread(), Ordering::SeqCst);
     Starting
 }
@@ -409,6 +437,7 @@ pub(crate) fn pass_stop_signals_to(command: Option<u32>) -> io::Result<()> {
     let id = command.and_then(|id| libc::pid_t::try_from(id).ok());
     if id.is_some() {
         REFUSED.store(false, Ordering::SeqCst);
+        own(&COMMAND_OWNER);
     }
     // The number before the relay, and after it at the end: a SIGABRT that finds the relay finds
     // the number too, to wait for the command.
@@ -553,6 +582,7 @@ fn on_stop_signal_by_pipe(
     if WORK.set(work).is_err() {
         return Err(taken());
     }
+    own(&WAKE_OWNER);
     WAKE.store(writer.into_raw_fd(), Ordering::SeqCst);
     Ok(())
 }
@@ -628,6 +658,7 @@ mod tests {
         if child == 0 {
             #[cfg(any(target_os = "linux", target_os = "android"))]
             super::super::relay::withdraw();
+            own(&COMMAND_OWNER);
             COMMAND.store(command, Ordering::SeqCst);
             STARTING.store(this_thread(), Ordering::SeqCst);
             // SAFETY: SIGABRT ignored in this child alone.
