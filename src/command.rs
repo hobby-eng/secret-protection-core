@@ -65,9 +65,10 @@ pub fn own_program() -> io::Result<PathBuf> {
 }
 
 /// Starts `command` and waits for it, passing the stop signals that [`crate::StopHandling`]
-/// takes on to it meanwhile, one command at a time (`ResourceBusy` while another runs), followed by SIGCONT, so that it cleans up and ends too; a signal
-/// that came just before goes to it at once. The command is reaped only after the signals stop
-/// going to it, so its number reaches no other process. On Linux and Android a thread of this
+/// takes on to it meanwhile, one command at a time (`ResourceBusy` while another runs), followed
+/// by SIGCONT, so that it cleans up and ends too; a stop signal already recorded, which
+/// [`crate::stop_signal`] names, goes to it at once. The command is reaped only after the
+/// signals stop going to it, so its number reaches no other process. On Linux and Android a thread of this
 /// process passes them on through a pidfd, which names the process itself, the handler touching
 /// no descriptor; where the kernel has no `pidfd_open` (before Linux 5.3) or a filter refuses it,
 /// by the number; any other failure to hold it ends the command, reaped, and is the error. `Unsupported` where SIGCHLD is ignored or
@@ -76,7 +77,9 @@ pub fn own_program() -> io::Result<PathBuf> {
 /// can make only for itself, stops this job too, so that the shell takes the terminal back; once
 /// continued the program sends the command SIGCONT, as one in a group of its own needs, and waits
 /// again, its own Ctrl+Z request cleared. On
-/// Windows the console's events reach the command by themselves.
+/// Windows the console's events reach the command by themselves, where it shares the program's
+/// console: one started with `CREATE_NEW_CONSOLE` or `DETACHED_PROCESS` gets none of them, and
+/// one with `CREATE_NEW_PROCESS_GROUP` no Ctrl+C, only Ctrl+Break and the console's closing.
 pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd> {
     // One command at a time takes the signals: a second is refused while the first runs.
     let _waiting = Waiting::take()?;

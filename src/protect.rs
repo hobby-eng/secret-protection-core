@@ -79,9 +79,10 @@ pub enum SecretError {
     /// reason.
     NotLocked,
     /// The system gave no pages for a work area, or for a buffer made with
-    /// [`Secret::try_with_capacity`], [`Secret::try_zeroed`] or [`SecretVec::try_with_capacity`].
+    /// [`Secret::try_with_capacity`], [`Secret::try_zeroed`], [`SecretVec::try_with_capacity`] or
+    /// `Nfkd::write`.
     NoMemory,
-    /// The pages lack this guarantee, which `require` asked for.
+    /// The pages lack this guarantee, which `require` or strict work asked for.
     NotGuaranteed(Guarantee),
 }
 
@@ -346,7 +347,8 @@ impl WorkArea {
     }
 
     /// Like [`WorkArea::new`], but refuses with [`SecretError::NotLocked`] when the system does not
-    /// lock all the pages, and with [`SecretError::NoMemory`] when it gives none. A large area,
+    /// lock all the pages, and with [`SecretError::NoMemory`] when it gives none; in strict work
+    /// with [`SecretError::NotGuaranteed`] first, before it looks at the lock. A large area,
     /// such as the memory of a password hash, often exceeds the lock limit; a program that requires
     /// it locked then stops before it reads the secret, rather than computing with less memory.
     pub fn locked(bytes: usize) -> Result<Self, SecretError> {

@@ -377,18 +377,15 @@ pub(crate) fn on_stop_signal(work: Box<dyn Fn(StopSignal) + Send + Sync>) -> io:
         super::relay::forget_woken();
         let started = std::thread::Builder::new()
             .name("stop-signals".to_owned())
-            .spawn(|| {
-                super::relay::run_woken(&|signal| {
-                    if let Some(work) = WORK.get() {
-                        work(signal);
-                    }
-                })
-            });
+            .spawn(|| super::relay::run_woken(|| WORK.get().map(|work| &**work)));
         if let Err(error) = started {
             STARTED.store(false, Ordering::SeqCst);
             return Err(error);
         }
-        WORK.set(work).map_err(|_| taken())
+        WORK.set(work).map_err(|_| taken())?;
+        // The signals counted meanwhile are taken now that the work is there.
+        super::relay::kick();
+        Ok(())
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     on_stop_signal_by_pipe(work, taken)

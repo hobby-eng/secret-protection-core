@@ -23,24 +23,26 @@ pub enum PublishError {
     /// The system refused, or the writing failed; nothing was published.
     Io(io::Error),
     /// The save failed, and its staged copy, which may hold what was written, could not be
-    /// removed: it lies at `staging`, which [`remove_left`] tries again.
+    /// removed: it lies in the private folder at `staging`, which [`remove_left`] tries again.
     LeftCopy {
         /// Where the copy lies.
         staging: PathBuf,
         /// Why the save failed.
         cause: Box<PublishError>,
     },
-    /// What took the name is not what the save made: someone who can change the folder's entries
-    /// put something else at the staged name before it was given, or at the name since. It stays
-    /// there, as nothing of another is removed; what the save wrote, private, may lie elsewhere in
-    /// the folder.
+    /// The save gave the name what it made, and the name leads to something else just after:
+    /// someone who may change the folder's entries moved what was published and put something
+    /// else there. Nothing of theirs is removed; what the save wrote, private, may lie elsewhere
+    /// in the folder. Its private staging folder is removed, as on success, where it can be;
+    /// else it stays for [`remove_left`]. Unix only: on Windows the save holds what it named
+    /// until then and reads no name back.
     Replaced(PathBuf),
-    /// The file was published, whole, but the second name it was staged under, a link to the
-    /// same file, could not be removed.
+    /// The file or folder was published, whole, but the private folder it was staged in, which
+    /// may hold a second name of the same file, could not be removed: [`remove_left`] tries again.
     LeftStagingLink {
-        /// The file saved.
+        /// What was saved.
         saved: PathBuf,
-        /// Its second name.
+        /// The private folder it was staged in.
         staging: PathBuf,
     },
 }
@@ -63,7 +65,7 @@ impl std::fmt::Display for PublishError {
             }
             Self::LeftStagingLink { saved, staging } => write!(
                 f,
-                "{} was saved, and a second name of it stays at {}",
+                "{} was saved, and the folder it was staged in stays at {}",
                 saved.display(),
                 staging.display()
             ),
@@ -171,12 +173,12 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Writes a new private file at `path` that `write` fills, and nothing at `path` unless all of it
-/// went through: `write` fills a file staged beside it, made new and private and flushed to the
-/// disk, which then takes the name without replacing anything, or the save is refused. The
-/// folder of `path` is held open throughout, and every step goes through it, never a path looked
-/// up again: the folders above need not be trusted. Where others may change that folder's
-/// entries, the name is checked once given: [`PublishError::Replaced`] where it leads to something
-/// else. The docs (Save files) tell each step.
+/// went through: `write` fills a file staged in a private folder of the save beside it, made new
+/// and private and flushed to the disk, which then takes the name without replacing anything, or
+/// the save is refused. The folder of `path` is held open throughout and every step goes through
+/// it, never a path looked up again; as only the user may change the private folder, the name
+/// selects what the save made. [`PublishError`] tells what each answer leaves at the name; the
+/// docs (Save files) tell each step.
 pub fn publish_new_file(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
@@ -201,29 +203,14 @@ pub fn publish_new_file(
     };
     match published {
         Err(failure) => Err(after_failure(&place, &staged, failure)),
-        Ok(Given::Renamed) => {
-            forget(&place.path_of(&staged));
-            Ok(())
-        }
-        // Nothing is removed: what is at either name is not this save's.
-        Ok(Given::Replaced) => {
-            forget(&place.path_of(&staged));
-            Err(PublishError::Replaced(path.to_owned()))
-        }
-        Ok(Given::Linked) => match remove_staged(&place, &staged) {
-            Ok(()) => Ok(()),
-            Err(_) => Err(PublishError::LeftStagingLink {
-                saved: path.to_owned(),
-                staging: place.path_of(&staged),
-            }),
-        },
+        Ok(given) => finished(&place, &staged, given, path),
     }
 }
 
 /// Fills a new private folder at `target` with what `write` makes in it, and publishes it whole:
-/// `write` fills a [`StagedFolder`] staged beside it, made new and private, through the folder
-/// itself, which then takes the name in one step that replaces nothing, or the save is refused.
-/// Its folder is held as [`publish_new_file`] says.
+/// `write` fills a [`StagedFolder`] staged in a private folder of the save beside it, made new and
+/// private, through the folder itself, which then takes the name in one step that replaces
+/// nothing, or the save is refused. Its folders are held as [`publish_new_file`] says.
 pub fn publish_new_folder<T>(
     target: &Path,
     write: impl FnOnce(&StagedFolder) -> io::Result<T>,
@@ -250,22 +237,38 @@ pub fn publish_new_folder<T>(
         });
     match given {
         Err(failure) => Err(after_failure(&place, &staged, failure)),
-        Ok((value, Given::Renamed | Given::Linked)) => {
-            forget(&place.path_of(&staged));
-            Ok(value)
-        }
-        // Nothing is removed: what is at the name is not this save's.
-        Ok((_, Given::Replaced)) => {
-            forget(&place.path_of(&staged));
-            Err(PublishError::Replaced(target.to_owned()))
-        }
+        Ok((value, given)) => finished(&place, &staged, given, target).map(|()| value),
     }
 }
 
-/// Removes every staged file and folder that a save has not removed, for a process about to end
-/// after a stop signal, and returns those that stay. A name that leads to something else than
-/// what was staged there is left alone and returned, as the copy may lie elsewhere now; one whose
-/// removal failed stays recorded, for a later call.
+/// Ends a save that gave its name: its private folder removed, with the staged name a hard link
+/// left in it; where that fails, `LeftStagingLink`, the record kept for [`remove_left`]. Where the
+/// name leads to something else, `Replaced`.
+fn finished(
+    place: &Place,
+    staged: &Staged,
+    given: Given,
+    saved: &Path,
+) -> Result<(), PublishError> {
+    let removed = place.finish(staged);
+    if removed.is_ok() {
+        forget(&place.path_of(staged));
+    }
+    match (given, removed) {
+        (Given::Replaced, _) => Err(PublishError::Replaced(saved.to_owned())),
+        (_, Ok(())) => Ok(()),
+        (_, Err(_)) => Err(PublishError::LeftStagingLink {
+            saved: saved.to_owned(),
+            staging: place.path_of(staged),
+        }),
+    }
+}
+
+/// Removes every private folder a save left, with what was staged in it, for a process about to
+/// end after a stop signal, and returns those that stay: one that holds something else than what
+/// was staged, or more, is left alone and returned; one whose removal failed stays recorded, for
+/// a later call. It takes the records of saves still running on other threads too: call it once
+/// no save is under way.
 pub fn remove_left() -> Vec<PathBuf> {
     let held = || {
         STAGED
@@ -353,7 +356,7 @@ fn remove_staged(place: &Place, staged: &Staged) -> io::Result<()> {
     }
 }
 
-/// A name beside `name`, in its folder: `.` and the name, then 16 random hexadecimal digits.
+/// A name beside `name`, in its folder: `.`, the name, `.` and 16 random hexadecimal digits.
 /// In the same folder, so that giving the name moves nothing between folders.
 fn staged_name(name: &OsStr) -> OsString {
     let mut hasher = std::hash::RandomState::new().build_hasher();
@@ -370,7 +373,7 @@ fn close(_file: File) {}
 /// A new private file staged beside `name` in `place`, recorded until it is removed.
 fn staged_file(place: &Place, name: &OsStr) -> Result<(File, Staged), PublishError> {
     loop {
-        match place.new_file(&staged_name(name)) {
+        match place.new_file(&staged_name(name), name) {
             Ok((file, staged)) => {
                 if let Err(error) = note(place, &staged) {
                     close(file);
@@ -387,7 +390,7 @@ fn staged_file(place: &Place, name: &OsStr) -> Result<(File, Staged), PublishErr
 /// A new private folder staged beside `name` in `place`, recorded until it is removed.
 fn staged_folder(place: &Place, name: &OsStr) -> Result<Staged, PublishError> {
     loop {
-        match place.new_folder(&staged_name(name)) {
+        match place.new_folder(&staged_name(name), name) {
             Ok(staged) => {
                 if let Err(error) = note(place, &staged) {
                     return Err(after_failure(place, &staged, PublishError::Io(error)));
@@ -603,50 +606,71 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// A staged name that no longer leads to what was staged is neither given the name nor
-    /// removed.
+    /// A name given that leads to something else than what was staged is told as replaced, and
+    /// nothing of that other is removed.
     #[cfg(unix)]
     #[test]
-    fn a_staged_name_swapped_is_neither_given_nor_removed() {
+    fn a_name_that_leads_elsewhere_is_replaced() {
         let folder = scratch("swapped");
         let (place, name) = Place::of(&folder.join("export")).unwrap();
-        let staged = place.new_folder(OsStr::new(".export.staged")).unwrap();
-        let staging = place.path_of(&staged);
-        fs::rename(&staging, folder.join("moved")).unwrap();
-        fs::create_dir(&staging).unwrap();
-        assert!(place.give_folder(&staged, &name).is_err());
-        assert!(place.remove(&staged).is_err());
-        assert!(staging.is_dir());
-        assert!(!folder.join("export").exists());
+        let staged = place
+            .new_folder(OsStr::new(".export.staged"), &name)
+            .unwrap();
+        let container = place.path_of(&staged);
+        // The user's own process swaps what lies in the private folder.
+        fs::rename(container.join("export"), folder.join("moved")).unwrap();
+        fs::create_dir(container.join("export")).unwrap();
+        assert!(matches!(
+            place.give_folder(&staged, &name).unwrap(),
+            Given::Replaced
+        ));
+        place.finish(&staged).unwrap();
+        assert!(folder.join("export").is_dir() && folder.join("moved").is_dir());
+        assert!(!container.exists());
         fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// A deferred cleanup removes a staged copy whose name still leads to it, leaves alone a name
-    /// that leads to something else, and keeps for a later try one it could not remove.
+    /// A deferred cleanup removes a staged copy whose name still leads to it, and its private
+    /// folder; leaves alone what took a name meanwhile; and keeps for a later try one it could
+    /// not remove.
     #[cfg(any(unix, windows))]
     #[test]
     fn a_deferred_cleanup_removes_only_what_was_staged() {
         let folder = scratch("deferred");
-        let (place, _) = Place::of(&folder.join("saved")).unwrap();
-        let (file, ours) = place.new_file(OsStr::new(".ours")).unwrap();
+        let (place, name) = Place::of(&folder.join("saved")).unwrap();
+        let (file, ours) = place.new_file(OsStr::new(".ours"), &name).unwrap();
         drop(file);
-        let (file, theirs) = place.new_file(OsStr::new(".theirs")).unwrap();
+        let (file, theirs) = place.new_file(OsStr::new(".theirs"), &name).unwrap();
         drop(file);
         let records = vec![place.left(&ours).unwrap(), place.left(&theirs).unwrap()];
-        // Another file takes the second name while both exist, so that it is another object.
+        // Another file takes the second staged name while both exist, so that it is another.
+        let inner = place.path_of(&theirs).join("saved");
         fs::write(folder.join("other"), b"someone else's").unwrap();
-        fs::rename(folder.join("other"), folder.join(".theirs")).unwrap();
+        fs::rename(folder.join("other"), &inner).unwrap();
         let (left, again) = remove_listed(records);
-        assert!(!folder.join(".ours").exists() && folder.join(".theirs").exists());
         assert_eq!(left, vec![place.path_of(&theirs)]);
         assert!(again.is_empty());
+        assert!(inner.exists());
+        let gone = place.path_of(&ours);
+        // On Windows the private folder goes once every handle of it is closed.
+        drop((ours, theirs));
+        assert!(!gone.exists());
+        // A private folder that holds more than what was staged is left, with what it holds.
+        let (file, more) = place.new_file(OsStr::new(".more"), &name).unwrap();
+        drop(file);
+        let stray = place.path_of(&more).join("stray");
+        fs::write(&stray, b"more").unwrap();
+        let (left, again) = remove_listed(vec![place.left(&more).unwrap()]);
+        assert_eq!((left, again.len()), (vec![place.path_of(&more)], 0));
+        assert!(stray.exists() && !place.path_of(&more).join("saved").exists());
+        drop(more);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let locked = folder.join("locked");
             fs::create_dir(&locked).unwrap();
-            let (inner, _) = Place::of(&locked.join("saved")).unwrap();
-            let copy = inner.new_folder(OsStr::new(".copy")).unwrap();
+            let (inner, inner_name) = Place::of(&locked.join("saved")).unwrap();
+            let copy = inner.new_folder(OsStr::new(".copy"), &inner_name).unwrap();
             // Something in it, which the cleanup removes through the folder too.
             drop(
                 inner
@@ -684,8 +708,10 @@ mod tests {
             .status()
             .unwrap();
         assert!(linked.success());
-        let (place, _) = Place::of(&alias.join("export")).unwrap();
-        let staged = place.new_folder(OsStr::new(".export.staged")).unwrap();
+        let (place, name) = Place::of(&alias.join("export")).unwrap();
+        let staged = place
+            .new_folder(OsStr::new(".export.staged"), &name)
+            .unwrap();
         let staging = place.path_of(&staged);
         assert_eq!(
             staging.parent().and_then(Path::file_name),
@@ -705,11 +731,14 @@ mod tests {
         let (place, name) = Place::of(&folder.join("export")).unwrap();
         // Held by itself, before anything is open beneath it.
         assert!(fs::rename(&folder, folder.with_extension("moved")).is_err());
-        let staged = place.new_folder(OsStr::new(".export.staged")).unwrap();
+        let staged = place
+            .new_folder(OsStr::new(".export.staged"), &name)
+            .unwrap();
         let staging = place.path_of(&staged);
         assert!(fs::rename(&staging, folder.join("moved")).is_err());
         assert!(fs::rename(&folder, folder.with_extension("moved")).is_err());
         place.give_folder(&staged, &name).unwrap();
+        place.finish(&staged).unwrap();
         drop((staged, place));
         assert!(folder.join("export").is_dir());
         assert!(!staging.exists());

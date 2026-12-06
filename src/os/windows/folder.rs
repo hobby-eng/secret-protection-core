@@ -31,7 +31,7 @@ use windows_sys::Win32::System::WindowsProgramming::{
 };
 
 use super::Descriptor;
-use super::place::{plain_path, user_alone};
+use super::place::{is_folder, plain_path, user_alone};
 
 /// The flag of a volume that keeps access lists and integrity labels (winnt.h).
 const FILE_PERSISTENT_ACLS: u32 = 0x8;
@@ -108,6 +108,18 @@ impl Folder {
         }
         let identity = identity(&handle)?;
         let keeps = keeps_access_lists(&handle)?;
+        // The folder held is the one just made: a folder and no link, and where the volume keeps
+        // access lists, this user's alone and empty, as no folder put at its name meanwhile is.
+        let made = is_folder(&handle)?
+            && (!keeps
+                || (user_alone(handle.as_raw_handle())?
+                    && std::fs::read_dir(path)?.next().is_none()));
+        if !made {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the folder at the name is not the one made",
+            ));
+        }
         if keeps {
             label_low(&handle)?;
             if !labelled_low(&handle)? {

@@ -63,11 +63,24 @@ pub(super) fn forget_woken() {
     }
 }
 
-/// The loop of the thread of `on_stop_signal`: `work` runs once for each signal counted, those
-/// that came together by their index, and then the thread waits for more.
-pub(super) fn run_woken(work: &(dyn Fn(StopSignal) + Send + Sync)) -> ! {
+/// Wakes the thread of `on_stop_signal` to look again, once its work is in place.
+pub(super) fn kick() {
+    WOKEN.fetch_add(1, Ordering::SeqCst);
+    futex_wake(&WOKEN);
+}
+
+/// The loop of the thread of `on_stop_signal`: once `ready` gives the work, it runs once for each
+/// signal counted, those that came together by their index, and then the thread waits for more.
+/// No count is taken before the work is there.
+pub(super) fn run_woken(
+    ready: impl Fn() -> Option<&'static (dyn Fn(StopSignal) + Send + Sync)>,
+) -> ! {
     loop {
         let seen = WOKEN.load(Ordering::SeqCst);
+        let Some(work) = ready() else {
+            futex_wait(&WOKEN, seen);
+            continue;
+        };
         for (index, count) in COUNTS.iter().enumerate() {
             let came = count.swap(0, Ordering::SeqCst);
             let signal = u8::try_from(index).ok().and_then(StopSignal::of_index);
@@ -81,41 +94,61 @@ pub(super) fn run_woken(work: &(dyn Fn(StopSignal) + Send + Sync)) -> ! {
     }
 }
 
-/// Whether a command takes the signals now, the numbers to pass on to it as bits, and the word its
-/// thread waits on.
-static ON: AtomicBool = AtomicBool::new(false);
-static BITS: AtomicU32 = AtomicU32::new(0);
+/// The generation of the command that takes the signals now, 0 for none; the last one given; the
+/// signals marked, the generation they are meant for in the high 24 bits and the signals as bits
+/// of [`PASSED_ON`] in the low 8, in one word, which every target has atomics of, so that a mark
+/// meant for one command never reaches a later one; and the word the command's thread waits on.
+static GENERATION: AtomicU32 = AtomicU32::new(0);
+static GENERATIONS: AtomicU32 = AtomicU32::new(0);
+static MARKED: AtomicU32 = AtomicU32::new(0);
+
+/// The signals a command is passed, by their bit in [`MARKED`]: SIGCONT last, after those it
+/// follows.
+const PASSED_ON: [libc::c_int; 5] = [
+    libc::SIGHUP,
+    libc::SIGINT,
+    libc::SIGQUIT,
+    libc::SIGTERM,
+    libc::SIGCONT,
+];
+
+/// The generations, 24 bits each, never 0.
+const GENERATION_MASK: u32 = 0x00FF_FFFF;
 static PASSED: AtomicU32 = AtomicU32::new(0);
 
 /// Marks `number` for the command, followed by SIGCONT, and wakes the thread that passes them on:
 /// whether a command takes them. Safe in a handler.
 pub(super) fn pass_on(number: libc::c_int) -> bool {
-    if !ON.load(Ordering::SeqCst) {
+    let generation = GENERATION.load(Ordering::SeqCst);
+    if generation == 0 {
         return false;
     }
-    mark(number);
-    mark(libc::SIGCONT);
+    let marked = mark(generation, number) && mark(generation, libc::SIGCONT);
     PASSED.fetch_add(1, Ordering::SeqCst);
     futex_wake(&PASSED);
-    true
+    marked
 }
 
 /// Marks SIGCONT alone for the command and wakes the thread that passes it on.
 pub(super) fn continue_command() {
-    if ON.load(Ordering::SeqCst) {
-        mark(libc::SIGCONT);
+    let generation = GENERATION.load(Ordering::SeqCst);
+    if generation != 0 && mark(generation, libc::SIGCONT) {
         PASSED.fetch_add(1, Ordering::SeqCst);
         futex_wake(&PASSED);
     }
 }
 
-fn mark(number: libc::c_int) {
-    if let Some(bit) = u32::try_from(number)
-        .ok()
-        .and_then(|n| 1_u32.checked_shl(n))
-    {
-        BITS.fetch_or(bit, Ordering::SeqCst);
-    }
+/// Marks `number` for the command of `generation`: whether that command still takes the signals.
+fn mark(generation: u32, number: libc::c_int) -> bool {
+    let Some(index) = PASSED_ON.iter().position(|&passed| passed == number) else {
+        return false;
+    };
+    let bit = 1_u32 << index;
+    MARKED
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
+            (word >> 8 == generation).then_some(word | bit)
+        })
+        .is_ok()
 }
 
 /// What the signals go to: the command's pidfd, which names the process itself, or, where the
@@ -195,21 +228,27 @@ pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
     let target = target_of(id)?;
     let done = Arc::new(AtomicBool::new(false));
     let finished = Arc::clone(&done);
-    BITS.store(0, Ordering::SeqCst);
+    // A new generation, never 0, whose marks alone this command's thread takes.
+    let generation =
+        (GENERATIONS.fetch_add(1, Ordering::SeqCst).wrapping_add(1) & GENERATION_MASK).max(1);
+    MARKED.store(generation << 8, Ordering::SeqCst);
     let thread = std::thread::Builder::new()
         .name("command-signals".to_owned())
         .spawn(move || {
+            // The stop signals and SIGABRT go to other threads: a handler that waits for the
+            // command never takes this one's place.
+            block_stop_signals();
             loop {
                 let seen = PASSED.load(Ordering::SeqCst);
-                let bits = BITS.swap(0, Ordering::SeqCst);
-                // SIGCONT last, after the signals it follows.
-                for number in (1..32).filter(|&n| n != libc::SIGCONT) {
-                    if bits & (1_u32 << number) != 0 {
+                let bits = MARKED
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
+                        (word >> 8 == generation).then_some(word & !0xFF)
+                    })
+                    .map_or(0, |word| word & 0xFF);
+                for (index, &number) in PASSED_ON.iter().enumerate() {
+                    if bits & (1 << index) != 0 {
                         target.send(number);
                     }
-                }
-                if bits & (1_u32 << libc::SIGCONT) != 0 {
-                    target.send(libc::SIGCONT);
                 }
                 if finished.load(Ordering::SeqCst) {
                     return;
@@ -217,7 +256,7 @@ pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
                 futex_wait(&PASSED, seen);
             }
         })?;
-    ON.store(true, Ordering::SeqCst);
+    GENERATION.store(generation, Ordering::SeqCst);
     *RELAY.lock().unwrap_or_else(PoisonError::into_inner) = Some(Relay { done, thread });
     Ok(())
 }
@@ -225,12 +264,34 @@ pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
 /// Stops passing the signals on, and waits for the thread to end: the command may be reaped then,
 /// as nothing sends to it any longer.
 pub(super) fn stop() {
-    ON.store(false, Ordering::SeqCst);
+    GENERATION.store(0, Ordering::SeqCst);
+    MARKED.store(0, Ordering::SeqCst);
     let relay = RELAY.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some(relay) = relay {
         relay.done.store(true, Ordering::SeqCst);
         PASSED.fetch_add(1, Ordering::SeqCst);
         futex_wake(&PASSED);
         let _ = relay.thread.join();
+    }
+}
+
+/// Blocks the stop signals and SIGABRT on the calling thread, a thread of this module's own.
+fn block_stop_signals() {
+    // SAFETY: an all-zero set is valid; sigemptyset and sigaddset write it and pthread_sigmask
+    // reads it, which lives for the calls.
+    unsafe {
+        let mut stops: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut stops);
+        for number in [
+            libc::SIGINT,
+            libc::SIGQUIT,
+            libc::SIGTERM,
+            libc::SIGHUP,
+            libc::SIGTSTP,
+            libc::SIGABRT,
+        ] {
+            libc::sigaddset(&raw mut stops, number);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const stops, std::ptr::null_mut());
     }
 }

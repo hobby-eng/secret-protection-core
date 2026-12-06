@@ -272,11 +272,23 @@ impl Place {
         match *self {}
     }
 
-    pub(crate) fn new_file(&self, _name: &std::ffi::OsStr) -> io::Result<(std::fs::File, Staged)> {
+    pub(crate) fn new_file(
+        &self,
+        _container: &std::ffi::OsStr,
+        _name: &std::ffi::OsStr,
+    ) -> io::Result<(std::fs::File, Staged)> {
         match *self {}
     }
 
-    pub(crate) fn new_folder(&self, _name: &std::ffi::OsStr) -> io::Result<Staged> {
+    pub(crate) fn new_folder(
+        &self,
+        _container: &std::ffi::OsStr,
+        _name: &std::ffi::OsStr,
+    ) -> io::Result<Staged> {
+        match *self {}
+    }
+
+    pub(crate) fn finish(&self, _staged: &Staged) -> io::Result<()> {
         match *self {}
     }
 

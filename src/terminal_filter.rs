@@ -39,7 +39,10 @@ impl TerminalStream {
 /// terminal acts on is dropped: OSC, which sets the clipboard and the title, DCS, APC, PM and
 /// SOS, the C1 controls, other modes, and the queries a terminal answers into the program's
 /// input. A worker taken over can still show any text. A sequence split between writes is judged
-/// whole. It keeps the few bytes of a sequence or a character it is in the middle of in its own
+/// whole. What passes is UTF-8 text and those sequences: the terminal is to read UTF-8. A write
+/// that did not reach the terminal whole may end inside a sequence or a character: the caller
+/// then writes nothing more of the worker's and gives the terminal back as
+/// [`TerminalFilter::left_up`] says. It keeps the few bytes of a sequence or a character it is in the middle of in its own
 /// arrays, wiped when it is dropped. What passes is gathered in a buffer of 256 bytes on the
 /// stack, handed on in pieces and wiped when the call returns or unwinds, not where the process
 /// aborts; a copy `hand_on` makes is the caller's. `Debug` shows nothing of them.

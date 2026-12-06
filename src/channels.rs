@@ -109,7 +109,9 @@ pub enum Keep {
     /// AppImage's runtime hands over to keep its image mounted. Nothing is written through them,
     /// but a folder still opens the files in it, which isolation limits, and where Landlock alone
     /// limits the process, as on Linux without this crate's filter, a pipe kept can be opened
-    /// again for writing through `/proc/self/fd`.
+    /// again for writing through `/proc/self/fd`. On Windows: inherited handles of file objects,
+    /// devices and consoles among them, with no right to write, and pipes whose one such right
+    /// changes their attributes.
     ReadOnly,
 }
 
@@ -121,7 +123,9 @@ pub enum InheritedError {
     Unsupported,
     /// The system lists no descriptors, so the closing cannot be read back: `close` was called on
     /// each number below the process's limit but those kept, and none of it is confirmed. One it
-    /// failed on, one kept, and one above the limit, opened before it came down, may be open.
+    /// failed on, one kept, and one above the limit, opened before it came down, may be open. On
+    /// Windows the handle table could not be read: before the closing, and nothing was closed, or
+    /// after it, and the closing is not confirmed.
     NoTable,
     /// These were open, sorted, when the table was read back after the closing.
     StillOpen(Vec<i32>),
