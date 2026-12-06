@@ -132,7 +132,7 @@ pub(crate) use unix::{
 #[cfg(unix)]
 pub(crate) use unix::{
     children_kept, command_starting, handle_stop_signals, on_stop_signal, pass_stop_signals_to,
-    stop_job, wait_unreaped,
+    passing_refused, stop_job, wait_unreaped,
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use unix::{screen_pause, stop_output_for_test};

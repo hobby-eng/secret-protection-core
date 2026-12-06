@@ -10,7 +10,8 @@
 use std::collections::HashMap;
 use std::io;
 use std::ptr;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use windows_sys::Wdk::Foundation::NtQueryObject;
@@ -48,6 +49,59 @@ const OBJECT_TYPE_INFORMATION: i32 = 2;
 const FILE_QUERIES: Duration = Duration::from_secs(2);
 /// How long one file's kind may take before the next thread takes the rest.
 const FILE_STEP: Duration = Duration::from_millis(200);
+/// How many threads of the process may ask about files at once. A thread left waiting on a handle
+/// counts until its call returns: censuses taken again and again while handles wait leave no more
+/// threads than this, and find the kinds unknown once all are taken.
+const ASKERS: usize = 16;
+/// What each of the [`ASKERS`] asks about: 0 where no thread holds it, [`BETWEEN`] where one holds
+/// it and asks about no file now, otherwise the handle it asks about. A thread left waiting on a
+/// handle keeps it there until its call returns, so that no other thread waits on it too.
+static ASKED: [AtomicUsize; ASKERS] = [const { AtomicUsize::new(0) }; ASKERS];
+/// No handle of the table has this value, which stands for INVALID_HANDLE_VALUE.
+const BETWEEN: usize = usize::MAX;
+/// Held from a thread's look at [`ASKED`] to its claim of a handle there.
+static CLAIMING: Mutex<()> = Mutex::new(());
+
+/// One of the [`ASKERS`], held by the thread that asks and given back as it ends.
+struct Asker(usize);
+
+impl Asker {
+    fn take() -> Option<Self> {
+        ASKED
+            .iter()
+            .position(|place| {
+                place
+                    .compare_exchange(0, BETWEEN, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            })
+            .map(Self)
+    }
+
+    /// The kind of the file handle `handle`; `Unknown` without asking where another thread asks
+    /// about it now, as one left waiting on it does. The look and the claim are one step, so that
+    /// two threads never both wait on one handle.
+    fn kind_of(&self, handle: usize) -> ChannelKind {
+        {
+            let _turn = CLAIMING.lock().unwrap_or_else(PoisonError::into_inner);
+            if ASKED
+                .iter()
+                .any(|place| place.load(Ordering::SeqCst) == handle)
+            {
+                return ChannelKind::Unknown;
+            }
+            ASKED[self.0].store(handle, Ordering::SeqCst);
+        }
+        let kind = file_kind(ptr::without_provenance_mut(handle));
+        ASKED[self.0].store(BETWEEN, Ordering::SeqCst);
+        kind
+    }
+}
+
+impl Drop for Asker {
+    fn drop(&mut self) {
+        ASKED[self.0].store(0, Ordering::SeqCst);
+    }
+}
 /// The access rights that write: FILE_WRITE_DATA, FILE_APPEND_DATA, GENERIC_ALL and
 /// GENERIC_WRITE for a file; SECTION_MAP_WRITE for shared memory; KEY_SET_VALUE and
 /// KEY_CREATE_SUB_KEY for a registry key; PROCESS_VM_WRITE, PROCESS_CREATE_THREAD and
@@ -189,17 +243,18 @@ fn file_kind(handle: HANDLE) -> ChannelKind {
                     ptr::null_mut(),
                     ptr::null_mut(),
                 ) != 0;
-                // A socket is a pipe to GetFileType; the driver that holds it tells it.
-                let socket = || {
-                    object_text(handle, OBJECT_NAME_INFORMATION)
-                        .is_some_and(|name| name.starts_with(r"\Device\Afd"))
-                };
+                // A socket is a pipe to GetFileType; the driver that holds it tells it. So is the
+                // folder of named pipes itself, which Windows opens for anonymous pipes and keeps.
                 if pipe {
                     ChannelKind::Pipe
-                } else if socket() {
-                    ChannelKind::Socket
                 } else {
-                    ChannelKind::Unknown
+                    match object_text(handle, OBJECT_NAME_INFORMATION).as_deref() {
+                        Some(name) if name.starts_with(r"\Device\Afd") => ChannelKind::Socket,
+                        Some(r"\Device\NamedPipe" | r"\Device\NamedPipe\") => {
+                            ChannelKind::Directory
+                        }
+                        _ => ChannelKind::Unknown,
+                    }
                 }
             }
             FILE_TYPE_CHAR => {
@@ -223,20 +278,26 @@ fn file_kind(handle: HANDLE) -> ChannelKind {
 /// incomplete, and a new thread takes the handles after it, all within [`FILE_QUERIES`]: a file
 /// opened for synchronous calls, such as a pipe inherited from a parent that reads it, waits
 /// while another reads it. The handle is listed all the same, with its rights. A thread left
-/// behind ends once the call it waits on does.
+/// behind ends once its calls about that file return, its census having gone on without it; a
+/// later census tells that file unknown at once, starting no thread for it, and while [`ASKERS`]
+/// threads are out no other starts, and the kinds not yet told stay unknown.
 fn file_kinds(files: &[usize]) -> (HashMap<usize, ChannelKind>, bool) {
     let deadline = std::time::Instant::now() + FILE_QUERIES;
     let mut kinds = HashMap::new();
     let mut complete = true;
     let mut next = 0;
     while next < files.len() {
+        let Some(asker) = Asker::take() else {
+            return (kinds, false);
+        };
         let batch = files[next..].to_vec();
         let (sender, receiver) = mpsc::channel();
+        // A thread that does not start drops its closure, and the asker with it.
         let started = std::thread::Builder::new()
             .name("channel-census".to_owned())
             .spawn(move || {
                 for handle in batch {
-                    let kind = file_kind(ptr::without_provenance_mut(handle));
+                    let kind = asker.kind_of(handle);
                     if sender.send((handle, kind)).is_err() {
                         return;
                     }

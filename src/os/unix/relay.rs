@@ -130,6 +130,12 @@ pub(super) fn taken_then(record: impl FnOnce()) -> u32 {
     generation
 }
 
+/// Withdraws the generation, as in a child of `fork` that a test makes, which has no relay.
+#[cfg(test)]
+pub(super) fn withdraw() {
+    GENERATION.store(0, Ordering::SeqCst);
+}
+
 /// Whether a command takes the signals now.
 pub(super) fn taking() -> bool {
     GENERATION.load(Ordering::SeqCst) != 0
@@ -170,30 +176,44 @@ fn mark(generation: u32, number: libc::c_int) -> bool {
 }
 
 /// What the signals go to: the command's pidfd, which names the process itself, or, where the
-/// kernel gives none, its number, which stays its own while this process leaves it unreaped.
+/// kernel gives none or will not send through it, its number, which stays its own while this
+/// process leaves it unreaped. A signal the kernel refuses later is not sent another way: it is
+/// noted, for [`crate::CommandEnd::signal_refused`].
 enum Target {
     Pidfd(OwnedFd),
     Number(libc::pid_t),
 }
 
 impl Target {
-    fn send(&self, number: libc::c_int) {
+    fn send(&self, number: libc::c_int) -> io::Result<()> {
         match self {
-            // SAFETY: pidfd_send_signal takes a descriptor, a number, no siginfo and no flags.
-            Self::Pidfd(fd) => unsafe {
-                libc::syscall(
-                    libc::SYS_pidfd_send_signal,
-                    fd.as_raw_fd(),
-                    number,
-                    std::ptr::null::<libc::siginfo_t>(),
-                    0,
-                );
-            },
+            Self::Pidfd(fd) => send_through(fd, number),
             // SAFETY: kill takes integers.
-            Self::Number(id) => unsafe {
-                libc::kill(*id, number);
+            Self::Number(id) => match unsafe { libc::kill(*id, number) } {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
             },
         }
+    }
+}
+
+/// Sends `number` to the process of the pidfd `fd`; 0 sends nothing and only asks whether the
+/// kernel would.
+fn send_through(fd: &OwnedFd, number: libc::c_int) -> io::Result<()> {
+    // SAFETY: pidfd_send_signal takes a descriptor, a number, no siginfo and no flags.
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            number,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    };
+    if sent == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -206,15 +226,16 @@ struct Relay {
 static RELAY: Mutex<Option<Relay>> = Mutex::new(None);
 
 /// The target of the command `id`, this process's child, just started: its pidfd, checked to be
-/// that child, or its number where the kernel has no pidfd_open (before Linux 5.3) or a filter
-/// refuses it (`ENOSYS`, `EPERM`). Any other failure is an error: no relay is promised.
+/// that child, or its number where the kernel has no pidfd_open (before Linux 5.3), or a filter or
+/// a security module refuses it or pidfd_send_signal (`ENOSYS`, `EPERM`, `EACCES`). Any other
+/// failure is an error: no relay is promised.
 fn target_of(id: libc::pid_t) -> io::Result<Target> {
     // SAFETY: pidfd_open takes a number and flags; a descriptor returned is owned below.
     let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
     if opened < 0 {
         let error = io::Error::last_os_error();
         return match error.raw_os_error() {
-            Some(libc::ENOSYS | libc::EPERM) => Ok(Target::Number(id)),
+            Some(libc::ENOSYS | libc::EPERM | libc::EACCES) => Ok(Target::Number(id)),
             _ => Err(error),
         };
     }
@@ -229,14 +250,27 @@ fn target_of(id: libc::pid_t) -> io::Result<Target> {
     let id_t =
         libc::id_t::try_from(raw).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
     // SAFETY: waitid takes integers and the struct above.
-    if unsafe { libc::waitid(libc::P_PIDFD, id_t, &raw mut info, flags) } == 0 {
-        return Ok(Target::Pidfd(fd));
-    }
-    let error = io::Error::last_os_error();
-    match error.raw_os_error() {
+    if unsafe { libc::waitid(libc::P_PIDFD, id_t, &raw mut info, flags) } != 0 {
+        let error = io::Error::last_os_error();
         // Before Linux 5.4 waitid takes no pidfd: the child just started is this process's own.
-        Some(libc::EINVAL) => Ok(Target::Pidfd(fd)),
-        _ => Err(error),
+        if error.raw_os_error() != Some(libc::EINVAL) {
+            return Err(error);
+        }
+    }
+    // A filter may pass pidfd_open and refuse pidfd_send_signal, and a security module judge no
+    // signal apart from the others: asked first with no signal, a refusal takes the number, as a
+    // refused pidfd_open does.
+    match send_through(&fd, 0) {
+        Ok(()) => Ok(Target::Pidfd(fd)),
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOSYS | libc::EPERM | libc::EACCES)
+            ) =>
+        {
+            Ok(Target::Number(id))
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -262,7 +296,7 @@ pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
     MARKED.store(generation << 8, Ordering::SeqCst);
     // The thread takes the mask of this one, the stop signals and SIGABRT blocked from its start:
     // a handler that waits for the command never takes its place.
-    let before = block_stop_signals();
+    let before = block_stop_signals()?;
     let spawned = std::thread::Builder::new()
         .name("command-signals".to_owned())
         .spawn(move || {
@@ -274,8 +308,10 @@ pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
                     })
                     .map_or(0, |word| word & 0xFF);
                 for (index, &number) in PASSED_ON.iter().enumerate() {
-                    if bits & (1 << index) != 0 {
-                        target.send(number);
+                    if bits & (1 << index) != 0
+                        && let Err(error) = target.send(number)
+                    {
+                        super::signals::note_refused(error.raw_os_error());
                     }
                 }
                 if finished.load(Ordering::SeqCst) {
@@ -284,8 +320,18 @@ pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
                 futex_wait(&PASSED, seen);
             }
         });
-    set_mask(&before);
-    let thread = spawned?;
+    // The caller's mask back; where it cannot be, the thread is stopped and no relay promised.
+    let thread = match (spawned, set_mask(&before)) {
+        (Ok(thread), Ok(())) => thread,
+        (Ok(thread), Err(error)) => {
+            done.store(true, Ordering::SeqCst);
+            PASSED.fetch_add(1, Ordering::SeqCst);
+            futex_wake(&PASSED);
+            let _ = thread.join();
+            return Err(error);
+        }
+        (Err(error), _) => return Err(error),
+    };
     GENERATION.store(generation, Ordering::SeqCst);
     // A handler that took the generation before has recorded its signal once none is taking:
     // the caller then finds it recorded and passes it on.
@@ -316,7 +362,7 @@ pub(super) fn stop() {
 }
 
 /// Blocks the stop signals and SIGABRT on the calling thread: the mask it had before.
-fn block_stop_signals() -> libc::sigset_t {
+fn block_stop_signals() -> io::Result<libc::sigset_t> {
     // SAFETY: all-zero sets are valid; sigemptyset and sigaddset write the first and
     // pthread_sigmask reads it and writes the second, which live for the calls.
     unsafe {
@@ -333,15 +379,27 @@ fn block_stop_signals() -> libc::sigset_t {
         ] {
             libc::sigaddset(&raw mut stops, number);
         }
-        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const stops, &raw mut before);
-        before
+        mask_answer(libc::pthread_sigmask(
+            libc::SIG_BLOCK,
+            &raw const stops,
+            &raw mut before,
+        ))?;
+        Ok(before)
     }
 }
 
 /// Gives the calling thread the mask `mask` again.
-fn set_mask(mask: &libc::sigset_t) {
+fn set_mask(mask: &libc::sigset_t) -> io::Result<()> {
     // SAFETY: pthread_sigmask reads the set, which lives for the call.
-    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, mask, std::ptr::null_mut()) };
+    mask_answer(unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, mask, std::ptr::null_mut()) })
+}
+
+/// What pthread_sigmask answered: 0, or the error's number itself.
+fn mask_answer(answer: libc::c_int) -> io::Result<()> {
+    match answer {
+        0 => Ok(()),
+        error => Err(io::Error::from_raw_os_error(error)),
+    }
 }
 
 #[cfg(test)]
@@ -376,5 +434,96 @@ mod tests {
         TAKING.fetch_sub(1, Ordering::SeqCst);
         stopping.join().unwrap();
         assert!(!taking());
+    }
+
+    /// Where a filter passes pidfd_open and refuses pidfd_send_signal, the command's number takes
+    /// its signals; with no such filter its pidfd does. A signal the kernel refuses is an error,
+    /// which the relay notes for the command's end.
+    #[test]
+    fn a_refused_pidfd_send_signal_sends_by_the_number() {
+        let mut command = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let id = libc::pid_t::try_from(command.id()).unwrap();
+        if !matches!(target_of(id).unwrap(), Target::Pidfd(_)) {
+            command.kill().unwrap();
+            command.wait().unwrap();
+            #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
+            {
+                eprintln!("skipped: the kernel or a filter gives no pidfd here");
+            }
+            return;
+        }
+        let filtered = std::thread::spawn(move || {
+            refuse(&[libc::SYS_pidfd_send_signal]);
+            target_of(id).unwrap()
+        })
+        .join()
+        .unwrap();
+        assert!(matches!(filtered, Target::Number(number) if number == id));
+        filtered.send(libc::SIGTERM).unwrap();
+        let ended = command.wait().unwrap();
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&ended),
+            Some(libc::SIGTERM)
+        );
+        let mut command = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let id = libc::pid_t::try_from(command.id()).unwrap();
+        let refused = std::thread::spawn(move || {
+            refuse(&[libc::SYS_pidfd_send_signal, libc::SYS_kill]);
+            Target::Number(id).send(libc::SIGCONT)
+        })
+        .join()
+        .unwrap();
+        command.kill().unwrap();
+        command.wait().unwrap();
+        assert_eq!(refused.unwrap_err().raw_os_error(), Some(libc::EPERM));
+    }
+
+    /// Refuses `calls` with EPERM on the calling thread alone, and on the threads it starts after.
+    fn refuse(calls: &[libc::c_long]) {
+        let step = |code, jf, k| libc::sock_filter { code, jt: 0, jf, k };
+        // Load the call's number; refuse those named, allow the rest.
+        let mut program = vec![step(0x20, 0, 0)];
+        for &call in calls {
+            program.push(step(0x15, 1, u32::try_from(call).unwrap()));
+            program.push(step(
+                0x06,
+                0,
+                libc::SECCOMP_RET_ERRNO | libc::EPERM.cast_unsigned(),
+            ));
+        }
+        program.push(step(0x06, 0, libc::SECCOMP_RET_ALLOW));
+        let filter = libc::sock_fprog {
+            len: u16::try_from(program.len()).unwrap(),
+            filter: program.as_mut_ptr(),
+        };
+        let none: libc::c_ulong = 0;
+        // SAFETY: prctl takes words and the program, which lives for the call; without TSYNC the
+        // filter binds this thread alone.
+        unsafe {
+            assert_eq!(
+                libc::prctl(
+                    libc::PR_SET_NO_NEW_PRIVS,
+                    1 as libc::c_ulong,
+                    none,
+                    none,
+                    none
+                ),
+                0
+            );
+            assert_eq!(
+                libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER as libc::c_ulong,
+                    &raw const filter
+                ),
+                0
+            );
+        }
     }
 }

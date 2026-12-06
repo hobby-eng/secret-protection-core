@@ -1,6 +1,6 @@
 //! The stop signals in a process of their own: recorded, handed to the thread of
 //! `on_stop_signal`, Ctrl+Z as a request or as Ctrl+C, and passed on to a command.
-#![allow(unsafe_code, reason = "raise and signal are foreign functions")]
+#![allow(unsafe_code, reason = "raise, signal and prctl are foreign functions")]
 
 use std::process::Command;
 use std::sync::Mutex;
@@ -78,6 +78,70 @@ pub(crate) fn stop_signals_role() {
     assert_eq!(end.signal(), Some(libc::SIGTERM), "{end:?}");
     assert_eq!((end.code(), end.killed()), (143, true));
     assert_eq!(end.stop_signal(), Some(StopSignal::Terminate));
+    assert!(!end.signal_refused());
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    a_refused_signal_is_told_for_its_command_alone();
+}
+
+/// SIGTERM, still recorded, goes to each command at its start. Where a filter of the starting
+/// thread, which the thread passing them on takes too, refuses every way to send it, the command,
+/// which lives long enough for the relay to try, runs to its end and says the signal was refused;
+/// the next command, without the filter, does not.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn a_refused_signal_is_told_for_its_command_alone() {
+    let refused = std::thread::spawn(|| {
+        refuse_sending_signals();
+        run_passing_stop_signals(Command::new("sleep").arg("0.5")).unwrap()
+    })
+    .join()
+    .unwrap();
+    assert!(refused.signal_refused(), "{refused:?}");
+    assert_eq!(refused.code(), 0, "{refused:?}");
+    let next = run_passing_stop_signals(&mut Command::new("true")).unwrap();
+    assert!(!next.signal_refused(), "{next:?}");
+}
+
+/// Refuses pidfd_send_signal and kill with EPERM on this thread and the threads it starts.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn refuse_sending_signals() {
+    let step = |code, jf, k| libc::sock_filter { code, jt: 0, jf, k };
+    let refuse = libc::SECCOMP_RET_ERRNO | libc::EPERM.cast_unsigned();
+    // Load the call's number; refuse the two, allow the rest.
+    let program = [
+        step(0x20, 0, 0),
+        step(0x15, 1, u32::try_from(libc::SYS_pidfd_send_signal).unwrap()),
+        step(0x06, 0, refuse),
+        step(0x15, 1, u32::try_from(libc::SYS_kill).unwrap()),
+        step(0x06, 0, refuse),
+        step(0x06, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    let filter = libc::sock_fprog {
+        len: u16::try_from(program.len()).unwrap(),
+        filter: program.as_ptr().cast_mut(),
+    };
+    let none: libc::c_ulong = 0;
+    // SAFETY: prctl takes words and the program, which lives for the call; without TSYNC the
+    // filter binds this thread alone.
+    unsafe {
+        assert_eq!(
+            libc::prctl(
+                libc::PR_SET_NO_NEW_PRIVS,
+                1 as libc::c_ulong,
+                none,
+                none,
+                none
+            ),
+            0
+        );
+        assert_eq!(
+            libc::prctl(
+                libc::PR_SET_SECCOMP,
+                libc::SECCOMP_MODE_FILTER as libc::c_ulong,
+                &raw const filter
+            ),
+            0
+        );
+    }
 }
 
 /// Waits for a signal that ends it.

@@ -93,7 +93,8 @@ impl OpenChannels {
 /// open or close an entry meanwhile. Isolation keeps descriptors and mappings made before it
 /// usable, so this shows what is left; [`OpenChannels::only`] requires that nothing else is.
 /// On Windows the handles that reach outside the process, the standard ones as 0, 1 and 2, and
-/// a file's kind `Unknown` where Windows does not tell it in time. Fails where the system can't
+/// a file's kind `Unknown` where Windows does not tell it in time, where a thread of an earlier
+/// inventory still waits on it, or where 16 such threads are out. Fails where the system can't
 /// list them (`Unsupported` in WebAssembly).
 pub fn open_channels() -> io::Result<OpenChannels> {
     crate::os::open_channels()
