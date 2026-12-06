@@ -91,9 +91,10 @@ pub fn available_memory() -> Option<u64> {
 
 /// How many more bytes the process may lock now: the soft `RLIMIT_MEMLOCK`, raised to the hard one
 /// as before the crate's first lock, less what the process holds locked, `VmLck` on Linux and
-/// Android, its wired memory on macOS. `None` where nothing limits it: with `CAP_IPC_LOCK` on
-/// Linux and Android, or on Windows, where each buffer grows the working set it is locked in; and
-/// where it cannot be told, as on iOS and WebAssembly. A program can warn before a secret is
+/// Android, its wired memory on macOS. `None` where nothing limits it: with `CAP_IPC_LOCK` in the
+/// first user namespace on Linux, or on Windows, where each buffer grows the working set it is
+/// locked in; and where it cannot be told, as on iOS and WebAssembly. Android, which cannot tell
+/// the namespace, always counts the limit. A program can warn before a secret is
 /// typed that it will not be locked. The pages the crate keeps for new secrets are given back
 /// first, so that the answer counts them as room.
 pub fn lockable_bytes() -> Option<u64> {
