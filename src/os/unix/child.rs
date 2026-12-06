@@ -187,7 +187,22 @@ mod tests {
         let pid = libc::pid_t::try_from(process.id()).unwrap();
         // SAFETY: pidfd_open takes a number and flags and returns a new descriptor or -1.
         let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-        assert!(pidfd >= 0, "{}", io::Error::last_os_error());
+        if pidfd < 0 {
+            let error = io::Error::last_os_error();
+            process.wait().unwrap();
+            assert!(
+                matches!(
+                    error.raw_os_error(),
+                    Some(libc::ENOSYS | libc::EPERM | libc::EACCES)
+                ),
+                "{error}"
+            );
+            #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
+            {
+                eprintln!("skipped: the kernel or a filter gives no pidfd here: {error}");
+            }
+            return;
+        }
         process.wait().unwrap();
         // SAFETY: the descriptor was just opened, and nothing else owns it.
         let fd = unsafe { OwnedFd::from_raw_fd(libc::c_int::try_from(pidfd).unwrap()) };
