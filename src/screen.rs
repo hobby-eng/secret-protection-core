@@ -591,6 +591,11 @@ mod tests {
         let other =
             std::thread::scope(|scope| scope.spawn(|| screen.write("other words")).join().unwrap());
         drop(paused);
+        // The new thread names itself once it runs.
+        let named = Instant::now() + Duration::from_secs(2);
+        while screen_threads() == 0 && Instant::now() < named {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let resumed = screen_threads();
         let after = screen.write("resumed words");
         crate::os::stop_output_for_test(&terminal, true);
