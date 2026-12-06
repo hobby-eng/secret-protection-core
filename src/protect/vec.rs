@@ -25,17 +25,23 @@ impl<T: Zeroize> SecretVec<T> {
     /// Room for `capacity` values, none written yet. Like a `Vec`, it ends the process when the
     /// system has no memory for it.
     pub fn with_capacity(capacity: usize) -> Self {
-        let values = Storage::try_new(capacity).map(Self).unwrap_or_else(|| {
-            std::alloc::handle_alloc_error(
-                Layout::array::<T>(capacity).unwrap_or(Layout::new::<T>()),
-            )
-        });
+        let values = Self::allocated(capacity);
         super::strict::admit_or_end(
             values.is_locked(),
             values.is_out_of_dumps(),
             values.is_out_of_children(),
         );
         values
+    }
+
+    /// Room for `capacity` values, not yet admitted by strict work; the process ends where the
+    /// system has no memory for it.
+    fn allocated(capacity: usize) -> Self {
+        Storage::try_new(capacity).map(Self).unwrap_or_else(|| {
+            std::alloc::handle_alloc_error(
+                Layout::array::<T>(capacity).unwrap_or(Layout::new::<T>()),
+            )
+        })
     }
 
     /// Like [`SecretVec::with_capacity`], but refuses with [`SecretError::NoMemory`] where the
@@ -53,9 +59,15 @@ impl<T: Zeroize> SecretVec<T> {
     }
 
     /// Like [`SecretVec::with_capacity`], but refuses with [`SecretError::NotLocked`] when the
-    /// system does not lock the pages, before any value is put in them.
+    /// system does not lock the pages, before any value is put in them; in strict work with
+    /// `NotGuaranteed` first, where a guarantee lacks.
     pub fn locked(capacity: usize) -> Result<Self, SecretError> {
-        let values = Self::with_capacity(capacity);
+        let values = Self::allocated(capacity);
+        super::strict::admit(
+            values.is_locked(),
+            values.is_out_of_dumps(),
+            values.is_out_of_children(),
+        )?;
         if values.is_locked() {
             Ok(values)
         } else {

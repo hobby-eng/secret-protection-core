@@ -311,7 +311,7 @@ pub(crate) fn read_answer(
             "the answer is longer than allowed",
         ));
     }
-    let mut answer = Secret::zeroed(length);
+    let mut answer = Secret::try_zeroed(length).map_err(crate::protect::io_error_of)?;
     read_exact(answer.as_mut_bytes())?;
     Ok(answer)
 }

@@ -39,7 +39,8 @@ use crate::{Channel, ChannelKind, InheritedError, Keep, OpenChannels, SharedMapp
 
 /// PROCESSINFOCLASS's ProcessHandleInformation (Windows 8 and later).
 const PROCESS_HANDLE_INFORMATION: i32 = 51;
-/// OBJECT_INFORMATION_CLASS's ObjectTypeInformation.
+/// OBJECT_INFORMATION_CLASS's ObjectNameInformation and ObjectTypeInformation.
+const OBJECT_NAME_INFORMATION: i32 = 1;
 const OBJECT_TYPE_INFORMATION: i32 = 2;
 /// How long the files' kinds may take: a query of a file opened for synchronous calls waits while
 /// another thread waits on it, such as on a pipe or a console read.
@@ -52,11 +53,11 @@ const FILE_STEP: Duration = Duration::from_millis(200);
 /// PROCESS_DUP_HANDLE for a process; THREAD_SET_CONTEXT for a thread.
 /// For a file also FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC and WRITE_OWNER,
 /// which change it without its data.
-/// The rights that write a pipe's or a device's data: a pipe's reading end carries
-/// FILE_WRITE_ATTRIBUTES, which changes only how the handle waits.
-const DATA_WRITES: u32 = 0x2 | 0x4 | 0x1000_0000 | 0x4000_0000;
 const FILE_WRITES: u32 =
     0x2 | 0x4 | 0x10 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000;
+/// A pipe's: all but FILE_WRITE_ATTRIBUTES, which a pipe's reading end carries and which
+/// changes only how the handle waits.
+const PIPE_WRITES: u32 = FILE_WRITES & !0x100;
 const SECTION_WRITES: u32 = 0x2 | 0x1000_0000 | 0x4000_0000;
 const KEY_WRITES: u32 = 0x2 | 0x4 | 0x1000_0000 | 0x4000_0000;
 const PROCESS_WRITES: u32 = 0x20 | 0x2 | 0x40 | 0x1000_0000;
@@ -123,13 +124,19 @@ struct UnicodeString {
 
 /// The name of the type of the object behind `handle`, such as "File" or "Section".
 fn type_name(handle: HANDLE) -> Option<String> {
+    object_text(handle, OBJECT_TYPE_INFORMATION)
+}
+
+/// The text that NtQueryObject gives of `handle` in `class`: OBJECT_NAME_INFORMATION and
+/// OBJECT_TYPE_INFORMATION both begin with it.
+fn object_text(handle: HANDLE, class: i32) -> Option<String> {
     let mut buffer = [0_u64; 128];
     let mut needed = 0_u32;
     // SAFETY: the call writes at most the buffer's length into it, which lives for the call.
     let status = unsafe {
         NtQueryObject(
             handle,
-            OBJECT_TYPE_INFORMATION,
+            class,
             buffer.as_mut_ptr().cast(),
             size_of::<[u64; 128]>() as u32,
             &raw mut needed,
@@ -138,7 +145,7 @@ fn type_name(handle: HANDLE) -> Option<String> {
     if status < 0 {
         return None;
     }
-    // OBJECT_TYPE_INFORMATION begins with the name, whose text lies in the same buffer.
+    // The struct begins with the text, which lies in the same buffer.
     // SAFETY: the call wrote the struct at the buffer's start, aligned for it.
     let name = unsafe { &*buffer.as_ptr().cast::<UnicodeString>() };
     let length = usize::from(name.length / 2);
@@ -181,10 +188,17 @@ fn file_kind(handle: HANDLE) -> ChannelKind {
                     ptr::null_mut(),
                     ptr::null_mut(),
                 ) != 0;
+                // A socket is a pipe to GetFileType; the driver that holds it tells it.
+                let socket = || {
+                    object_text(handle, OBJECT_NAME_INFORMATION)
+                        .is_some_and(|name| name.starts_with(r"\Device\Afd"))
+                };
                 if pipe {
                     ChannelKind::Pipe
-                } else {
+                } else if socket() {
                     ChannelKind::Socket
+                } else {
+                    ChannelKind::Unknown
                 }
             }
             FILE_TYPE_CHAR => {
@@ -255,16 +269,16 @@ fn file_kinds(files: &[usize]) -> (HashMap<usize, ChannelKind>, bool) {
     (kinds, complete)
 }
 
-/// Whether a file handle of `kind` with `access` writes: a pipe, a socket, a console or a device
-/// by its data alone, a file or a folder, or one whose kind is not told, by any right that
-/// changes it, its attributes, extended attributes, access list, owner or name too.
+/// Whether a file handle of `kind` with `access` writes: by any right that changes it, its data,
+/// attributes, extended attributes, access list, owner or name, but a pipe's right to change
+/// its attributes.
 fn writes(kind: ChannelKind, access: u32) -> bool {
-    match kind {
-        ChannelKind::Pipe | ChannelKind::Socket | ChannelKind::Terminal | ChannelKind::Device => {
-            access & DATA_WRITES != 0
-        }
-        _ => access & FILE_WRITES != 0,
-    }
+    let rights = if kind == ChannelKind::Pipe {
+        PIPE_WRITES
+    } else {
+        FILE_WRITES
+    };
+    access & rights != 0
 }
 
 /// The standard handles, which come as descriptors 0, 1 and 2, as on Unix.
@@ -417,7 +431,7 @@ pub(crate) unsafe fn close_inherited(keep: Keep) -> Result<Vec<i32>, InheritedEr
         let file = name.as_deref() == Some("File");
         if keep == Keep::ReadOnly && file && access & FILE_WRITES == 0 {
             kept.push(number);
-        } else if keep == Keep::ReadOnly && file && access & DATA_WRITES == 0 {
+        } else if keep == Keep::ReadOnly && file && access & PIPE_WRITES == 0 {
             maybe_pipes.push((entry.handle, number));
         } else {
             // SAFETY: closes a handle the process inherited, which the caller vouches nothing

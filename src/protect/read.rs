@@ -59,11 +59,9 @@ impl Secret {
 
 /// An empty buffer of `bytes` whose pages have every guarantee in `required`.
 fn buffer(bytes: usize, required: &[Guarantee]) -> io::Result<Secret> {
-    // An error of a kind alone allocates nothing, where memory is what is missing.
     Secret::try_with_capacity(bytes)
-        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?
-        .require(required)
-        .map_err(io::Error::other)
+        .and_then(|secret| secret.require(required))
+        .map_err(super::io_error_of)
 }
 
 /// The refusal of an input longer than `most` bytes.

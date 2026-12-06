@@ -1,0 +1,263 @@
+//! The place a save goes into on Windows: its folder held open, and what the save stages there
+//! made, given its name and removed through handles.
+#![allow(
+    unsafe_code,
+    reason = "CreateFileW, SetFileInformationByHandle and GetSecurityInfo are foreign functions"
+)]
+
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::ptr;
+
+use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo, FileRenameInfo, OPEN_EXISTING,
+    READ_CONTROL, RemoveDirectoryW, SetFileInformationByHandle,
+};
+
+use super::folder::{create_folder, create_private_file, keeps_access_lists, not_private};
+use super::wide_path;
+/// The folder a save goes into, held open from the save's start to its end, sharing no right to
+/// move or remove it: no one may move it then, nor a folder above it, as NTFS and ReFS keep a
+/// folder with something open in it in place.
+pub(crate) struct Place {
+    /// Held, never read: holding it keeps the folder in place.
+    _folder: OwnedHandle,
+    path: PathBuf,
+}
+
+/// A file or folder that a save staged in its place: its name there and, for a folder, the folder
+/// held open with the right to rename it, which no one else may then move or remove. A staged
+/// file is held by the writer's own handle.
+pub(crate) struct Staged {
+    name: OsString,
+    held: Option<OwnedHandle>,
+}
+
+impl Place {
+    /// Holds the folder of `target`, and gives the name that `target` takes in it.
+    pub(crate) fn of(target: &Path) -> io::Result<(Self, OsString)> {
+        let name = target
+            .file_name()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
+        let parent = target
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let path = std::path::absolute(parent)?;
+        let folder = open_held(&wide_path(&path)?, FILE_READ_ATTRIBUTES, 0)?;
+        Ok((
+            Self {
+                _folder: folder,
+                path,
+            },
+            name.to_owned(),
+        ))
+    }
+
+    /// The path of what was staged, for a writer that fills a folder by its path.
+    pub(crate) fn path_of(&self, staged: &Staged) -> PathBuf {
+        self.path.join(&staged.name)
+    }
+
+    /// A new private file named `name` in the place, as [`private_file`] makes one, which its
+    /// handle may rename.
+    pub(crate) fn new_file(&self, name: &OsStr) -> io::Result<(std::fs::File, Staged)> {
+        let file = create_private_file(&self.path.join(name), DELETE)?;
+        let staged = Staged {
+            name: name.to_owned(),
+            held: None,
+        };
+        Ok((file, staged))
+    }
+
+    /// A new private folder named `name` in the place, as [`private_folder`] makes one, held as
+    /// made: this user's, never one put at its name meanwhile.
+    pub(crate) fn new_folder(&self, name: &OsStr) -> io::Result<Staged> {
+        let wide = wide_path(&self.path.join(name))?;
+        create_folder(&wide)?;
+        let access = DELETE | FILE_LIST_DIRECTORY | READ_CONTROL;
+        let held = open_held(&wide, access, FILE_FLAG_OPEN_REPARSE_POINT).and_then(|held| {
+            if keeps_access_lists(&held)? && owned_by_user(&held)? {
+                Ok(held)
+            } else {
+                Err(not_private())
+            }
+        });
+        match held {
+            Ok(held) => Ok(Staged {
+                name: name.to_owned(),
+                held: Some(held),
+            }),
+            Err(error) => {
+                // SAFETY: removes the empty folder made above, by its name.
+                unsafe { RemoveDirectoryW(wide.as_ptr()) };
+                Err(error)
+            }
+        }
+    }
+
+    /// Gives the staged file the name `name` through its handle, refused where it is taken:
+    /// `false`, as no second name stays.
+    pub(crate) fn give_file(
+        &self,
+        _staged: &Staged,
+        file: &std::fs::File,
+        name: &OsStr,
+    ) -> io::Result<bool> {
+        rename_held(file.as_raw_handle(), &self.path.join(name)).map(|()| false)
+    }
+
+    /// Gives the staged folder the name `name` through its handle, refused where it is taken.
+    pub(crate) fn give_folder(&self, staged: &Staged, name: &OsStr) -> io::Result<()> {
+        let held = staged.held.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        rename_held(held.as_raw_handle(), &self.path.join(name))
+    }
+
+    /// Removes what was staged: a file, closed, by its name; a folder's contents by their names,
+    /// and the folder itself through its handle, gone once the handle is closed.
+    pub(crate) fn remove(&self, staged: &Staged) -> io::Result<()> {
+        let path = self.path_of(staged);
+        let Some(held) = &staged.held else {
+            return std::fs::remove_file(path);
+        };
+        for entry in std::fs::read_dir(&path)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                std::fs::remove_dir_all(entry.path())?;
+            } else {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        let gone = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: a live handle opened with DELETE, and a FILE_DISPOSITION_INFO that lives for
+        // the call.
+        let marked = unsafe {
+            SetFileInformationByHandle(
+                held.as_raw_handle(),
+                FileDispositionInfo,
+                (&raw const gone).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        };
+        if marked == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+/// Opens `name` with `access` and `flags`, sharing reading and writing but not the right to move
+/// or remove it.
+fn open_held(name: &[u16], access: u32, flags: u32) -> io::Result<OwnedHandle> {
+    // SAFETY: a NUL-terminated name; the handle is owned below.
+    let raw = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            access,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | flags,
+            ptr::null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a handle the call just opened, which nothing else owns.
+    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
+/// `path`, absolute, as a verbatim path, which Windows takes as it is: `\\?\C:\…`, `\\?\UNC\…`.
+fn verbatim(path: &Path) -> io::Result<Vec<u16>> {
+    let full: Vec<u16> = std::path::absolute(path)?
+        .as_os_str()
+        .encode_wide()
+        .collect();
+    let text = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+    let verbatim = if full.starts_with(&text(r"\\?\")) || full.starts_with(&text(r"\??\")) {
+        full
+    } else if let Some(share) = full.strip_prefix(text(r"\\").as_slice()) {
+        text(r"\\?\UNC\")
+            .into_iter()
+            .chain(share.iter().copied())
+            .collect()
+    } else {
+        text(r"\\?\").into_iter().chain(full).collect()
+    };
+    if verbatim.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a path with a NUL in it",
+        ));
+    }
+    Ok(verbatim)
+}
+
+/// Renames what `handle` holds, opened with DELETE, to `to`, never replacing what is there:
+/// `AlreadyExists` where something is.
+fn rename_held(handle: std::os::windows::io::RawHandle, to: &Path) -> io::Result<()> {
+    let name = verbatim(to)?;
+    let bytes = name.len() * size_of::<u16>();
+    let size = std::mem::offset_of!(FILE_RENAME_INFO, FileName) + bytes + size_of::<u16>();
+    let too_long = || io::Error::new(io::ErrorKind::InvalidInput, "a path too long to rename to");
+    let (length, size_u32) = (
+        u32::try_from(bytes).map_err(|_| too_long())?,
+        u32::try_from(size).map_err(|_| too_long())?,
+    );
+    // Zeroed words, aligned for the struct: ReplaceIfExists stays false, the name ends in a NUL.
+    let mut buffer = vec![0_u64; size.div_ceil(size_of::<u64>())];
+    let information = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: the buffer holds the struct and the name after it, with its NUL.
+    unsafe {
+        (&raw mut (*information).FileNameLength).write(length);
+        ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            (&raw mut (*information).FileName).cast::<u16>(),
+            name.len(),
+        );
+    }
+    // SAFETY: a live handle opened with DELETE, and a FILE_RENAME_INFO of `size` bytes.
+    let renamed =
+        unsafe { SetFileInformationByHandle(handle, FileRenameInfo, information.cast(), size_u32) };
+    if renamed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Whether the owner of what `handle` holds, opened with READ_CONTROL, is this user, as a file
+/// or folder this crate makes is: one made by another user is not.
+fn owned_by_user(handle: &OwnedHandle) -> io::Result<bool> {
+    let (mut owner, mut descriptor) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: a live handle; the call allocates the descriptor `owner` points into, freed below.
+    let status = unsafe {
+        GetSecurityInfo(
+            handle.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &raw mut owner,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut descriptor,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(
+            i32::try_from(status).unwrap_or(i32::MAX),
+        ));
+    }
+    let owner = super::worker::sid_text(owner);
+    // SAFETY: frees the descriptor allocated above, once.
+    unsafe { LocalFree(descriptor) };
+    Ok(owner? == super::worker::user()?)
+}

@@ -287,27 +287,14 @@ pub(crate) fn wait_unreaped(command: u32) -> io::Result<()> {
 
 /// Starts the thread that runs `work` with each signal the handlers wake it for.
 pub(crate) fn on_stop_signal(work: Box<dyn Fn(StopSignal) + Send + Sync>) -> io::Result<()> {
-    use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+    use std::os::fd::{AsRawFd, IntoRawFd};
     let taken = || io::Error::new(io::ErrorKind::AlreadyExists, "a stop thread runs already");
     if WORK.get().is_some() {
         return Err(taken());
     }
-    let mut ends = [0 as libc::c_int; 2];
-    // SAFETY: pipe writes two descriptors into the array, which lives for the call.
-    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the two descriptors just made, which nothing else holds: closed on every way out.
-    let (reader, writer) =
-        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
-    // SAFETY: fcntl takes integers on this process's own descriptors: neither goes to a program
-    // started later, and a write never blocks.
-    let set = unsafe {
-        libc::fcntl(reader.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) == 0
-            && libc::fcntl(writer.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) == 0
-            && libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) == 0
-    };
-    if !set {
+    let (reader, writer) = closed_on_exec_pipe()?;
+    // SAFETY: fcntl takes integers on this process's own descriptor: a write never blocks.
+    if unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
         return Err(io::Error::last_os_error());
     }
     // The thread reads the work only once a byte comes, which only the wake set below sends.
@@ -335,4 +322,36 @@ pub(crate) fn on_stop_signal(work: Box<dyn Fn(StopSignal) + Send + Sync>) -> io:
     }
     WAKE.store(writer.into_raw_fd(), Ordering::SeqCst);
     Ok(())
+}
+
+/// A pipe whose two ends no program started later inherits: made so in one call on Linux and
+/// Android. macOS has no such call and marks the ends just after, so that a program that starts
+/// programs from other threads meanwhile starts `on_stop_signal` before them.
+pub(super) fn closed_on_exec_pipe() -> io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut ends = [0 as libc::c_int; 2];
+    // SAFETY: the call writes two descriptors into the array, which lives for the call.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } == 0;
+    // SAFETY: as above.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let made = unsafe { libc::pipe(ends.as_mut_ptr()) } == 0;
+    if !made {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the two descriptors just made, which nothing else holds: closed on every way out.
+    let (reader, writer) =
+        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: fcntl takes integers on this process's own descriptors.
+        if unsafe {
+            libc::fcntl(reader.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) != 0
+                || libc::fcntl(writer.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) != 0
+        } {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok((reader, writer))
 }

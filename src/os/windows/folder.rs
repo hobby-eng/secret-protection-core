@@ -23,8 +23,9 @@ use windows_sys::Win32::Security::{ACL, GetSecurityDescriptorSacl, LABEL_SECURIT
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, GetDriveTypeW, GetFileInformationByHandle, GetVolumeInformationByHandleW,
-    OPEN_EXISTING, READ_CONTROL, RemoveDirectoryW, WRITE_OWNER,
+    FILE_SHARE_WRITE, GetDriveTypeW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+    GetVolumeInformationByHandleW, OPEN_EXISTING, READ_CONTROL, RemoveDirectoryW, VOLUME_NAME_DOS,
+    WRITE_OWNER,
 };
 use windows_sys::Win32::System::WindowsProgramming::{
     DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE,
@@ -85,11 +86,18 @@ impl Folder {
         made
     }
 
-    /// Holds the folder made, then labels it and reads the label back through that handle, never
-    /// a folder put at its path meanwhile.
+    /// Holds the folder made, checks that it lies on a local drive by the path Windows gives the
+    /// handle, then labels it and reads the label back through that handle, never a folder put
+    /// at its path meanwhile.
     fn hold(path: &Path, name: &[u16]) -> io::Result<Self> {
         let raw = open_folder(name, FILE_LIST_DIRECTORY | READ_CONTROL | WRITE_OWNER);
         let handle = raw?;
+        if !held_locally(&handle) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the folder does not lie on a local drive",
+            ));
+        }
         let identity = identity(&handle)?;
         let keeps = keeps_access_lists(&handle)?;
         if keeps {
@@ -168,7 +176,7 @@ fn identity(handle: &OwnedHandle) -> io::Result<(u32, u64)> {
 /// The access list that allows this user alone, inherited by what is made in a folder.
 fn only_user() -> io::Result<Descriptor> {
     let user = super::worker::user()?;
-    let text: Vec<u16> = format!("D:P(A;OICI;FA;;;{user})")
+    let text: Vec<u16> = format!("O:{user}D:P(A;OICI;FA;;;{user})")
         .encode_utf16()
         .chain([0])
         .collect();
@@ -176,7 +184,7 @@ fn only_user() -> io::Result<Descriptor> {
 }
 
 /// Makes the folder named `name` with the access list that allows this user alone.
-fn create_folder(name: &[u16]) -> io::Result<()> {
+pub(super) fn create_folder(name: &[u16]) -> io::Result<()> {
     let descriptor = only_user()?;
     let attributes = descriptor.attributes();
     // SAFETY: a NUL-terminated name and attributes that borrow a live descriptor.
@@ -187,7 +195,7 @@ fn create_folder(name: &[u16]) -> io::Result<()> {
 }
 
 /// The refusal of a volume that keeps no access lists.
-fn not_private() -> io::Error {
+pub(super) fn not_private() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
         "the volume keeps no access lists: nothing saved there is private",
@@ -211,6 +219,11 @@ pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
 /// A new file at `path`, for writing, that this user alone may open; `AlreadyExists` where
 /// something is there.
 pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
+    create_private_file(path, 0)
+}
+
+/// [`private_file`], its handle with the rights `more` too, and shared with no one while open.
+pub(super) fn create_private_file(path: &Path, more: u32) -> io::Result<std::fs::File> {
     use windows_sys::Win32::Foundation::GENERIC_WRITE;
     use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, FILE_ATTRIBUTE_NORMAL};
     let name = wide_path(path)?;
@@ -221,7 +234,7 @@ pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
     let raw = unsafe {
         CreateFileW(
             name.as_ptr(),
-            GENERIC_WRITE,
+            GENERIC_WRITE | more,
             0,
             &raw const attributes,
             CREATE_NEW,
@@ -244,6 +257,56 @@ pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
     }
 }
 
+/// The path Windows gives the handle, through every link and junction, with its drive letter
+/// where it has one: `\\?\C:\…`, or `\\?\UNC\…` on a share.
+fn final_path(handle: &OwnedHandle) -> Option<Vec<u16>> {
+    let mut path = vec![0_u16; 512];
+    loop {
+        let room = u32::try_from(path.len()).ok()?;
+        // SAFETY: a live handle and a buffer of `room` units that lives for the call.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                handle.as_raw_handle(),
+                path.as_mut_ptr(),
+                room,
+                VOLUME_NAME_DOS,
+            )
+        };
+        let length = usize::try_from(length).ok()?;
+        if length == 0 || length > 32_768 {
+            return None;
+        }
+        if length < path.len() {
+            path.truncate(length);
+            return Some(path);
+        }
+        path.resize(length, 0);
+    }
+}
+
+/// Whether the folder held lies on a local drive, by the path Windows gives its handle: on a
+/// fixed, removable, optical or RAM disk with a letter. A share, or a path not told, is none.
+fn held_locally(handle: &OwnedHandle) -> bool {
+    let Some(path) = final_path(handle) else {
+        return false;
+    };
+    let prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let Some(&[letter, colon, slash, ..]) = path.strip_prefix(prefix.as_slice()) else {
+        return false;
+    };
+    let lettered = u8::try_from(letter).is_ok_and(|letter| letter.is_ascii_alphabetic());
+    if !lettered || colon != u16::from(b':') || slash != u16::from(b'\\') {
+        return false;
+    }
+    let root = [letter, colon, slash, 0];
+    // SAFETY: a NUL-terminated root path that lives for the call.
+    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+    matches!(
+        kind,
+        DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_CDROM | DRIVE_RAMDISK
+    )
+}
+
 /// The volume's serial number and the file's index on it.
 fn identity_of(handle: std::os::windows::io::BorrowedHandle<'_>) -> io::Result<(u32, u64)> {
     // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is valid; the call fills it.
@@ -258,7 +321,7 @@ fn identity_of(handle: std::os::windows::io::BorrowedHandle<'_>) -> io::Result<(
 
 /// Whether the volume of `handle` keeps access lists and labels: NTFS and ReFS do; FAT and exFAT
 /// keep none, and integrity levels do not apply there.
-fn keeps_access_lists(handle: &OwnedHandle) -> io::Result<bool> {
+pub(super) fn keeps_access_lists(handle: &OwnedHandle) -> io::Result<bool> {
     let mut flags = 0_u32;
     // SAFETY: a live handle; only the flags are written, into a live u32.
     let read = unsafe {

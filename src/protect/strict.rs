@@ -23,8 +23,12 @@ thread_local! {
     static LACKING: Cell<u8> = const { Cell::new(0) };
 }
 
+/// The bit of [`REQUIRED`] that marks strict work, also one that requires nothing.
+const ACTIVE: u8 = 0x80;
+
 thread_local! {
-    /// The guarantees the strict work on this thread requires, as bits; none outside it.
+    /// The guarantees the strict work on this thread requires, as bits, with [`ACTIVE`]; none
+    /// outside it.
     #[cfg_attr(
         target_os = "android",
         allow(
@@ -109,9 +113,9 @@ pub fn strict<R: Send>(
         .iter()
         .fold(0, |bits, &guarantee| bits | bit(guarantee));
     let outer = REQUIRED.with(Cell::get);
-    let all = outer | bits;
+    let all = outer | bits | ACTIVE;
     // The outer work's stack was checked for every guarantee it required, and only for those.
-    if outer != 0 && bits & !outer == 0 {
+    if outer & ACTIVE != 0 && bits & !outer == 0 {
         return within(all, work);
     }
     let stack = StackProperties {
@@ -128,7 +132,7 @@ pub fn strict<R: Send>(
         Err(error) => Err(StrictError::Stack(error)),
     };
     // A refusal on the inner work's own thread is the outer work's too.
-    if outer != 0
+    if outer & ACTIVE != 0
         && let Err(StrictError::NotGuaranteed(guarantee)) = &answer
     {
         record(*guarantee);
@@ -168,7 +172,7 @@ pub fn strict_refused() -> Option<Guarantee> {
 /// Runs `work` strict with `bits` on this thread, and answers its value, or the first refusal,
 /// which the scope also leaves for strict work around it.
 fn within<R>(bits: u8, work: impl FnOnce() -> R) -> Result<R, StrictError> {
-    let scope = Scope::enter(bits);
+    let scope = Scope::enter(bits | ACTIVE);
     let done = catch_unwind(AssertUnwindSafe(work));
     let refused = REFUSED.with(Cell::get);
     drop(scope);
@@ -199,7 +203,7 @@ impl Drop for Scope {
     fn drop(&mut self) {
         REQUIRED.with(|required| required.set(self.required));
         // Outside strict work no refusal stays.
-        let outer = self.required != 0;
+        let outer = self.required & ACTIVE != 0;
         REFUSED.with(|refused| {
             let inner = refused.get().filter(|_| outer);
             refused.set(self.refused.or(inner));
@@ -239,6 +243,18 @@ pub(crate) fn admit(
             Err(SecretError::NotGuaranteed(guarantee))
         }
     }
+}
+
+/// Runs `work` strict with `required`, every buffer of this thread lacking it, for a test.
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) fn refusing<R>(required: Guarantee, work: impl FnOnce() -> R) -> R {
+    LACKING.with(|lack| lack.set(bit(required)));
+    let value = {
+        let _scope = Scope::enter(bit(required) | ACTIVE);
+        work()
+    };
+    LACKING.with(|lack| lack.set(0));
+    value
 }
 
 /// [`admit`] for a constructor that answers no error: a refusal ends the strict work by an unwind
@@ -333,22 +349,33 @@ mod tests {
         let locked = bit(Guarantee::Locked);
         let refusal = Some(SecretError::NotGuaranteed(Guarantee::Locked));
         LACKING.with(|lack| lack.set(locked));
+        // The locked constructors answer the refusal before any NotLocked.
         let answers = strictly(locked, || {
             [
                 Secret::try_with_capacity(8).err(),
                 Secret::try_zeroed(8).err(),
+                Secret::locked(8).err(),
                 SecretVec::<u8>::try_with_capacity(8).err(),
+                SecretVec::<u8>::locked(8).err(),
+                ClosedSecret::locked(8).err(),
                 WorkArea::locked(8).err(),
             ]
         });
-        assert_eq!(answers, [refusal; 4]);
+        assert_eq!(answers, [refusal; 7]);
         let (area, read) = strictly(locked, || {
             (
                 WorkArea::new(8).is_none(),
-                Secret::read_from(&b"public"[..], 64, &[]).is_err(),
+                Secret::read_from(&b"public"[..], 64, &[]).err(),
             )
         });
-        assert!(area && read);
+        assert!(area);
+        // A reading answers the refusal itself, not memory missing.
+        let read = read.unwrap();
+        assert_eq!(read.kind(), std::io::ErrorKind::Other);
+        let inside = read
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<SecretError>());
+        assert_eq!(inside.copied(), refusal);
         let ends: [Box<dyn FnOnce()>; 5] = [
             Box::new(|| drop(Secret::with_capacity(8))),
             Box::new(|| drop(Secret::zeroed(8))),
@@ -427,5 +454,34 @@ mod tests {
             outer,
             Err(StrictError::NotGuaranteed(Guarantee::OutOfDumps))
         ));
+    }
+
+    /// Strict work that requires nothing is strict work all the same: strict work inside it that
+    /// asks nothing new runs where it is, and a refusal inside it is its answer too.
+    #[test]
+    fn strict_work_that_requires_nothing_is_strict_work() {
+        let here = std::thread::current().id();
+        let outer = within(0, || {
+            let inner = strict(&[], 1 << 20, || std::thread::current().id());
+            assert!(matches!(inner, Ok(id) if id == here));
+            assert!(strict_required().is_empty());
+            let refused = strict(&[Guarantee::OutOfDumps], 1 << 20, || {
+                admit(true, false, true)
+            });
+            assert!(matches!(
+                refused,
+                Err(StrictError::NotGuaranteed(Guarantee::OutOfDumps)) | Err(StrictError::Stack(_))
+            ));
+            refused.is_ok() || matches!(refused, Err(StrictError::Stack(_)))
+        });
+        match outer {
+            // A system that gives no such stack refuses before the inner work runs.
+            Ok(no_stack) => assert!(no_stack),
+            Err(error) => assert!(
+                matches!(error, StrictError::NotGuaranteed(Guarantee::OutOfDumps)),
+                "{error}"
+            ),
+        }
+        assert_eq!(strict_refused(), None);
     }
 }

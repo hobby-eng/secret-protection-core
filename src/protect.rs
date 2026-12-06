@@ -28,6 +28,8 @@ pub use options::{Missing, Options, Outcome, Protection};
 #[cfg(target_os = "linux")]
 pub(crate) use patience::fork_patience;
 pub use patience::{LEAST_FORK_PATIENCE, raise_fork_patience};
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) use strict::refusing;
 pub use strict::{StrictError, strict, strict_refused, strict_required};
 pub use vec::SecretVec;
 #[cfg(windows)]
@@ -107,6 +109,15 @@ impl fmt::Display for SecretError {
 
 impl std::error::Error for SecretError {}
 
+/// `error` as an I/O error: memory missing as `OutOfMemory` alone, which allocates nothing, and
+/// any other, such as a refusal of strict work, with itself inside, for the caller to find.
+pub(crate) fn io_error_of(error: SecretError) -> std::io::Error {
+    match error {
+        SecretError::NoMemory => std::io::ErrorKind::OutOfMemory.into(),
+        other => std::io::Error::other(other),
+    }
+}
+
 /// Whether strict work on this thread may put a secret in `pages` ([`strict`]).
 fn admit(pages: &Pages) -> Result<(), SecretError> {
     strict::admit(
@@ -149,6 +160,11 @@ impl Secret {
         // mmap and VirtualAlloc refuse a length of zero.
         let pages = Pages::new(bytes.max(1));
         admit_or_end(&pages);
+        Self::in_pages(pages, bytes)
+    }
+
+    /// An empty buffer of `bytes` in `pages`, which strict work admitted.
+    fn in_pages(pages: Pages, bytes: usize) -> Self {
         Self {
             pages,
             capacity: bytes,
@@ -160,9 +176,12 @@ impl Secret {
 
     /// Like [`Secret::with_capacity`], but refuses with [`SecretError::NotLocked`] when the system
     /// does not lock the pages, before any byte is put in them: for a program that takes no secret
-    /// into memory that could reach swap. On Linux secret memory counts as locked.
+    /// into memory that could reach swap. On Linux secret memory counts as locked. In strict work
+    /// a guarantee lacking is `NotGuaranteed`, which comes first.
     pub fn locked(bytes: usize) -> Result<Self, SecretError> {
-        let secret = Self::with_capacity(bytes);
+        let pages = Pages::new(bytes.max(1));
+        admit(&pages)?;
+        let secret = Self::in_pages(pages, bytes);
         if secret.is_locked() {
             Ok(secret)
         } else {
@@ -254,13 +273,7 @@ impl Secret {
     pub fn try_with_capacity(bytes: usize) -> Result<Self, SecretError> {
         let pages = Pages::try_new(bytes.max(1)).ok_or(SecretError::NoMemory)?;
         admit(&pages)?;
-        Ok(Self {
-            pages,
-            capacity: bytes,
-            len: 0,
-            written: false,
-            counted: false,
-        })
+        Ok(Self::in_pages(pages, bytes))
     }
 
     /// Like [`Secret::zeroed`], but refuses with [`SecretError::NoMemory`] where the system gives
@@ -269,13 +282,9 @@ impl Secret {
     pub fn try_zeroed(bytes: usize) -> Result<Self, SecretError> {
         let pages = Pages::try_new(bytes.max(1)).ok_or(SecretError::NoMemory)?;
         admit(&pages)?;
-        Ok(Self {
-            pages,
-            capacity: bytes,
-            len: bytes,
-            written: false,
-            counted: false,
-        })
+        let mut secret = Self::in_pages(pages, bytes);
+        secret.len = bytes;
+        Ok(secret)
     }
 
     /// The bytes pushed so far, to change in place; as a slice, they cannot outgrow the buffer.
