@@ -618,6 +618,8 @@ mod tests {
             assert!(left.is_empty() && again.is_empty());
             assert!(!locked.join(".copy").exists());
         }
+        // The place held keeps its folder: on Windows it cannot be removed meanwhile.
+        drop(place);
         fs::remove_dir_all(&folder).unwrap();
     }
 
