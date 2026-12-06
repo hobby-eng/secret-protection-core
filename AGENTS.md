@@ -1,6 +1,6 @@
 # secret-protection-core
 
-Read the workspace `AGENTS.md` and the coding guides it names before changing this library. The checkout uses Rust 1.99.1 with the targets in `rust-toolchain.toml`. On the workspace laptop, use the workspace Cargo and Rustup homes and prefix Cargo commands with `run-capped --`.
+Read the workspace `AGENTS.md` and the coding guides it names before changing this library. The checkout uses Rust 1.100.1 with the targets in `rust-toolchain.toml`. On the workspace laptop, use the workspace Cargo and Rustup homes and prefix Cargo commands with `run-capped --`.
 
 ## Where to work
 

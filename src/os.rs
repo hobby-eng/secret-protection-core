@@ -246,7 +246,7 @@ thread_local! {
         target_os = "android",
         allow(
             clippy::missing_const_for_thread_local,
-            reason = "Clippy 1.99 reports the Android TLS expansion of this const initializer in \
+            reason = "Clippy reports the Android TLS expansion of this const initializer in \
                       some builds and not in others"
         )
     )]

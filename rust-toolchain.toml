@@ -1,5 +1,5 @@
 [toolchain]
-channel = "1.99.1"
+channel = "1.100.1"
 profile = "minimal"
 # The browser build, every system this crate supports (macOS on Apple silicon and on Intel, Windows
 # with GNU, mobile), and two 32-bit Linux targets kept as tests, not as supported platforms:
