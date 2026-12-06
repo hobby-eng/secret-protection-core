@@ -243,7 +243,7 @@ fn file_kind(handle: HANDLE) -> ChannelKind {
                     (&raw mut information).cast(),
                     size_of::<FILE_STANDARD_INFO>() as u32,
                 ) != 0;
-                match (read, information.Directory) {
+                match (read, information.Directory != 0) {
                     (false, _) => ChannelKind::Unknown,
                     (true, false) => ChannelKind::File,
                     (true, true) => ChannelKind::Directory,

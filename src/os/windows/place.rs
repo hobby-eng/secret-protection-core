@@ -128,7 +128,9 @@ pub(super) fn is_made(handle: &OwnedHandle, path: &Path) -> io::Result<bool> {
 /// Marks what `handle`, opened with DELETE, holds for deletion: it goes once its last handle is
 /// closed.
 fn mark_deleted(handle: &OwnedHandle) -> io::Result<()> {
-    let gone = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let gone = FILE_DISPOSITION_INFO {
+        DeleteFile: u8::from(true),
+    };
     // SAFETY: a live handle opened with DELETE, and a FILE_DISPOSITION_INFO that lives for the
     // call.
     let marked = unsafe {

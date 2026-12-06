@@ -25,7 +25,7 @@ All application-facing types and functions are exported from the crate root, `se
 
 This guide describes version 0.4.0. Until it is released, only a git dependency on a commit that has it provides it, such as `secret-protection-core = { git = "https://github.com/hobby-eng/secret-protection-core", rev = "<commit>" }`, and the recipes below work from its release on. Version 0.3.1, the latest release, has its own [API guide](https://github.com/hobby-eng/secret-protection-core/blob/v0.3.1/docs/API.md); the [changelog](../CHANGELOG.md) names what changed since.
 
-The crate is published on crates.io. It requires Rust 1.99 or newer and uses the 2024 edition. Its dependencies take compatible version ranges, so a program may resolve newer patch or minor releases than the versions in the repository's `Cargo.lock`, which are the ones the crate is tested with; keep the program's own lockfile.
+The crate is published on crates.io. It requires Rust 1.100 or newer (`rust-version`; the checkout builds with 1.100.1) and uses the 2024 edition. Its dependencies take compatible version ranges, so a program may resolve newer patch or minor releases than the versions in the repository's `Cargo.lock`, which are the ones the crate is tested with; keep the program's own lockfile.
 
 ```toml
 [dependencies]
