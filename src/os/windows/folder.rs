@@ -7,9 +7,9 @@
               functions"
 )]
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr;
@@ -98,6 +98,14 @@ impl Folder {
                 "the folder does not lie on a local drive",
             ));
         }
+        // Where the folder held really lies, which no link above it changes now.
+        let real = final_path(&handle).map(|units| PathBuf::from(OsString::from_wide(&units)));
+        if real.is_none_or(|real| in_startup_folder(&real)) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the folder lies where a logon opens what is in it",
+            ));
+        }
         let identity = identity(&handle)?;
         let keeps = keeps_access_lists(&handle)?;
         if keeps {
@@ -148,7 +156,7 @@ impl std::fmt::Debug for Folder {
 }
 
 /// Opens the folder named `name` with `access`, a link at it not followed.
-fn open_folder(name: &[u16], access: u32) -> io::Result<OwnedHandle> {
+pub(super) fn open_folder(name: &[u16], access: u32) -> io::Result<OwnedHandle> {
     // SAFETY: a NUL-terminated name; the handle is owned below.
     let raw = unsafe {
         CreateFileW(
@@ -259,7 +267,7 @@ pub(super) fn create_private_file(path: &Path, more: u32) -> io::Result<std::fs:
 
 /// The path Windows gives the handle, through every link and junction, with its drive letter
 /// where it has one: `\\?\C:\…`, or `\\?\UNC\…` on a share.
-fn final_path(handle: &OwnedHandle) -> Option<Vec<u16>> {
+pub(super) fn final_path(handle: &OwnedHandle) -> Option<Vec<u16>> {
     let mut path = vec![0_u16; 512];
     loop {
         let room = u32::try_from(path.len()).ok()?;
@@ -308,7 +316,9 @@ fn held_locally(handle: &OwnedHandle) -> bool {
 }
 
 /// The volume's serial number and the file's index on it.
-fn identity_of(handle: std::os::windows::io::BorrowedHandle<'_>) -> io::Result<(u32, u64)> {
+pub(super) fn identity_of(
+    handle: std::os::windows::io::BorrowedHandle<'_>,
+) -> io::Result<(u32, u64)> {
     // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is valid; the call fills it.
     let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a live handle and a struct that lives for the call.
@@ -489,13 +499,69 @@ const STARTUP_FOLDERS: [(&str, &str); 2] = [
     ),
 ];
 
-/// Whether `path` lies in a Startup folder.
+/// Whether `path` lies in a Startup folder: where Windows keeps them, and where the registry
+/// puts them, as Known Folder redirection and policies do.
 pub(crate) fn in_startup_folder(path: &Path) -> bool {
     let folders: Vec<PathBuf> = STARTUP_FOLDERS
         .iter()
         .filter_map(|(variable, rest)| Some(Path::new(&std::env::var_os(variable)?).join(rest)))
+        .chain(configured_startup_folders())
         .collect();
     in_any_of(path, &folders)
+}
+
+/// The Startup folders the registry names, the user's and everyone's, as Known Folder
+/// redirection sets them, their variables expanded.
+fn configured_startup_folders() -> Vec<PathBuf> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use windows_sys::core::w;
+    let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
+    [
+        (HKEY_CURRENT_USER, w!("Startup")),
+        (HKEY_LOCAL_MACHINE, w!("Common Startup")),
+    ]
+    .into_iter()
+    .filter_map(|(root, value)| registry_text(root, key, value))
+    .map(PathBuf::from)
+    .collect()
+}
+
+/// The text of a registry value, expanded where it holds variables; `None` where there is none.
+fn registry_text(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    key: windows_sys::core::PCWSTR,
+    value: windows_sys::core::PCWSTR,
+) -> Option<OsString> {
+    use windows_sys::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
+    let mut text = vec![0_u16; 1024];
+    loop {
+        let mut bytes = u32::try_from(text.len() * 2).ok()?;
+        // SAFETY: NUL-terminated names and a buffer of `bytes` bytes, which the call fills; an
+        // expandable value comes expanded, as a plain one.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                key,
+                value,
+                RRF_RT_REG_SZ,
+                ptr::null_mut(),
+                text.as_mut_ptr().cast(),
+                &raw mut bytes,
+            )
+        };
+        match status {
+            0 => {
+                let length = text
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(text.len());
+                return Some(OsString::from_wide(text.get(..length)?));
+            }
+            // ERROR_MORE_DATA: more room, up to the longest path.
+            234 if text.len() < 32_768 => text.resize(text.len() * 2, 0),
+            _ => return None,
+        }
+    }
 }
 
 /// Whether `path` lies in one of `folders`, each where it really is: links and short names

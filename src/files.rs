@@ -17,8 +17,8 @@ use crate::os::{Place, Staged};
 pub enum PublishError {
     /// Something is at the name already, or took it meanwhile; nothing was replaced.
     Taken(PathBuf),
-    /// A stop signal came before the name was given ([`crate::stop_signal`]); nothing was
-    /// published.
+    /// A stop signal had come when the writing ended, where the save looks for one
+    /// ([`crate::stop_signal`]); nothing was published.
     Stopped,
     /// The system refused, or the writing failed; nothing was published.
     Io(io::Error),
@@ -69,18 +69,22 @@ impl From<io::Error> for PublishError {
     }
 }
 
-/// Staged files and folders not yet removed, for [`remove_left`].
-static STAGED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// Staged files and folders not yet removed, for [`remove_left`], each with what it was made as:
+/// its device and inode, or on Windows its volume and index.
+static STAGED: Mutex<Vec<Record>> = Mutex::new(Vec::new());
 
-fn note(path: &Path) {
+/// A staged name, and what it was made as.
+type Record = (PathBuf, (u64, u64));
+
+fn note(path: &Path, identity: (u64, u64)) {
     if let Ok(mut staged) = STAGED.lock() {
-        staged.push(path.to_owned());
+        staged.push((path.to_owned(), identity));
     }
 }
 
 fn forget(path: &Path) {
     if let Ok(mut staged) = STAGED.lock() {
-        staged.retain(|noted| noted != path);
+        staged.retain(|(noted, _)| noted != path);
     }
 }
 
@@ -178,16 +182,41 @@ pub fn publish_new_folder<T>(
 }
 
 /// Removes every staged file and folder that a save has not removed, for a process about to end
-/// after a stop signal, and returns those that stay.
+/// after a stop signal, and returns those that stay. A name that leads to something else than
+/// what was staged there is left alone and returned, as the copy may lie elsewhere now; one whose
+/// removal failed stays recorded, for a later call.
 pub fn remove_left() -> Vec<PathBuf> {
     let staged = STAGED.lock().map(|mut staged| std::mem::take(&mut *staged));
-    let mut left = Vec::new();
-    for path in staged.unwrap_or_default() {
-        if remove_any(&path).is_err() && fs::symlink_metadata(&path).is_ok() {
-            left.push(path);
-        }
+    let (left, again) = remove_listed(staged.unwrap_or_default());
+    if let Ok(mut staged) = STAGED.lock() {
+        staged.extend(again);
     }
     left
+}
+
+/// Removes each of `staged` whose name still leads to what was staged: the paths that stay, and
+/// the records to try again, those whose removal failed.
+fn remove_listed(staged: Vec<Record>) -> (Vec<PathBuf>, Vec<Record>) {
+    let (mut left, mut again) = (Vec::new(), Vec::new());
+    for (path, identity) in staged {
+        match crate::os::identity_at(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(found) if found == identity => {
+                if remove_any(&path).is_err() && fs::symlink_metadata(&path).is_ok() {
+                    left.push(path.clone());
+                    again.push((path, identity));
+                }
+            }
+            // Something else is there now: not this save's to remove.
+            Ok(_) => left.push(path),
+            // Not told: tried again later.
+            Err(_) => {
+                left.push(path.clone());
+                again.push((path, identity));
+            }
+        }
+    }
+    (left, again)
 }
 
 /// What `write` makes of `file`, flushed to the disk, and the file, still open.
@@ -271,7 +300,7 @@ fn staged_file(place: &Place, name: &OsStr) -> Result<(File, Staged), PublishErr
     loop {
         match place.new_file(&staged_name(name)) {
             Ok((file, staged)) => {
-                note(&place.path_of(&staged));
+                note(&place.path_of(&staged), staged.identity());
                 return Ok((file, staged));
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -285,7 +314,7 @@ fn staged_folder(place: &Place, name: &OsStr) -> Result<Staged, PublishError> {
     loop {
         match place.new_folder(&staged_name(name)) {
             Ok(staged) => {
-                note(&place.path_of(&staged));
+                note(&place.path_of(&staged), staged.identity());
                 return Ok(staged);
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -476,6 +505,68 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// A deferred cleanup removes a staged copy whose name still leads to it, leaves alone a name
+    /// that leads to something else, and keeps for a later try one it could not remove.
+    #[test]
+    fn a_deferred_cleanup_removes_only_what_was_staged() {
+        let folder = scratch("deferred");
+        let (ours, other) = (folder.join("ours"), folder.join("other"));
+        fs::write(&ours, b"staged").unwrap();
+        fs::write(&other, b"someone else's").unwrap();
+        let identity = crate::os::identity_at(&ours).unwrap();
+        let listed = vec![
+            (ours.clone(), identity),
+            (other.clone(), identity),
+            (folder.join("gone"), identity),
+        ];
+        let (left, again) = remove_listed(listed);
+        assert!(!ours.exists() && other.exists());
+        assert_eq!((left, again), (vec![other], Vec::new()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = folder.join("locked");
+            fs::create_dir(&locked).unwrap();
+            let copy = locked.join("copy");
+            fs::write(&copy, b"staged").unwrap();
+            let identity = crate::os::identity_at(&copy).unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+            let (left, again) = remove_listed(vec![(copy.clone(), identity)]);
+            assert_eq!((left, again.len()), (vec![copy.clone()], 1));
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(remove_listed(again), (Vec::new(), Vec::new()));
+            assert!(!copy.exists());
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// On Windows a save makes its names in the path Windows gives its folder, not through a
+    /// junction on the path it was given.
+    #[cfg(windows)]
+    #[test]
+    fn a_save_works_in_its_folders_real_path() {
+        let folder = scratch("alias");
+        let (real, alias) = (folder.join("real"), folder.join("alias"));
+        fs::create_dir(&real).unwrap();
+        let linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&alias)
+            .arg(&real)
+            .status()
+            .unwrap();
+        assert!(linked.success());
+        let (place, _) = Place::of(&alias.join("export")).unwrap();
+        let staged = place.new_folder(OsStr::new(".export.staged")).unwrap();
+        let staging = place.path_of(&staged);
+        assert_eq!(
+            staging.parent().and_then(Path::file_name),
+            Some(OsStr::new("real"))
+        );
+        drop((staged, place));
+        fs::remove_dir(&alias).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
     /// On Windows a staged folder, and the folder it is staged in, are held: no one may move
     /// them until the save gives the name.
     #[cfg(windows)]
@@ -483,6 +574,8 @@ mod tests {
     fn a_staged_folder_and_its_place_are_held() {
         let folder = scratch("held");
         let (place, name) = Place::of(&folder.join("export")).unwrap();
+        // Held by itself, before anything is open beneath it.
+        assert!(fs::rename(&folder, folder.with_extension("moved")).is_err());
         let staged = place.new_folder(OsStr::new(".export.staged")).unwrap();
         let staging = place.path_of(&staged);
         assert!(fs::rename(&staging, folder.join("moved")).is_err());

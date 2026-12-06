@@ -2,7 +2,7 @@
 //! back and cleans up before it goes, and passed on to a command it waits for.
 
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
 /// A signal that ends the program, or the Windows console event that stands for one.
 #[non_exhaustive]
@@ -115,10 +115,10 @@ impl StopHandling {
     }
 }
 
-/// The first ending signal received, as [`StopSignal::index`]; 0 for none.
-static PENDING: AtomicU8 = AtomicU8::new(0);
-/// The first signal of the system received, which no cancel forgotten takes away; 0 for none.
-static SYSTEM: AtomicU8 = AtomicU8::new(0);
+/// The first ending signal received, as [`StopSignal::index`], in the low byte, and the first
+/// signal of the system, which no cancel forgotten takes away, in the high byte; 0 for none. One
+/// word, so that a reader sees it before a change or after, never between.
+static PENDING: AtomicU16 = AtomicU16::new(0);
 /// Whether Ctrl+Z asked the program to stop and it has not yet.
 static SUSPEND: AtomicBool = AtomicBool::new(false);
 /// Whether the program says its cleanup is done, for a Windows console that is closing.
@@ -127,10 +127,18 @@ static CLEANED: AtomicBool = AtomicBool::new(false);
 /// Records `signal` unless one came before, and a signal of the system apart too, unless one of
 /// those came before: atomics only, for a handler.
 pub(crate) fn record(signal: StopSignal) {
-    if !signal.is_cancel() {
-        let _ = SYSTEM.compare_exchange(0, signal.index(), Ordering::SeqCst, Ordering::SeqCst);
-    }
-    let _ = PENDING.compare_exchange(0, signal.index(), Ordering::SeqCst, Ordering::SeqCst);
+    let index = u16::from(signal.index());
+    let system = !signal.is_cancel();
+    let _ = PENDING.try_update(Ordering::SeqCst, Ordering::SeqCst, |state| {
+        let mut next = state;
+        if next & 0xff == 0 {
+            next |= index;
+        }
+        if system && next >> 8 == 0 {
+            next |= index << 8;
+        }
+        (next != state).then_some(next)
+    });
 }
 
 #[cfg(unix)]
@@ -152,7 +160,7 @@ pub(crate) fn cleaned() -> bool {
 /// The first ending signal received since the handlers were installed; after a cancel forgotten,
 /// the first signal of the system, also one that came after the cancel. `None` for none.
 pub fn stop_signal() -> Option<StopSignal> {
-    StopSignal::of_index(PENDING.load(Ordering::SeqCst))
+    StopSignal::of_index(PENDING.load(Ordering::SeqCst).to_le_bytes()[0])
 }
 
 /// Records a Ctrl+C that a reading took as a key ([`crate::CtrlC::Key`]), as the signal would be.
@@ -164,17 +172,13 @@ pub fn record_cancel() {
 /// menu: it cancels nothing after. A signal of the system stays, one that came while the cancel
 /// was recorded too.
 pub fn forget_cancel() {
-    let now = PENDING.load(Ordering::SeqCst);
-    if StopSignal::of_index(now).is_some_and(StopSignal::is_cancel) {
-        let system = SYSTEM.load(Ordering::SeqCst);
-        let _ = PENDING.compare_exchange(now, system, Ordering::SeqCst, Ordering::SeqCst);
-        // A handler records its signal apart before it tries the pending one: one that found the
-        // cancel there is read here.
-        let later = SYSTEM.load(Ordering::SeqCst);
-        if system == 0 && later != 0 {
-            let _ = PENDING.compare_exchange(0, later, Ordering::SeqCst, Ordering::SeqCst);
-        }
-    }
+    let _ = PENDING.try_update(Ordering::SeqCst, Ordering::SeqCst, |state| {
+        let [pending, system] = state.to_le_bytes();
+        // The cancel gives way to the first signal of the system, or to none, in one step.
+        StopSignal::of_index(pending)
+            .is_some_and(StopSignal::is_cancel)
+            .then(|| u16::from_le_bytes([system, system]))
+    });
 }
 
 /// Whether Ctrl+Z asked the program to stop ([`Suspend::Request`]): it puts its terminal back
@@ -185,7 +189,8 @@ pub fn suspend_requested() -> bool {
 
 /// Stops the program's whole job, as Ctrl+Z would by default, so that the shell takes the
 /// terminal back, and returns once it is continued, the handler in place again; the request is
-/// cleared. Nothing on Windows.
+/// cleared. Calls from other threads, and installs, wait their turn meanwhile, as each sets
+/// what SIGTSTP does for the whole process. Nothing on Windows.
 pub fn suspend_now() {
     SUSPEND.store(false, Ordering::SeqCst);
     #[cfg(unix)]
@@ -194,7 +199,11 @@ pub fn suspend_now() {
 
 /// Runs `work` on a thread of its own with each stop signal that comes, also while the program
 /// is deep in a computation: the handler only wakes the thread, which may do what a handler may
-/// not, such as take locks, write and end the program. On Windows the console's own handler
+/// not, such as take locks, write and end the program. On Unix the wake goes through a pipe: one
+/// that finds it full, behind thousands of signals not yet taken, is dropped, and the work runs
+/// fewer times than signals came; [`stop_signal`] still names the first. No program started later
+/// inherits the pipe; on macOS, which marks it so a moment after making it, a program that starts
+/// programs from other threads calls this before them. On Windows the console's own handler
 /// thread runs it. Once per process; a second call is `AlreadyExists`.
 pub fn on_stop_signal(work: impl Fn(StopSignal) + Send + Sync + 'static) -> io::Result<()> {
     #[cfg(any(unix, windows))]

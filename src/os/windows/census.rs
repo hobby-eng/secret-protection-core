@@ -27,7 +27,8 @@ use windows_sys::Win32::System::Console::{
     GetConsoleMode, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::Memory::{
-    MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualQuery,
+    MEM_IMAGE, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_READWRITE,
+    VirtualQuery,
 };
 use windows_sys::Win32::System::Pipes::GetNamedPipeInfo;
 use windows_sys::Win32::System::ProcessStatus::K32GetMappedFileNameW;
@@ -474,9 +475,13 @@ pub(crate) unsafe fn close_inherited(keep: Keep) -> Result<Vec<i32>, InheritedEr
     Ok(kept)
 }
 
-/// The views of shared memory the process can write: mapped, read-write.
+/// The views of shared memory the process can write: mapped, read-write, and the sections of
+/// loaded images marked shared and writable, which every process that maps the image writes
+/// alike; an image whose section table cannot be read counts as shared throughout.
 fn shared_mappings() -> Vec<SharedMapping> {
     let mut mappings = Vec::new();
+    // The shared, writable sections of each image, by its base; `None` where unread.
+    let mut images: HashMap<usize, Option<Vec<(usize, usize)>>> = HashMap::new();
     let mut address = 0_usize;
     loop {
         // SAFETY: an all-zero MEMORY_BASIC_INFORMATION is valid; the call fills it.
@@ -497,7 +502,15 @@ fn shared_mappings() -> Vec<SharedMapping> {
         let writes =
             |protection: u32| matches!(protection & 0xff, PAGE_READWRITE | PAGE_EXECUTE_READWRITE);
         let writable = writes(region.Protect) || writes(region.AllocationProtect);
-        if region.Type == MEM_MAPPED && writable {
+        // An image's own sections are copied on write, but for those marked shared.
+        let shared_image = region.Type == MEM_IMAGE && {
+            let base = region.AllocationBase.addr();
+            let sections = images.entry(base).or_insert_with(|| shared_sections(base));
+            sections.as_ref().is_none_or(|sections| {
+                overlaps(sections, region.BaseAddress.addr(), region.RegionSize)
+            })
+        };
+        if (region.Type == MEM_MAPPED && writable) || shared_image {
             mappings.push(SharedMapping {
                 start: region.BaseAddress.addr(),
                 length: region.RegionSize,
@@ -512,6 +525,72 @@ fn shared_mappings() -> Vec<SharedMapping> {
         }
         address = next;
     }
+}
+
+/// Copies this process's memory at `address` into `buffer`, where it can be read: false where
+/// any of it cannot.
+fn read_own(address: usize, buffer: &mut [u8]) -> bool {
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    let mut read = 0;
+    // SAFETY: the call checks that the memory can be read, and writes at most the buffer's
+    // length into it.
+    let done = unsafe {
+        ReadProcessMemory(
+            GetCurrentProcess(),
+            ptr::without_provenance(address),
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            &raw mut read,
+        )
+    } != 0;
+    done && read == buffer.len()
+}
+
+/// The sections of the image loaded at `base` marked shared and writable (IMAGE_SCN_MEM_SHARED
+/// and IMAGE_SCN_MEM_WRITE), as start and end addresses, from its section table; `None` where
+/// the headers cannot be read.
+fn shared_sections(base: usize) -> Option<Vec<(usize, usize)>> {
+    const SHARED_AND_WRITABLE: u32 = 0x1000_0000 | 0x8000_0000;
+    let word = |bytes: &[u8], at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    };
+    let mut dos = [0_u8; 64];
+    if !read_own(base, &mut dos) || dos.get(..2) != Some(b"MZ") {
+        return None;
+    }
+    // IMAGE_DOS_HEADER's e_lfanew, then "PE\0\0" and the IMAGE_FILE_HEADER of 20 bytes.
+    let headers = base.checked_add(usize::try_from(word(&dos, 60)?).ok()?)?;
+    let mut file = [0_u8; 24];
+    if !read_own(headers, &mut file) || file.get(..4) != Some(b"PE\0\0") {
+        return None;
+    }
+    let sections = usize::from(u16::from_le_bytes([file[6], file[7]]));
+    let optional = usize::from(u16::from_le_bytes([file[20], file[21]]));
+    let mut table = vec![0_u8; sections * 40];
+    if !read_own(headers + 24 + optional, &mut table) {
+        return None;
+    }
+    // IMAGE_SECTION_HEADER: VirtualSize at 8, VirtualAddress at 12, Characteristics at 36.
+    table
+        .as_chunks::<40>()
+        .0
+        .iter()
+        .map(<[u8; 40]>::as_slice)
+        .filter(|section| {
+            word(section, 36).is_some_and(|c| c & SHARED_AND_WRITABLE == SHARED_AND_WRITABLE)
+        })
+        .map(|section| {
+            let start = base.checked_add(usize::try_from(word(section, 12)?).ok()?)?;
+            let size = usize::try_from(word(section, 8)?).ok()?.max(1);
+            Some((start, start.checked_add(size.next_multiple_of(0x1000))?))
+        })
+        .collect()
+}
+
+/// Whether `length` bytes from `start` touch any of `sections`.
+fn overlaps(sections: &[(usize, usize)], start: usize, length: usize) -> bool {
+    let end = start.saturating_add(length);
+    sections.iter().any(|&(from, to)| from < end && start < to)
 }
 
 /// The name of the file a view maps, as the kernel names it; empty for shared memory of no file.
@@ -549,5 +628,36 @@ mod tests {
         // here; the `census` role checks a whole one in a process of its own.
         drop(file);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The program's own image marks no section shared: its written data is a copy of its own,
+    /// which the census leaves out.
+    #[test]
+    fn an_image_with_no_shared_section_lists_none_of_it() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static WRITTEN: AtomicUsize = AtomicUsize::new(0);
+        WRITTEN.store(1, Ordering::Relaxed);
+        let address = (&raw const WRITTEN).addr();
+        // SAFETY: an all-zero MEMORY_BASIC_INFORMATION is valid; the call fills it.
+        let mut region: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: asks about this process's own memory, writing into `region`.
+        let written = unsafe {
+            VirtualQuery(
+                (&raw const WRITTEN).cast(),
+                &raw mut region,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        assert_ne!(written, 0);
+        assert_eq!(region.Type, MEM_IMAGE);
+        assert_eq!(
+            shared_sections(region.AllocationBase.addr()),
+            Some(Vec::new())
+        );
+        assert!(
+            !shared_mappings()
+                .iter()
+                .any(|mapping| (mapping.start..mapping.start + mapping.length).contains(&address))
+        );
     }
 }

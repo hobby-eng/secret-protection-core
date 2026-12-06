@@ -8,8 +8,8 @@
 )]
 
 use std::io;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::signals::{StopSignal, Suspend};
 
@@ -175,8 +175,14 @@ fn handler() -> libc::sighandler_t {
     on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t
 }
 
+/// The turn of whoever changes what SIGTSTP does, which is the whole process's: an install, and a
+/// stop of the job, which sets it aside and puts it back. Never taken in a handler.
+static SUSPENSION: Mutex<()> = Mutex::new(());
+
 /// Installs every handler, and answers the first that did not read back as set.
 pub(crate) fn handle_stop_signals(suspend: Suspend, restart_calls: bool) -> io::Result<()> {
+    // A stop of the job meanwhile would put back what SIGTSTP did before this install.
+    let _turn = SUSPENSION.lock().unwrap_or_else(PoisonError::into_inner);
     let flags = if restart_calls { libc::SA_RESTART } else { 0 };
     if suspend != Suspend::Unhandled {
         SUSPEND_MODE.store(u8::from(suspend == Suspend::AsInterrupt), Ordering::SeqCst);
@@ -209,8 +215,10 @@ pub(crate) fn handle_stop_signals(suspend: Suspend, restart_calls: bool) -> io::
 
 /// Stops the process group as SIGTSTP's default would, so that a shell sees its job stopped, and
 /// puts back what SIGTSTP did before once continued. A process limited to signalling itself stops
-/// alone.
+/// alone. One at a time, in [`SUSPENSION`]'s turn: two at once could each put back the other's
+/// setting.
 pub(crate) fn stop_job() {
+    let _turn = SUSPENSION.lock().unwrap_or_else(PoisonError::into_inner);
     // SAFETY: zeroed sigactions are valid; sigaction reads and writes them during the call; kill
     // takes a process group, 0 for this one, and raise a signal number: either stops the process
     // until SIGCONT.

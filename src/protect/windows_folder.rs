@@ -15,7 +15,8 @@ impl WritableFolder {
     /// with no writing up, both inherited by what is made in it, the label read back. A drive
     /// that keeps no access lists (FAT32, exFAT) takes neither: [`WritableFolder::is_private`]
     /// says so. Refused, and removed again, unless the path Windows gives the folder's handle
-    /// lies on a local drive.
+    /// lies on a local drive and outside the Startup folders, where Windows keeps them and where
+    /// the registry puts them.
     pub fn create(path: impl AsRef<Path>) -> io::Result<Self> {
         crate::os::Folder::create(path.as_ref()).map(Self)
     }

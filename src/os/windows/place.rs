@@ -8,7 +8,8 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
 
@@ -22,7 +23,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     READ_CONTROL, RemoveDirectoryW, SetFileInformationByHandle,
 };
 
-use super::folder::{create_folder, create_private_file, keeps_access_lists, not_private};
+use super::folder::{
+    create_folder, create_private_file, final_path, identity_of, keeps_access_lists, not_private,
+    open_folder,
+};
 use super::wide_path;
 /// The folder a save goes into, held open from the save's start to its end, sharing no right to
 /// move or remove it: no one may move it then, nor a folder above it, as NTFS and ReFS keep a
@@ -39,6 +43,14 @@ pub(crate) struct Place {
 pub(crate) struct Staged {
     name: OsString,
     held: Option<OwnedHandle>,
+    identity: (u64, u64),
+}
+
+impl Staged {
+    /// The volume's serial number and the index on it of what was staged.
+    pub(crate) fn identity(&self) -> (u64, u64) {
+        self.identity
+    }
 }
 
 impl Place {
@@ -51,8 +63,15 @@ impl Place {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let path = std::path::absolute(parent)?;
-        let folder = open_held(&wide_path(&path)?, FILE_READ_ATTRIBUTES, 0)?;
+        let absolute = std::path::absolute(parent)?;
+        // Listing takes part in sharing, as reading attributes alone does not.
+        let access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES;
+        let folder = open_held(&wide_path(&absolute)?, access, 0)?;
+        // Every later name is made in the path Windows gives the handle, through links and
+        // junctions, not in one an alias leads to.
+        let path = final_path(&folder)
+            .map(|units| PathBuf::from(OsString::from_wide(&units)))
+            .ok_or_else(|| io::Error::other("Windows gives the folder held no path"))?;
         Ok((
             Self {
                 _folder: folder,
@@ -70,12 +89,23 @@ impl Place {
     /// A new private file named `name` in the place, as [`private_file`] makes one, which its
     /// handle may rename.
     pub(crate) fn new_file(&self, name: &OsStr) -> io::Result<(std::fs::File, Staged)> {
-        let file = create_private_file(&self.path.join(name), DELETE)?;
-        let staged = Staged {
-            name: name.to_owned(),
-            held: None,
-        };
-        Ok((file, staged))
+        let path = self.path.join(name);
+        let file = create_private_file(&path, DELETE)?;
+        match identity_of(file.as_handle()) {
+            Ok((serial, index)) => {
+                let staged = Staged {
+                    name: name.to_owned(),
+                    held: None,
+                    identity: (u64::from(serial), index),
+                };
+                Ok((file, staged))
+            }
+            Err(error) => {
+                drop(file);
+                let _ = std::fs::remove_file(path);
+                Err(error)
+            }
+        }
     }
 
     /// A new private folder named `name` in the place, as [`private_folder`] makes one, held as
@@ -86,15 +116,17 @@ impl Place {
         let access = DELETE | FILE_LIST_DIRECTORY | READ_CONTROL;
         let held = open_held(&wide, access, FILE_FLAG_OPEN_REPARSE_POINT).and_then(|held| {
             if keeps_access_lists(&held)? && owned_by_user(&held)? {
-                Ok(held)
+                let (serial, index) = identity_of(held.as_handle())?;
+                Ok((held, (u64::from(serial), index)))
             } else {
                 Err(not_private())
             }
         });
         match held {
-            Ok(held) => Ok(Staged {
+            Ok((held, identity)) => Ok(Staged {
                 name: name.to_owned(),
                 held: Some(held),
+                identity,
             }),
             Err(error) => {
                 // SAFETY: removes the empty folder made above, by its name.
@@ -126,6 +158,12 @@ impl Place {
     pub(crate) fn remove(&self, staged: &Staged) -> io::Result<()> {
         let path = self.path_of(staged);
         let Some(held) = &staged.held else {
+            // The file, closed, is held no more: its name must still lead to it.
+            if identity_at(&path)? != staged.identity {
+                return Err(io::Error::other(
+                    "a name of the save no longer leads to what the save made",
+                ));
+            }
             return std::fs::remove_file(path);
         };
         for entry in std::fs::read_dir(&path)? {
@@ -262,4 +300,10 @@ fn owned_by_user(handle: &OwnedHandle) -> io::Result<bool> {
     // SAFETY: frees the descriptor allocated above, once.
     unsafe { LocalFree(descriptor) };
     Ok(owner? == super::worker::user()?)
+}
+
+/// The volume's serial number and the index on it of what `path` names, a link not followed.
+pub(crate) fn identity_at(path: &Path) -> io::Result<(u64, u64)> {
+    let held = open_folder(&wide_path(path)?, FILE_READ_ATTRIBUTES)?;
+    identity_of(held.as_handle()).map(|(serial, index)| (u64::from(serial), index))
 }

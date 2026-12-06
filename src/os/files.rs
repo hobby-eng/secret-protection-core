@@ -205,7 +205,7 @@ fn moved() -> io::Error {
 }
 
 #[cfg(windows)]
-pub(crate) use super::windows::{Place, Staged, private_file, private_folder};
+pub(crate) use super::windows::{Place, Staged, identity_at, private_file, private_folder};
 
 #[cfg(not(any(unix, windows)))]
 pub(crate) fn private_file(_path: &Path) -> io::Result<std::fs::File> {
@@ -232,6 +232,21 @@ pub(crate) struct Staged {
     identity: (u64, u64),
 }
 
+#[cfg(unix)]
+impl Staged {
+    /// The device and inode of what was staged.
+    pub(crate) fn identity(&self) -> (u64, u64) {
+        self.identity
+    }
+}
+
+/// The device and inode of what `path` names, a link not followed.
+#[cfg(unix)]
+pub(crate) fn identity_at(path: &Path) -> io::Result<(u64, u64)> {
+    let found = std::fs::symlink_metadata(path)?;
+    Ok((found.dev(), found.ino()))
+}
+
 /// Opens `name` in the folder `dir` with `flags`, closed on `exec`; a new file gets mode 0600.
 #[cfg(unix)]
 fn open_at(dir: libc::c_int, name: &CStr, flags: libc::c_int) -> io::Result<std::fs::File> {
@@ -252,23 +267,112 @@ const LOOK: libc::c_int = libc::O_PATH | libc::O_NOFOLLOW;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 const LOOK: libc::c_int = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
 
-/// Whether no one but this user and the system may change what the folder `found` holds: owned
-/// by the user or by root, on Android by a user of the system too, and writable by no one else
-/// unless sticky, where only an entry's owner moves it. Its group may write where the group is
-/// the user's own, as systems that give each user a group of the same number make it.
+/// Whether no one but this user and the system may change what the folder `found` at `path` holds:
+/// owned by the user or by root, on Android by a user of the system too, and writable by no one
+/// else unless sticky, where only an entry's owner moves it. Its group may write where the group
+/// is the user's own, as systems that give each user a group of the same number make it, and
+/// lists no other member where the group database can be read. On macOS no entry of its access
+/// list may let anyone change what it holds.
 #[cfg(unix)]
-fn trusted(found: &std::fs::Metadata) -> bool {
+fn trusted(found: &std::fs::Metadata, path: &Path) -> bool {
     // SAFETY: geteuid and getegid take nothing and answer.
     let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
     // Android's users below 10000, and its groups root and system, are the system's own.
     let system_user = |id: u32| id == 0 || (cfg!(target_os = "android") && id < 10_000);
     let system_group = |id: u32| id == 0 || (cfg!(target_os = "android") && id == 1000);
     let (mode, sticky) = (found.mode(), found.mode() & 0o1000 != 0);
-    let own_group = found.gid() == group && group == user;
+    let own_group =
+        || found.gid() == group && group == user && group_alone(group, user).unwrap_or(true);
     found.is_dir()
         && (found.uid() == user || system_user(found.uid()))
         && (sticky || mode & 0o002 == 0)
-        && (sticky || mode & 0o020 == 0 || own_group || system_group(found.gid()))
+        && (sticky || mode & 0o020 == 0 || system_group(found.gid()) || own_group())
+        && !others_may_change(path)
+}
+
+/// Whether the folder at `path` has an access list that lets anyone change what it holds, or
+/// one that cannot be read: macOS alone reads them.
+#[cfg(target_os = "macos")]
+fn others_may_change(path: &Path) -> bool {
+    c_path(path).map_or(true, |path| super::others_may_change(&path))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn others_may_change(_path: &Path) -> bool {
+    false
+}
+
+/// Whether the group `group` lists no member but the user `user`; `None` where the group
+/// database cannot be read, as isolation may keep it out of reach.
+#[cfg(unix)]
+fn group_alone(group: u32, user: u32) -> Option<bool> {
+    let own = user_name(user)?;
+    let mut buffer: Vec<libc::c_char> = vec![0; 1024];
+    loop {
+        let mut entry = std::mem::MaybeUninit::<libc::group>::uninit();
+        let mut found = std::ptr::null_mut();
+        // SAFETY: the call fills `entry` with pointers into `buffer`, both of which live below.
+        let status = unsafe {
+            libc::getgrgid_r(
+                group,
+                entry.as_mut_ptr(),
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &raw mut found,
+            )
+        };
+        if status == libc::ERANGE && buffer.len() < 1 << 20 {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        if status != 0 || found.is_null() {
+            return None;
+        }
+        // SAFETY: filled by the call that succeeded; its list of members ends with a null.
+        let mut member = unsafe { entry.assume_init() }.gr_mem;
+        loop {
+            // SAFETY: an entry of the list, at most its null end.
+            let name = unsafe { *member };
+            if name.is_null() {
+                return Some(true);
+            }
+            // SAFETY: a NUL-terminated name inside `buffer`.
+            if unsafe { CStr::from_ptr(name) } != own.as_c_str() {
+                return Some(false);
+            }
+            // SAFETY: the next entry, as the list has not ended yet.
+            member = unsafe { member.add(1) };
+        }
+    }
+}
+
+/// The login name of the user `user`; `None` where it cannot be read.
+#[cfg(unix)]
+fn user_name(user: u32) -> Option<CString> {
+    let mut buffer: Vec<libc::c_char> = vec![0; 1024];
+    loop {
+        let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut found = std::ptr::null_mut();
+        // SAFETY: the call fills `entry` with pointers into `buffer`, both of which live below.
+        let status = unsafe {
+            libc::getpwuid_r(
+                user,
+                entry.as_mut_ptr(),
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &raw mut found,
+            )
+        };
+        if status == libc::ERANGE && buffer.len() < 1 << 20 {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        if status != 0 || found.is_null() {
+            return None;
+        }
+        // SAFETY: filled by the call that succeeded; the name is NUL-terminated in `buffer`.
+        return Some(unsafe { CStr::from_ptr(entry.assume_init().pw_name) }.to_owned());
+    }
 }
 
 #[cfg(unix)]
@@ -293,7 +397,7 @@ impl Place {
             if at == 0 && (found.dev(), found.ino()) != (held.dev(), held.ino()) {
                 return Err(moved());
             }
-            if !trusted(&found) {
+            if !trusted(&found, above) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     format!(
@@ -432,6 +536,18 @@ pub(crate) struct Place;
 
 #[cfg(not(any(unix, windows)))]
 pub(crate) struct Staged;
+
+#[cfg(not(any(unix, windows)))]
+impl Staged {
+    pub(crate) fn identity(&self) -> (u64, u64) {
+        (0, 0)
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn identity_at(_path: &Path) -> io::Result<(u64, u64)> {
+    Err(io::ErrorKind::Unsupported.into())
+}
 
 #[cfg(not(any(unix, windows)))]
 impl Place {
