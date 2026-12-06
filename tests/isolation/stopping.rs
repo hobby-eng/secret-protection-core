@@ -60,6 +60,7 @@ pub(crate) fn stop_signals_role() {
     record_cancel();
     forget_cancel();
     assert_eq!(stop_signal(), Some(StopSignal::Terminate));
+    a_child_of_fork_wakes_nothing_of_its_parent(&received);
     // A program whose children the system reaps by itself is refused a command: the number of
     // one could pass to another process while the signals still went to it.
     // SAFETY: signal takes a number and a disposition, put back below.
@@ -142,6 +143,37 @@ fn refuse_sending_signals() {
             0
         );
     }
+}
+
+/// A child of `fork` inherits the handlers and what they wake: its signal is its own, and the
+/// parent's work does not run for it; the parent's own signal still wakes it.
+fn a_child_of_fork_wakes_nothing_of_its_parent(received: &mpsc::Receiver<StopSignal>) {
+    // SAFETY: the child calls only raise and `_exit`, which a child of `fork` may.
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        // SAFETY: raise takes a signal number, the handlers inherited take it; `_exit` ends the
+        // child at once.
+        unsafe {
+            libc::raise(libc::SIGHUP);
+            libc::_exit(0);
+        }
+    }
+    let mut status = 0;
+    // SAFETY: waits for the child just made, writing its status.
+    assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);
+    assert!(
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+        "{status:#x}"
+    );
+    assert_eq!(
+        received.recv_timeout(Duration::from_millis(500)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+    raise(libc::SIGHUP);
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(5)),
+        Ok(StopSignal::Hangup)
+    );
 }
 
 /// Waits for a signal that ends it.

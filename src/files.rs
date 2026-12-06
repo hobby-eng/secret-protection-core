@@ -34,10 +34,12 @@ pub enum PublishError {
     /// there: the name leads to something else, as when someone who may change the folder's entries
     /// moved what was published and put something else there, or the look failed, as when the name
     /// is gone or the system refused the look, and what the save made may still lie at the name.
-    /// Nothing of anyone else's is removed; what the save wrote, private, may lie at the name or
-    /// elsewhere in the folder. Its private staging folder is removed, as on success, where it can
-    /// be; else it stays for [`remove_left`]. Unix only: on Windows the save holds what it named
-    /// until then and reads no name back.
+    /// Nothing that holds data of anyone else's is removed; what the save wrote, private, may lie
+    /// at the name or elsewhere in the folder. Its private staging folder is removed, as on
+    /// success, where it can be, on Unix by its name, so that an empty folder someone put at that
+    /// name just then goes instead where the place's permissions allow, a limit accepted; else it
+    /// stays for [`remove_left`]. Unix only: on Windows the save holds what it named until then and
+    /// reads no name back.
     Replaced(PathBuf),
     /// The file or folder was published, whole, but the private folder it was staged in, which
     /// may hold a second name of the same file, could not be removed: [`remove_left`] tries again.
