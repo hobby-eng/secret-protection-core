@@ -20,8 +20,8 @@ static COMMAND: AtomicI32 = AtomicI32::new(0);
 const NO_CHILD_WAIT: libc::c_int = 0x2;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 const NO_CHILD_WAIT: libc::c_int = libc::SA_NOCLDWAIT;
-/// Handlers between reading the command and sending to it: the command is reaped only once none
-/// is.
+/// Handlers between taking the command and sending to it: the command is reaped, and a signal
+/// recorded is looked for, only once none is.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 static PASSING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The write end of the pipe that wakes the thread of `on_stop_signal`; -1 before it is made.
@@ -57,19 +57,36 @@ fn signal_of(number: libc::c_int) -> Option<StopSignal> {
 /// set its own handlers takes it; whether there was a command. Its number stays its own until
 /// this process reaps it, which it does only after it forgot it.
 fn pass_on(number: libc::c_int) -> bool {
-    // On Linux and Android a thread of this process passes them on: no descriptor here.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    return super::relay::pass_on(number);
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    pass_by_number(number)
+    pass_to(taken_then(|| {}), number)
 }
 
-/// [`pass_on`] by the command's number, where a thread shares the process's one table of
-/// descriptors.
+/// What the stop signals go to now, taken before `record` runs, which records a handler's
+/// signal: a signal the program saw recorded and forgot, before it started another command, then
+/// reaches only the command it came for. Safe in a handler.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn taken_then(record: impl FnOnce()) -> u32 {
+    super::relay::taken_then(record)
+}
+
+/// [`pass_on`] to `target`, taken by [`taken_then`]: on Linux and Android a thread of this
+/// process passes them on, with no descriptor here.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn pass_to(target: u32, number: libc::c_int) -> bool {
+    super::relay::pass_on_to(target, number)
+}
+
+/// As above, by the command's number, where a thread shares the process's one table of
+/// descriptors: the handler counts in [`PASSING`] from taking it to sending to it.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn pass_by_number(number: libc::c_int) -> bool {
+fn taken_then(record: impl FnOnce()) -> libc::pid_t {
     PASSING.fetch_add(1, Ordering::SeqCst);
     let command = COMMAND.load(Ordering::SeqCst);
+    record();
+    command
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn pass_to(command: libc::pid_t, number: libc::c_int) -> bool {
     if command > 0 {
         send(command, number);
         send(command, libc::SIGCONT);
@@ -138,9 +155,9 @@ extern "C" fn on_signal(number: libc::c_int) {
         } else {
             return;
         };
-        crate::signals::record(signal);
+        let target = taken_then(|| crate::signals::record(signal));
         crate::restore_terminal_on_signal();
-        pass_on(number_of(signal));
+        pass_to(target, number_of(signal));
         wake(signal);
     });
 }
@@ -293,15 +310,24 @@ pub(crate) fn stop_job() {
 /// no relay can be held for the command (see `relay`).
 pub(crate) fn pass_stop_signals_to(command: Option<u32>) -> io::Result<()> {
     let id = command.and_then(|id| libc::pid_t::try_from(id).ok());
+    // The number before the relay, and after it at the end: a SIGABRT that finds the relay finds
+    // the number too, to wait for the command.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     match id {
-        Some(id) => super::relay::start(id)?,
+        Some(id) => {
+            COMMAND.store(id, Ordering::SeqCst);
+            if let Err(error) = super::relay::start(id) {
+                COMMAND.store(0, Ordering::SeqCst);
+                return Err(error);
+            }
+        }
         None => super::relay::stop(),
     }
     COMMAND.store(id.unwrap_or(0), Ordering::SeqCst);
-    // A handler of another thread that read the old number sends to it before it is reaped.
+    // A handler of another thread that took the old number sends to it before it is reaped, and
+    // one that took none has recorded its signal before it is looked for below.
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    while command.is_none() && PASSING.load(Ordering::SeqCst) != 0 {
+    while PASSING.load(Ordering::SeqCst) != 0 {
         std::thread::yield_now();
     }
     if let Some(signal) = crate::signals::stop_signal() {

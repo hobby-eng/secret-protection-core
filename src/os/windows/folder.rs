@@ -31,7 +31,7 @@ use windows_sys::Win32::System::WindowsProgramming::{
 };
 
 use super::Descriptor;
-use super::place::{is_folder, plain_path, user_alone};
+use super::place::{is_folder, is_made, plain_path, user_alone};
 
 /// The flag of a volume that keeps access lists and integrity labels (winnt.h).
 const FILE_PERSISTENT_ACLS: u32 = 0x8;
@@ -142,14 +142,19 @@ impl Folder {
         self.private
     }
 
-    /// Whether its path still leads to the folder held, and it is empty.
+    /// Whether its path still leads to the folder held, it is empty, and, where private, its
+    /// access list and low label read back now as they were made.
     pub(crate) fn still_new(&self) -> bool {
         let Ok(name) = wide_path(&self.path) else {
             return false;
         };
         let same = open_folder(&name, FILE_LIST_DIRECTORY)
             .is_ok_and(|now| identity(&now).is_ok_and(|now| now == self.identity));
-        same && std::fs::read_dir(&self.path).is_ok_and(|mut entries| entries.next().is_none())
+        let kept = !self.private
+            || (user_alone(self.handle.as_raw_handle()).unwrap_or(false)
+                && labelled_low(&self.handle).unwrap_or(false));
+        same && kept
+            && std::fs::read_dir(&self.path).is_ok_and(|mut entries| entries.next().is_none())
     }
 
     /// The handle it is held by.
@@ -228,9 +233,11 @@ pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
     plain_path(path)?;
     let name = wide_path(path)?;
     create_folder(&name)?;
+    // A folder and no link, on a volume that keeps access lists, this user's alone and empty, as
+    // the folders of a save are checked.
     let kept = open_folder(&name, FILE_LIST_DIRECTORY | READ_CONTROL)
-        .and_then(|held| Ok(keeps_access_lists(&held)? && user_alone(held.as_raw_handle())?));
-    if kept.as_ref().is_ok_and(|&keeps| keeps) {
+        .and_then(|held| is_made(&held, path));
+    if kept.as_ref().is_ok_and(|&made| made) {
         return Ok(());
     }
     // SAFETY: removes the empty folder this call made, by its name.
@@ -714,6 +721,23 @@ mod tests {
         assert!(folder.still_new());
         assert!(Folder::create(&path).is_err());
         std::fs::write(path.join("x"), b"public").unwrap();
+        assert!(!folder.still_new());
+        drop(folder);
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    /// A folder whose access list someone widened after it was made is no longer granted.
+    #[test]
+    fn a_folder_widened_after_its_making_is_not_new() {
+        let path = std::env::temp_dir().join(format!("spc-widened-{}", std::process::id()));
+        let folder = Folder::create(&path).unwrap();
+        assert!(folder.still_new());
+        let widened = std::process::Command::new("icacls")
+            .arg(&path)
+            .args(["/grant", "*S-1-1-0:(R)"])
+            .output()
+            .unwrap();
+        assert!(widened.status.success(), "{widened:?}");
         assert!(!folder.still_new());
         drop(folder);
         std::fs::remove_dir_all(&path).unwrap();

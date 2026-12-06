@@ -3,11 +3,14 @@
 //! does, and shared memory made before isolation is named as a way out.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use secret_protection_core::{Isolation, Options, WritableFolder, open_channels};
+use secret_protection_core::{
+    Isolation, Options, PublishError, WritableFolder, open_channels, publish_new_file,
+    publish_new_folder,
+};
 
 use super::{ROLE, run, support};
 
@@ -134,6 +137,7 @@ pub(crate) fn folders_role() {
     fs::rename(inside.join("sub/nested"), inside.join("sub/renamed")).unwrap();
     fs::remove_file(inside.join("sub/renamed")).unwrap();
     fs::remove_dir_all(inside.join("sub")).unwrap();
+    saves(inside);
     refused(new_file(&outside.join("new")), "a new file outside");
     refused(new_file(&inside.join("../escaped")), "a new file by ..");
     refused(
@@ -176,16 +180,64 @@ pub(crate) fn folders_role() {
 /// Whether the kernel has Landlock.
 #[cfg(target_os = "linux")]
 fn landlock() -> bool {
+    landlock_abi() >= 1
+}
+
+/// The Landlock ABI of the kernel, below 1 for none.
+#[cfg(target_os = "linux")]
+fn landlock_abi() -> libc::c_long {
     // SAFETY: with a null attribute and the version flag the call only returns a number.
-    let abi = unsafe {
+    unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
             std::ptr::null::<u8>(),
             0_usize,
             1_u32,
         )
-    };
-    abi >= 1
+    }
+}
+
+/// A file and a folder saved in the granted folder: each is staged in a private folder of the
+/// save and named from there, a move between folders that Landlock allows from ABI 2 and
+/// refuses before, where the save answers `Unsupported`.
+fn saves(inside: &Path) {
+    let file = publish_new_file(&inside.join("saved"), |file| file.write_all(b"saved"));
+    let folder = publish_new_folder(&inside.join("saved-folder"), |staged| {
+        staged
+            .new_file("inner")
+            .and_then(|mut file| file.write_all(b"inner"))
+    });
+    #[cfg(target_os = "linux")]
+    let moves = landlock_abi() >= 2;
+    #[cfg(not(target_os = "linux"))]
+    let moves = true;
+    if moves {
+        file.unwrap();
+        folder.unwrap();
+        assert_eq!(fs::read(inside.join("saved")).unwrap(), b"saved");
+        assert_eq!(
+            fs::read(inside.join("saved-folder").join("inner")).unwrap(),
+            b"inner"
+        );
+    } else {
+        for saved in [file, folder] {
+            assert!(
+                matches!(
+                    saved,
+                    Err(PublishError::Io(ref error)) if error.kind() == io::ErrorKind::Unsupported
+                ),
+                "{saved:?}"
+            );
+        }
+        assert!(!inside.join("saved").exists() && !inside.join("saved-folder").exists());
+    }
+    // Nothing of either save stays beside them.
+    let staged = fs::read_dir(inside)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".saved"))
+        .count();
+    assert_eq!(staged, 0, "a private folder of a save stays");
 }
 
 /// Asserts that the call that returned `answer` was refused by the filter (EACCES).

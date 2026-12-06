@@ -30,12 +30,13 @@ pub enum PublishError {
         /// Why the save failed.
         cause: Box<PublishError>,
     },
-    /// The save gave the name what it made, and the name leads to something else just after:
-    /// someone who may change the folder's entries moved what was published and put something
-    /// else there. Nothing of theirs is removed; what the save wrote, private, may lie elsewhere
-    /// in the folder. Its private staging folder is removed, as on success, where it can be;
-    /// else it stays for [`remove_left`]. Unix only: on Windows the save holds what it named
-    /// until then and reads no name back.
+    /// The save gave the name what it made, and just after the name leads to something else, or
+    /// to nothing that can be read, gone or refused: someone who may change the folder's entries
+    /// moved what was published, and may have put something else there. Nothing of theirs is
+    /// removed; what the save wrote, private, may lie elsewhere in the folder. Its private
+    /// staging folder is removed, as on success, where it can be; else it stays for
+    /// [`remove_left`]. Unix only: on Windows the save holds what it named until then and reads
+    /// no name back.
     Replaced(PathBuf),
     /// The file or folder was published, whole, but the private folder it was staged in, which
     /// may hold a second name of the same file, could not be removed: [`remove_left`] tries again.
@@ -56,7 +57,7 @@ impl std::fmt::Display for PublishError {
             Self::Stopped => f.write_str("a stop signal came; nothing was saved"),
             Self::Replaced(path) => write!(
                 f,
-                "{} leads to something else than what the save made",
+                "{} no longer leads to what the save made",
                 path.display()
             ),
             Self::Io(error) => write!(f, "nothing was saved: {error}"),
@@ -177,12 +178,16 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 /// and private and flushed to the disk, which then takes the name without replacing anything, or
 /// the save is refused. The folder of `path` is held open throughout and every step goes through
 /// it, never a path looked up again; as only the user may change the private folder, the name
-/// selects what the save made. [`PublishError`] tells what each answer leaves at the name; the
-/// docs (Save files) tell each step.
+/// selects what the save made. `path` ends with the file's name: one that ends as a folder's
+/// path may, with a separator, `.` or `..`, is refused (`InvalidInput`). On Windows the save
+/// holds the file, shared with no one, until its private folder is marked for removal.
+/// [`PublishError`] tells what each answer leaves at the name; the docs (Save files) tell each
+/// step.
 pub fn publish_new_file(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> Result<(), PublishError> {
+    file_shaped(path)?;
     if fs::symlink_metadata(path).is_ok() {
         return Err(PublishError::Taken(path.to_owned()));
     }
@@ -191,26 +196,51 @@ pub fn publish_new_file(
     // A panic of `write` closes the file and then unwinds past the cleanup below: the guard
     // removes the copy then.
     let guard = Unwinding(&place, &staged);
-    // The file is closed at the end of this block, before what failed is removed.
-    let published = {
-        let (file, written) = filled(file, write);
-        std::mem::forget(guard);
-        written.and_then(|()| stopped()).and_then(|()| {
-            place
-                .give_file(&staged, &file, &name)
-                .map_err(|error| taken_or(error, path))
-        })
-    };
+    let (file, written) = filled(file, write);
+    std::mem::forget(guard);
+    let published = written.and_then(|()| stopped()).and_then(|()| {
+        place
+            .give_file(&staged, &file, &name)
+            .map_err(|error| taken_or(error, path))
+    });
     match published {
-        Err(failure) => Err(after_failure(&place, &staged, failure)),
-        Ok(given) => finished(&place, &staged, given, path),
+        Err(failure) => {
+            // Closed before what failed is removed.
+            close(file);
+            Err(after_failure(&place, &staged, failure))
+        }
+        Ok(given) => {
+            let done = finished(&place, &staged, given, path);
+            close(file);
+            done
+        }
     }
+}
+
+/// `path` where its last part is a file's name: not empty, `.` or `..`, which `Path` would
+/// pass over to the name before, nor ending with a separator, which `Path` drops.
+fn file_shaped(path: &Path) -> io::Result<()> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let last = bytes
+        .rsplit(|&byte| std::path::is_separator(char::from(byte)))
+        .next()
+        .unwrap_or_default();
+    if last.is_empty() || last == b"." || last == b".." {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a file's path ends with its name, not as a folder's path",
+        ));
+    }
+    Ok(())
 }
 
 /// Fills a new private folder at `target` with what `write` makes in it, and publishes it whole:
 /// `write` fills a [`StagedFolder`] staged in a private folder of the save beside it, made new and
 /// private, through the folder itself, which then takes the name in one step that replaces
-/// nothing, or the save is refused. Its folders are held as [`publish_new_file`] says.
+/// nothing, or the save is refused. Its folders are held as [`publish_new_file`] says. On
+/// Windows, which renames no folder while a file in it is open, `T` holds no file or
+/// [`StagedFolder`] the writer made: the save then publishes nothing (`Io`), and lets `T` go
+/// before it removes what was staged.
 pub fn publish_new_folder<T>(
     target: &Path,
     write: impl FnOnce(&StagedFolder) -> io::Result<T>,
@@ -356,8 +386,8 @@ fn remove_staged(place: &Place, staged: &Staged) -> io::Result<()> {
     }
 }
 
-/// A name beside `name`, in its folder: `.`, the name, `.` and 16 random hexadecimal digits.
-/// In the same folder, so that giving the name moves nothing between folders.
+/// The name of a save's private folder beside `name`, in its folder: `.`, the name, `.` and 16
+/// random hexadecimal digits.
 fn staged_name(name: &OsStr) -> OsString {
     let mut hasher = std::hash::RandomState::new().build_hasher();
     hasher.write_u32(std::process::id());
@@ -603,6 +633,87 @@ mod tests {
         })
         .unwrap();
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A file's path ends with its name: one that ends as a folder's path may is refused, and
+    /// nothing is made for it.
+    #[test]
+    fn a_file_path_ends_with_its_name() {
+        let folder = scratch("file-shaped");
+        let given = folder.display().to_string();
+        let separator = std::path::MAIN_SEPARATOR;
+        for path in [
+            format!("{given}{separator}saved{separator}"),
+            format!("{given}{separator}saved{separator}."),
+            format!("{given}{separator}saved{separator}.."),
+        ] {
+            let refused = publish_new_file(Path::new(&path), |file| file.write_all(b"x"));
+            assert!(
+                matches!(
+                    refused,
+                    Err(PublishError::Io(ref error)) if error.kind() == io::ErrorKind::InvalidInput
+                ),
+                "{path}: {refused:?}"
+            );
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A Landlock layer that does not handle `Refer`, as one of ABI 1, refuses every move between
+    /// folders, beneath its rule too: a save there answers `Unsupported` and leaves nothing. The
+    /// layer holds for the thread that takes it alone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_save_under_landlock_abi_1_is_unsupported() {
+        use landlock::{
+            ABI, Access, AccessFs, PathBeneath, Ruleset, RulesetAttr, RulesetCreatedAttr,
+            RulesetStatus,
+        };
+        let folder = scratch("landlock-v1");
+        let inside = folder.clone();
+        let saved = std::thread::spawn(move || {
+            let rights = AccessFs::from_all(ABI::V1);
+            let held = File::open(&inside).unwrap();
+            let status = Ruleset::default()
+                .handle_access(rights)
+                .and_then(Ruleset::create)
+                .and_then(|ruleset| ruleset.add_rule(PathBeneath::new(&held, rights)))
+                .and_then(|ruleset| ruleset.restrict_self())
+                .unwrap();
+            (status.ruleset != RulesetStatus::NotEnforced).then(|| {
+                [
+                    publish_new_file(&inside.join("saved"), |file| file.write_all(b"saved")),
+                    publish_new_folder(&inside.join("export"), |_| Ok(())),
+                ]
+            })
+        })
+        .join()
+        .unwrap();
+        for answer in saved.into_iter().flatten() {
+            assert!(
+                matches!(
+                    answer,
+                    Err(PublishError::Io(ref error)) if error.kind() == io::ErrorKind::Unsupported
+                ),
+                "{answer:?}"
+            );
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// On Windows, which renames no folder while a file in it is open, a writer that keeps a
+    /// file it made publishes nothing, and nothing of the save stays.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_writer_that_keeps_its_file_publishes_nothing() {
+        let folder = scratch("kept-open");
+        let target = folder.join("export");
+        let kept = publish_new_folder(&target, |staging| staging.new_file("inner"));
+        assert!(matches!(kept, Err(PublishError::Io(_))), "{kept:?}");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
         fs::remove_dir_all(&folder).unwrap();
     }
 

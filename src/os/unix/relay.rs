@@ -115,11 +115,24 @@ const PASSED_ON: [libc::c_int; 5] = [
 /// The generations, 24 bits each, never 0.
 const GENERATION_MASK: u32 = 0x00FF_FFFF;
 static PASSED: AtomicU32 = AtomicU32::new(0);
+/// Handlers between taking the generation and recording their signal: a command's start waits
+/// until none is, before it looks for a signal recorded.
+static TAKING: AtomicU32 = AtomicU32::new(0);
 
-/// Marks `number` for the command, followed by SIGCONT, and wakes the thread that passes them on:
-/// whether a command takes them. Safe in a handler.
-pub(super) fn pass_on(number: libc::c_int) -> bool {
+/// The generation of the command that takes the signals now, taken before `record` runs: a
+/// signal the program saw recorded and forgot, before it started another command, then reaches
+/// only the command it came for. Safe in a handler.
+pub(super) fn taken_then(record: impl FnOnce()) -> u32 {
+    TAKING.fetch_add(1, Ordering::SeqCst);
     let generation = GENERATION.load(Ordering::SeqCst);
+    record();
+    TAKING.fetch_sub(1, Ordering::SeqCst);
+    generation
+}
+
+/// Marks `number` for the command of `generation`, followed by SIGCONT, and wakes the thread that
+/// passes them on: whether that command still takes them. Safe in a handler.
+pub(super) fn pass_on_to(generation: u32, number: libc::c_int) -> bool {
     if generation == 0 {
         return false;
     }
@@ -222,22 +235,32 @@ fn target_of(id: libc::pid_t) -> io::Result<Target> {
     }
 }
 
+/// The generation after `last`: never 0, which stands for none, nor `last`, also where the 24
+/// bits run over.
+fn generation_after(last: u32) -> u32 {
+    last % GENERATION_MASK + 1
+}
+
 /// Starts passing the signals on to the command `id`, through a thread of this process that holds
 /// its target; an error where none can be held for it.
 pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
     let target = target_of(id)?;
     let done = Arc::new(AtomicBool::new(false));
     let finished = Arc::clone(&done);
-    // A new generation, never 0, whose marks alone this command's thread takes.
-    let generation =
-        (GENERATIONS.fetch_add(1, Ordering::SeqCst).wrapping_add(1) & GENERATION_MASK).max(1);
+    // A new generation, whose marks alone this command's thread takes.
+    let last = GENERATIONS
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
+            Some(generation_after(last))
+        })
+        .unwrap_or_else(|last| last);
+    let generation = generation_after(last);
     MARKED.store(generation << 8, Ordering::SeqCst);
-    let thread = std::thread::Builder::new()
+    // The thread takes the mask of this one, the stop signals and SIGABRT blocked from its start:
+    // a handler that waits for the command never takes its place.
+    let before = block_stop_signals();
+    let spawned = std::thread::Builder::new()
         .name("command-signals".to_owned())
         .spawn(move || {
-            // The stop signals and SIGABRT go to other threads: a handler that waits for the
-            // command never takes this one's place.
-            block_stop_signals();
             loop {
                 let seen = PASSED.load(Ordering::SeqCst);
                 let bits = MARKED
@@ -255,8 +278,15 @@ pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
                 }
                 futex_wait(&PASSED, seen);
             }
-        })?;
+        });
+    set_mask(&before);
+    let thread = spawned?;
     GENERATION.store(generation, Ordering::SeqCst);
+    // A handler that took the generation before has recorded its signal once none is taking:
+    // the caller then finds it recorded and passes it on.
+    while TAKING.load(Ordering::SeqCst) != 0 {
+        std::thread::yield_now();
+    }
     *RELAY.lock().unwrap_or_else(PoisonError::into_inner) = Some(Relay { done, thread });
     Ok(())
 }
@@ -275,11 +305,12 @@ pub(super) fn stop() {
     }
 }
 
-/// Blocks the stop signals and SIGABRT on the calling thread, a thread of this module's own.
-fn block_stop_signals() {
-    // SAFETY: an all-zero set is valid; sigemptyset and sigaddset write it and pthread_sigmask
-    // reads it, which lives for the calls.
+/// Blocks the stop signals and SIGABRT on the calling thread: the mask it had before.
+fn block_stop_signals() -> libc::sigset_t {
+    // SAFETY: all-zero sets are valid; sigemptyset and sigaddset write the first and
+    // pthread_sigmask reads it and writes the second, which live for the calls.
     unsafe {
+        let mut before: libc::sigset_t = std::mem::zeroed();
         let mut stops: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&raw mut stops);
         for number in [
@@ -292,6 +323,32 @@ fn block_stop_signals() {
         ] {
             libc::sigaddset(&raw mut stops, number);
         }
-        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const stops, std::ptr::null_mut());
+        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const stops, &raw mut before);
+        before
+    }
+}
+
+/// Gives the calling thread the mask `mask` again.
+fn set_mask(mask: &libc::sigset_t) {
+    // SAFETY: pthread_sigmask reads the set, which lives for the call.
+    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, mask, std::ptr::null_mut()) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two commands one after the other never share a generation, nor take 0, where the 24 bits
+    /// run over too.
+    #[test]
+    fn a_generation_differs_from_the_one_before() {
+        for last in [0, 1, 2, GENERATION_MASK - 1, GENERATION_MASK] {
+            let next = generation_after(last);
+            assert!(
+                next != 0 && next != last && next <= GENERATION_MASK,
+                "{last}: {next}"
+            );
+        }
+        assert_eq!(generation_after(GENERATION_MASK), 1);
     }
 }

@@ -152,7 +152,8 @@ fn new_folder_at(dir: libc::c_int, name: &CStr) -> io::Result<(File, Identity)> 
     match made {
         Ok((folder, found, true)) => Ok((folder, identity_of(&found))),
         made => {
-            // SAFETY: as above; removes the folder made above, where it is empty.
+            // SAFETY: as above; removes the folder made above, where it is empty, by its name, as
+            // `remove_container` does.
             unsafe { libc::unlinkat(dir, name.as_ptr(), libc::AT_REMOVEDIR) };
             Err(made.err().unwrap_or_else(not_private))
         }
@@ -272,6 +273,9 @@ fn remove_at(dir: libc::c_int, name: &CStr, identity: Identity) -> io::Result<()
 }
 
 /// Removes the empty private folder `name` in `dir`, where its name still leads to `identity`.
+/// Unix removes a folder by its name alone: one put at the name between the check and the
+/// removal goes only where it is empty and this user may remove it, which whoever put it there,
+/// able to change the folder's entries, may do too.
 fn remove_container(dir: libc::c_int, name: &CStr, identity: Identity) -> io::Result<()> {
     still(dir, name, identity)?;
     // SAFETY: a C string that lives for the call; only an empty folder goes.
@@ -279,6 +283,21 @@ fn remove_container(dir: libc::c_int, name: &CStr, identity: Identity) -> io::Re
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// `EXDEV` from a link or rename between two folders of one file system: a policy refuses the
+/// move, as a Landlock layer of ABI 1 (Linux 5.13 to 5.18) does even beneath a granted folder.
+/// `Unsupported`, as the save cannot name what it made from its private folder there.
+fn between_folders(error: io::Error) -> io::Error {
+    if error.raw_os_error() == Some(libc::EXDEV) {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the system refuses to move a name from one folder to another here, as Landlock \
+             ABI 1 does",
+        )
+    } else {
+        error
+    }
 }
 
 /// `NotFound` counts as done.
@@ -404,9 +423,9 @@ impl Place {
         } else {
             let error = io::Error::last_os_error();
             if !no_hard_links(&error) {
-                return Err(error);
+                return Err(between_folders(error));
             }
-            renameat_new(from, &staged.name, self.dir(), &to)?;
+            renameat_new(from, &staged.name, self.dir(), &to).map_err(between_folders)?;
             Given::Renamed
         };
         Ok(self.checked(&to, staged.identity, given))
@@ -416,12 +435,14 @@ impl Place {
     /// refused where it is taken; `Replaced` where the name leads to something else already.
     pub(crate) fn give_folder(&self, staged: &Staged, name: &OsStr) -> io::Result<Given> {
         let to = c_name(name)?;
-        renameat_new(staged.container.as_raw_fd(), &staged.name, self.dir(), &to)?;
+        renameat_new(staged.container.as_raw_fd(), &staged.name, self.dir(), &to)
+            .map_err(between_folders)?;
         Ok(self.checked(&to, staged.identity, Given::Renamed))
     }
 
     /// `given` where the name `to` leads to `identity`, else `Replaced`: someone who may change
-    /// the place's entries moved what was named and put something else there since.
+    /// the place's entries moved what was named and put something else there since, or nothing
+    /// can be read at the name any more, gone or refused.
     fn checked(&self, to: &CStr, identity: Identity, given: Given) -> Given {
         match open_at(self.dir(), to, LOOK).and_then(|found| found.metadata()) {
             Ok(found) if identity_of(&found) == identity => given,
