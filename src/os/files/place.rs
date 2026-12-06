@@ -441,9 +441,10 @@ impl Place {
         Ok(self.checked(&to, staged.identity, Given::Renamed))
     }
 
-    /// `given` where the name `to` leads to `identity`, else `Replaced`: someone who may change
-    /// the place's entries moved what was named and put something else there since, or nothing
-    /// can be read at the name any more, gone or refused.
+    /// `given` where the name `to` leads to `identity`, else `Replaced`: the name leads to
+    /// something else, as when someone who may change the place's entries moved what was named
+    /// and put something else there, or the look failed, gone or refused, and what was named may
+    /// still lie there.
     fn checked(&self, to: &CStr, identity: Identity, given: Given) -> Given {
         match open_at(self.dir(), to, LOOK).and_then(|found| found.metadata()) {
             Ok(found) if identity_of(&found) == identity => given,

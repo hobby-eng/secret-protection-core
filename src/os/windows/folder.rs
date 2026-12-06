@@ -31,7 +31,7 @@ use windows_sys::Win32::System::WindowsProgramming::{
 };
 
 use super::Descriptor;
-use super::place::{is_folder, is_made, plain_path, user_alone};
+use super::place::{folder_user_alone, is_folder, is_made, plain_path, user_alone};
 
 /// The flag of a volume that keeps access lists and integrity labels (winnt.h).
 const FILE_PERSISTENT_ACLS: u32 = 0x8;
@@ -112,7 +112,7 @@ impl Folder {
         // access lists, this user's alone and empty, as no folder put at its name meanwhile is.
         let made = is_folder(&handle)?
             && (!keeps
-                || (user_alone(handle.as_raw_handle())?
+                || (folder_user_alone(handle.as_raw_handle())?
                     && std::fs::read_dir(path)?.next().is_none()));
         if !made {
             return Err(io::Error::new(
@@ -143,7 +143,8 @@ impl Folder {
     }
 
     /// Whether its path still leads to the folder held, it is empty, and, where private, its
-    /// access list and low label read back now as they were made.
+    /// access list, with what is made in it inheriting it, and its low label read back now as
+    /// they were made.
     pub(crate) fn still_new(&self) -> bool {
         let Ok(name) = wide_path(&self.path) else {
             return false;
@@ -151,7 +152,7 @@ impl Folder {
         let same = open_folder(&name, FILE_LIST_DIRECTORY)
             .is_ok_and(|now| identity(&now).is_ok_and(|now| now == self.identity));
         let kept = !self.private
-            || (user_alone(self.handle.as_raw_handle()).unwrap_or(false)
+            || (folder_user_alone(self.handle.as_raw_handle()).unwrap_or(false)
                 && labelled_low(&self.handle).unwrap_or(false));
         same && kept
             && std::fs::read_dir(&self.path).is_ok_and(|mut entries| entries.next().is_none())
@@ -738,6 +739,26 @@ mod tests {
             .output()
             .unwrap();
         assert!(widened.status.success(), "{widened:?}");
+        assert!(!folder.still_new());
+        drop(folder);
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    /// A folder whose one entry no longer passes to what is made in it is no longer granted:
+    /// what the program makes there would take another access list.
+    #[test]
+    fn a_folder_whose_entry_no_longer_passes_on_is_not_new() {
+        let path = std::env::temp_dir().join(format!("spc-uninherited-{}", std::process::id()));
+        let folder = Folder::create(&path).unwrap();
+        assert!(folder.still_new());
+        let user = super::super::worker::user().unwrap();
+        let narrowed = std::process::Command::new("icacls")
+            .arg(&path)
+            .arg("/grant:r")
+            .arg(format!("*{user}:(F)"))
+            .output()
+            .unwrap();
+        assert!(narrowed.status.success(), "{narrowed:?}");
         assert!(!folder.still_new());
         drop(folder);
         std::fs::remove_dir_all(&path).unwrap();

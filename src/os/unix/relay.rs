@@ -130,6 +130,11 @@ pub(super) fn taken_then(record: impl FnOnce()) -> u32 {
     generation
 }
 
+/// Whether a command takes the signals now.
+pub(super) fn taking() -> bool {
+    GENERATION.load(Ordering::SeqCst) != 0
+}
+
 /// Marks `number` for the command of `generation`, followed by SIGCONT, and wakes the thread that
 /// passes them on: whether that command still takes them. Safe in a handler.
 pub(super) fn pass_on_to(generation: u32, number: libc::c_int) -> bool {
@@ -296,6 +301,11 @@ pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
 pub(super) fn stop() {
     GENERATION.store(0, Ordering::SeqCst);
     MARKED.store(0, Ordering::SeqCst);
+    // A handler that took the generation before has recorded its signal once none is taking:
+    // the program finds it recorded once the command has ended, before it starts another.
+    while TAKING.load(Ordering::SeqCst) != 0 {
+        std::thread::yield_now();
+    }
     let relay = RELAY.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some(relay) = relay {
         relay.done.store(true, Ordering::SeqCst);
@@ -350,5 +360,21 @@ mod tests {
             );
         }
         assert_eq!(generation_after(GENERATION_MASK), 1);
+    }
+
+    /// The end of a command waits for a handler that took the generation and has not yet
+    /// recorded its signal, so that the program finds the signal once the command has ended.
+    #[test]
+    fn the_end_of_a_command_waits_for_a_handler_recording() {
+        TAKING.fetch_add(1, Ordering::SeqCst);
+        let stopping = std::thread::spawn(stop);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            !stopping.is_finished(),
+            "the end did not wait for the handler"
+        );
+        TAKING.fetch_sub(1, Ordering::SeqCst);
+        stopping.join().unwrap();
+        assert!(!taking());
     }
 }

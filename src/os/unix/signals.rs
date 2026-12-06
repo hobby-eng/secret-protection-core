@@ -27,6 +27,9 @@ static PASSING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new
 /// The write end of the pipe that wakes the thread of `on_stop_signal`; -1 before it is made.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 static WAKE: AtomicI32 = AtomicI32::new(-1);
+/// Whether a command is being started, from just before its spawn until the signals go to it: an
+/// abort meanwhile waits for that, so as to hang the command up.
+static STARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// What SIGTSTP does, as `Suspend`'s index: 0 a request, 1 as SIGINT.
 static SUSPEND_MODE: AtomicU8 = AtomicU8::new(0);
 /// The work of `on_stop_signal`, set once.
@@ -167,23 +170,61 @@ extern "C" fn on_signal(number: libc::c_int) {
 /// its default once the handler returns, the handler being reset as it ran.
 extern "C" fn on_abort(number: libc::c_int) {
     crate::restore_terminal_on_signal();
+    // A command being started is waited for until the signals go to it, within the second.
+    let mut steps = 0;
+    while STARTING.load(Ordering::SeqCst) && !command_taken() && steps < COMMAND_END_STEPS {
+        pause();
+        steps += 1;
+    }
     if pass_on(libc::SIGHUP) {
-        wait_for_command_briefly();
+        wait_for_command_briefly(COMMAND_END_STEPS - steps);
     }
     // SAFETY: raise takes a signal number; blocked while its handler runs, it waits for it.
     unsafe { libc::raise(number) };
 }
 
-/// Waits a second at most for the command to end, with calls that are safe in a handler, and
-/// leaves it unreaped.
-fn wait_for_command_briefly() {
+/// Whether the signals go to a command now.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn command_taken() -> bool {
+    super::relay::taking()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn command_taken() -> bool {
+    COMMAND.load(Ordering::SeqCst) > 0
+}
+
+/// Waits 10 ms; safe in a handler.
+fn pause() {
+    // SAFETY: poll with no descriptor waits out its timeout.
+    unsafe { libc::poll(std::ptr::null_mut(), 0, 10) };
+}
+
+/// Waits `steps` of 10 ms at most for the command to end, with calls that are safe in a handler,
+/// and leaves it unreaped.
+fn wait_for_command_briefly(steps: u32) {
     let command = COMMAND.load(Ordering::SeqCst);
-    for _ in 0..COMMAND_END_STEPS {
+    for _ in 0..steps {
         if ended(command, libc::WNOHANG).unwrap_or(true) {
             return;
         }
-        // SAFETY: poll with no descriptor waits out its timeout; safe in a handler.
-        unsafe { libc::poll(std::ptr::null_mut(), 0, 10) };
+        pause();
+    }
+}
+
+/// Marks a command as being started until the value is dropped, once the signals go to it or its
+/// start failed: an abort meanwhile waits for it.
+pub(crate) fn command_starting() -> Starting {
+    STARTING.store(true, Ordering::SeqCst);
+    Starting
+}
+
+/// A command being started; see [`command_starting`].
+pub(crate) struct Starting;
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        STARTING.store(false, Ordering::SeqCst);
     }
 }
 

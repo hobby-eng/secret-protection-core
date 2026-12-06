@@ -116,11 +116,12 @@ fn new_held_folder(path: &Path, access: u32) -> io::Result<OwnedHandle> {
 }
 
 /// Whether the folder `handle` holds, opened with READ_CONTROL at `path`, is as one this crate just
-/// made: a folder and no link, on a volume that keeps access lists, this user's alone and empty.
+/// made: a folder and no link, on a volume that keeps access lists, this user's alone, also for
+/// what is made in it, and empty.
 pub(super) fn is_made(handle: &OwnedHandle, path: &Path) -> io::Result<bool> {
     Ok(is_folder(handle)?
         && keeps_access_lists(handle)?
-        && user_alone(handle.as_raw_handle())?
+        && folder_user_alone(handle.as_raw_handle())?
         && std::fs::read_dir(path)?.next().is_none())
 }
 
@@ -311,14 +312,14 @@ impl Place {
     }
 
     /// Removes the private folder once a name was given: empty then, it goes once its handle is
-    /// closed.
+    /// closed. A folder named stays held, as a file does by the writer's handle, until then.
     pub(crate) fn finish(&self, staged: &Staged) -> io::Result<()> {
-        // The staged folder renamed out of it is let go of first.
-        drop(staged.held.take());
-        match staged.container.take() {
+        let marked = match staged.container.take() {
             Some(held) => mark_deleted(&held),
             None => Ok(()),
-        }
+        };
+        drop(staged.held.take());
+        marked
     }
 
     /// Removes what was staged: a file, closed, by its name, where it is still what was made; a
@@ -532,6 +533,17 @@ pub(super) fn plain_path(path: &Path) -> io::Result<()> {
 /// its access list protected from what is above it and allowing all to this user and nothing to
 /// anyone else, as this crate makes it.
 pub(super) fn user_alone(handle: std::os::windows::io::RawHandle) -> io::Result<bool> {
+    alone(handle, false)
+}
+
+/// [`user_alone`] for a folder, whose one entry, as this crate makes it, is inherited by every
+/// file and folder made in it and beneath it too: not by files or folders alone, not by those
+/// right in it alone, and not by them instead of the folder.
+pub(super) fn folder_user_alone(handle: std::os::windows::io::RawHandle) -> io::Result<bool> {
+    alone(handle, true)
+}
+
+fn alone(handle: std::os::windows::io::RawHandle, folder: bool) -> io::Result<bool> {
     use windows_sys::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL_SIZE_INFORMATION, AclSizeInformation,
         DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, GetSecurityDescriptorControl,
@@ -540,6 +552,11 @@ pub(super) fn user_alone(handle: std::os::windows::io::RawHandle) -> io::Result<
     use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
     /// ACCESS_ALLOWED_ACE_TYPE of winnt.h.
     const ALLOWED: u8 = 0;
+    /// OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE, NO_PROPAGATE_INHERIT_ACE and INHERIT_ONLY_ACE
+    /// of winnt.h.
+    const INHERITED: u8 = 0x1 | 0x2;
+    const NOT_PROPAGATED: u8 = 0x4;
+    const CHILDREN_ONLY: u8 = 0x8;
     let (mut owner, mut list, mut descriptor) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
     // SAFETY: a live handle; the call allocates the descriptor that `owner` and `list` point
     // into, freed below.
@@ -596,7 +613,10 @@ pub(super) fn user_alone(handle: std::os::windows::io::RawHandle) -> io::Result<
         }
         // SAFETY: every entry begins with an ACE_HEADER, and an allowing one is ACCESS_ALLOWED_ACE.
         let header = unsafe { &*entry.cast::<ACE_HEADER>() };
-        if header.AceType != ALLOWED {
+        // An entry for the children alone does not hold for the object itself.
+        let flags = header.AceFlags;
+        let inherited = flags & INHERITED == INHERITED && flags & NOT_PROPAGATED == 0;
+        if header.AceType != ALLOWED || flags & CHILDREN_ONLY != 0 || (folder && !inherited) {
             return Ok(false);
         }
         // SAFETY: as above; its SID begins at SidStart, within the entry.

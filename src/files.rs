@@ -30,13 +30,14 @@ pub enum PublishError {
         /// Why the save failed.
         cause: Box<PublishError>,
     },
-    /// The save gave the name what it made, and just after the name leads to something else, or
-    /// to nothing that can be read, gone or refused: someone who may change the folder's entries
-    /// moved what was published, and may have put something else there. Nothing of theirs is
-    /// removed; what the save wrote, private, may lie elsewhere in the folder. Its private
-    /// staging folder is removed, as on success, where it can be; else it stays for
-    /// [`remove_left`]. Unix only: on Windows the save holds what it named until then and reads
-    /// no name back.
+    /// The save gave the name what it made, and the look at the name just after did not find it
+    /// there: the name leads to something else, as when someone who may change the folder's entries
+    /// moved what was published and put something else there, or the look failed, as when the name
+    /// is gone or the system refused the look, and what the save made may still lie at the name.
+    /// Nothing of anyone else's is removed; what the save wrote, private, may lie at the name or
+    /// elsewhere in the folder. Its private staging folder is removed, as on success, where it can
+    /// be; else it stays for [`remove_left`]. Unix only: on Windows the save holds what it named
+    /// until then and reads no name back.
     Replaced(PathBuf),
     /// The file or folder was published, whole, but the private folder it was staged in, which
     /// may hold a second name of the same file, could not be removed: [`remove_left`] tries again.
@@ -239,8 +240,9 @@ fn file_shaped(path: &Path) -> io::Result<()> {
 /// Fills a new private folder at `target` with what `write` makes in it, and publishes it whole:
 /// `write` fills a [`StagedFolder`] staged in a private folder of the save beside it, made new and
 /// private, through the folder itself, which then takes the name in one step that replaces
-/// nothing, or the save is refused. Its folders are held as [`publish_new_file`] says. On
-/// Windows, which renames no folder while a file in it is open, `T` holds no file or
+/// nothing, or the save is refused. Its folders are held as [`publish_new_file`] says, and on
+/// Windows the folder named until its private folder is marked for removal. On Windows, which
+/// renames no folder while a file in it is open, `T` holds no file or
 /// [`StagedFolder`] the writer made: the save then publishes nothing (`Io`), and lets `T` go
 /// before it removes what was staged.
 pub fn publish_new_folder<T>(
@@ -297,9 +299,10 @@ fn finished(
 }
 
 /// Removes every private folder a save left, with what was staged in it, for a process about to
-/// end after a stop signal, and returns those that stay: one that holds something else than what
-/// was staged, or more, is left alone and returned; one whose removal failed stays recorded, for
-/// a later call. It takes the records of saves still running on other threads too: call it once
+/// end after a stop signal, and returns those that stay: one whose staged name now leads to
+/// something else is left alone, whole; in one that also holds anything else, what was staged is
+/// removed and the folder stays with the rest; one whose removal failed stays recorded, for a
+/// later call. It takes the records of saves still running on other threads too: call it once
 /// no save is under way.
 pub fn remove_left() -> Vec<PathBuf> {
     let held = || {
@@ -388,24 +391,23 @@ fn remove_staged(place: &Place, staged: &Staged) -> io::Result<()> {
     }
 }
 
-/// The name of a save's private folder beside `name`, in its folder: `.`, the name, `.` and 16
-/// random hexadecimal digits.
-fn staged_name(name: &OsStr) -> OsString {
+/// The name of a save's private folder in the place: `.staging-` and 16 random hexadecimal
+/// digits, of one length whatever the name the save gives, so that a name as long as the file
+/// system takes is saved too.
+fn staged_name() -> OsString {
     let mut hasher = std::hash::RandomState::new().build_hasher();
     hasher.write_u32(std::process::id());
-    let mut staged = OsString::from(".");
-    staged.push(name);
-    staged.push(format!(".{:016x}", hasher.finish()));
-    staged
+    OsString::from(format!(".staging-{:016x}", hasher.finish()))
 }
 
 /// Closes `file`, before what was staged is removed.
 fn close(_file: File) {}
 
-/// A new private file staged beside `name` in `place`, recorded until it is removed.
+/// A new private file named `name` staged in a private folder of the save in `place`, recorded
+/// until it is removed.
 fn staged_file(place: &Place, name: &OsStr) -> Result<(File, Staged), PublishError> {
     loop {
-        match place.new_file(&staged_name(name), name) {
+        match place.new_file(&staged_name(), name) {
             Ok((file, staged)) => {
                 if let Err(error) = note(place, &staged) {
                     close(file);
@@ -419,10 +421,11 @@ fn staged_file(place: &Place, name: &OsStr) -> Result<(File, Staged), PublishErr
     }
 }
 
-/// A new private folder staged beside `name` in `place`, recorded until it is removed.
+/// A new private folder named `name` staged in a private folder of the save in `place`,
+/// recorded until it is removed.
 fn staged_folder(place: &Place, name: &OsStr) -> Result<Staged, PublishError> {
     loop {
-        match place.new_folder(&staged_name(name), name) {
+        match place.new_folder(&staged_name(), name) {
             Ok(staged) => {
                 if let Err(error) = note(place, &staged) {
                     return Err(after_failure(place, &staged, PublishError::Io(error)));
@@ -635,6 +638,23 @@ mod tests {
         })
         .unwrap();
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A name as long as the file system takes, 255 bytes, is saved as a file and as a folder:
+    /// the private folder of the save has a name of its own length.
+    #[test]
+    fn a_name_as_long_as_the_system_takes_is_saved() {
+        let folder = scratch("long-name");
+        let (file, inner) = ("f".repeat(255), "d".repeat(255));
+        publish_new_file(&folder.join(&file), |written| written.write_all(b"long")).unwrap();
+        publish_new_folder(&folder.join(&inner), |staging| {
+            staging.new_file("a")?.write_all(b"one")
+        })
+        .unwrap();
+        assert_eq!(fs::read(folder.join(&file)).unwrap(), b"long");
+        assert_eq!(fs::read(folder.join(&inner).join("a")).unwrap(), b"one");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -851,6 +871,8 @@ mod tests {
         assert!(fs::rename(&staging, folder.join("moved")).is_err());
         assert!(fs::rename(&folder, folder.with_extension("moved")).is_err());
         place.give_folder(&staged, &name).unwrap();
+        // Named, and still held until its private folder is marked for removal.
+        assert!(fs::rename(folder.join("export"), folder.join("taken")).is_err());
         place.finish(&staged).unwrap();
         drop((staged, place));
         assert!(folder.join("export").is_dir());

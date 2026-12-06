@@ -235,7 +235,7 @@ fn saves(inside: &Path) {
     let staged = fs::read_dir(inside)
         .unwrap()
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".saved"))
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".staging-"))
         .count();
     assert_eq!(staged, 0, "a private folder of a save stays");
 }

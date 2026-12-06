@@ -79,18 +79,26 @@ pub fn own_program() -> io::Result<PathBuf> {
 /// once continued the program sends the command SIGCONT, as one in a group of its own needs, and
 /// waits again, its own Ctrl+Z request cleared. On Windows the console's events reach the command
 /// by themselves as they come, where it shares the program's console, and nothing recorded before
-/// is sent again: one started with `CREATE_NEW_CONSOLE` or `DETACHED_PROCESS` gets none of them,
-/// one with `CREATE_NEW_PROCESS_GROUP` no Ctrl+C, only Ctrl+Break and the console's closing, and a
-/// program that ignores Ctrl+C, as one started in a new process group does, passes that on to the
-/// commands it starts.
+/// is sent again: one started with `CREATE_NEW_CONSOLE` or `DETACHED_PROCESS` gets none of them;
+/// one with `CREATE_NEW_PROCESS_GROUP` starts with Ctrl+C ignored, which it may take again
+/// (`SetConsoleCtrlHandler(NULL, FALSE)`), and gets Ctrl+Break and the console's closing either
+/// way; whether a process ignores Ctrl+C passes on to the processes it starts, so a program that
+/// ignores it, as one started in a new process group does until it takes it again, starts its
+/// commands ignoring it too.
 pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd> {
     // One command at a time takes the signals: a second is refused while the first runs.
     let _waiting = Waiting::take()?;
     // A command the system reaps by itself could pass its number on while the signals go to it.
     #[cfg(unix)]
     crate::os::children_kept()?;
+    // An abort from now until the signals go to the command waits for that, to hang it up.
+    #[cfg(unix)]
+    let starting = crate::os::command_starting();
     let mut child = command.spawn()?;
-    if let Err(error) = crate::os::pass_stop_signals_to(Some(child.id())) {
+    let passed = crate::os::pass_stop_signals_to(Some(child.id()));
+    #[cfg(unix)]
+    drop(starting);
+    if let Err(error) = passed {
         // No relay can be held for it: the command ends here, reaped, before the error goes back.
         let _ = child.kill();
         let _ = child.wait();
