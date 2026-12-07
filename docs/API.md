@@ -43,7 +43,7 @@ gh attestation verify secret-protection-core-0.4.1.crate \
   --repo hobby-eng/secret-protection-core \
   --signer-workflow hobby-eng/secret-protection-core/.github/workflows/release.yml \
   --source-ref refs/tags/v0.4.1 \
-  --source-digest "$(git rev-parse 'v0.4.1^{commit}')"
+  --source-digest e1d6eeb73ab3a55849e4cb69edc71cd923a283da
 ```
 
 ## Choose a buffer
