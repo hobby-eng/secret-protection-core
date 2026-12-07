@@ -332,6 +332,8 @@ fn main() {
         ))]
         Ok("without-null") => return linux::without_null(),
         Ok("unserved") => return unserved(),
+        #[cfg(windows)]
+        Ok("many-at-once") => return many_at_once_in_a_new_profile(),
         #[cfg(unix)]
         Ok("kept") => return unix::kept(),
         #[cfg(unix)]
@@ -460,6 +462,38 @@ fn main() {
             let mut worker = Worker::start(Options::new(), &required()).unwrap();
             let opened = worker.call(b"new thread", 4096).unwrap();
             assert_eq!(opened.as_str(), Some("opened"));
+        },
+    );
+    #[cfg(windows)]
+    run(
+        "workers start together, and while others of the same AppContainer end",
+        || {
+            let failed = many_at_once();
+            assert!(failed.is_empty(), "{} failed: {failed:#?}", failed.len());
+        },
+    );
+    #[cfg(windows)]
+    run(
+        "the first workers of a program start together while its profile is made",
+        || {
+            // A copy of this program under another name has an AppContainer of its own, which
+            // its first starts make together; the copy deletes it before it ends.
+            let program = std::env::current_exe().unwrap();
+            let copy =
+                program.with_file_name(format!("worker-new-profile-{}.exe", std::process::id()));
+            std::fs::copy(&program, &copy).unwrap();
+            let output = std::process::Command::new(&copy)
+                .env(ROLE, "many-at-once")
+                .output();
+            let removed = std::fs::remove_file(&copy);
+            let output = output.unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            removed.unwrap();
         },
     );
     #[cfg(unix)]
@@ -875,6 +909,64 @@ fn unserved() {
         Err(WorkerError::Start(error)) => assert_eq!(error.kind(), std::io::ErrorKind::Other),
         other => panic!("{other:?}"),
     }
+}
+
+/// How many workers start at the same moment in the checks of starts together, and how many times
+/// each of their threads starts one.
+#[cfg(windows)]
+const AT_ONCE: usize = 16;
+#[cfg(windows)]
+const ROUNDS: usize = 24;
+
+/// Starts [`AT_ONCE`] workers at the same moment, [`ROUNDS`] times; each answers once and ends,
+/// while the others of its round start. Returns what failed, with the error's words.
+#[cfg(windows)]
+fn many_at_once() -> Vec<String> {
+    use std::sync::{Arc, Barrier};
+    let together = Arc::new(Barrier::new(AT_ONCE));
+    let threads: Vec<_> = (0..AT_ONCE)
+        .map(|_| {
+            let together = Arc::clone(&together);
+            std::thread::spawn(move || {
+                let mut failed = Vec::new();
+                for _ in 0..ROUNDS {
+                    together.wait();
+                    // A panic counts as a failure of its round: the thread goes on to the next
+                    // meeting, which the others would wait for without end.
+                    let answer = std::panic::catch_unwind(|| {
+                        Worker::start(Options::new(), &[])
+                            .map_err(|error| error.to_string())
+                            .and_then(|mut worker| {
+                                worker
+                                    .call(b"public", 100)
+                                    .map_err(|error| format!("the call: {error}"))
+                            })
+                    })
+                    .unwrap_or_else(|_| Err("a panic".to_owned()));
+                    match answer {
+                        Ok(answer) if answer.as_bytes() == b"cilbup" => {}
+                        Ok(_) => failed.push("a wrong answer".to_owned()),
+                        Err(error) => failed.push(error),
+                    }
+                }
+                failed
+            })
+        })
+        .collect();
+    threads
+        .into_iter()
+        .flat_map(|thread| thread.join().unwrap())
+        .collect()
+}
+
+/// The role of a copy of this program: [`many_at_once`] from the copy's own, new AppContainer
+/// profile, which it deletes after. Fails with what failed.
+#[cfg(windows)]
+fn many_at_once_in_a_new_profile() {
+    let failed = many_at_once();
+    let deleted = windows::delete_own_profile();
+    assert!(failed.is_empty(), "{} failed: {failed:#?}", failed.len());
+    deleted.unwrap();
 }
 
 /// A call past its deadline ends the worker; it does not wait for the late answer.

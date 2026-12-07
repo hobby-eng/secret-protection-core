@@ -221,3 +221,52 @@ fn imported_dlls(bytes: &[u8]) -> Vec<(String, Vec<String>)> {
     }
     names
 }
+
+/// Deletes the AppContainer profile of this program, which its first worker made: a check that
+/// starts workers from a copy of the test program leaves no profile of the copy behind. The name
+/// is the one the crate gives it, from the program's path.
+pub(super) fn delete_own_profile() -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    use windows_sys::core::{HRESULT, PCWSTR, w};
+    type Delete = unsafe extern "system" fn(PCWSTR) -> HRESULT;
+    let path: Vec<u16> = std::env::current_exe()?
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let digest = path.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &unit| {
+        (hash ^ u64::from(unit)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let name: Vec<u16> = format!("secret-protection-core.{digest:016x}")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    // SAFETY: the name ends with a NUL; userenv.dll comes from System32 only and stays loaded.
+    let module = unsafe {
+        LoadLibraryExW(
+            w!("userenv.dll"),
+            ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if module.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the name ends with a NUL; the address is the call of that name.
+    let delete = unsafe { GetProcAddress(module, c"DeleteAppContainerProfile".as_ptr().cast()) }
+        .ok_or_else(std::io::Error::last_os_error)?;
+    // SAFETY: DeleteAppContainerProfile takes the profile's NUL-terminated name, as userenv.h
+    // declares it.
+    let answered = unsafe {
+        std::mem::transmute::<unsafe extern "system" fn() -> isize, Delete>(delete)(name.as_ptr())
+    };
+    if answered < 0 {
+        return Err(std::io::Error::other(format!(
+            "the profile was not deleted: {answered:#010x}"
+        )));
+    }
+    Ok(())
+}

@@ -73,7 +73,14 @@ impl WorkerProcess {
         in_time()?;
         let container = Container::of(&path).map_err(late_once_passed)?;
         in_time()?;
-        let (pipe, name) = listen(&container).map_err(late_once_passed)?;
+        let (pipe, name) = listen(&container)
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("the worker's pipe was not made: {error}"),
+                )
+            })
+            .map_err(late_once_passed)?;
         in_time()?;
         let launch_nonce = random_u128().map_err(late_once_passed)?;
         let (process, id) = container
@@ -388,7 +395,7 @@ fn listen(container: &Container) -> io::Result<(OwnedHandle, String)> {
     let access = format!(
         "D:P(A;;{CLIENT_ACCESS:#x};;;{})(A;;{CLIENT_ACCESS:#x};;;{})(A;;RC;;;OW)S:(ML;;NW;;;LW)",
         user()?,
-        sid_text(container.0)?
+        sid_text(container.sid)?
     );
     let access: Vec<u16> = access.encode_utf16().chain([0]).collect();
     let descriptor = Descriptor::of(access.as_ptr())?;
@@ -462,7 +469,7 @@ fn accept(
             // listens for the worker again. Nothing was written to it.
             // SAFETY: ends the connection of this instance, which this process owns.
             if unsafe { DisconnectNamedPipe(pipe) } == 0 {
-                return Err(io::Error::last_os_error());
+                return Err(pipe_error("put off another process"));
             }
             continue;
         }
@@ -474,9 +481,18 @@ fn accept(
     let waits = PIPE_READMODE_BYTE | PIPE_WAIT;
     // SAFETY: the call reads one mode word, which lives for the call.
     if unsafe { SetNamedPipeHandleState(pipe, &waits, ptr::null(), ptr::null()) } == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(pipe_error("wait for reads and writes"));
     }
     Ok(())
+}
+
+/// The last error of the system, as the worker's pipe failed to `act`.
+fn pipe_error(act: &str) -> io::Error {
+    let error = io::Error::last_os_error();
+    io::Error::new(
+        error.kind(),
+        format!("the worker's pipe did not {act}: {error}"),
+    )
 }
 
 /// The SID of the user this process runs as, as text.
@@ -589,8 +605,16 @@ fn app_container_calls() -> io::Result<(CreateContainerProfile, DeriveSid)> {
     Ok(*CALLS.get_or_init(|| calls))
 }
 
-/// The SID of the program's AppContainer, freed when dropped.
-struct Container(PSID);
+/// HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS): CreateAppContainerProfile's answer for a profile
+/// that an earlier start made.
+const PROFILE_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();
+
+/// The SID of the program's AppContainer, freed when dropped, and what its profile's creation
+/// answered: the start's errors name it.
+struct Container {
+    sid: PSID,
+    profile: HRESULT,
+}
 
 impl Container {
     /// The AppContainer of the program at `path` (NUL-terminated UTF-16), made at its first start:
@@ -606,8 +630,8 @@ impl Container {
             .collect();
         let mut sid = ptr::null_mut();
         // SAFETY: the names are NUL-terminated; the call writes the container's SID into `sid`,
-        // which `Container` frees. A profile made by an earlier start answers ERROR_ALREADY_EXISTS.
-        let made = unsafe {
+        // which `Container` frees. A profile made by an earlier start answers PROFILE_EXISTS.
+        let profile = unsafe {
             create_profile(
                 name.as_ptr(),
                 name.as_ptr(),
@@ -616,17 +640,28 @@ impl Container {
                 0,
                 &mut sid,
             )
-        } >= 0;
-        let mut derived = || {
-            // SAFETY: as above, for a profile that exists.
-            unsafe { derive_sid(name.as_ptr(), &mut sid) >= 0 }
         };
-        if made || derived() {
-            Ok(Self(sid))
+        if profile >= 0 {
+            return Ok(Self { sid, profile });
+        }
+        // SAFETY: as above, for a profile that exists.
+        let derived = unsafe { derive_sid(name.as_ptr(), &mut sid) };
+        if derived >= 0 {
+            Ok(Self { sid, profile })
         } else {
-            Err(io::Error::other(
-                "Windows made no AppContainer for the worker",
-            ))
+            Err(io::Error::other(format!(
+                "Windows made no AppContainer for the worker: its profile answered {profile:#010x}, \
+                 its SID {derived:#010x}"
+            )))
+        }
+    }
+
+    /// What became of the profile, for an error of the start.
+    fn profile(&self) -> String {
+        match self.profile {
+            PROFILE_EXISTS => "its AppContainer profile was there".to_owned(),
+            made if made >= 0 => "its AppContainer profile made by this start".to_owned(),
+            refused => format!("its AppContainer profile refused with {refused:#010x}"),
         }
     }
 
@@ -662,7 +697,13 @@ impl Container {
             });
         match ready {
             Ok(limited) => Ok((limited, id)),
-            Err(error) => Err(ended_before_it_ran(&process, error)),
+            Err(error) => Err(ended_before_it_ran(
+                &process,
+                io::Error::new(
+                    error.kind(),
+                    format!("the worker, made suspended, was not readied: {error}"),
+                ),
+            )),
         }
     }
 
@@ -671,7 +712,7 @@ impl Container {
     fn give_start_up_list(&self, process: &OwnedHandle) -> io::Result<()> {
         use windows_sys::Win32::Security::{TOKEN_ADJUST_DEFAULT, TOKEN_QUERY};
         use windows_sys::Win32::System::Threading::OpenProcessToken;
-        let access = super::start_up_access(&sid_text(self.0)?);
+        let access = super::start_up_access(&sid_text(self.sid)?);
         let mut token = ptr::null_mut();
         // SAFETY: the worker's full process handle, which the caller owns; the call writes the
         // token's handle, closed below.
@@ -712,7 +753,7 @@ impl Container {
             CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
             EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, STARTUPINFOEXW,
         };
-        let attributes = Attributes::new(self.0)?;
+        let attributes = Attributes::new(self.sid)?;
         let process_list = Descriptor::of(super::PROCESS_ACCESS)?;
         let thread_list = Descriptor::of(super::THREAD_ACCESS)?;
         let (process_attributes, thread_attributes) =
@@ -762,7 +803,14 @@ impl Container {
             )
         } != 0;
         if !started {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            return Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "Windows made no process for the worker, {}: {error}",
+                    self.profile()
+                ),
+            ));
         }
         // SAFETY: CreateProcess returned two handles that nothing else owns.
         let (process, thread) = unsafe {
@@ -806,7 +854,7 @@ fn limited_process(process: &OwnedHandle) -> io::Result<OwnedHandle> {
 impl Drop for Container {
     fn drop(&mut self) {
         // SAFETY: frees the SID the profile call allocated, once.
-        unsafe { windows_sys::Win32::Security::FreeSid(self.0) };
+        unsafe { windows_sys::Win32::Security::FreeSid(self.sid) };
     }
 }
 

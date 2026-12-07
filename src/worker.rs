@@ -192,7 +192,16 @@ impl Worker {
                 process.observe_threads(deadline)?;
                 process.read_exact_until(&mut report, deadline)
             })
-            .map_err(WorkerError::Start)?;
+            .map_err(|error| {
+                // A late start keeps the words it has everywhere.
+                if error.kind() == io::ErrorKind::TimedOut {
+                    return WorkerError::Start(error);
+                }
+                WorkerError::Start(io::Error::new(
+                    error.kind(),
+                    format!("the worker gave no startup report: {error}"),
+                ))
+            })?;
         understood(&report).ok_or_else(|| WorkerError::Start(unreadable()))
     }
 
