@@ -496,6 +496,45 @@ fn main() {
             removed.unwrap();
         },
     );
+    #[cfg(windows)]
+    run(
+        "a start waits for a turn another holds, and goes on without one it cannot have",
+        || {
+            use std::time::Instant;
+            let answers = |mut worker: Worker| {
+                assert_eq!(worker.call(b"public", 100).unwrap().as_bytes(), b"cilbup");
+            };
+            let held = windows::hold_turn();
+            // The deadline comes before the turn: the start is late.
+            let begun = Instant::now();
+            match Worker::start_within(Options::new(), &[], Duration::from_millis(1500)) {
+                Err(WorkerError::Start(error)) => {
+                    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(begun.elapsed() >= Duration::from_millis(1400));
+            // Without a deadline it waits out the patience of 10 seconds and goes on.
+            let begun = Instant::now();
+            answers(Worker::start(Options::new(), &[]).unwrap());
+            assert!(
+                begun.elapsed() >= Duration::from_secs(9),
+                "{:?}",
+                begun.elapsed()
+            );
+            drop(held);
+            // A turn whose name another object took is gone without waiting.
+            let taken = windows::turn_name_taken();
+            let begun = Instant::now();
+            answers(Worker::start(Options::new(), &[]).unwrap());
+            assert!(
+                begun.elapsed() < Duration::from_secs(5),
+                "{:?}",
+                begun.elapsed()
+            );
+            drop(taken);
+        },
+    );
     #[cfg(unix)]
     run(
         "a worker starts from a protected stack",

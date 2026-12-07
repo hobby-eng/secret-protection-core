@@ -226,24 +226,12 @@ fn imported_dlls(bytes: &[u8]) -> Vec<(String, Vec<String>)> {
 /// starts workers from a copy of the test program leaves no profile of the copy behind. The name
 /// is the one the crate gives it, from the program's path.
 pub(super) fn delete_own_profile() -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
     use windows_sys::core::{HRESULT, PCWSTR, w};
     type Delete = unsafe extern "system" fn(PCWSTR) -> HRESULT;
-    let path: Vec<u16> = std::env::current_exe()?
-        .as_os_str()
-        .encode_wide()
-        .chain([0])
-        .collect();
-    let digest = path.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &unit| {
-        (hash ^ u64::from(unit)).wrapping_mul(0x0100_0000_01b3)
-    });
-    let name: Vec<u16> = format!("secret-protection-core.{digest:016x}")
-        .encode_utf16()
-        .chain([0])
-        .collect();
+    let name: Vec<u16> = own_container_name()?.encode_utf16().chain([0]).collect();
     // SAFETY: the name ends with a NUL; userenv.dll comes from System32 only and stays loaded.
     let module = unsafe {
         LoadLibraryExW(
@@ -269,4 +257,86 @@ pub(super) fn delete_own_profile() -> std::io::Result<()> {
         )));
     }
     Ok(())
+}
+
+/// The name of this program's AppContainer, and of its starts' turn, as the crate gives it from
+/// the program's path.
+pub(super) fn own_container_name() -> std::io::Result<String> {
+    use std::os::windows::ffi::OsStrExt;
+    let path: Vec<u16> = std::env::current_exe()?
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let digest = path.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &unit| {
+        (hash ^ u64::from(unit)).wrapping_mul(0x0100_0000_01b3)
+    });
+    Ok(format!("secret-protection-core.{digest:016x}"))
+}
+
+/// The session's name of this program's turn, NUL-terminated.
+fn turn_name() -> Vec<u16> {
+    format!("Local\\{}", own_container_name().unwrap())
+        .encode_utf16()
+        .chain([0])
+        .collect()
+}
+
+/// The turn of this program's starts, held by another thread until this value is dropped.
+pub(super) struct HeldTurn {
+    release: Option<std::sync::mpsc::Sender<()>>,
+    holder: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Takes the turn of this program's starts on a thread of its own, as another process would.
+pub(super) fn hold_turn() -> HeldTurn {
+    use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        CreateMutexW, INFINITE, ReleaseMutex, WaitForSingleObject,
+    };
+    let (taken, held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let name = turn_name();
+        // SAFETY: the name ends with a NUL; the handle is closed below.
+        let mutex = unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) };
+        assert!(!mutex.is_null());
+        // SAFETY: waits on the mutex this thread opened.
+        let waited = unsafe { WaitForSingleObject(mutex, INFINITE) };
+        assert!(matches!(waited, WAIT_OBJECT_0 | WAIT_ABANDONED));
+        taken.send(()).unwrap();
+        let _ = released.recv();
+        // SAFETY: releases the mutex this thread owns, and closes its handle, once.
+        unsafe {
+            ReleaseMutex(mutex);
+            CloseHandle(mutex);
+        }
+    });
+    held.recv().unwrap();
+    HeldTurn {
+        release: Some(release),
+        holder: Some(holder),
+    }
+}
+
+impl Drop for HeldTurn {
+    fn drop(&mut self) {
+        drop(self.release.take());
+        if let Some(holder) = self.holder.take() {
+            let _ = holder.join();
+        }
+    }
+}
+
+/// An event under the name of this program's turn, so that no start can open the turn's mutex;
+/// closed when dropped.
+pub(super) fn turn_name_taken() -> std::os::windows::io::OwnedHandle {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::System::Threading::CreateEventW;
+    let name = turn_name();
+    // SAFETY: the name ends with a NUL; the call returns a new handle, which the value owns.
+    let event = unsafe { CreateEventW(ptr::null(), 1, 0, name.as_ptr()) };
+    assert!(!event.is_null(), "{}", std::io::Error::last_os_error());
+    // SAFETY: the handle was just made and nothing else owns it.
+    unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(event.cast()) }
 }
