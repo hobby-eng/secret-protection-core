@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- On Windows, workers of one program that start at the same time no longer fail with "The system cannot find the file specified". Windows's AppContainer profile calls for one name, made together, undid each other: one start deleted the profile another was using. Now one start of a program at a time makes or finds the profile and creates the worker's process, holding a mutex of the user's session; a start that cannot take it within 10 seconds, or cannot open it, goes on without it. A profile that Windows refuses for any reason other than an existing one now stops the start, naming Windows's answer.
+- A Windows worker start that fails names the step: the AppContainer profile, the pipe, the process, with whether the start made its profile, or the readying of the suspended worker. A missing startup report is named as such on every system.
+
 ## 0.4.0 (2026-12-06)
 
 Version 0.4.0 adds private file publication, strict work and stop-signal handling. **Rust 1.100 or newer is required.**

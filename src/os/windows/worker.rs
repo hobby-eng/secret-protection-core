@@ -71,9 +71,12 @@ impl WorkerProcess {
         let program = std::env::current_exe().map_err(late_once_passed)?;
         let path: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
         in_time()?;
-        let container = Container::of(&path).map_err(late_once_passed)?;
+        let name = container_name(&path);
+        // Held until the worker's process exists: see [`Turn`].
+        let turn = Turn::take(&name, deadline)?;
+        let container = Container::of(&name).map_err(late_once_passed)?;
         in_time()?;
-        let (pipe, name) = listen(&container)
+        let (pipe, pipe_name) = listen(&container)
             .map_err(|error| {
                 io::Error::new(
                     error.kind(),
@@ -86,10 +89,11 @@ impl WorkerProcess {
         let (process, id) = container
             .start(
                 &path,
-                &format!("{setting},{name},{launch_nonce:032x}"),
+                &format!("{setting},{pipe_name},{launch_nonce:032x}"),
                 deadline,
             )
             .map_err(late_once_passed)?;
+        drop(turn);
         let mut worker = Self {
             to: None,
             from: None,
@@ -609,25 +613,101 @@ fn app_container_calls() -> io::Result<(CreateContainerProfile, DeriveSid)> {
 /// that an earlier start made.
 const PROFILE_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();
 
-/// The SID of the program's AppContainer, freed when dropped, and what its profile's creation
-/// answered: the start's errors name it.
+/// The name of the AppContainer of the program at `path` (NUL-terminated UTF-16): one per program,
+/// after the FNV-1a digest of its path.
+fn container_name(path: &[u16]) -> String {
+    let digest = path.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &unit| {
+        (hash ^ u64::from(unit)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("secret-protection-core.{digest:016x}")
+}
+
+/// An HRESULT as its number and, for a Win32 error, its words.
+fn hresult_text(result: HRESULT) -> String {
+    let bits = result.cast_unsigned();
+    match i32::try_from(bits & 0xFFFF) {
+        Ok(code) if bits & 0xFFFF_0000 == 0x8007_0000 => {
+            format!("{bits:#010x}, {}", io::Error::from_raw_os_error(code))
+        }
+        _ => format!("{bits:#010x}"),
+    }
+}
+
+/// How long a start waits for its [`Turn`] before it goes on without one: far longer than a start
+/// holds it, the time to make a process.
+const TURN_PATIENCE: Duration = Duration::from_secs(10);
+
+/// A start's turn at its program's AppContainer profile and process creation: a mutex of the
+/// user's session named after the container, so that no two profile calls for one name overlap
+/// (docs/TECHNICAL.md, "Launch and peer checks"). Without a turn in time, or with an unusable
+/// mutex, the start goes on without one. It stays on the thread that took it, which alone can
+/// release it.
+struct Turn(Option<OwnedHandle>, std::marker::PhantomData<*const ()>);
+
+impl Turn {
+    /// Waits for the turn of the container `name`; an error only when `deadline` ends the wait
+    /// first.
+    fn take(name: &str, deadline: Option<std::time::Instant>) -> io::Result<Self> {
+        use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{
+            CreateMutexExW, MUTEX_MODIFY_STATE, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
+        };
+        let without = || Self(None, std::marker::PhantomData);
+        let wide: Vec<u16> = format!("Local\\{name}").encode_utf16().chain([0]).collect();
+        // SAFETY: the name ends with a NUL; a new mutex gets the default access list and is not
+        // owned when made. The handle has only the rights to wait and release, which a mutex of
+        // a higher integrity level gives too. The call returns a new handle, or null.
+        let mutex = unsafe {
+            CreateMutexExW(
+                ptr::null(),
+                wide.as_ptr(),
+                0,
+                SYNCHRONIZATION_SYNCHRONIZE | MUTEX_MODIFY_STATE,
+            )
+        };
+        if mutex.is_null() {
+            return Ok(without());
+        }
+        // SAFETY: the handle was just made and nothing else owns it.
+        let mutex = unsafe { OwnedHandle::from_raw_handle(mutex.cast()) };
+        let left =
+            deadline.map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()));
+        let deadline_first = left.is_some_and(|left| left < TURN_PATIENCE);
+        let wait = left.map_or(TURN_PATIENCE, |left| left.min(TURN_PATIENCE));
+        // Rounded up, as a wait may end a tick early; below INFINITE, which it is far from.
+        let wait = u32::try_from(wait.as_nanos().div_ceil(1_000_000)).unwrap_or(u32::MAX - 1);
+        // SAFETY: waits on the mutex whose handle this call owns. An abandoned mutex is owned too:
+        // the start that held it ended, and this one makes the profile again or finds it.
+        match unsafe { WaitForSingleObject(mutex.as_raw_handle(), wait) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(Some(mutex), std::marker::PhantomData)),
+            WAIT_TIMEOUT if deadline_first => Err(late()),
+            _ => Ok(without()),
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if let Some(mutex) = &self.0 {
+            // SAFETY: releases, on the thread that took it, the mutex this value holds, once.
+            unsafe { windows_sys::Win32::System::Threading::ReleaseMutex(mutex.as_raw_handle()) };
+        }
+    }
+}
+
+/// The SID of the program's AppContainer, freed when dropped, and whether this start made its
+/// profile: the start's errors name it.
 struct Container {
     sid: PSID,
-    profile: HRESULT,
+    made: bool,
 }
 
 impl Container {
-    /// The AppContainer of the program at `path` (NUL-terminated UTF-16), made at its first start:
-    /// one per program, named after the FNV-1a digest of its path.
-    fn of(path: &[u16]) -> io::Result<Self> {
+    /// The AppContainer named `name`, made at the program's first start. Called in the start's
+    /// [`Turn`].
+    fn of(name: &str) -> io::Result<Self> {
         let (create_profile, derive_sid) = app_container_calls()?;
-        let digest = path.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &unit| {
-            (hash ^ u64::from(unit)).wrapping_mul(0x0100_0000_01b3)
-        });
-        let name: Vec<u16> = format!("secret-protection-core.{digest:016x}")
-            .encode_utf16()
-            .chain([0])
-            .collect();
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
         let mut sid = ptr::null_mut();
         // SAFETY: the names are NUL-terminated; the call writes the container's SID into `sid`,
         // which `Container` frees. A profile made by an earlier start answers PROFILE_EXISTS.
@@ -642,26 +722,32 @@ impl Container {
             )
         };
         if profile >= 0 {
-            return Ok(Self { sid, profile });
+            return Ok(Self { sid, made: true });
         }
-        // SAFETY: as above, for a profile that exists.
+        if profile != PROFILE_EXISTS {
+            return Err(io::Error::other(format!(
+                "Windows made no AppContainer profile for the worker: {}",
+                hresult_text(profile)
+            )));
+        }
+        // SAFETY: as above, for the profile that exists.
         let derived = unsafe { derive_sid(name.as_ptr(), &mut sid) };
         if derived >= 0 {
-            Ok(Self { sid, profile })
+            Ok(Self { sid, made: false })
         } else {
             Err(io::Error::other(format!(
-                "Windows made no AppContainer for the worker: its profile answered {profile:#010x}, \
-                 its SID {derived:#010x}"
+                "Windows gave no SID of the worker's AppContainer: {}",
+                hresult_text(derived)
             )))
         }
     }
 
     /// What became of the profile, for an error of the start.
-    fn profile(&self) -> String {
-        match self.profile {
-            PROFILE_EXISTS => "its AppContainer profile was there".to_owned(),
-            made if made >= 0 => "its AppContainer profile made by this start".to_owned(),
-            refused => format!("its AppContainer profile refused with {refused:#010x}"),
+    fn profile(&self) -> &'static str {
+        if self.made {
+            "its AppContainer profile made by this start"
+        } else {
+            "its AppContainer profile there before"
         }
     }
 
@@ -1126,9 +1212,12 @@ mod handle_tests {
         drop_debug_privilege();
         let program = std::env::current_exe()?;
         let path: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
-        let container = super::Container::of(&path)?;
+        let name = super::container_name(&path);
+        let turn = super::Turn::take(&name, None)?;
+        let container = super::Container::of(&name)?;
         let (process, thread, id) =
             container.create(&path, "0,0,none,0", CREATE_SUSPENDED, None)?;
+        drop(turn);
         let start_up = container.give_start_up_list(&process);
         let attributes = token_attributes(&process);
         let policies = creation_policies(&process);
