@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 (2026-12-07)
+
+Version 0.4.1 fixes worker starts on Windows when several workers of one program start at the same time. Nothing changes for code built for 0.4.0.
 
 - On Windows, workers of one program that start at the same time in one Windows session no longer fail with "The system cannot find the file specified". Windows's AppContainer profile calls for one name, made together, undid each other: one start deleted the profile another was using. Now the starts of a program in a session take turns, through a mutex of that session named after the AppContainer: one at a time makes or finds the profile and creates the worker's process. A start that cannot take the mutex within 10 seconds, or cannot open it, goes on without it and may fail as before. Starts in different sessions of the same user do not take turns. A profile that Windows refuses for any reason other than an existing one now stops the start, naming Windows's answer.
 - A Windows worker start that fails at the AppContainer profile and the calls that make it, the pipe, the process creation with its attributes and access lists, or the readying of the suspended worker now names that step, and a failed process creation says whether the start made the profile. Finding the program's own path and cloning the connected pipe still give the system's error alone. A worker that sends no startup report is named as such on every system.

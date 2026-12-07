@@ -23,27 +23,27 @@ All application-facing types and functions are exported from the crate root, `se
 
 ## Add the dependency
 
-This guide describes version 0.4.0. The [changelog](../CHANGELOG.md) names what changed since 0.3.1, whose own [API guide](https://github.com/hobby-eng/secret-protection-core/blob/v0.3.1/docs/API.md) describes that version.
+This guide describes version 0.4.1. The [changelog](../CHANGELOG.md) names what changed since 0.4.0, whose own [API guide](https://github.com/hobby-eng/secret-protection-core/blob/v0.4.0/docs/API.md) describes that version.
 
 The crate is published on crates.io. It requires Rust 1.100 or newer (`rust-version`; the checkout builds with 1.100.1) and uses the 2024 edition. Its dependencies take compatible version ranges, so a program may resolve newer patch or minor releases than the versions in the repository's `Cargo.lock`, which are the ones the crate is tested with; keep the program's own lockfile.
 
 ```toml
 [dependencies]
-secret-protection-core = "0.4.0"
+secret-protection-core = "0.4.1"
 ```
 
-The signed release tag works as a source too: `secret-protection-core = { git = "https://github.com/hobby-eng/secret-protection-core", tag = "v0.4.0" }`.
+The signed release tag works as a source too: `secret-protection-core = { git = "https://github.com/hobby-eng/secret-protection-core", tag = "v0.4.1" }`.
 
 For a local checkout, use `secret-protection-core = { path = "../secret-protection-core" }` in the same table. Import types and functions with `use secret_protection_core::{...};`.
 
-To verify a downloaded release package against the tag, run the following command in the directory containing the file. [Download v0.4.0](https://github.com/hobby-eng/secret-protection-core/releases/tag/v0.4.0) The package on crates.io is the same file, so its SHA-256 matches the release's. The source digest is the commit of the signed tag, which `git verify-tag v0.4.0` checks and `git rev-parse 'v0.4.0^{commit}'` prints in a clone.
+To verify a downloaded release package against the tag, run the following command in the directory containing the file. [Download v0.4.1](https://github.com/hobby-eng/secret-protection-core/releases/tag/v0.4.1) The package on crates.io is the same file, so its SHA-256 matches the release's. The source digest is the commit of the signed tag, which `git verify-tag v0.4.1` checks and `git rev-parse 'v0.4.1^{commit}'` prints in a clone.
 
 ```sh
-gh attestation verify secret-protection-core-0.4.0.crate \
+gh attestation verify secret-protection-core-0.4.1.crate \
   --repo hobby-eng/secret-protection-core \
   --signer-workflow hobby-eng/secret-protection-core/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.4.0 \
-  --source-digest b9c90cffd1b5ec627c210b57e2e31df9277582f2
+  --source-ref refs/tags/v0.4.1 \
+  --source-digest "$(git rev-parse 'v0.4.1^{commit}')"
 ```
 
 ## Choose a buffer
@@ -826,7 +826,7 @@ What each answer leaves at the name: `Ok`, what the save made. `Taken`, `Stopped
 With the feature `nfkd`, `Nfkd` writes the Unicode NFKD of a text straight into a `Secret`, the form in which a password or a BIP39 passphrase is used:
 
 ```toml
-secret-protection-core = { version = "0.4.0", features = ["nfkd"] }
+secret-protection-core = { version = "0.4.1", features = ["nfkd"] }
 ```
 
 | Signature                                          | Contract                                                                                                                                                                                                                               |
@@ -847,10 +847,10 @@ The feature `fault-injection` adds the module `fault_injection`, for a program's
 
 ```toml
 [dependencies]
-secret-protection-core = "0.4.0"
+secret-protection-core = "0.4.1"
 
 [dev-dependencies]
-secret-protection-core = { version = "0.4.0", features = ["fault-injection"] }
+secret-protection-core = { version = "0.4.1", features = ["fault-injection"] }
 ```
 
 | Function in `fault_injection`       | Contract                                                                                                                                                                                                                                                               |
