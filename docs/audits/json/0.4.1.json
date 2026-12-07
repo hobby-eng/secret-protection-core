@@ -1,0 +1,1335 @@
+{
+  "schemaVersion": 1,
+  "version": "0.4.1",
+  "releaseCommit": null,
+  "rounds": [
+    {
+      "schemaVersion": 1,
+      "auditId": "AUD-059",
+      "auditNumber": 59,
+      "date": "2026-12-07",
+      "title": "Full development audit of secret-protection-core at 0023b7a",
+      "reviewer": {
+        "name": "Codex",
+        "model": null,
+        "reasoningEffort": null
+      },
+      "snapshot": {
+        "commit": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+        "commitComplete": true,
+        "tree": "95588bab2a7aac5d22fad841bbd7fbe86acaf53b",
+        "workingTree": "clean",
+        "sourceFingerprint": "sha256:d73d2bf8ba959ef31402bb2095f655c2e0e148fdd4af28bdd4ad41aaf2cce9d4"
+      },
+      "scope": {
+        "trackedPaths": 201,
+        "productionPaths": 65,
+        "productionPathsMatchingPublished": 63,
+        "declarationSites": 309,
+        "manifestVersion": "0.4.0",
+        "publishedRevision": "b9c90cffd1b5ec627c210b57e2e31df9277582f2",
+        "exactCI": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+      },
+      "auditKind": "ordinary",
+      "releasePhase": null,
+      "verdict": "INCOMPLETE",
+      "targetMatrix": [
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "features": "default",
+          "environment": "native hosted",
+          "required": true,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "checks",
+          "profile": "test",
+          "clippy": "passed",
+          "checks": "210 unit tests and the applicable integration suites",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "features": "default",
+          "environment": "native hosted",
+          "required": false,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "checks",
+          "profile": "release",
+          "clippy": "not-applicable",
+          "checks": "26 stack/register cases",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-unknown-linux-gnu",
+          "features": "default",
+          "environment": "native hosted",
+          "required": true,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (ubuntu-24.04-arm, true)",
+          "profile": "test",
+          "clippy": "passed",
+          "checks": "208 unit tests and the applicable integration suites",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-unknown-linux-gnu",
+          "features": "default",
+          "environment": "native hosted",
+          "required": false,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (ubuntu-24.04-arm, true)",
+          "profile": "release",
+          "clippy": "not-applicable",
+          "checks": "24 stack/register cases",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "i686-unknown-linux-gnu",
+          "features": "default",
+          "environment": "32-bit Linux binary on an x86-64 runner with multilib",
+          "required": true,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "linux-32",
+          "profile": "test",
+          "clippy": "passed",
+          "checks": "210 unit tests and the applicable integration suites",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264 (cross Clippy in checks)"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "i686-unknown-linux-gnu",
+          "features": "default",
+          "environment": "32-bit Linux binary on an x86-64 runner with multilib",
+          "required": false,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "linux-32",
+          "profile": "release",
+          "clippy": "not-applicable",
+          "checks": "25 stack/register cases",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-darwin",
+          "features": "default",
+          "environment": "native hosted",
+          "required": true,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (macos-latest)",
+          "profile": "test",
+          "clippy": "passed",
+          "checks": "171 unit tests and the applicable integration suites",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264 (cross Clippy in checks)"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-darwin",
+          "features": "default",
+          "environment": "native hosted",
+          "required": false,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (macos-latest)",
+          "profile": "release",
+          "clippy": "not-applicable",
+          "checks": "15 stack/register cases; SVE skipped",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-darwin",
+          "features": "default",
+          "environment": "native hosted, hardened runtime",
+          "required": true,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (macos-latest)",
+          "profile": "test",
+          "clippy": "not-applicable",
+          "checks": "Isolation and worker suites",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-apple-darwin",
+          "features": "default",
+          "environment": "native hosted",
+          "required": true,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (macos-15-intel)",
+          "profile": "test",
+          "clippy": "passed",
+          "checks": "173 unit tests and the applicable integration suites",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264 (cross Clippy in checks)"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-apple-darwin",
+          "features": "default",
+          "environment": "native hosted",
+          "required": false,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (macos-15-intel)",
+          "profile": "release",
+          "clippy": "not-applicable",
+          "checks": "17 stack/register cases; AVX-512 skipped",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-apple-darwin",
+          "features": "default",
+          "environment": "native hosted, hardened runtime",
+          "required": true,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (macos-15-intel)",
+          "profile": "test",
+          "clippy": "not-applicable",
+          "checks": "Isolation and worker suites",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-pc-windows-msvc",
+          "features": "default",
+          "environment": "native hosted",
+          "required": true,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (windows-latest, true)",
+          "profile": "test",
+          "clippy": "passed",
+          "checks": "146 unit tests and the applicable integration suites, including both concurrent worker cases and the held-mutex timeout",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-pc-windows-msvc",
+          "features": "default",
+          "environment": "native hosted",
+          "required": false,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (windows-latest, true)",
+          "profile": "release",
+          "clippy": "not-applicable",
+          "checks": "19 stack/register cases",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-pc-windows-gnu",
+          "features": "default",
+          "environment": "native hosted",
+          "required": true,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (windows-latest, x86_64-pc-windows-gnu)",
+          "profile": "test",
+          "clippy": "passed",
+          "checks": "146 unit tests and the applicable integration suites, including both concurrent worker cases and the held-mutex timeout",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264 (cross Clippy in checks)"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-pc-windows-gnu",
+          "features": "default",
+          "environment": "native hosted",
+          "required": false,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (windows-latest, x86_64-pc-windows-gnu)",
+          "profile": "release",
+          "clippy": "not-applicable",
+          "checks": "19 stack/register cases; AVX-512 skipped",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "release",
+          "features": "all features",
+          "environment": "local Ubuntu 26.04",
+          "required": true,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "clippy": "not-applicable",
+          "link": "passed",
+          "run": "passed",
+          "runner": "local",
+          "checks": "Full release test suite",
+          "evidence": "host-release.command.json"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-linux-android",
+          "profile": "cross lint",
+          "features": "all features",
+          "environment": "cross from Linux",
+          "required": false,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "runner": "checks",
+          "checks": "Cross Clippy only",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-ios",
+          "profile": "cross lint",
+          "features": "all features",
+          "environment": "cross from Linux",
+          "required": false,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "runner": "checks",
+          "checks": "Cross Clippy only",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-ios-sim",
+          "profile": "cross lint",
+          "features": "all features",
+          "environment": "cross from Linux",
+          "required": false,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "runner": "checks",
+          "checks": "Cross Clippy only",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "armv5te-unknown-linux-gnueabi",
+          "profile": "cross lint",
+          "features": "all features",
+          "environment": "cross from Linux",
+          "required": false,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "runner": "checks",
+          "checks": "Cross Clippy only",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core-wasm-checks",
+          "target": "wasm32-unknown-unknown",
+          "profile": "release",
+          "features": "manifest defaults",
+          "environment": "Node v26.13.0",
+          "required": true,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "wasm",
+          "checks": "32 WebAssembly checks and module SHA-256",
+          "evidence": "https://github.com/hobby-eng/secret-protection-core/actions/runs/47792350264"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "test",
+          "features": "default",
+          "environment": "Miri nightly-2026-12-06, strict provenance",
+          "required": true,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "clippy": "not-applicable",
+          "link": "not-applicable",
+          "run": "passed",
+          "runner": "local interpreter",
+          "checks": "23 selected portable cases",
+          "evidence": "miri-x86_64-unknown-linux-gnu.command.json"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "i686-unknown-linux-gnu",
+          "profile": "test",
+          "features": "default",
+          "environment": "Miri nightly-2026-12-06, strict provenance",
+          "required": true,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "clippy": "not-applicable",
+          "link": "not-applicable",
+          "run": "passed",
+          "runner": "local interpreter",
+          "checks": "23 selected portable cases",
+          "evidence": "miri-i686-unknown-linux-gnu.command.json"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "s390x-unknown-linux-gnu",
+          "profile": "test",
+          "features": "default",
+          "environment": "Miri nightly-2026-12-06, strict provenance",
+          "required": true,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "clippy": "not-applicable",
+          "link": "not-applicable",
+          "run": "passed",
+          "runner": "local interpreter",
+          "checks": "23 selected portable cases",
+          "evidence": "miri-s390x-unknown-linux-gnu.command.json"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "test",
+          "features": "default",
+          "environment": "Miri nightly-2026-12-06, strict provenance and Tree Borrows",
+          "required": false,
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "clippy": "not-applicable",
+          "link": "not-applicable",
+          "run": "passed",
+          "runner": "local interpreter",
+          "checks": "23 selected portable cases",
+          "evidence": "miri-tree-borrows.command.json"
+        }
+      ],
+      "localEnvironment": {
+        "os": "Ubuntu 26.04",
+        "kernel": "Linux 7.0.0-44-generic",
+        "host": "x86_64-unknown-linux-gnu",
+        "rust": "1.100.1 (20ddd0171)",
+        "miriRust": "1.102.0-nightly (522d96a57)"
+      },
+      "procedureHashes": {
+        ".github/audits/FULL_AUDIT_GUIDE_V2.md": "5b91daaecf1ff57904fa4660b7a92a0284ee582e638f6e54f815ebd3f8bf876c",
+        ".github/audits/AUDIT_STANDARD.md": "398ea1d96a2cf87bba54c5c5baf47f5ef38a4e4bbd7f6367417acb654f71d4ba",
+        ".github/audits/AUDIT_TEMPLATE.md": "138f95882e06a90355186a5e96b737d66f6639030232ce0df16cf9e3620d3fe0",
+        ".github/audits/audit-report.schema.json": "49360df3a7e8e39657e10270f76f47bee5a1801f8e76941536415f35c0376fe5",
+        ".github/audits/audit-report-rust.schema.json": "9a3c9114d1d4a2aa0eedb874b73186e583de898d712dcdb009b328287f7c3600",
+        ".github/instructions/audits.instructions.md": "ef60edb80b3234d04e0c91a27ba40aa9c5284360714b6fa8ad18662a6556e9ac"
+      },
+      "checks": [
+        {
+          "checkId": "CHECK-SEC-001",
+          "category": "SEC",
+          "logicalGroup": "Threat model and secret ownership",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "SECURITY.md and ownership across worker, terminal, files, strict and secret storage.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-SEC-002",
+          "category": "SEC",
+          "logicalGroup": "Secret Vault, CSP, sandbox, and transport",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Worker isolation, OS boundary, pipe peers, IPC grants and startup report before request delivery.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-SEC-003",
+          "category": "SEC",
+          "logicalGroup": "Network egress and secret guards",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Worker network isolation, protection outcome checks, browser egress out of scope for this crate.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-SEC-004",
+          "category": "SEC",
+          "logicalGroup": "Randomness, encryption, and authentication",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "OS randomness and launch nonce composition. This crate does not implement wallet encryption.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-SEC-005",
+          "category": "SEC",
+          "logicalGroup": "Secret lifecycle and exceptional paths",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Secret storage, partial initialization, wipe on Drop or unwind, fork protections and stack clearing.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-SEC-006",
+          "category": "SEC",
+          "logicalGroup": "Browser injection, persistence, and sensitive APIs",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "not-applicable",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "This memory/process protection crate ships no wallet, protocol derivation, blockchain provider, or browser application for this operation.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-SEC-007",
+          "category": "SEC",
+          "logicalGroup": "Read-only guarantees and availability bounds",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "failed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Kept grants, channel census, worker timing, frame bounds and availability fallbacks.",
+          "findings": [
+            "AUD-059-API001"
+          ]
+        },
+        {
+          "checkId": "CHECK-SEC-008",
+          "category": "SEC",
+          "logicalGroup": "Grants and mechanisms",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Required process/thread protections, stable handles, and attenuated file/descriptor grants.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-FUN-001",
+          "category": "FUN",
+          "logicalGroup": "BIP39, entropy, and seed interpretation",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "not-applicable",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "This memory/process protection crate ships no wallet, protocol derivation, blockchain provider, or browser application for this operation.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-FUN-002",
+          "category": "FUN",
+          "logicalGroup": "HD derivation and every coin/profile",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "not-applicable",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "This memory/process protection crate ships no wallet, protocol derivation, blockchain provider, or browser application for this operation.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-FUN-003",
+          "category": "FUN",
+          "logicalGroup": "BIP85, BIP38, messages, and Silent Payments",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "not-applicable",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "This memory/process protection crate ships no wallet, protocol derivation, blockchain provider, or browser application for this operation.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-FUN-004",
+          "category": "FUN",
+          "logicalGroup": "Scripts, descriptors, Miniscript, and multisig",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "not-applicable",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "This memory/process protection crate ships no wallet, protocol derivation, blockchain provider, or browser application for this operation.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-FUN-005",
+          "category": "FUN",
+          "logicalGroup": "Transactions, PSBT version context, and commitments",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "not-applicable",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "This memory/process protection crate ships no wallet, protocol derivation, blockchain provider, or browser application for this operation.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-FUN-006",
+          "category": "FUN",
+          "logicalGroup": "Recovery and backup formats",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "not-applicable",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "This memory/process protection crate ships no wallet, protocol derivation, blockchain provider, or browser application for this operation.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-FUN-007",
+          "category": "FUN",
+          "logicalGroup": "Discovery, providers, proofs, and accounting",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "not-applicable",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "This memory/process protection crate ships no wallet, protocol derivation, blockchain provider, or browser application for this operation.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-API-001",
+          "category": "API",
+          "logicalGroup": "Actual dependency call contracts",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "failed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "FFI contracts, mutex rights, native calls, std directory iteration, and known Rust Windows console contract.",
+          "findings": [
+            "AUD-059-API002",
+            "AUD-059-DOC002"
+          ]
+        },
+        {
+          "checkId": "CHECK-API-002",
+          "category": "API",
+          "logicalGroup": "Async state, cancellation, and revisions",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "failed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Startup deadlines and wait return, stop signals and retained cleanup state.",
+          "findings": [
+            "AUD-059-API001",
+            "AUD-059-API002"
+          ]
+        },
+        {
+          "checkId": "CHECK-API-003",
+          "category": "API",
+          "logicalGroup": "Public export schema and monetary fidelity",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "not-applicable",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "This memory/process protection crate ships no wallet, protocol derivation, blockchain provider, or browser application for this operation.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-API-004",
+          "category": "API",
+          "logicalGroup": "Encoding and import/export interoperability",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Frame lengths, roster, Unicode NFKD, display conversion and filter boundaries.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-BLD-001",
+          "category": "BLD",
+          "logicalGroup": "Manifest, flags, and feature composition",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Manifest feature and target composition, exact clean MSRV and lint.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-BLD-002",
+          "category": "BLD",
+          "logicalGroup": "Matrix depth and runtime sampling",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Eight exact CI jobs, package-specific configurations and native limits.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-BLD-003",
+          "category": "BLD",
+          "logicalGroup": "Lockfiles, source provenance, and licenses",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Three RustSec and cargo-deny runs, dependency identity, notices and CI action pins.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-BLD-004",
+          "category": "BLD",
+          "logicalGroup": "Canonical WASM and Docker bytes",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Exact release check module and engine fingerprint. No Docker artifact.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-BLD-005",
+          "category": "BLD",
+          "logicalGroup": "Artifacts, CI, and release workflows",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Clean package list, release workflow and prior release provenance. Tagged checks remain separate.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-UI-001",
+          "category": "UI",
+          "logicalGroup": "Real files and representative viewports",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "not-applicable",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "This memory/process protection crate ships no wallet, protocol derivation, blockchain provider, or browser application for this operation.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-UI-002",
+          "category": "UI",
+          "logicalGroup": "Navigation, inputs, and state preservation",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "not-applicable",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "This memory/process protection crate ships no wallet, protocol derivation, blockchain provider, or browser application for this operation.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-UI-003",
+          "category": "UI",
+          "logicalGroup": "Secret visibility, help, QR, and accessibility",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Hidden and piped input, terminal display and restoration contracts. No browser UI.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-ARC-001",
+          "category": "ARC",
+          "logicalGroup": "Ownership, imports, and composition seams",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Reviewed facade and OS ownership boundaries. Windows startup uses the same worker admission.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-ARC-002",
+          "category": "ARC",
+          "logicalGroup": "Dead code, duplication, and false positives",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Compared platform lifecycle, repeated paths and common portable bounds with platform gates.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-ARC-003",
+          "category": "ARC",
+          "logicalGroup": "Comments, tests, and production-path fidelity",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Reviewed the Windows stress and deadline tests, terminal filter and file cleanup tests.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-ARC-004",
+          "category": "ARC",
+          "logicalGroup": "Workspace coding rules on the whole snapshot",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Reviewed workspace checks, source and platform-specific safety comments and release workflow.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-DOC-001",
+          "category": "DOC",
+          "logicalGroup": "User-facing capability and safety descriptions",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "failed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "README, release notes, API and technical guarantees checked against implementation.",
+          "findings": [
+            "AUD-059-DOC001",
+            "AUD-059-DOC002"
+          ]
+        },
+        {
+          "checkId": "CHECK-DOC-002",
+          "category": "DOC",
+          "logicalGroup": "Commands, metadata, links, and legal materials",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Manifest, notices, release commands, pin and format checks.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-DOC-003",
+          "category": "DOC",
+          "logicalGroup": "Audit records and evidence consistency",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Audit index counts, historical blob identity and previous status carried forward.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-DOC-004",
+          "category": "DOC",
+          "logicalGroup": "Claims per target",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "failed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Platform documentation, session scope and runner limits cross-checked on the exact snapshot.",
+          "findings": [
+            "AUD-059-DOC001"
+          ]
+        },
+        {
+          "checkId": "CHECK-SEC-009",
+          "category": "SEC",
+          "logicalGroup": "Rust soundness on every target",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "blocked",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Platform branches, typed storage, page arithmetic, FFI and selected dynamic cases.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-SEC-010",
+          "category": "SEC",
+          "logicalGroup": "Processes, IPC and the same-user attacker",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Worker subprocess containment, authenticated pipe and restricted service entrance.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-API-005",
+          "category": "API",
+          "logicalGroup": "Platform fallbacks and boundary inputs",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Unix/Windows/WASM fallback semantics, known native runner skips and cross-only targets.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-BLD-006",
+          "category": "BLD",
+          "logicalGroup": "Every target linked and run",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "passed",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Native and WASM matrix and results. Mobile and ARMv5 are cross lint only.",
+          "findings": []
+        },
+        {
+          "checkId": "CHECK-BLD-007",
+          "category": "BLD",
+          "logicalGroup": "Dynamic analysis minimum",
+          "affectedSurface": "secret-protection-core",
+          "method": "static review and bound evidence",
+          "outcome": "skipped",
+          "snapshot": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "evidence": "Four exact portable Miri runs passed (23 cases each). Fuzzing excluded; no exact ASan run.",
+          "findings": []
+        }
+      ],
+      "commands": [
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --light --time 2m -- cargo audit --no-fetch --json -f fuzz/Cargo.lock ",
+          "startedAt": "2026-12-07T18:57:31.502188614Z",
+          "completedAt": "2026-12-07T18:57:32.174969884Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "d6567f55cc9a38069a0c7712ff938973a06cd840ccaf764524204bf95c83d077",
+          "log": "audit-fuzz.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --light --time 2m -- cargo audit --no-fetch --json -f Cargo.lock ",
+          "startedAt": "2026-12-07T18:57:29.592858203Z",
+          "completedAt": "2026-12-07T18:57:30.243490771Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "48edf72683c55cbe018936e1dbb7759fd72cd2268af4e617744287ba33a9d8dd",
+          "log": "audit-root.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --light --time 2m -- cargo audit --no-fetch --json -f wasm/Cargo.lock ",
+          "startedAt": "2026-12-07T18:57:33.356943614Z",
+          "completedAt": "2026-12-07T18:57:33.962798718Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "59330c4d8acf7dbf6bdbd2517811c8c9c30b465aaef88a000b41a8d20f63c36f",
+          "log": "audit-wasm.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --light --time 2m -- cargo deny --manifest-path fuzz/Cargo.toml --offline check advisories bans sources ",
+          "startedAt": "2026-12-07T18:57:32.278410328Z",
+          "completedAt": "2026-12-07T18:57:33.253626654Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "5f3f98821403b7fb50f13aff39e691311809424b696d17861132909954c99425",
+          "log": "deny-fuzz.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --light --time 2m -- cargo deny --manifest-path Cargo.toml --offline check advisories bans sources ",
+          "startedAt": "2026-12-07T18:57:30.333274608Z",
+          "completedAt": "2026-12-07T18:57:31.404640365Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "e016906c838328af58c5720fe6836a6481fad59b0e7c3eb48d34084003af9a7c",
+          "log": "deny-root.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --light --time 2m -- cargo deny --manifest-path wasm/Cargo.toml --offline check advisories bans sources ",
+          "startedAt": "2026-12-07T18:57:34.060994043Z",
+          "completedAt": "2026-12-07T18:57:35.043454514Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "93cd35b4c9308aa6767085c8ad1e3b29f4eeb221e30ea068447e6e0f57b0ca06",
+          "log": "deny-wasm.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "/home/sergio/Documents/bip_tools/workingspace/dprint/0.63.0/dprint check ",
+          "startedAt": "2026-12-07T18:57:25.135025469Z",
+          "completedAt": "2026-12-07T18:57:25.520498591Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "log": "dprint.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --light --time 2m -- cargo fmt --check --manifest-path fuzz/Cargo.toml ",
+          "startedAt": "2026-12-07T18:57:27.946048626Z",
+          "completedAt": "2026-12-07T18:57:28.286054057Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "log": "fmt-fuzz.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --light --time 2m -- cargo fmt --check ",
+          "startedAt": "2026-12-07T18:57:25.614430239Z",
+          "completedAt": "2026-12-07T18:57:27.895409387Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "log": "fmt-root.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --light --time 2m -- cargo fmt --check --manifest-path wasm/Cargo.toml ",
+          "startedAt": "2026-12-07T18:57:28.379833976Z",
+          "completedAt": "2026-12-07T18:57:28.881015395Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "log": "fmt-wasm.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --mem 3G --time 12m -- cargo test --locked --offline --all-features --release --no-fail-fast ",
+          "startedAt": "2026-12-07T18:58:06.880130102Z",
+          "completedAt": "2026-12-07T19:00:31.559351488Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "e3d544a179e952f1b5c8a7c266ae8033aef64b5a3250da8f31bcc06a35148824",
+          "log": "host-release.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --mem 3G --time 4m -- env MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly-2026-12-06 miri test --locked --offline --lib --target i686-unknown-linux-gnu -- worker::tests::a_setting worker::tests::a_report_of_other worker::tests::only_complete worker::tests::whole_process worker::tests::a_required_thread worker::tests::a_refused_start worker::tests::a_roster protect::options os::tests::a_reservation os::tests::unwritten_bytes input::tests::utf8 input::tests::utf16 input::tests::the_count input::tests::keystrokes_cross os::unix::worker::tests os::allocator swap::linux::tests::escapes os::unix::screen::tests::a_lent_text ",
+          "startedAt": "2026-12-07T19:05:16.582150420Z",
+          "completedAt": "2026-12-07T19:08:05.942782297Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "da1382423b3aa80e31d81031b488014c384f3ebfdde8aed8d2f39e6f7369a3dc",
+          "log": "miri-i686-unknown-linux-gnu.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --mem 3G --time 4m -- env MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly-2026-12-06 miri test --locked --offline --lib --target s390x-unknown-linux-gnu -- worker::tests::a_setting worker::tests::a_report_of_other worker::tests::only_complete worker::tests::whole_process worker::tests::a_required_thread worker::tests::a_refused_start worker::tests::a_roster protect::options os::tests::a_reservation os::tests::unwritten_bytes input::tests::utf8 input::tests::utf16 input::tests::the_count input::tests::keystrokes_cross os::unix::worker::tests os::allocator swap::linux::tests::escapes os::unix::screen::tests::a_lent_text ",
+          "startedAt": "2026-12-07T19:08:05.975758587Z",
+          "completedAt": "2026-12-07T19:10:56.137825360Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "bb7e0451f502f15104aca60b68d7373c7fea7ac836378d2f4e691a79245afe09",
+          "log": "miri-s390x-unknown-linux-gnu.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --mem 3G --time 4m -- env MIRIFLAGS=-Zmiri-strict-provenance\\ -Zmiri-tree-borrows cargo +nightly-2026-12-06 miri test --locked --offline --lib --target x86_64-unknown-linux-gnu -- worker::tests::a_setting worker::tests::a_report_of_other worker::tests::only_complete worker::tests::whole_process worker::tests::a_required_thread worker::tests::a_refused_start worker::tests::a_roster protect::options os::tests::a_reservation os::tests::unwritten_bytes input::tests::utf8 input::tests::utf16 input::tests::the_count input::tests::keystrokes_cross os::unix::worker::tests os::allocator swap::linux::tests::escapes os::unix::screen::tests::a_lent_text ",
+          "startedAt": "2026-12-07T19:10:56.192119592Z",
+          "completedAt": "2026-12-07T19:14:29.071503350Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "5de873626db31551cdd576c03c0deba0533eeade0a83a63d95f91c35c096bdb6",
+          "log": "miri-tree-borrows.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --mem 3G --time 4m -- env MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly-2026-12-06 miri test --locked --offline --lib --target x86_64-unknown-linux-gnu -- worker::tests::a_setting worker::tests::a_report_of_other worker::tests::only_complete worker::tests::whole_process worker::tests::a_required_thread worker::tests::a_refused_start worker::tests::a_roster protect::options os::tests::a_reservation os::tests::unwritten_bytes input::tests::utf8 input::tests::utf16 input::tests::the_count input::tests::keystrokes_cross os::unix::worker::tests os::allocator swap::linux::tests::escapes os::unix::screen::tests::a_lent_text ",
+          "startedAt": "2026-12-07T19:02:28.578058089Z",
+          "completedAt": "2026-12-07T19:05:16.532067010Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "9b897908dc2c20953f8453be0fa357cb95fd4ee3d53444c710da1e9d0e8ec10d",
+          "log": "miri-x86_64-unknown-linux-gnu.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --mem 2G --time 5m -- cargo +1.100.0 check --locked --offline --all-features ",
+          "startedAt": "2026-12-07T18:57:35.236794174Z",
+          "completedAt": "2026-12-07T18:58:06.724652416Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "3b05f63ab17468ec26af802a39218173af919cb5d0158cfff68e803271d6a96d",
+          "log": "msrv.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --light --time 2m -- cargo package --locked --offline --list ",
+          "startedAt": "2026-12-07T18:57:28.978163099Z",
+          "completedAt": "2026-12-07T18:57:29.500585717Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "7c1a10a94791873090a60fb1c978b44c6409c942a1e5d1d6a1d743cfbd029069",
+          "log": "package-list.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "node ../.github/scripts/verify-action-pins.mjs . ",
+          "startedAt": "2026-12-07T18:57:24.873869621Z",
+          "completedAt": "2026-12-07T18:57:25.034966975Z",
+          "exitCode": 0,
+          "exact": true,
+          "logSha256": "2b0934385af938816fd6e907b861d4efe3fa82c46b79bf93796eb9e7c1271953",
+          "log": "pins.log"
+        }
+      ],
+      "attempts": [
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --mem 3G --time 4m -- env MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly-2026-12-06 miri test --locked --offline --lib --target i686-unknown-linux-gnu -- worker::tests::a_setting worker::tests::a_report_of_other worker::tests::only_complete worker::tests::whole_process worker::tests::a_required_thread worker::tests::a_refused_start worker::tests::a_roster protect::options os::tests::a_reservation os::tests::unwritten_bytes input::tests::utf8 input::tests::utf16 input::tests::the_count input::tests::keystrokes_cross os::unix::worker::tests os::allocator swap::linux::tests::escapes os::unix::screen::tests::a_lent_text ",
+          "startedAt": "2026-12-07T19:02:03.681215302Z",
+          "completedAt": "2026-12-07T19:02:03.727063258Z",
+          "exitCode": 1,
+          "exact": true,
+          "logSha256": "249c30ab38704202c3a1fb5a281ad542faa0ae5b844fc5d8ad365b5bd7324a95",
+          "log": "miri-sandbox-i686-unknown-linux-gnu.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --mem 3G --time 4m -- env MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly-2026-12-06 miri test --locked --offline --lib --target s390x-unknown-linux-gnu -- worker::tests::a_setting worker::tests::a_report_of_other worker::tests::only_complete worker::tests::whole_process worker::tests::a_required_thread worker::tests::a_refused_start worker::tests::a_roster protect::options os::tests::a_reservation os::tests::unwritten_bytes input::tests::utf8 input::tests::utf16 input::tests::the_count input::tests::keystrokes_cross os::unix::worker::tests os::allocator swap::linux::tests::escapes os::unix::screen::tests::a_lent_text ",
+          "startedAt": "2026-12-07T19:02:03.775481419Z",
+          "completedAt": "2026-12-07T19:02:03.810948406Z",
+          "exitCode": 1,
+          "exact": true,
+          "logSha256": "249c30ab38704202c3a1fb5a281ad542faa0ae5b844fc5d8ad365b5bd7324a95",
+          "log": "miri-sandbox-s390x-unknown-linux-gnu.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --mem 3G --time 4m -- env MIRIFLAGS=-Zmiri-strict-provenance\\ -Zmiri-tree-borrows cargo +nightly-2026-12-06 miri test --locked --offline --lib --target x86_64-unknown-linux-gnu -- worker::tests::a_setting worker::tests::a_report_of_other worker::tests::only_complete worker::tests::whole_process worker::tests::a_required_thread worker::tests::a_refused_start worker::tests::a_roster protect::options os::tests::a_reservation os::tests::unwritten_bytes input::tests::utf8 input::tests::utf16 input::tests::the_count input::tests::keystrokes_cross os::unix::worker::tests os::allocator swap::linux::tests::escapes os::unix::screen::tests::a_lent_text ",
+          "startedAt": "2026-12-07T19:02:03.849946906Z",
+          "completedAt": "2026-12-07T19:02:03.886918463Z",
+          "exitCode": 1,
+          "exact": true,
+          "logSha256": "249c30ab38704202c3a1fb5a281ad542faa0ae5b844fc5d8ad365b5bd7324a95",
+          "log": "miri-sandbox-tree-borrows.log"
+        },
+        {
+          "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+          "command": "run-capped --mem 3G --time 4m -- env MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly-2026-12-06 miri test --locked --offline --lib --target x86_64-unknown-linux-gnu -- worker::tests::a_setting worker::tests::a_report_of_other worker::tests::only_complete worker::tests::whole_process worker::tests::a_required_thread worker::tests::a_refused_start worker::tests::a_roster protect::options os::tests::a_reservation os::tests::unwritten_bytes input::tests::utf8 input::tests::utf16 input::tests::the_count input::tests::keystrokes_cross os::unix::worker::tests os::allocator swap::linux::tests::escapes os::unix::screen::tests::a_lent_text ",
+          "startedAt": "2026-12-07T19:02:03.591419143Z",
+          "completedAt": "2026-12-07T19:02:03.639430046Z",
+          "exitCode": 1,
+          "exact": true,
+          "logSha256": "249c30ab38704202c3a1fb5a281ad542faa0ae5b844fc5d8ad365b5bd7324a95",
+          "log": "miri-sandbox-x86_64-unknown-linux-gnu.log"
+        }
+      ],
+      "findings": [
+        {
+          "id": "AUD-059-API001",
+          "category": "API",
+          "kind": "finding",
+          "title": "Windows worker startup can enter a profile call past its deadline",
+          "severity": "low",
+          "status": "open",
+          "releaseBlocking": false,
+          "evidence": "**Low, open.** `src/os/windows/worker.rs:68–87,668–684`, `src/worker.rs:104–114`, `tests/worker.rs:501–535`.",
+          "reproduction": "Static review of the exact commit and the linked API contracts.",
+          "expected": "Check the clock before entering a synchronous startup operation.",
+          "observed": "`Turn::take` adds a potentially blocking wait before `Container::of`. A return that acquired an abandoned or signalled mutex, or that goes on without the mutex, can be observed after the deadline. The next check is after the AppContainer lookup or creation. A timed API call can therefore begin a synchronous operation and return later than promised once the deadline has already expired. Checks before process creation and resume keep this from admitting a late worker. MnemoCode currently calls the untimed API.",
+          "impact": "`Turn::take` adds a potentially blocking wait before `Container::of`. A return that acquired an abandoned or signalled mutex, or that goes on without the mutex, can be observed after the deadline. The next check is after the AppContainer lookup or creation. A timed API call can therefore begin a synchronous operation and return later than promised once the deadline has already expired. Checks before process creation and resume keep this from admitting a late worker. MnemoCode currently calls the untimed API.",
+          "recommendedFix": "Repeat `in_time()?` immediately after `Turn::take(&name, deadline)?` and before calling `Container::of`. Keep the mutex guard in its present scope. Cover the order deterministically by advancing an injected test clock when an ordinary wait completes and asserting that the profile callback is skipped. Keep the native tests for a held mutex, untimed fallback and parallel first launch.",
+          "requiredVerification": "Apply the verification cases in the finding's fix paragraph."
+        },
+        {
+          "id": "AUD-059-API002",
+          "category": "API",
+          "kind": "finding",
+          "title": "Windows deferred cleanup drops a retry after a directory read error",
+          "severity": "low",
+          "status": "open",
+          "releaseBlocking": false,
+          "evidence": "**Low, open.** `src/os/windows/place.rs:506–511`, `src/files.rs:305–335`, `docs/API.md:822`.",
+          "reproduction": "Static review of the exact commit and the linked API contracts.",
+          "expected": "A directory iteration error keeps the cleanup record for retry.",
+          "observed": "A successful `read_dir` can yield an error as its first item. The current `next().is_some()` treats that error as a real unrelated entry. The caller returns the leftover path and drops the retained cleanup record. The API promises to keep the record after a cleanup error. The equivalent Unix branch distinguishes errors and entries. [Rust directory iteration contract](https://doc.rust-lang.org/std/fs/fn.read_dir.html)",
+          "impact": "A successful `read_dir` can yield an error as its first item. The current `next().is_some()` treats that error as a real unrelated entry. The caller returns the leftover path and drops the retained cleanup record. The API promises to keep the record after a cleanup error. The equivalent Unix branch distinguishes errors and entries. [Rust directory iteration contract](https://doc.rust-lang.org/std/fs/fn.read_dir.html)",
+          "recommendedFix": "Use `next().transpose()?` to distinguish a real entry from an iterator error. Keep the branch that leaves unrelated contents alone. Exercise empty, occupied and iterator-error outcomes in a focused test, then check on both native Windows toolchains that a failed first cleanup can be retried after the error clears. This change addresses error propagation within the existing identity checks.",
+          "requiredVerification": "Apply the verification cases in the finding's fix paragraph."
+        },
+        {
+          "id": "AUD-059-DOC001",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "Unreleased notes overstate Windows startup serialization and diagnostics",
+          "severity": "low",
+          "status": "open",
+          "releaseBlocking": false,
+          "evidence": "**Low, open.** `CHANGELOG.md:5–6`, `docs/TECHNICAL.md:145`, `src/os/windows/worker.rs:71,88,105,645–684`.",
+          "reproduction": "Static review of the exact commit and the linked API contracts.",
+          "expected": "State the serialization and diagnostic scope from the implementation.",
+          "observed": "The notes say simultaneous workers of a program no longer fail. The lock serializes cooperating starts within one Windows session when it can be taken. The fallback continues without it, and separate Windows sessions have separate mutex namespaces. The same-user profile belongs to the user and application. The following changelog line also makes step-specific diagnostics sound universal. Executable discovery and cloning the connected pipe can still return an error without a start-specific stage label. [Microsoft mutex namespaces](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces). [Microsoft AppContainer profile scope](https://learn.microsoft.com/en-us/windows/win32/api/userenv/nf-userenv-createappcontainerprofile).",
+          "impact": "The notes say simultaneous workers of a program no longer fail. The lock serializes cooperating starts within one Windows session when it can be taken. The fallback continues without it, and separate Windows sessions have separate mutex namespaces. The same-user profile belongs to the user and application. The following changelog line also makes step-specific diagnostics sound universal. Executable discovery and cloning the connected pipe can still return an error without a start-specific stage label. [Microsoft mutex namespaces](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces). [Microsoft AppContainer profile scope](https://learn.microsoft.com/en-us/windows/win32/api/userenv/nf-userenv-createappcontainerprofile).",
+          "recommendedFix": "Say that the change serializes the AppContainer profile and process setup of cooperating starts within a session when they obtain the mutex. Describe the fallback and name the stages that actually gained context. Keep the profile and sandbox permission model intact. A cross-session regression has not been observed in the evidence available to this audit.",
+          "requiredVerification": "Apply the verification cases in the finding's fix paragraph."
+        },
+        {
+          "id": "AUD-059-DOC002",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "TerminalFilter documentation omits the UTF-8 boundary of callback chunks",
+          "severity": "low",
+          "status": "open",
+          "releaseBlocking": false,
+          "evidence": "**Low, open.** `src/terminal_filter.rs:104–133,160–176,309–323`, `docs/API.md:588`.",
+          "reproduction": "Static review of the exact commit and the linked API contracts.",
+          "expected": "Describe UTF-8 boundaries when handing output to terminal sinks.",
+          "observed": "The filter validates complete UTF-8 characters before allowing them through. Its output buffer can then split one character across two callback chunks. The concatenated byte stream remains valid, as the byte-oriented API promises. Direct forwarding of each chunk to the Rust standard Windows console streams can fail because those streams require valid UTF-8 at the write boundary. The stock filter checks reassemble chunks, and the current MnemoCode relay uses a different Windows output path. [Rust console Stderr contract](https://doc.rust-lang.org/std/io/struct.Stderr.html#note-windows-portability-considerations)",
+          "impact": "The filter validates complete UTF-8 characters before allowing them through. Its output buffer can then split one character across two callback chunks. The concatenated byte stream remains valid, as the byte-oriented API promises. Direct forwarding of each chunk to the Rust standard Windows console streams can fail because those streams require valid UTF-8 at the write boundary. The stock filter checks reassemble chunks, and the current MnemoCode relay uses a different Windows output path. [Rust console Stderr contract](https://doc.rust-lang.org/std/io/struct.Stderr.html#note-windows-portability-considerations)",
+          "recommendedFix": "Document the chunk boundary and the requirement to preserve partial UTF-8 for text sinks. If the API should support passing each piece directly to a text sink, append each already-validated scalar to the output buffer as one unit and verify ordered output, the fixed buffer limit, wiping on unwind, a scalar assembled over input calls and continued screen-switch accounting. This is an interoperability limitation of individual chunks. The audit established no corruption in the reassembled stream.",
+          "requiredVerification": "Apply the verification cases in the finding's fix paragraph."
+        }
+      ],
+      "observations": [],
+      "grants": [
+        {
+          "mechanism": "Windows AppContainer startup mutex",
+          "purpose": "Wait and release only for one session's turn",
+          "boundary": "Bounded wait and fallback; no additional grant to the worker",
+          "evidence": "src/os/windows/worker.rs:637"
+        },
+        {
+          "mechanism": "Windows process and pipe",
+          "purpose": "Stable process and per-worker transport ownership",
+          "boundary": "Capability-free AppContainer, bounded access list and checked peer and startup report",
+          "evidence": "src/os/windows/worker.rs:759"
+        },
+        {
+          "mechanism": "Unix worker process",
+          "purpose": "Transport and requested standard streams",
+          "boundary": "New process session and inherited descriptor closure, with admission before requests",
+          "evidence": "src/os/unix/worker.rs"
+        },
+        {
+          "mechanism": "File and folder publication",
+          "purpose": "A held private staging directory and destination publication",
+          "boundary": "Refuse replacement and check staged identity; documented cleanup limitations",
+          "evidence": "src/files.rs and src/os/{files,windows}/place.rs"
+        },
+        {
+          "mechanism": "Protected memory and stack",
+          "purpose": "OS pages and restricted access for secret work",
+          "boundary": "The requested guarantees are separate and their successful setup is read back",
+          "evidence": "src/protect.rs and src/protect/strict.rs"
+        },
+        {
+          "mechanism": "Terminal and KeepAwake",
+          "purpose": "Current terminal modes and temporary platform inhibitor",
+          "boundary": "Rights are tied to the scoped owner and released at its exit",
+          "evidence": "src/input/state.rs, src/screen.rs and src/awake.rs"
+        }
+      ],
+      "remediation": [
+        {
+          "id": "AUD-059-API001",
+          "status": "open",
+          "fixCommit": null,
+          "verificationCommit": null,
+          "evidence": "**Low, open.** `src/os/windows/worker.rs:68–87,668–684`, `src/worker.rs:104–114`, `tests/worker.rs:501–535`."
+        },
+        {
+          "id": "AUD-059-API002",
+          "status": "open",
+          "fixCommit": null,
+          "verificationCommit": null,
+          "evidence": "**Low, open.** `src/os/windows/place.rs:506–511`, `src/files.rs:305–335`, `docs/API.md:822`."
+        },
+        {
+          "id": "AUD-059-DOC001",
+          "status": "open",
+          "fixCommit": null,
+          "verificationCommit": null,
+          "evidence": "**Low, open.** `CHANGELOG.md:5–6`, `docs/TECHNICAL.md:145`, `src/os/windows/worker.rs:71,88,105,645–684`."
+        },
+        {
+          "id": "AUD-059-DOC002",
+          "status": "open",
+          "fixCommit": null,
+          "verificationCommit": null,
+          "evidence": "**Low, open.** `src/terminal_filter.rs:104–133,160–176,309–323`, `docs/API.md:588`."
+        }
+      ],
+      "historicalEvidence": {
+        "releaseCommit": "b9c90cffd1b5ec627c210b57e2e31df9277582f2",
+        "previousRound": "AUD-058",
+        "unchangedReleaseRegister": true,
+        "reviewedWindowsControl": "ef627b2",
+        "mnemocodeIntegrationPin": "db277d3c4b0b70bd3deec45bcff1e482050ccfd5"
+      },
+      "limitations": [
+        "No exact sanitizer or fuzz run and no coverage measurement.",
+        "Miri ran the selected portable suite. It does not exercise native AppContainer or register-clearing assembly.",
+        "Native release tests outside the host were limited to stack/registers; platform-specific CI skips remain.",
+        "The 0.4.1 manifest, tagged release job, package bytes and attestation are outside this snapshot.",
+        "No native dynamic fault injection of the new timing or cleanup findings."
+      ]
+    }
+  ],
+  "register": [
+    {
+      "id": "AUD-059-API001",
+      "title": "Windows worker startup can enter a profile call past its deadline",
+      "severity": "low",
+      "status": "fixed",
+      "foundIn": {
+        "auditId": "AUD-059",
+        "commit": "0023b7a8d353f139c124afa28f8b15e54c451bde"
+      },
+      "fixCommits": [
+        "22ad05db3032ffe6e03bb7caac0f0ef2a5df5638"
+      ],
+      "verificationCommit": null,
+      "evidence": "See AUD-059. Fixed in 22ad05d: the start reads its deadline again right after taking its turn, before any profile call. The unit test `a_turn_past_the_deadline_makes_no_profile_call` pauses 300 ms after the turn with a 100 ms deadline and checks a TimedOut start that made no profile call; it passed on both Windows toolchains in [native CI 47901222675](https://github.com/hobby-eng/secret-protection-core/actions/runs/47901222675) at c39a481."
+    },
+    {
+      "id": "AUD-059-API002",
+      "title": "Windows deferred cleanup drops a retry after a directory read error",
+      "severity": "low",
+      "status": "fixed",
+      "foundIn": {
+        "auditId": "AUD-059",
+        "commit": "0023b7a8d353f139c124afa28f8b15e54c451bde"
+      },
+      "fixCommits": [
+        "3b3b772fdf292cd0605a125a508a3b3eabb5dea1"
+      ],
+      "verificationCommit": null,
+      "evidence": "See AUD-059. Fixed in 3b3b772: the folder's first entry is read with `next().transpose()?`, so an error of the reading fails the removal and the record stays for a later call. The unit test `a_reading_error_is_no_entry` checks an empty folder, an entry and an error; it passed on both Windows toolchains in [native CI 47901222675](https://github.com/hobby-eng/secret-protection-core/actions/runs/47901222675)."
+    },
+    {
+      "id": "AUD-059-DOC001",
+      "title": "Unreleased notes overstate Windows startup serialization and diagnostics",
+      "severity": "low",
+      "status": "fixed",
+      "foundIn": {
+        "auditId": "AUD-059",
+        "commit": "0023b7a8d353f139c124afa28f8b15e54c451bde"
+      },
+      "fixCommits": [
+        "22ad05db3032ffe6e03bb7caac0f0ef2a5df5638"
+      ],
+      "verificationCommit": null,
+      "evidence": "See AUD-059. Fixed in 22ad05d: the changelog, TECHNICAL.md and the comment of the turn say that starts take turns within one Windows session when they get the mutex, that a start without it goes on and may fail as before, that sessions do not take turns, and which steps of a failed start are named and which are not."
+    },
+    {
+      "id": "AUD-059-DOC002",
+      "title": "TerminalFilter documentation omits the UTF-8 boundary of callback chunks",
+      "severity": "low",
+      "status": "fixed",
+      "foundIn": {
+        "auditId": "AUD-059",
+        "commit": "0023b7a8d353f139c124afa28f8b15e54c451bde"
+      },
+      "fixCommits": [
+        "c39a481db756f7f5a6959e2c55fe73ed4f112429"
+      ],
+      "verificationCommit": null,
+      "evidence": "See AUD-059. Fixed in c39a481: the rustdoc of `TerminalFilter::filter` and API.md say that one piece may end inside a character, that the pieces of a call joined are whole characters and sequences, and that a sink taking only whole UTF-8 must get them joined."
+    }
+  ]
+}

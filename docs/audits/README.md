@@ -64,5 +64,6 @@ Reports keep the paths of the day they were written: an `AUD-NNN-<date>.md` repo
 | [AUD-056](0.4.0.md#aud-056) | [0.4.0](0.4.0.md) | 2026-12-06 | `bb3cb50` | FAIL | All 4 fixed and verified |
 | [AUD-057](0.4.0.md#aud-057) | [0.4.0](0.4.0.md) | 2026-12-06 | `498c0a0` | FAIL | 6 fixed (4 verified), 1 deferred |
 | [AUD-058](0.4.0.md#aud-058) | [0.4.0](0.4.0.md) | 2026-12-06 | `f1e2c0f` | INCOMPLETE | All 3 fixed |
+| [AUD-059](0.4.1.md#aud-059) | [0.4.1](0.4.1.md) | 2026-12-07 | `0023b7a` | INCOMPLETE | All 4 fixed |
 
 Each record's register gives finding IDs, fix commits and verification; the 0.1.0 and 0.2.0 records also list corrections to older reports. The [native CI run of 0.1.1](https://github.com/hobby-eng/secret-protection-core/actions/runs/43745920704) covered Linux x86-64, Linux ARM64, macOS and Windows. The [native CI run of 0.2.0](https://github.com/hobby-eng/secret-protection-core/actions/runs/45691047894) covered them at `ccec213`, after the fixes of what the first native runs found: [Native verification of 0.2.0](0.2.0.md#native-verification-of-020).
