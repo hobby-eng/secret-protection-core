@@ -504,12 +504,18 @@ impl Left {
             Ok(_) => std::fs::remove_file(&path)?,
         }
         // Something else lies in it too: the folder and what it holds are left alone.
-        if std::fs::read_dir(&self.path)?.next().is_some() {
+        if holds_any(std::fs::read_dir(&self.path)?)? {
             return Ok(false);
         }
         mark_deleted(&self.container)?;
         Ok(true)
     }
+}
+
+/// Whether a folder's `entries` hold anything. An error of reading them is returned, never taken
+/// for an entry, so that a cleanup that met it keeps its record and can be tried again.
+fn holds_any<T>(mut entries: impl Iterator<Item = io::Result<T>>) -> io::Result<bool> {
+    Ok(entries.next().transpose()?.is_some())
 }
 
 /// `path` where each of its names is a plain one: not a device's name, and with no `:`, which
@@ -629,4 +635,19 @@ fn alone(handle: std::os::windows::io::RawHandle, folder: bool) -> io::Result<bo
     // SAFETY: frees the descriptor allocated above, once.
     unsafe { LocalFree(descriptor) };
     alone
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    /// An empty folder holds nothing, an entry is something, and an error of the reading is the
+    /// cleanup's error, not an entry that would make it give up its record.
+    #[test]
+    fn a_reading_error_is_no_entry() {
+        assert!(!super::holds_any(std::iter::empty::<io::Result<()>>()).unwrap());
+        assert!(super::holds_any([Ok(())].into_iter()).unwrap());
+        let failed = super::holds_any([Err::<(), _>(io::Error::other("unreadable"))].into_iter());
+        assert_eq!(failed.unwrap_err().to_string(), "unreadable");
+    }
 }
