@@ -158,7 +158,9 @@ impl TerminalFilter {
     }
 
     /// Filters `bytes`, written to `stream`, and hands what passes to `hand_on`, in one or more
-    /// pieces, in order.
+    /// pieces, in order. Joined, the pieces of a call are whole characters and sequences, but one
+    /// piece may end inside a character or a sequence: a sink that reads each piece as text on its
+    /// own, as `str::from_utf8` does, must join them first.
     pub fn filter(&mut self, stream: TerminalStream, bytes: &[u8], mut hand_on: impl FnMut(&[u8])) {
         let slot = stream.slot();
         let mut out = Out {
