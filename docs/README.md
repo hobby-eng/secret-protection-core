@@ -18,4 +18,5 @@ For a summary of the crate and its supported targets, see the [library overview]
 | [Targets and audit notes](audits/TARGETS.md)     | See which targets an audit builds and runs, on which runner, and its fuzzing budgets.   |
 | [Audit reports](audits/README.md)                | Trace a finding to the reviewed source, its fix and the evidence for that fix.          |
 | [Changelog](../CHANGELOG.md)                     | Check which protections and API behavior changed.                                       |
+| [Roadmap](ROADMAP.md)                            | See the planned work.                                                                   |
 | [Third-party notices](../THIRD_PARTY_NOTICES.md) | Look up dependency licenses.                                                            |

@@ -247,4 +247,4 @@ Direct writes preserve the order of earlier buffered output by flushing first. O
 
 ## What is planned
 
-Open work includes a native check for the macOS sandbox’s ban on new programs, additional platform tests on macOS and Windows, and runtime tests on Android and iOS.
+The [roadmap](ROADMAP.md) lists the planned work.
