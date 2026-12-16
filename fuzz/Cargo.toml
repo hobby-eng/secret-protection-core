@@ -111,6 +111,30 @@ test = false
 doc = false
 bench = false
 
+# /proc/self/uid_map, which a process that makes a user namespace writes, as NotAdministrator reads
+# it.
+[[bin]]
+name = "uid_map"
+path = "fuzz_targets/uid_map.rs"
+test = false
+doc = false
+bench = false
+
+# The page files a Windows registry value names, as unencrypted_swap reads them.
+[[bin]]
+name = "page_files"
+path = "fuzz_targets/page_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mappings"
+path = "fuzz_targets/mappings.rs"
+test = false
+doc = false
+bench = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

@@ -16,6 +16,7 @@ mod folder;
 mod memory;
 mod place;
 mod signals;
+mod swap;
 mod threads;
 mod worker;
 
@@ -90,6 +91,7 @@ pub(crate) use folder::{Folder, private_file, private_folder, wide_path};
 pub(crate) use memory::memory_figures;
 pub(crate) use place::{Left, Place, Staged, Within};
 pub(crate) use signals::{handle_stop_signals, on_stop_signal, pass_stop_signals_to};
+pub(crate) use swap::unencrypted_swap;
 pub(crate) use worker::{WorkerProcess, leave_terminal, starts_clean, worker_streams};
 
 use super::{Access, Pages, Region};

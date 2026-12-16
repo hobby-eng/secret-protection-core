@@ -620,6 +620,51 @@ mod acl;
 #[cfg(target_os = "macos")]
 pub(crate) use acl::{listed_access, owners_ignored};
 
+/// The prefix of the swap files where macOS reports swap and reports it unencrypted
+/// (`vm.swapusage`), else none, as where there is no swap at all ([`crate::unencrypted_swap`]).
+#[cfg(target_os = "macos")]
+pub(crate) fn unencrypted_swap() -> Result<Vec<std::path::PathBuf>, crate::SwapError> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: xsw_usage holds integers alone, for which zero bytes are a value.
+    let mut usage: libc::xsw_usage = unsafe { std::mem::zeroed() };
+    let mut size = size_of::<libc::xsw_usage>();
+    // SAFETY: the name is NUL-terminated; the call writes at most `size` bytes into `usage`, and
+    // their number into `size`.
+    let read = unsafe {
+        libc::sysctlbyname(
+            c"vm.swapusage".as_ptr(),
+            (&raw mut usage).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0;
+    if !read || size != size_of::<libc::xsw_usage>() {
+        return Err(crate::SwapError::Unreadable);
+    }
+    if !crate::swap::unencrypted_swap_reported(usage.xsu_encrypted != 0, usage.xsu_pagesize) {
+        return Ok(Vec::new());
+    }
+    let mut prefix = [0_u8; 1024];
+    let mut size = prefix.len();
+    // SAFETY: as above, a text of at most `size` bytes into `prefix`.
+    let read = unsafe {
+        libc::sysctlbyname(
+            c"vm.swapfileprefix".as_ptr(),
+            prefix.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0;
+    let text = prefix.get(..size).unwrap_or_default();
+    let text = text.split(|&byte| byte == 0).next().unwrap_or_default();
+    if !read || text.is_empty() {
+        return Err(crate::SwapError::Unreadable);
+    }
+    Ok(vec![std::ffi::OsStr::from_bytes(text).into()])
+}
+
 /// The memory the system keeps wired for the process, which its locks are part of
 /// ([`crate::lockable_bytes`]).
 #[cfg(target_os = "macos")]

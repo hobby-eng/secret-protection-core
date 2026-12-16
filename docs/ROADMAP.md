@@ -7,9 +7,6 @@ What is planned, in rough order. Done items move to the [changelog](../CHANGELOG
 A program with a window on Windows or macOS cannot enter the full isolation: it would shut the
 window's file dialogs, drops and clipboard. Such a window gets these protections of its own:
 
-- Whether swap is encrypted, as a state a program can read: macOS `vm.swapusage`, Windows page-file
-  encryption. Neither system can keep a whole process out of swap, so a program may accept
-  encrypted swap where Linux has the no-swap scope; secrets stay in locked pages either way.
 - A native check of the macOS sandbox's ban on new programs (`NoNewPrograms`), which reads `Unknown`
   today.
 - Screen-capture exclusion for a window: `SetWindowDisplayAffinity` with `WDA_EXCLUDEFROMCAPTURE`
