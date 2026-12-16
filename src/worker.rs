@@ -421,13 +421,13 @@ impl fmt::Debug for Worker {
 
 /// Parses known option bits and a terminal flag. Unix accepts no trailing field. On Windows
 /// the terminal flag must be zero, followed by the generated pipe name and launch nonce.
-pub(crate) fn setting(text: &str) -> Option<(u32, bool, &str)> {
+pub(crate) fn setting(text: &str) -> Option<(u64, bool, &str)> {
     let mut parts = text.splitn(3, ',');
     let digits = parts.next()?;
     if digits.len() > 1 && digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let options: u32 = digits.parse().ok()?;
+    let options: u64 = digits.parse().ok()?;
     let terminal = match parts.next()? {
         "0" => false,
         "1" => true,
@@ -679,6 +679,16 @@ mod tests {
         // On Unix nothing follows the two flags, not even a comma.
         #[cfg(unix)]
         assert!(setting("0,0,").is_none() && setting("0,0,3.17").is_none());
+        // A memory limit past 64 GiB crosses whole; bits above the limit, or a number past 64
+        // bits, are no setting.
+        #[cfg(unix)]
+        {
+            let widest = Options::new().limit_memory(u32::MAX).to_bits();
+            assert_eq!(widest, 0xFFFF_FFFF_0000);
+            assert_eq!(setting(&format!("{widest},0")), Some((widest, false, "")));
+            assert_eq!(setting("281474976710656,0"), None);
+            assert_eq!(setting("18446744073709551616,0"), None);
+        }
         // No other text: a flag that is neither 0 nor 1, or an option this crate does not have.
         for other in [
             "", "none", "x,1", "+1,0", "01,0", "00,0", "7", "0,2", "0,true", "256,0",

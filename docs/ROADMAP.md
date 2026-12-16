@@ -23,8 +23,6 @@ window's file dialogs, drops and clipboard. Such a window gets these protections
 
 Other changes:
 
-- `Options::limit_memory` takes a cap wider than `u16` MiB, about 64 GiB, for memory-hard work up
-  to terabytes. The call's argument type changes.
 - A worker call whose wait a cancel flag or Ctrl+C can end, ending the worker with its cleanup;
   today only a deadline ends it.
 - On Windows, one outcome for the integrity level of the primary token and one for the threads'

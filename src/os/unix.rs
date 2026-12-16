@@ -825,13 +825,13 @@ pub(crate) fn data_and_address_limits() -> [Option<u64>; 2] {
     [soft(libc::RLIMIT_DATA), soft(libc::RLIMIT_AS)]
 }
 
-/// Lowers both limits of RLIMIT_DATA to `mebibytes` MiB, which on Linux counts private mappings
-/// too, keeping either where it is lower already, and returns whether both read back at most that
+/// Lowers both limits of RLIMIT_DATA to `bytes`, which on Linux counts private mappings too,
+/// keeping either where it is lower already, and returns whether both read back at most that
 /// ([`crate::Options::limit_memory`]).
 #[cfg(target_os = "linux")]
-pub(super) fn limit_data(mebibytes: u16) -> bool {
+pub(super) fn limit_data(bytes: u64) -> bool {
     // Past what a 32-bit limit holds, no limit is set.
-    let Some(bytes) = libc::rlim_t::from(mebibytes).checked_mul(1 << 20) else {
+    let Some(bytes) = libc::rlim_t::try_from(bytes).ok() else {
         return false;
     };
     let read = || {

@@ -314,6 +314,43 @@ pub(super) fn limited_role() {
     );
 }
 
+/// The `wide-limited-windows` role: limits past the 64 GiB that 16 bits of MiB held go into the
+/// job whole and read back, beside the desktop limits: the largest, `u32::MAX` MiB, then 1 TiB in
+/// a job nested in that one.
+pub(super) fn wide_limited_role() {
+    use secret_protection_core::{Isolation, Options};
+    use windows_sys::Win32::System::JobObjects::{
+        JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    };
+    for mebibytes in [u32::MAX, 1 << 20] {
+        let isolation = Isolation::enter_with(Options::new().limit_memory(mebibytes));
+        assert!(
+            isolation.memory_limited && isolation.desktop_restricted,
+            "{mebibytes} MiB: {isolation:?}\n{}",
+            job_state()
+        );
+        let mut read = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        // SAFETY: a null job names the one this process is in; the call writes the struct it is
+        // given, whose size it is told.
+        let got = unsafe {
+            QueryInformationJobObject(
+                ptr::null_mut(),
+                JobObjectExtendedLimitInformation,
+                (&raw mut read).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                ptr::null_mut(),
+            )
+        } != 0;
+        assert!(got, "{}", job_state());
+        assert_ne!(
+            read.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+            0
+        );
+        assert_eq!(read.ProcessMemoryLimit as u64, u64::from(mebibytes) << 20);
+    }
+}
+
 /// The `limited-later-windows` role: the memory limit asked after a first isolation, whose job
 /// has the desktop limits already, as the parent of the job it then takes. Both read back, and
 /// the memory limit holds.

@@ -18,7 +18,7 @@ pub struct Options {
     pub(crate) all_threads: bool,
     pub(crate) leave_terminal: bool,
     /// The memory limit in MiB; 0 for none.
-    pub(crate) memory_mib: u16,
+    pub(crate) memory_mib: u32,
 }
 
 impl Options {
@@ -129,44 +129,81 @@ impl Options {
 
     /// Linux and Windows: the process may use at most `mebibytes` MiB of memory for its data
     /// (`RLIMIT_DATA`; on Windows a job's process-memory limit), so that a runaway allocation ends
-    /// the program rather than pushing memory that holds secrets out to swap. 0 sets none. Too
-    /// low a limit ends the program; the limit stays for the processes it starts. Check
+    /// the program rather than pushing memory that holds secrets out to swap. 0 sets none; the
+    /// largest, `u32::MAX` MiB, is 4 PiB less 1 MiB, room for memory-hard work of terabytes. A
+    /// size the system's limit cannot hold, as 4 GiB or more on 32-bit Linux with glibc, sets none
+    /// and reads as refused.
+    /// Too low a limit ends the program; the limit stays for the processes it starts. Check
     /// [`Isolation::memory_limited`].
     #[must_use]
-    pub const fn limit_memory(mut self, mebibytes: u16) -> Self {
+    pub const fn limit_memory(mut self, mebibytes: u32) -> Self {
         self.memory_mib = mebibytes;
         self
     }
 
-    /// One bit for each option, and the memory limit in the upper half, as a worker gets them from
-    /// its parent.
-    pub(crate) fn to_bits(self) -> u32 {
-        u32::from(self.file_locks)
-            | u32::from(self.sendmsg) << 1
-            | u32::from(self.dynamic_code) << 2
-            | u32::from(self.microsoft_signed) << 3
-            | u32::from(self.own_signals) << 4
-            | u32::from(self.lock_all) << 5
-            | u32::from(self.all_threads) << 6
-            | u32::from(self.leave_terminal) << 7
-            | u32::from(self.memory_mib) << 16
+    /// The memory limit in bytes, `None` for none: the one conversion from the MiB asked.
+    #[cfg_attr(
+        not(any(target_os = "linux", windows, test)),
+        expect(dead_code, reason = "only Linux and Windows limit the memory")
+    )]
+    pub(crate) const fn memory_limit(self) -> Option<u64> {
+        if self.memory_mib == 0 {
+            None
+        } else {
+            Some((self.memory_mib as u64) << MEBIBYTE_SHIFT)
+        }
     }
 
-    /// The options that [`Options::to_bits`] made.
-    pub(crate) fn from_bits(bits: u32) -> Self {
+    /// One bit for each option, and the memory limit in the 32 bits from [`MEMORY_SHIFT`] up, as
+    /// a worker gets them from its parent.
+    pub(crate) fn to_bits(self) -> u64 {
+        let flag = |set: bool, bit: u64| if set { bit } else { 0 };
+        flag(self.file_locks, FILE_LOCKS)
+            | flag(self.sendmsg, SENDMSG)
+            | flag(self.dynamic_code, DYNAMIC_CODE)
+            | flag(self.microsoft_signed, MICROSOFT_SIGNED)
+            | flag(self.own_signals, OWN_SIGNALS)
+            | flag(self.lock_all, LOCK_ALL)
+            | flag(self.all_threads, ALL_THREADS)
+            | flag(self.leave_terminal, LEAVE_TERMINAL)
+            | u64::from(self.memory_mib) << MEMORY_SHIFT
+    }
+
+    /// The options that [`Options::to_bits`] made; bits above the memory limit, which no option
+    /// sets, read as a limit of none, so that the bits come back other than they went.
+    pub(crate) fn from_bits(bits: u64) -> Self {
         Self {
-            file_locks: bits & 1 != 0,
-            sendmsg: bits & 2 != 0,
-            dynamic_code: bits & 4 != 0,
-            microsoft_signed: bits & 8 != 0,
-            own_signals: bits & 16 != 0,
-            lock_all: bits & 32 != 0,
-            all_threads: bits & 64 != 0,
-            leave_terminal: bits & 128 != 0,
-            memory_mib: u16::try_from(bits >> 16).unwrap_or_default(),
+            file_locks: bits & FILE_LOCKS != 0,
+            sendmsg: bits & SENDMSG != 0,
+            dynamic_code: bits & DYNAMIC_CODE != 0,
+            microsoft_signed: bits & MICROSOFT_SIGNED != 0,
+            own_signals: bits & OWN_SIGNALS != 0,
+            lock_all: bits & LOCK_ALL != 0,
+            all_threads: bits & ALL_THREADS != 0,
+            leave_terminal: bits & LEAVE_TERMINAL != 0,
+            memory_mib: u32::try_from(bits >> MEMORY_SHIFT).unwrap_or_default(),
         }
     }
 }
+
+/// The bit of each option in [`Options::to_bits`], the eight lowest.
+const FILE_LOCKS: u64 = 1;
+const SENDMSG: u64 = 1 << 1;
+const DYNAMIC_CODE: u64 = 1 << 2;
+const MICROSOFT_SIGNED: u64 = 1 << 3;
+const OWN_SIGNALS: u64 = 1 << 4;
+const LOCK_ALL: u64 = 1 << 5;
+const ALL_THREADS: u64 = 1 << 6;
+const LEAVE_TERMINAL: u64 = 1 << 7;
+/// Where the memory limit starts in [`Options::to_bits`]: above the eight flags, with room for
+/// eight more.
+const MEMORY_SHIFT: u32 = 16;
+/// A mebibyte, as a shift: the unit of [`Options::limit_memory`].
+#[cfg_attr(
+    not(any(target_os = "linux", windows, test)),
+    expect(dead_code, reason = "only Linux and Windows limit the memory")
+)]
+const MEBIBYTE_SHIFT: u32 = 20;
 
 /// One protection that [`Isolation`] reports, for a program to require it: each names the field
 /// of the same meaning.
@@ -363,20 +400,30 @@ mod tests {
             Options::new().all_threads(),
             Options::new().leave_terminal(),
         ];
-        let bits: Vec<u32> = each.iter().map(|options| options.to_bits()).collect();
+        let bits: Vec<u64> = each.iter().map(|options| options.to_bits()).collect();
         assert!(bits.iter().all(|bits| bits.count_ones() == 1));
         assert_eq!(bits.iter().fold(0, |all, bits| all | bits), 0b1111_1111);
         for set in 0..256 {
             assert_eq!(Options::from_bits(set).to_bits(), set);
         }
-        // The memory limit crosses in the upper half, whole, with the other options.
-        for mebibytes in [0, 1, 768, u16::MAX] {
+        // The memory limit crosses whole, with the other options, past 64 GiB too.
+        for mebibytes in [0, 1, 768, 65_535, 65_536, 4_194_304, u32::MAX] {
             let options = Options::new().limit_memory(mebibytes).lock_all_memory();
             assert_eq!(Options::from_bits(options.to_bits()), options);
-            assert_eq!(options.to_bits() >> 16, u32::from(mebibytes));
+            assert_eq!(options.to_bits() >> 16, u64::from(mebibytes));
         }
-        // Bits between the flags and the limit are none of the options.
+        // The limit in bytes, from its one conversion.
+        assert_eq!(Options::new().memory_limit(), None);
+        assert_eq!(Options::new().limit_memory(1).memory_limit(), Some(1 << 20));
+        assert_eq!(
+            Options::new().limit_memory(u32::MAX).memory_limit(),
+            Some(0xF_FFFF_FFF0_0000)
+        );
+        // Bits between the flags and the limit, and above the limit, are none of the options.
         assert_ne!(Options::from_bits(1 << 8).to_bits(), 1 << 8);
+        let past = (1 << 48) | (5 << 16);
+        assert_eq!(Options::from_bits(past), Options::new());
+        assert_ne!(Options::from_bits(past).to_bits(), past);
     }
 
     /// A refusal of the strict mode names each protection that does not hold, each by a name of
