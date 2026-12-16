@@ -21,12 +21,6 @@ window's file dialogs, drops and clipboard. Such a window gets these protections
 - Windows end-of-session messages (`WM_QUERYENDSESSION`, `WM_ENDSESSION`), so that a protected
   process wipes its secrets and ends cleanly at sign-out or shutdown.
 
-Other changes:
-
-- On Windows, one outcome for the integrity level of the primary token and one for the threads'
-  tokens, with a check of the threads that confirms in an ordinary process; today the two are one
-  outcome, which reads `Unknown` where the threads cannot be listed.
-
 ## Later
 
 More platform tests on macOS and Windows, and runtime tests on Android and iOS.

@@ -184,6 +184,8 @@ pub(super) fn an_impersonating_sibling_keeps_its_own_integrity() {
     assert!(sibling_rid > LOW_RID);
     assert!(!report.low_integrity);
     assert!(report.require(&[Protection::LowIntegrity]).is_err());
+    // The primary token reads low on its own outcome, which the impersonation does not change.
+    assert!(report.primary_low_integrity, "{report:?}");
 }
 
 pub(super) fn primary_is_low() -> bool {

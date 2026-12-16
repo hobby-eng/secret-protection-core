@@ -507,8 +507,13 @@ pub struct Isolation {
     /// Reading the clipboard stays, so that a secret can be pasted in.
     pub desktop_restricted: bool,
     /// Windows read low integrity or below on the primary token and on the effective tokens
-    /// of the threads it inspected. A later impersonation can change a thread's rights.
+    /// of every thread of the process, as it listed them. A later impersonation can change a
+    /// thread's rights.
     pub low_integrity: bool,
+    /// Windows read low integrity or below on the primary token, which the threads that do not
+    /// impersonate follow: known where the threads cannot be listed too, but no answer for a
+    /// thread that impersonates, which [`Isolation::low_integrity`] checks.
+    pub primary_low_integrity: bool,
     /// This call granted the folders `enter_with_folders` was given: new files and folders can
     /// be made, written, renamed and removed beneath them, on Linux also linked, and no file
     /// changes anywhere else (Linux with Landlock, and macOS); on Windows the process is low and
@@ -732,6 +737,7 @@ impl Findings {
             no_planted_libraries: has(Protection::NoPlantedLibraries),
             desktop_restricted: has(Protection::DesktopRestricted),
             low_integrity: has(Protection::LowIntegrity),
+            primary_low_integrity: has(Protection::PrimaryLowIntegrity),
             folder_writes: has(Protection::FolderWrites),
             memory_limited: has(Protection::MemoryLimited),
             no_controlling_terminal: has(Protection::NoControllingTerminal),

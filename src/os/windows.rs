@@ -352,8 +352,12 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
         }
         _ => Outcome::Refused,
     };
+    // Once the token is low, Windows may refuse the process the kernel's inventory: it then walks
+    // its threads through handles it opens to them.
     let Ok(report) = enter_with_census(options, granted, |_| {
-        Ok::<_, std::convert::Infallible>(threads::current_ids().ok())
+        Ok::<_, std::convert::Infallible>(
+            (threads::current_ids().or_else(|_| threads::own_ids_by_handles())).ok(),
+        )
     });
     report
 }
@@ -465,6 +469,9 @@ fn enter_with_census<E>(
         memory_limited,
         true,
     );
+    // The primary token alone, which a thread that impersonates does not follow; then every
+    // thread's effective token, which the strict outcome needs.
+    found.set(Protection::PrimaryLowIntegrity, low, true);
     let effective_threads = census(threads::Phase::Integrity)?;
     let integrity = match low {
         Outcome::Confirmed => inspect_threads(effective_threads, false, None, &mut pinned).1,
@@ -1461,6 +1468,9 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         (P::LowIntegrity, O::Unknown) => {
             "the primary level or at least one live thread’s effective level could not be determined"
         }
+        (P::PrimaryLowIntegrity, O::Confirmed) => "the primary token reads low or below",
+        (P::PrimaryLowIntegrity, O::Refused) => "the primary token reads above low",
+        (P::PrimaryLowIntegrity, O::Unknown) => "the primary token could not be opened or read",
         (P::DynamicCodeRefused, O::Confirmed) => {
             "the dynamic-code policy reads back, with no way out for a thread or another process"
         }
