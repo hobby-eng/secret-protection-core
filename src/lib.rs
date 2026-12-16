@@ -78,4 +78,43 @@ pub use stack::{
 };
 pub use swap::{NoSwap, SwapError, restart_without_swap, swap_forbidden, unencrypted_swap};
 pub use terminal_filter::{TerminalFilter, TerminalStream};
-pub use worker::{Worker, WorkerError, serve};
+pub use worker::{CallEnd, Worker, WorkerError, serve};
+
+#[cfg(test)]
+use fixtures::fixture_root;
+
+#[cfg(test)]
+mod fixtures {
+    /// Make a new fixture root. A collision never authorizes using or cleaning the old tree.
+    pub(super) fn fixture_root(name: &str) -> std::path::PathBuf {
+        (0..100)
+            .find_map(|attempt| {
+                let path = std::env::temp_dir()
+                    .join(format!("spc-{name}-{}-{attempt}", std::process::id()));
+                let builder = &mut std::fs::DirBuilder::new();
+                #[cfg(unix)]
+                std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
+                match builder.create(&path) {
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    result => {
+                        result.unwrap();
+                        Some(path)
+                    }
+                }
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_fixture_collision_preserves_the_other_tree() {
+        let first = fixture_root("collision");
+        let sentinel = first.join("public");
+        std::fs::write(&sentinel, b"untouched").unwrap();
+        let second = fixture_root("collision");
+        assert_ne!(first, second);
+        std::fs::remove_dir(second).unwrap();
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"untouched");
+        std::fs::remove_file(sentinel).unwrap();
+        std::fs::remove_dir(first).unwrap();
+    }
+}

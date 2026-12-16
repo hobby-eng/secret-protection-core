@@ -23,8 +23,6 @@ window's file dialogs, drops and clipboard. Such a window gets these protections
 
 Other changes:
 
-- A worker call whose wait a cancel flag or Ctrl+C can end, ending the worker with its cleanup;
-  today only a deadline ends it.
 - On Windows, one outcome for the integrity level of the primary token and one for the threads'
   tokens, with a check of the threads that confirms in an ordinary process; today the two are one
   outcome, which reads `Unknown` where the threads cannot be listed.

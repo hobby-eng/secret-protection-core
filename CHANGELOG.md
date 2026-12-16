@@ -8,6 +8,7 @@
 
 ### New features
 
+- `Worker::call_cancellable` takes a flag that, turning true, ends the wait for the answer, as a recorded stop signal such as Ctrl+C does once `StopHandling` is installed; it answers `CallEnd::Cancelled` or `CallEnd::Answered`. A cancel already there when the call starts sends nothing and keeps the worker; one during the call gives the worker up, as a deadline does, which may be given too: on Windows the worker is terminated at once. [Run a worker](docs/API.md#run-a-worker)
 - `equal_bytes` compares two slices of bytes in a time that does not depend on their contents, for a code, a tag or a checksum held against the one expected, through the `subtle` crate, the crate's one new dependency. [Compare secret bytes](docs/API.md#compare-secret-bytes)
 
 ## 0.4.1 (2026-12-07)
