@@ -25,6 +25,13 @@
 - `Worker::call_cancellable` takes a flag that, turning true, ends the wait for the answer, as a recorded stop signal such as Ctrl+C does once `StopHandling` is installed; it answers `CallEnd::Cancelled` or `CallEnd::Answered`. A cancel already there when the call starts sends nothing and keeps the worker; one during the call gives the worker up, as a deadline does, which may be given too: on Windows the worker is terminated at once. `Worker::given_up` tells the two apart. [Run a worker](docs/API.md#run-a-worker)
 - `equal_bytes` compares two slices of bytes in a time that does not depend on their contents, for a code, a tag or a checksum held against the one expected, through the `subtle` crate, the crate's one new dependency. [Compare secret bytes](docs/API.md#compare-secret-bytes)
 
+### Tests
+
+- CI runs the tests on iOS, in a booted iPhone simulator, and on Android, in an emulator of an x86-64 device, a target kept for tests as an ARM64 image cannot run on the x86-64 runner; ARM64 Android and iOS devices stay built and linted.
+- A test checks that docs/API.md names every public item of the crate, members with their owners, so that a change to the API cannot leave the guide behind.
+- Two fuzz targets more: `uid_map`, the IDs of a user namespace as `NotAdministrator` maps them, and `page_files`, the registry's list of page files as `unencrypted_swap` reads it.
+- More tests on macOS and Windows: a program with a window, a window left out of captures, the end of a Windows session, the integrity outcomes and their census, and memory limits past 64 GiB.
+
 ## 0.4.1 (2026-12-07)
 
 Version 0.4.1 fixes worker starts on Windows when several workers of one program start at the same time. Nothing changes for code built for 0.4.0.

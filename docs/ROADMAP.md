@@ -4,4 +4,5 @@ What is planned, in rough order. Done items move to the [changelog](../CHANGELOG
 
 ## Later
 
-More platform tests on macOS and Windows, and runtime tests on Android and iOS.
+Runtime tests on an ARM64 Android device or emulator and on an iOS device, where a runner can run
+them.

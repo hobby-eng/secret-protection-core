@@ -3,7 +3,9 @@
 //! every item declared `pub` in `src/` is reachable from its root; this check reads them from the
 //! source, each member with the type that owns it, and looks each up in the inline code of the
 //! description: an item of its own by its name, a member as `Owner::name`, or by its name in a
-//! section whose inline code names its owner too.
+//! section whose inline code names its owner too. It reads the checkout, which a phone or an
+//! emulator the tests run in has not.
+#![cfg(not(any(target_os = "android", target_os = "ios")))]
 
 use std::collections::BTreeSet;
 use std::fmt;
