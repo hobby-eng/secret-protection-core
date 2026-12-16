@@ -4,7 +4,7 @@ Read the workspace `AGENTS.md` and the coding guides it names before changing th
 
 ## Where to work
 
-The public buffer and isolation APIs live in `src/protect.rs` and its submodules. The worker protocol is in `src/worker.rs`. The page abstraction lives in `src/os.rs`, and the platform calls are in the modules under `src/os/`. Keep unsafe production code in the OS modules, in `src/protect/folder.rs` for its directory calls and in `src/channels.rs` for the `unsafe fn close_inherited`, with a `SAFETY` comment for each unsafe block.
+The public buffer and isolation APIs live in `src/protect.rs` and its submodules. The worker protocol is in `src/worker.rs`. The page abstraction lives in `src/os.rs`, and the platform calls are in the modules under `src/os/`. Keep unsafe production code in the OS modules, in `src/protect/folder.rs` for its directory calls, in `src/channels.rs` for the `unsafe fn close_inherited` and in `src/window.rs` for the `unsafe fn exclude_from_capture`, with a `SAFETY` comment for each unsafe block.
 
 Secret owners use fixed-capacity storage, wipe it on normal destruction in its owning process, and keep the contents out of debug output. Best-effort APIs report the protections the OS granted. Strict calls return errors when required properties are missing. Check the [platform contracts](docs/TECHNICAL.md) when changing an allocation, worker or isolation guarantee. Update the [API description](docs/API.md) if the change affects a caller, which must name every public item in its inline code, a member as `Owner::name` or beside its owner in one section, as `tests/api_description.rs` checks, and the [security policy](SECURITY.md) if it changes what an application can protect.
 

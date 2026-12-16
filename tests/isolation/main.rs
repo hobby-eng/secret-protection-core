@@ -94,6 +94,8 @@ fn main() {
         Ok("idle") => idle(),
         #[cfg(any(unix, windows))]
         Ok("window") => window::window_role(),
+        #[cfg(any(windows, target_os = "macos"))]
+        Ok("capture") => capture::capture_role(),
         #[cfg(windows)]
         Ok("impersonating-sibling") => windows::an_impersonating_sibling_keeps_its_own_integrity(),
         #[cfg(windows)]
@@ -312,9 +314,14 @@ fn roles_of_0_4_0() {
     });
 }
 
-/// The roles of what 0.5.0 adds: IDs in a user namespace, a memory limit past 64 GiB, and a
-/// program with a window.
+/// The roles of what 0.5.0 adds: IDs in a user namespace, a memory limit past 64 GiB, a program
+/// with a window, and a window left out of captures.
 fn roles_of_0_5_0() {
+    #[cfg(any(windows, target_os = "macos"))]
+    run(
+        "a window is left out of captures, and what is no window of the main thread is refused",
+        capture::a_window_is_left_out_of_captures,
+    );
     #[cfg(any(unix, windows))]
     run(
         "a program with a window keeps its protections and its reach",
@@ -1152,6 +1159,8 @@ fn cannot_be_read_from_outside(pid: u32) {
     let _ = pid;
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+mod capture;
 #[cfg(windows)]
 mod console;
 #[cfg(any(
