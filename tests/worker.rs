@@ -647,7 +647,6 @@ fn required() -> Vec<Protection> {
             Protection::NoPlantedLibraries,
             Protection::DesktopRestricted,
             Protection::LowIntegrity,
-            Protection::PrimaryLowIntegrity,
         ]);
     }
     required

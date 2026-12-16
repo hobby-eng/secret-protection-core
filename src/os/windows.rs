@@ -358,25 +358,32 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
         }
         _ => Outcome::Refused,
     };
-    let Ok(report) = enter_with_census(options, granted, |_| {
-        Ok::<_, std::convert::Infallible>(own_census())
+    let Ok(report) = enter_with_census(options, granted, |phase| {
+        Ok::<_, std::convert::Infallible>(own_census(phase))
     });
     report
 }
 
-/// The threads of a process of its own, from the kernel's inventory; once its token is low,
-/// Windows may refuse that, and it walks its threads through handles it opens to them.
-fn own_census() -> Option<Vec<u32>> {
-    (threads::current_ids().or_else(|_| threads::own_ids_by_handles())).ok()
+/// The threads of a process of its own, from the kernel's inventory; for the second census, once
+/// its token is low, Windows may refuse that, and it walks its threads through handles it opens to
+/// them, which the second pass holds to the threads the first one pinned.
+fn own_census(phase: threads::Phase) -> Option<Vec<u32>> {
+    match phase {
+        threads::Phase::Access => threads::current_ids().ok(),
+        threads::Phase::Integrity => {
+            (threads::current_ids().or_else(|_| threads::own_ids_by_handles())).ok()
+        }
+    }
 }
 
 /// What [`guard_memory`] leaves: the token of the process, open to read it and, where Windows
 /// allowed, to change its defaults; what became of `NoMemoryReading`; and the threads it opened,
-/// for a second walk.
+/// for a second walk, with whether they are every thread of the process it listed.
 struct Guard {
     token: Option<OwnedHandle>,
     reading: Outcome,
     pinned: BTreeMap<u32, OwnedHandle>,
+    every_one_pinned: bool,
 }
 
 /// Keeps the other processes of the user from the memory: the process's access list, the token's
@@ -418,7 +425,7 @@ fn guard_memory<E>(
     let token = opened.then(|| unsafe { OwnedHandle::from_raw_handle(token.cast()) });
     let start_up = start_up_text.and_then(|text| Descriptor::of(text.as_ptr()).ok());
     let mut pinned = BTreeMap::new();
-    let (threads, _) = inspect_threads(
+    let (threads, pinning) = inspect_threads(
         census(threads::Phase::Access)?,
         true,
         start_up.as_ref().and_then(Descriptor::access_list),
@@ -437,6 +444,7 @@ fn guard_memory<E>(
         token,
         reading,
         pinned,
+        every_one_pinned: pinning == Outcome::Confirmed,
     })
 }
 
@@ -452,7 +460,7 @@ fn guard_memory<E>(
 /// legacy input methods and the hooks of accessibility tools, so the window keeps them.
 pub(crate) fn enter_for_window() -> Isolation {
     let reports = reports_without_heap();
-    let Ok(guard) = guard_memory(&mut |_| Ok::<_, std::convert::Infallible>(own_census()));
+    let Ok(guard) = guard_memory(&mut |phase| Ok::<_, std::convert::Infallible>(own_census(phase)));
     let unprivileged = (guard.token.as_ref()).map_or(Outcome::Unknown, |token| {
         not_administrator(token.as_raw_handle().cast())
     });
@@ -493,7 +501,7 @@ fn enter_with_census<E>(
     );
     let speculation_limited = mitigate(ProcessSideChannelIsolationPolicy, SIDE_CHANNELS, 0);
     let (desktop_restricted, memory_limited) = enter_jobs(options.memory_limit());
-    let guard = guard_memory(&mut census)?;
+    let mut guard = guard_memory(&mut census)?;
     let token = guard
         .token
         .as_ref()
@@ -507,7 +515,7 @@ fn enter_with_census<E>(
         low = lower_integrity(token);
         contained = without_network(token);
     }
-    let mut pinned = guard.pinned;
+    let mut pinned = std::mem::take(&mut guard.pinned);
     let mut found = Findings::new();
     found.set(Protection::NoMemoryReading, guard.reading, true);
     found.check(Protection::NoNewSockets, contained, true);
@@ -530,12 +538,21 @@ fn enter_with_census<E>(
         memory_limited,
         true,
     );
-    // The primary token alone, which a thread that impersonates does not follow; then every
-    // thread's effective token, which the strict outcome needs.
-    found.set(Protection::PrimaryLowIntegrity, low, true);
+    // The primary token and the calling thread's own, which the threads it starts afterwards
+    // follow; then every thread's effective token, which the strict outcome needs, held to the
+    // threads the first pass pinned, all of them.
+    let caller = match low {
+        // SAFETY: the pseudo handle of the calling thread needs no closing.
+        Outcome::Confirmed => thread_integrity(unsafe { GetCurrentThread() }),
+        outcome => outcome,
+    };
+    found.set(Protection::PrimaryLowIntegrity, caller, false);
     let effective_threads = census(threads::Phase::Integrity)?;
     let integrity = match low {
-        Outcome::Confirmed => inspect_threads(effective_threads, false, None, &mut pinned).1,
+        Outcome::Confirmed if guard.every_one_pinned => {
+            inspect_threads(effective_threads, false, None, &mut pinned).1
+        }
+        Outcome::Confirmed => Outcome::Unknown,
         outcome => outcome,
     };
     found.set(Protection::LowIntegrity, integrity, true);
@@ -1101,8 +1118,9 @@ fn package_of(token: HANDLE) -> Option<String> {
 }
 
 /// First pass hardens thread ACLs and pins handles; in a worker it also accepts a thread that keeps
-/// the `start_up` list. The second pass checks current effective tokens after the primary token
-/// has been lowered.
+/// the `start_up` list. It answers whether the lists hold, and whether it pinned every listed
+/// thread of this process. The second pass checks current effective tokens after the primary token
+/// has been lowered, and answers whether the lists still hold, and the level.
 fn inspect_threads(
     ids: Option<Vec<u32>>,
     set_acl: bool,
@@ -1121,6 +1139,9 @@ fn inspect_threads(
     };
     let mut all = true;
     let mut integrity = Outcome::Confirmed;
+    // Whether the first pass pinned every listed thread of this process but the caller: one it
+    // could not open or place would be missed by a second walk that passes it over.
+    let mut every_one_pinned = true;
     // The threads' list, made once for the whole walk.
     let thread_list = Descriptor::of(THREAD_ACCESS).ok();
     let wanted = thread_list.as_ref().and_then(Descriptor::access_list);
@@ -1128,11 +1149,19 @@ fn inspect_threads(
         let (restricted, level) =
             inspect_thread(id, process, caller, set_acl, wanted, start_up, pinned);
         all &= restricted;
+        every_one_pinned &= level.is_none() || id == caller || pinned.contains_key(&id);
         if let Some(level) = level
             && (level == Outcome::Refused || integrity == Outcome::Confirmed)
         {
             integrity = level;
         }
+    }
+    if set_acl {
+        integrity = if every_one_pinned {
+            Outcome::Confirmed
+        } else {
+            Outcome::Unknown
+        };
     }
     if !set_acl && integrity == Outcome::Confirmed {
         // A pinned thread missing from the second walk must have exited. A failed wait
@@ -1617,11 +1646,17 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
             "the primary token or an observed thread token is above low"
         }
         (P::LowIntegrity, O::Unknown) => {
-            "the primary level or at least one live thread’s effective level could not be determined"
+            "the primary level or at least one live thread’s effective level could not be determined, or the first walk could not pin every thread"
         }
-        (P::PrimaryLowIntegrity, O::Confirmed) => "the primary token reads low or below",
-        (P::PrimaryLowIntegrity, O::Refused) => "the primary token reads above low",
-        (P::PrimaryLowIntegrity, O::Unknown) => "the primary token could not be opened or read",
+        (P::PrimaryLowIntegrity, O::Confirmed) => {
+            "the primary token, and the calling thread's effective one, read low or below"
+        }
+        (P::PrimaryLowIntegrity, O::Refused) => {
+            "the primary token, or the calling thread's effective one, reads above low"
+        }
+        (P::PrimaryLowIntegrity, O::Unknown) => {
+            "the primary token or the calling thread's could not be opened or read"
+        }
         (P::DynamicCodeRefused, O::Confirmed) => {
             "the dynamic-code policy reads back, with no way out for a thread or another process"
         }
