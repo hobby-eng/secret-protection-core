@@ -19,6 +19,13 @@ mod wasm;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(all(fuzzing, target_os = "linux"))]
+pub(crate) use linux::{check_stack_map, mapping_header};
+
+/// The reading of a `uid_map`, for its fuzz target.
+#[cfg(all(fuzzing, target_os = "linux"))]
+pub(crate) use unix::map_id;
+
 /// Where a clearing of the calling thread's stack in steps of `step` bytes stops, where the system
 /// names that stack. Each takes `here`, an address in the caller's frame.
 #[cfg(target_vendor = "apple")]
@@ -27,12 +34,12 @@ pub(crate) use apple::stack_end;
 pub(crate) use linux::stack_end;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use wasm::stack_end;
-#[cfg(windows)]
-pub(crate) use windows::memory_figures;
 #[cfg(all(test, windows))]
 pub(crate) use windows::on_held_stack;
 #[cfg(windows)]
 pub(crate) use windows::stack_end;
+#[cfg(windows)]
+pub(crate) use windows::{memory_figures, unencrypted_swap};
 
 pub(crate) use files::{
     Given, Left, Place, Staged, Within, private_file, private_folder, rename_new,
@@ -99,12 +106,12 @@ pub use allocator::ZeroingAllocator;
 pub(crate) use apple::Awake;
 #[cfg(target_vendor = "apple")]
 pub(crate) use apple::free_memory;
-#[cfg(target_os = "macos")]
-pub(crate) use apple::wired_bytes;
 #[cfg(target_vendor = "apple")]
 pub(crate) use apple::{enter_for_window, enter_granting, evidence, shared_mappings};
 #[cfg(target_os = "macos")]
 pub(crate) use apple::{listed_access, owners_ignored};
+#[cfg(target_os = "macos")]
+pub(crate) use apple::{unencrypted_swap, wired_bytes};
 #[cfg(not(any(unix, windows)))]
 pub(crate) use heap::Pages;
 #[cfg(target_os = "linux")]

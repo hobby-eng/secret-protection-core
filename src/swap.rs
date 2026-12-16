@@ -1,10 +1,15 @@
+// long: the swap checks of Linux and the cgroup readings share their readers, and the readers of
+// the Windows registry's text stay here, apart from the system's calls, so that their tests and
+// their fuzz target run on every host.
 //! [`unencrypted_swap`]: whether swap may write the memory of the process to a disk unencrypted,
-//! and [`swap_forbidden`]: whether the process's control group lets it use no swap at all. Both
-//! read what the kernel writes, /proc/swaps, /proc/self/cgroup and /proc/self/mountinfo, whose
-//! group names and mount points a user may choose; a form they do not expect answers the cautious
-//! way. The cgroup files have the `cgroup` fuzz target (RUST-18). The kernel writes `/proc/swaps`
-//! from the areas an administrator gave `swapon`, no input an attacker of the program writes, so
-//! it has none.
+//! and [`swap_forbidden`]: whether the process's control group lets it use no swap at all. On
+//! Linux and Android both read what the kernel writes, /proc/swaps, /proc/self/cgroup and
+//! /proc/self/mountinfo, whose group names and mount points a user may choose; a form they do not
+//! expect answers the cautious way. The swap check reads `vm.swapusage` and `vm.swapfileprefix` on
+//! macOS and the registry's page files and their setting on Windows. The cgroup files have the
+//! `cgroup` fuzz target and the registry's list of page files `page_files` (RUST-18). The kernel
+//! writes `/proc/swaps` from the areas an administrator gave `swapon`, no input an attacker of the
+//! program writes, so it has none.
 
 use std::path::PathBuf;
 
@@ -12,9 +17,10 @@ use std::path::PathBuf;
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwapError {
-    /// Swap is checked on Linux and Android only.
+    /// Swap is checked on Linux, Android, macOS and Windows only.
     Unsupported,
-    /// /proc/swaps could not be read or has another form, so nothing is known.
+    /// What the system says of its swap, /proc/swaps, the state macOS reports or the registry's
+    /// settings on Windows, could not be read or has another form, so nothing is known.
     Unreadable,
 }
 
@@ -22,27 +28,89 @@ impl std::fmt::Display for SwapError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Unsupported => "swap is not checked on this system",
-            Self::Unreadable => "the table of swap areas could not be read",
+            Self::Unreadable => "what the system says of its swap could not be read",
         })
     }
 }
 
 impl std::error::Error for SwapError {}
 
-/// The swap areas that may write the memory of the process to a disk unencrypted, by their paths
-/// in /proc/swaps; empty when there is none or all is safe: on dm-crypt, also below LVM or RAID,
-/// zram without a backing device, or a swap file on such a device. Hibernation writes all memory
-/// there, locked pages too. Show a path through [`crate::displayable_os`]. Read it before isolation,
-/// which may refuse /proc and /sys.
+/// The swap areas that may write the memory of the process to a disk unencrypted; empty when
+/// there is none or all is safe. On Linux and Android their paths in /proc/swaps, safe on
+/// dm-crypt, also below LVM or RAID, zram without a backing device, or a swap file on such a
+/// device; read it before isolation, which may refuse /proc and /sys. On macOS the prefix of the
+/// swap files where the system reports its swap unencrypted (`vm.swapusage`), as it is encrypted
+/// on every Mac since OS X 10.7. On Windows the page files where the setting that encrypts them
+/// (`NtfsEncryptPagingFile`) is off, or was changed since the start, as it takes effect at the
+/// next; a page file on a volume that BitLocker encrypts is named all the same, as only that
+/// setting counts. Neither system can keep a whole process out of swap, so a program may accept
+/// encrypted swap where Linux offers a scope without it; locked pages stay out either way.
+/// Hibernation writes all memory to a disk, locked pages too: Windows's `hiberfil.sys` and the
+/// sleep image of macOS are not read here. Show a path through [`crate::displayable_os`].
 pub fn unencrypted_swap() -> Result<Vec<PathBuf>, SwapError> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         linux::unencrypted_under(std::path::Path::new("/"))
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        crate::os::unencrypted_swap()
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    )))]
     {
         Err(SwapError::Unsupported)
     }
+}
+
+/// Whether macOS's `vm.swapusage` reports swap that is not encrypted: `encrypted` is its
+/// `xsu_encrypted`, and a page size of 0 its report where there is no swap at all, which says
+/// unencrypted too.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const fn unencrypted_swap_reported(encrypted: bool, page_size: u32) -> bool {
+    !encrypted && page_size != 0
+}
+
+/// Whether a registry key written at `written` was written since Windows started, which `now`
+/// less the `running` milliseconds Windows has run gives; times in FILETIME's 100 ns.
+#[cfg(any(windows, test))]
+pub(crate) fn written_since_start(written: u64, now: u64, running: u64) -> bool {
+    /// A FILETIME counts 100 ns, 10,000 to a millisecond.
+    const PER_MILLISECOND: u64 = 10_000;
+    written > now.saturating_sub(running.saturating_mul(PER_MILLISECOND))
+}
+
+/// The page files a REG_MULTI_SZ value of Windows names, each as UTF-16: its strings end with a
+/// NUL, and a NUL follows the last. `ExistingPageFiles` names each as `\??\C:\pagefile.sys`, the
+/// prefix of the system's object names, and `PagingFiles` as `C:\pagefile.sys 0 0`, its sizes
+/// after it; both are taken off, and `?:` for a drive Windows chooses stays.
+#[cfg(any(windows, test, fuzzing))]
+pub(crate) fn page_files(multi: &[u16]) -> Vec<Vec<u16>> {
+    let space = u16::from(b' ');
+    let prefix: Vec<u16> = r"\??\".encode_utf16().collect();
+    multi
+        .split(|&unit| unit == 0)
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            let mut path = text.strip_prefix(prefix.as_slice()).unwrap_or(text);
+            // At most the two sizes, each a number after a space.
+            for _ in 0..2 {
+                if let Some(at) = path.iter().rposition(|&unit| unit == space)
+                    && path[at + 1..]
+                        .iter()
+                        .all(|&unit| (u16::from(b'0')..=u16::from(b'9')).contains(&unit))
+                    && at + 1 < path.len()
+                {
+                    path = &path[..at];
+                }
+            }
+            path.to_vec()
+        })
+        .collect()
 }
 
 /// Whether the control group of this process, or one above it, lets it use no swap now: cgroup
@@ -1041,13 +1109,81 @@ mod linux {
 mod tests {
     use super::*;
 
+    /// Every Mac encrypts its swap, so macOS names no area; a Windows page file is named by its
+    /// file, which ends in `.sys`. Linux and Android read `/proc/swaps`, which Android's SELinux
+    /// refuses to apps and to the shell: where this process cannot open it, the answer is
+    /// `Unreadable`.
     #[test]
-    fn swap_is_read_where_the_system_has_a_table() {
+    fn swap_is_read_where_the_system_says_what_it_is() {
         let found = unencrypted_swap();
-        if cfg!(any(target_os = "linux", target_os = "android")) {
-            assert_ne!(found, Err(SwapError::Unsupported));
+        let proc_swaps_closed = cfg!(any(target_os = "linux", target_os = "android"))
+            && std::fs::File::open("/proc/swaps").is_err();
+        if proc_swaps_closed {
+            assert_eq!(found, Err(SwapError::Unreadable));
+        } else if cfg!(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            windows
+        )) {
+            assert!(found.is_ok(), "{found:?}");
         } else {
             assert_eq!(found, Err(SwapError::Unsupported));
         }
+        if cfg!(target_os = "macos") {
+            assert_eq!(found, Ok(Vec::new()));
+        }
+        if cfg!(windows) {
+            for path in found.unwrap() {
+                let name = path.to_string_lossy().to_lowercase();
+                assert!(name.ends_with(".sys"), "{name}");
+            }
+        }
+    }
+
+    /// macOS names its swap files only where it reports swap there and unencrypted; no swap at
+    /// all, which reads unencrypted with a page size of 0, names none.
+    #[test]
+    fn mac_swap_is_named_only_where_there_is_swap_unencrypted() {
+        assert!(unencrypted_swap_reported(false, 4096));
+        assert!(!unencrypted_swap_reported(true, 4096));
+        assert!(!unencrypted_swap_reported(false, 0));
+        assert!(!unencrypted_swap_reported(true, 0));
+    }
+
+    /// A key written after the start counts as written since it, one written at or before it
+    /// does not, and an uptime longer than the time since the clock's origin puts the start at
+    /// its origin.
+    #[test]
+    fn a_write_after_the_start_is_since_the_start() {
+        let now = 134_000_000_000_000_000;
+        let running = 3_600_000;
+        let start = now - running * 10_000;
+        assert!(written_since_start(start + 1, now, running));
+        assert!(!written_since_start(start, now, running));
+        assert!(!written_since_start(start - 1, now, running));
+        assert!(written_since_start(1, 5, u64::MAX));
+        assert!(!written_since_start(0, 5, u64::MAX));
+    }
+
+    /// A page file is named without the prefix of object names or its sizes, as Windows writes
+    /// both values, a path with a space in it whole, and nothing for an empty value.
+    #[test]
+    fn page_files_are_named_as_paths() {
+        let wide = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+        let value = wide(
+            "\\??\\C:\\pagefile.sys\0D:\\swap files\\pagefile.sys 1024 4096\0?:\\pagefile.sys\0\0",
+        );
+        assert_eq!(
+            page_files(&value),
+            [
+                wide("C:\\pagefile.sys"),
+                wide("D:\\swap files\\pagefile.sys"),
+                wide("?:\\pagefile.sys"),
+            ]
+        );
+        assert!(page_files(&[0, 0]).is_empty());
+        assert_eq!(page_files(&wide("E:\\x 12\0\0")), [wide("E:\\x")]);
+        assert_eq!(page_files(&wide("E:\\ 12\0")), [wide("E:\\")]);
     }
 }
