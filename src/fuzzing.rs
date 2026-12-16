@@ -189,6 +189,19 @@ pub fn cgroup_memory_place(
     })
 }
 
+/// The ID that `id` maps to through `map`, the text of a `/proc/self/uid_map`, as `NotAdministrator`
+/// reads the IDs of a process that started in a user namespace of its own.
+#[cfg(target_os = "linux")]
+pub fn uid_map(map: &str, id: u32) -> Option<u32> {
+    crate::os::map_id(map, id)
+}
+
+/// The page files a REG_MULTI_SZ value of Windows names, as `unencrypted_swap` reads
+/// `ExistingPageFiles` and `PagingFiles`.
+pub fn page_files(multi: &[u16]) -> Vec<Vec<u16>> {
+    crate::swap::page_files(multi)
+}
+
 /// A worker's channel in memory: it reads `input` and keeps what is written.
 struct Stream<'a> {
     input: &'a [u8],
