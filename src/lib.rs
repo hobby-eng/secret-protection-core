@@ -78,4 +78,4 @@ pub use stack::{
 };
 pub use swap::{NoSwap, SwapError, restart_without_swap, swap_forbidden, unencrypted_swap};
 pub use terminal_filter::{TerminalFilter, TerminalStream};
-pub use worker::{Worker, WorkerError, serve};
+pub use worker::{CallEnd, Worker, WorkerError, serve};

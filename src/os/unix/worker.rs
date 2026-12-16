@@ -20,6 +20,7 @@ use std::sync::mpsc;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::child;
 use super::child::Child;
+use crate::worker::Until;
 
 /// The parent's end of a worker: the worker's standard input and output, and the process.
 pub(crate) struct WorkerProcess {
@@ -113,33 +114,33 @@ impl WorkerProcess {
         self.from = None;
     }
 
-    /// Runs `work`, whose every read and write keeps the deadline by itself. The clock decides at
-    /// the end too: an answer read past the deadline, which poll's steps of a millisecond let
-    /// through, is late all the same (see [`settled`]).
-    pub(crate) fn exchanging<T>(
+    /// Runs `work`, whose every read and write keeps the deadline and the cancel by itself. The
+    /// clock decides at the end too: an answer read past the deadline, which poll's steps of a
+    /// millisecond let through, is late all the same (see [`settled`]).
+    pub(crate) fn exchanging<'a, T>(
         &mut self,
-        deadline: Option<std::time::Instant>,
-        work: impl FnOnce(&mut Self, Option<std::time::Instant>) -> io::Result<T>,
+        until: Until<'a>,
+        work: impl FnOnce(&mut Self, Until<'a>) -> io::Result<T>,
     ) -> io::Result<T> {
-        let result = work(self, deadline);
-        settled(result, deadline, std::time::Instant::now())
+        let result = work(self, until);
+        settled(result, until.deadline, std::time::Instant::now())
     }
 
-    /// Reads all of `buffer` from the worker; with a `deadline`, fails with `TimedOut` once it
-    /// passes instead of waiting on.
+    /// Reads all of `buffer` from the worker; once the deadline passes or a cancel comes, fails
+    /// instead of waiting on, with `TimedOut` or the cancel's error.
     pub(crate) fn read_exact_until(
         &mut self,
         buffer: &mut [u8],
-        deadline: Option<std::time::Instant>,
+        until: Until<'_>,
     ) -> io::Result<()> {
         use std::io::Read;
         let from = self.from.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
-        let Some(deadline) = deadline else {
+        if until.unbounded() {
             return from.read_exact(buffer);
-        };
+        }
         let mut filled = 0;
         while filled < buffer.len() {
-            ready(from.as_raw_fd(), libc::POLLIN, deadline)?;
+            ready(from.as_raw_fd(), libc::POLLIN, until)?;
             match from.read(&mut buffer[filled..]) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
                 Ok(read) => filled += read,
@@ -150,21 +151,17 @@ impl WorkerProcess {
         Ok(())
     }
 
-    /// Writes all of `data` to the worker; with a `deadline`, as [`Self::read_exact_until`]. A
-    /// pipe that polls writable takes PIPE_BUF bytes without waiting, as does a socket with the
+    /// Writes all of `data` to the worker, ended early as [`Self::read_exact_until`] is. A pipe
+    /// that polls writable takes PIPE_BUF bytes without waiting, as does a socket with the
     /// system's usual buffer, so the data goes in such pieces.
-    pub(crate) fn write_all_until(
-        &mut self,
-        data: &[u8],
-        deadline: Option<std::time::Instant>,
-    ) -> io::Result<()> {
+    pub(crate) fn write_all_until(&mut self, data: &[u8], until: Until<'_>) -> io::Result<()> {
         use std::io::Write;
         let to = self.to.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
-        let Some(deadline) = deadline else {
+        if until.unbounded() {
             return to.write_all(data);
-        };
+        }
         for piece in data.chunks(libc::PIPE_BUF) {
-            ready(to.as_raw_fd(), libc::POLLOUT, deadline)?;
+            ready(to.as_raw_fd(), libc::POLLOUT, until)?;
             to.write_all(piece)?;
         }
         Ok(())
@@ -189,22 +186,23 @@ impl WorkerProcess {
 }
 
 /// Waits until `descriptor` is ready for `events`, or its other end is closed, failing with
-/// `TimedOut` once `deadline` passes.
-fn ready(
-    descriptor: libc::c_int,
-    events: libc::c_short,
-    deadline: std::time::Instant,
-) -> io::Result<()> {
+/// `TimedOut` once the deadline passes and with the cancel's error once a cancel comes, which it
+/// looks for between waits of [`crate::worker::CANCEL_LOOK`] at most, and after a signal that cut
+/// a wait short.
+fn ready(descriptor: libc::c_int, events: libc::c_short, until: Until<'_>) -> io::Result<()> {
     loop {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "the worker did not answer in time",
-            ));
+        // A deadline that has passed comes before a cancel, as everywhere the two meet.
+        let now = std::time::Instant::now();
+        if until.deadline.is_some_and(|deadline| now >= deadline) {
+            return Err(late());
         }
-        let millis =
-            libc::c_int::try_from(left.as_millis().saturating_add(1)).unwrap_or(libc::c_int::MAX);
+        if until.cancelled() {
+            return Err(crate::worker::cancelled());
+        }
+        // -1 waits without end, where nothing but the answer ends the wait.
+        let millis = until.next_look(now).map_or(-1, |wait| {
+            libc::c_int::try_from(wait.as_millis().saturating_add(1)).unwrap_or(libc::c_int::MAX)
+        });
         let mut entry = libc::pollfd {
             fd: descriptor,
             events,
@@ -236,14 +234,14 @@ fn channel() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok((reads.into(), writes.into()))
 }
 
-/// What an exchange that ended at `finished` gives: `TimedOut` once the deadline had passed, an
-/// answer and an error alike, else what the work gave. Windows decides the same way.
+/// What an exchange that ended at `finished` gives: `TimedOut` once the deadline had come, at it
+/// or after, an answer and an error alike, else what the work gave. Windows decides the same way.
 fn settled<T>(
     result: io::Result<T>,
     deadline: Option<std::time::Instant>,
     finished: std::time::Instant,
 ) -> io::Result<T> {
-    if deadline.is_some_and(|deadline| finished > deadline) {
+    if Until::new(deadline, None).late_at(finished) {
         return Err(late());
     }
     result
@@ -670,5 +668,94 @@ mod tests {
             kind(settled(broken(), None, late)),
             Err(io::ErrorKind::BrokenPipe)
         );
+    }
+
+    /// A cancel that comes once the answer was read whole leaves the answer as it was: the reads
+    /// look at the flag before each wait, and the end of an exchange ([`settled`]) at the clock
+    /// alone, so the call answers and keeps its worker. A process over two pipes stands in for the
+    /// worker, its number this process's own, which nothing here signals or waits for.
+    #[test]
+    fn a_cancel_after_the_whole_answer_leaves_it() -> io::Result<()> {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (reader, mut writer) = io::pipe()?;
+        let (to_reader, to_writer) = io::pipe()?;
+        drop(to_reader);
+        let (_, exited) = mpsc::sync_channel(1);
+        let mut process = WorkerProcess {
+            to: Some(File::from(OwnedFd::from(to_writer))),
+            from: Some(File::from(OwnedFd::from(reader))),
+            child: Child::Number(libc::pid_t::try_from(std::process::id()).unwrap()),
+            exited: std::sync::Mutex::new(exited),
+        };
+        writer.write_all(b"answer")?;
+        let flag = AtomicBool::new(false);
+        let until = Until::new(Some(Instant::now() + Duration::from_secs(60)), Some(&flag));
+        let answered = process.exchanging(until, |process, until| {
+            let mut answer = [0; 6];
+            process.read_exact_until(&mut answer, until)?;
+            flag.store(true, Ordering::SeqCst);
+            Ok(answer)
+        });
+        assert_eq!(&answered?, b"answer");
+        Ok(())
+    }
+
+    /// The deadline's own instant is late: an exchange that ends at it is `TimedOut`, as one
+    /// past it is.
+    #[test]
+    fn an_exchange_that_ends_at_the_deadline_is_late() {
+        let at = Instant::now();
+        let ended = settled(Ok(7), Some(at), at);
+        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    /// A wait on a channel that stays silent ends once its flag turns true, with the cancel's
+    /// error, well within two seconds; a deadline ends it with `TimedOut`, also where a cancel came
+    /// too; and a ready channel is ready while the flag is unset.
+    #[test]
+    fn a_wait_ends_at_a_cancel_and_not_before() -> io::Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (reader, mut writer) = io::pipe()?;
+        let flag = AtomicBool::new(false);
+        let started = Instant::now();
+        let waited = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(150));
+                flag.store(true, Ordering::SeqCst);
+            });
+            ready(
+                reader.as_raw_fd(),
+                libc::POLLIN,
+                Until::new(None, Some(&flag)),
+            )
+        });
+        let took = started.elapsed();
+        assert!(waited.is_err_and(|error| error.to_string() == "the call was cancelled"));
+        assert!(
+            took >= Duration::from_millis(150) && took < Duration::from_secs(2),
+            "{took:?}"
+        );
+        let unset = AtomicBool::new(false);
+        let soon = Some(Instant::now() + Duration::from_millis(60));
+        let timed = ready(
+            reader.as_raw_fd(),
+            libc::POLLIN,
+            Until::new(soon, Some(&unset)),
+        );
+        assert_eq!(timed.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let past = Instant::now();
+        let late = settled(
+            Err::<(), _>(crate::worker::cancelled()),
+            Some(past),
+            Instant::now(),
+        );
+        assert_eq!(late.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        std::io::Write::write_all(&mut writer, b"x")?;
+        ready(
+            reader.as_raw_fd(),
+            libc::POLLIN,
+            Until::new(None, Some(&unset)),
+        )
     }
 }

@@ -337,6 +337,8 @@ fn main() {
         #[cfg(unix)]
         Ok("kept") => return unix::kept(),
         #[cfg(unix)]
+        Ok("signalled") => return cancel::signalled(),
+        #[cfg(unix)]
         Ok("streamless") => return unix::streamless(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("on-a-terminal") => return unix::on_a_terminal(),
@@ -425,6 +427,23 @@ fn main() {
     run(
         "a call past its deadline fails at once and gives the worker up",
         a_call_past_its_deadline_gives_up,
+    );
+    run(
+        "a cancelled call sends nothing before its request and gives the worker up after",
+        cancel::a_cancelled_call_gives_the_worker_up,
+    );
+    run(
+        "a deadline that ends a call comes before a cancel",
+        cancel::a_deadline_comes_before_a_cancel,
+    );
+    run(
+        "a Ctrl+C a reading recorded cancels a call as the signal would",
+        cancel::a_recorded_ctrl_c_cancels_a_call,
+    );
+    #[cfg(unix)]
+    run(
+        "a SIGINT the program's handlers take cancels its call",
+        cancel::a_signal_cancels_a_call,
     );
     run(
         "a program that reaches the start of a worker before serve starts none",
@@ -1160,6 +1179,9 @@ fn a_worker_starts_from_a_protected_stack() {
     .unwrap();
     assert_eq!(run.value, b"cilbup");
 }
+
+#[path = "worker/cancel.rs"]
+mod cancel;
 
 #[cfg(all(
     target_os = "linux",

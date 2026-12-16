@@ -461,6 +461,8 @@ fn out_of_memory(bytes: usize) -> ! {
 mod unsupported {
     use std::io;
 
+    use crate::worker::Until;
+
     pub(crate) struct WorkerProcess {
         pub(crate) to: Option<io::Sink>,
         pub(crate) from: Option<io::Empty>,
@@ -480,29 +482,25 @@ mod unsupported {
             self.from = None;
         }
 
-        pub(crate) fn exchanging<T>(
+        pub(crate) fn exchanging<'a, T>(
             &mut self,
-            deadline: Option<std::time::Instant>,
-            work: impl FnOnce(&mut Self, Option<std::time::Instant>) -> io::Result<T>,
+            until: Until<'a>,
+            work: impl FnOnce(&mut Self, Until<'a>) -> io::Result<T>,
         ) -> io::Result<T> {
-            work(self, deadline)
+            work(self, until)
         }
 
         pub(crate) fn read_exact_until(
             &mut self,
             buffer: &mut [u8],
-            _deadline: Option<std::time::Instant>,
+            _until: Until<'_>,
         ) -> io::Result<()> {
             use std::io::Read;
             let from = self.from.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
             from.read_exact(buffer)
         }
 
-        pub(crate) fn write_all_until(
-            &mut self,
-            data: &[u8],
-            _deadline: Option<std::time::Instant>,
-        ) -> io::Result<()> {
+        pub(crate) fn write_all_until(&mut self, data: &[u8], _until: Until<'_>) -> io::Result<()> {
             use std::io::Write;
             let to = self.to.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
             to.write_all(data)
