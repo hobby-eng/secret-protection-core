@@ -7,7 +7,7 @@ use std::io;
 use std::mem::{offset_of, size_of};
 use std::slice;
 
-use windows_sys::Win32::Foundation::{STATUS_INFO_LENGTH_MISMATCH, STATUS_SUCCESS};
+use windows_sys::Win32::Foundation::{HANDLE, STATUS_INFO_LENGTH_MISMATCH, STATUS_SUCCESS};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows_sys::Win32::System::WindowsProgramming::{
@@ -100,6 +100,87 @@ pub(super) fn inventory(process: u32, caller: Option<u32>) -> io::Result<Vec<u32
     Err(io::ErrorKind::FileTooLarge.into())
 }
 
+/// NtGetNextThread of ntdll (Windows Vista on): the thread of a process after the one given, or its
+/// first after none, opened with the access asked.
+type NextThread = unsafe extern "system" fn(HANDLE, HANDLE, u32, u32, u32, *mut HANDLE) -> i32;
+
+/// The IDs of this process's threads, ascending, with the caller's among them, walked through the
+/// handles that NtGetNextThread opens to them one after another, each with only
+/// THREAD_QUERY_LIMITED_INFORMATION, which the threads' access lists grant their owner: the census of
+/// an ordinary process once its token is low, which the kernel's inventory then refuses. A thread
+/// whose access list refuses that right is passed over, and the walk tells nothing of it, so the
+/// second pass of `inspect_threads` holds the walk to the threads it pinned before; a thread that
+/// starts during the walk may be missed as by any snapshot.
+pub(super) fn own_ids_by_handles() -> io::Result<Vec<u32>> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::STATUS_NO_MORE_ENTRIES;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetThreadId, THREAD_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: ntdll is loaded for the lifetime of the process; the lookup takes no ownership.
+    let module = unsafe { GetModuleHandleW(w!("ntdll.dll")) };
+    if module.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: ntdll exports NtGetNextThread with the NextThread signature from Windows Vista on;
+    // resolved at run time, so that a system without it answers an error.
+    let next: NextThread = unsafe {
+        let entry = GetProcAddress(module, c"NtGetNextThread".as_ptr().cast())
+            .ok_or_else(io::Error::last_os_error)?;
+        std::mem::transmute(entry)
+    };
+    // SAFETY: the ID of the calling thread.
+    let caller = unsafe { GetCurrentThreadId() };
+    let mut ids = Vec::new();
+    let mut current: Option<OwnedHandle> = None;
+    loop {
+        let after = current
+            .as_ref()
+            .map_or(std::ptr::null_mut(), |thread| thread.as_raw_handle().cast());
+        let mut found = std::ptr::null_mut();
+        // SAFETY: the pseudo handle of this process, a thread handle this walk owns or none, and
+        // a place for the new handle, which only a success fills.
+        let status = unsafe {
+            next(
+                GetCurrentProcess(),
+                after,
+                THREAD_QUERY_LIMITED_INFORMATION,
+                0,
+                0,
+                &mut found,
+            )
+        };
+        if status == STATUS_NO_MORE_ENTRIES {
+            break;
+        }
+        if status != STATUS_SUCCESS {
+            return Err(io::Error::other(format!(
+                "NtGetNextThread status {status:#x}"
+            )));
+        }
+        // SAFETY: the call succeeded and handed this walk the one handle it opened.
+        let thread = unsafe { OwnedHandle::from_raw_handle(found.cast()) };
+        // SAFETY: the handle is open with THREAD_QUERY_LIMITED_INFORMATION, which the call needs.
+        let id = unsafe { GetThreadId(thread.as_raw_handle().cast()) };
+        if id == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if ids.len() == MAX_THREADS {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        ids.push(id);
+        current = Some(thread);
+    }
+    ids.sort_unstable();
+    let whole =
+        ids.binary_search(&caller).is_ok() && !ids.windows(2).any(|pair| pair[0] == pair[1]);
+    if whole {
+        Ok(ids)
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
+}
+
 /// Read the serving thread through its pseudo handle and a live sibling through the
 /// handle acquired before hardening. A live thread still owns its ID. If the old
 /// handle has become signalled, the caller checks the current object afresh.
@@ -180,12 +261,15 @@ fn own_threads(mut remaining: &[u8], process: u32, caller: Option<u32>) -> Optio
 mod tests {
     use super::*;
 
+    /// An ordinary process, isolated with a sibling thread, confirms its threads low: once its
+    /// token is low and the kernel's inventory may refuse it, the walk through its threads' handles
+    /// lists them, the sibling and the caller among them. The primary token reads low apart.
     #[test]
-    fn standalone_integrity_requires_a_complete_thread_list() {
+    fn an_ordinary_process_confirms_its_threads_low() {
         // Isolate a fresh test process: the primary token change affects every thread.
         const ROLE: &str = "SPC_TEST_THREAD_INVENTORY";
         const TEST: &str =
-            "os::windows::threads::tests::standalone_integrity_requires_a_complete_thread_list";
+            "os::windows::threads::tests::an_ordinary_process_confirms_its_threads_low";
         if std::env::var_os(ROLE).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST, "--nocapture"])
@@ -209,20 +293,13 @@ mod tests {
         });
         let id = ids.recv().unwrap();
         assert!(current_ids().unwrap().contains(&id));
+        assert!(own_ids_by_handles().unwrap().contains(&id));
         let report = crate::Isolation::enter();
-        match current_ids() {
-            Ok(observed) => {
-                assert!(observed.contains(&id));
-                assert!(report.low_integrity, "{report:?}");
-            }
-            Err(_) => {
-                assert_eq!(
-                    report.outcome(crate::Protection::LowIntegrity),
-                    crate::Outcome::Unknown
-                );
-                assert!(report.require(&[crate::Protection::LowIntegrity]).is_err());
-            }
-        }
+        let walked = own_ids_by_handles().unwrap();
+        assert!(walked.contains(&id), "{walked:?}");
+        assert!(report.primary_low_integrity, "{report:?}");
+        assert!(report.low_integrity, "{report:?}");
+        assert!(report.require(&[crate::Protection::LowIntegrity]).is_ok());
         finish.send(()).unwrap();
         sibling.join().unwrap();
     }
@@ -316,6 +393,11 @@ mod tests {
         sibling.join().unwrap();
         assert_eq!(report.outcome(Protection::LowIntegrity), Outcome::Refused);
         assert!(report.require(&[Protection::LowIntegrity]).is_err());
+        // The primary token is low all the same: the impersonating thread does not follow it.
+        assert_eq!(
+            report.outcome(Protection::PrimaryLowIntegrity),
+            Outcome::Confirmed
+        );
     }
 
     #[test]
