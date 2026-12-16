@@ -496,7 +496,7 @@ pub struct Isolation {
     pub memory_locked: bool,
     /// No other program can be started, which would carry a secret out in its command line or
     /// input: on Linux and Android the filter refuses `execve`, on Windows the child-process
-    /// policy holds. macOS reports unknown after sandbox entry and refused if entry failed.
+    /// policy holds; on macOS the sandbox answers that it refuses a new program and a fork.
     pub no_new_programs: bool,
     /// Windows confirmed its extension-point and image-load policies, and the crate set the
     /// default DLL search to the application directory and System32. The application directory
