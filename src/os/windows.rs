@@ -10,6 +10,7 @@
 )]
 
 mod awake;
+mod capture;
 mod census;
 mod console;
 mod folder;
@@ -18,6 +19,7 @@ mod place;
 mod signals;
 mod swap;
 mod threads;
+mod user32;
 mod worker;
 
 use std::collections::BTreeMap;
@@ -80,6 +82,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::core::{PCWSTR, w};
 
 pub(crate) use awake::Awake;
+pub(crate) use capture::exclude_from_capture;
 pub(crate) use census::{close_inherited, open_channels};
 pub(crate) use console::{
     HiddenTerminal, SavedTerminal, console_acts_on_sequences, handlers_done, input_bytes,

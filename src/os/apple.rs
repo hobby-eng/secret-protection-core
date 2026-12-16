@@ -655,7 +655,11 @@ mod macos {
 #[cfg(target_os = "macos")]
 mod awake;
 #[cfg(target_os = "macos")]
+mod capture;
+#[cfg(target_os = "macos")]
 pub(crate) use awake::Awake;
+#[cfg(target_os = "macos")]
+pub(crate) use capture::exclude_from_capture;
 #[cfg(target_os = "macos")]
 mod acl;
 #[cfg(target_os = "macos")]

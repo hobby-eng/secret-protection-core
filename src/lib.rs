@@ -28,6 +28,7 @@ mod signals;
 mod stack;
 mod swap;
 mod terminal_filter;
+mod window;
 mod worker;
 
 pub use awake::KeepAwake;
@@ -78,6 +79,7 @@ pub use stack::{
 };
 pub use swap::{NoSwap, SwapError, restart_without_swap, swap_forbidden, unencrypted_swap};
 pub use terminal_filter::{TerminalFilter, TerminalStream};
+pub use window::{CaptureExclusion, exclude_from_capture};
 pub use worker::{CallEnd, Worker, WorkerError, serve};
 
 #[cfg(test)]
