@@ -2,9 +2,10 @@
 channel = "1.100.1"
 profile = "minimal"
 # The browser build, every system this crate supports (macOS on Apple silicon and on Intel, Windows
-# with GNU, mobile), and two 32-bit Linux targets kept as tests, not as supported platforms:
-# ARMv5 for clippy on Linux without this crate's seccomp filter, and i686, whose tests CI runs on
-# its x86-64 runner for the 32-bit sizes.
+# with GNU, mobile), and three targets kept as tests, not as supported platforms: ARMv5 for clippy
+# on Linux without this crate's seccomp filter; i686, whose tests CI runs on its x86-64 runner for
+# the 32-bit sizes; and x86-64 Android, whose tests CI runs in an emulator with the runner's KVM,
+# for what Android does at run time, which an ARM64 emulator cannot show on an x86-64 runner.
 targets = [
   "wasm32-unknown-unknown",
   "i686-unknown-linux-gnu",
@@ -15,5 +16,6 @@ targets = [
   "aarch64-apple-ios-sim",
   "aarch64-linux-android",
   "armv5te-unknown-linux-gnueabi",
+  "x86_64-linux-android",
 ]
 components = ["rustfmt", "clippy"]
