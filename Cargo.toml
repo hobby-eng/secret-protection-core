@@ -18,6 +18,8 @@ nfkd = ["dep:unicode-normalization"]
 [dependencies]
 # Wiping secret bytes with writes the compiler keeps.
 zeroize = "1.9.2"
+# Comparing secret bytes in a time that does not tell where they differ (`equal_bytes`).
+subtle = { version = "2.6.1", default-features = false }
 # The decompositions and combining classes of `Nfkd`, with the feature `nfkd`.
 unicode-normalization = { version = "0.1.26", default-features = false, optional = true }
 

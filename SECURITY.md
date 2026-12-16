@@ -12,6 +12,8 @@ On normal destruction in the owning process, the library wipes its buffers. A `S
 
 `ZeroingAllocator` wipes the blocks a program frees. Memory that is never freed, such as the standard library's static buffer behind `io::stdin()`, and blocks still held at an abort stay as they are; `read_secret_line` reads standard input without that buffer.
 
+`equal_bytes` compares a typed code, a tag or a checksum with the one expected in a time that does not tell where they differ, a best effort of the `subtle` crate's; the lengths it compares are no secret, and what the program does with the answer is its own.
+
 A continuing Unix child must discard any references it borrowed before `fork`. An inherited buffer owner detects the fork on a fresh byte access and aborts. A previously borrowed slice has no such check. Keep the process from forking while any thread is running on a protected stack. [Memory and fork behavior](docs/TECHNICAL.md#a-secrets-pages)
 
 ## Process and worker boundaries

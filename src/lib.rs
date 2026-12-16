@@ -8,6 +8,7 @@ mod awake;
 mod channels;
 #[cfg(any(unix, windows))]
 mod command;
+mod compare;
 mod display;
 #[cfg(all(feature = "fault-injection", any(unix, windows)))]
 pub mod fault_injection;
@@ -36,6 +37,7 @@ pub use channels::{
 };
 #[cfg(any(unix, windows))]
 pub use command::{CommandEnd, own_program, run_passing_stop_signals};
+pub use compare::equal_bytes;
 pub use display::{displayable, displayable_os, undisplayable};
 pub use files::{
     PublishError, StagedFolder, new_private_file, new_private_folder, publish_new_file,

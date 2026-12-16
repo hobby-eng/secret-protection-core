@@ -30,7 +30,6 @@ Other changes:
   outcome, which reads `Unknown` where the threads cannot be listed.
 - `WorkArea::wipe`, which zeroes the whole area in place between uses.
 - A check that [the API description](API.md) names every public item.
-- Proposed: a constant-time comparison of bytes (`equal_bytes`, on the `subtle` crate).
 
 ## Later
 
