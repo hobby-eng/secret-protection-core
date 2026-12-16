@@ -109,6 +109,8 @@ fn main() {
         #[cfg(windows)]
         Ok("wide-limited-windows") => windows::wide_limited_role(),
         #[cfg(windows)]
+        Ok("session-end") => windows::session_end_role(),
+        #[cfg(windows)]
         Ok("console-keys") => console::console_keys_role(),
         #[cfg(unix)]
         Ok("stop-signals") => stopping::stop_signals_role(),
@@ -315,8 +317,13 @@ fn roles_of_0_4_0() {
 }
 
 /// The roles of what 0.5.0 adds: IDs in a user namespace, a memory limit past 64 GiB, a program
-/// with a window, and a window left out of captures.
+/// with a window, a window left out of captures, and the end of a Windows session.
 fn roles_of_0_5_0() {
+    #[cfg(windows)]
+    run(
+        "the end of the session is a stop signal the program cleans up after",
+        windows::the_end_of_the_session_is_a_stop_signal,
+    );
     #[cfg(any(windows, target_os = "macos"))]
     run(
         "a window is left out of captures, and what is no window of the main thread is refused",

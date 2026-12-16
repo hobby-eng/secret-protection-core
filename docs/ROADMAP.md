@@ -2,14 +2,6 @@
 
 What is planned, in rough order. Done items move to the [changelog](../CHANGELOG.md).
 
-## 0.5.0
-
-A program with a window on Windows or macOS cannot enter the full isolation: it would shut the
-window's file dialogs, drops and clipboard. Such a window gets these protections of its own:
-
-- Windows end-of-session messages (`WM_QUERYENDSESSION`, `WM_ENDSESSION`), so that a protected
-  process wipes its secrets and ends cleanly at sign-out or shutdown.
-
 ## Later
 
 More platform tests on macOS and Windows, and runtime tests on Android and iOS.
