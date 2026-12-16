@@ -43,9 +43,16 @@ pub extern "C" fn __asan_default_options() -> *const std::ffi::c_char {
     c"detect_leaks=0".as_ptr()
 }
 
+/// Whether a user ID of this process was root's when it started, before any isolation could put
+/// it in a user namespace whose IDs read 65534.
+#[cfg(unix)]
+static ROOT_AT_START: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 fn main() {
     #[cfg(target_os = "linux")]
     support::first_user_namespace();
+    #[cfg(unix)]
+    ROOT_AT_START.get_or_init(root);
     let role = std::env::var(ROLE);
     #[cfg(all(
         target_os = "linux",
@@ -113,6 +120,8 @@ fn main() {
         Ok("limited") => linux::limited_role(),
         #[cfg(target_os = "linux")]
         Ok("wide-limited") => linux::wide_limited_role(),
+        #[cfg(target_os = "linux")]
+        Ok("mapped-root") => linux::mapped_root_role(),
         #[cfg(target_os = "linux")]
         Ok("in-user-namespace") => linux::in_user_namespace_role(),
         #[cfg(not(target_arch = "wasm32"))]
@@ -301,8 +310,16 @@ fn roles_of_0_4_0() {
     });
 }
 
-/// The roles of what 0.5.0 adds: a memory limit past 64 GiB.
+/// The roles of what 0.5.0 adds: IDs in a user namespace, and a memory limit past 64 GiB.
 fn roles_of_0_5_0() {
+    #[cfg(target_os = "linux")]
+    run(
+        "IDs that map to root's only inside a user namespace are no root's",
+        || {
+            let output = child("mapped-root").wait_with_output().unwrap();
+            support::role_ended("mapped-root", output.status, &output.stderr);
+        },
+    );
     #[cfg(any(target_os = "linux", windows))]
     run(
         "a memory limit past 64 GiB reaches the system whole",
@@ -943,6 +960,99 @@ fn threads_and_a_work_area_still_work() {
     assert!(area.as_slice().iter().all(|&byte| byte == 7));
 }
 
+/// Whether a user ID of this process is root's: real, effective and saved, on Linux the ID each
+/// maps to outside a user namespace whose parent is the first, through its `uid_map`.
+#[cfg(unix)]
+fn root() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let (mut real, mut effective, mut saved) = (0, 0, 0);
+        // SAFETY: getresuid writes the three IDs, which live for the call.
+        let read = unsafe { libc::getresuid(&mut real, &mut effective, &mut saved) };
+        assert_eq!(read, 0);
+        // A namespace that maps its IDs: the first, or one whose map names the ID outside.
+        let map = std::fs::read_to_string("/proc/self/uid_map").unwrap_or_default();
+        let outside = |id: libc::uid_t| {
+            map.lines()
+                .filter_map(|line| {
+                    let numbers: Vec<u64> = line
+                        .split_whitespace()
+                        .filter_map(|word| word.parse().ok())
+                        .collect();
+                    let &[inside, outside, count] = numbers.as_slice() else {
+                        return None;
+                    };
+                    let offset = u64::from(id).checked_sub(inside)?;
+                    (offset < count).then_some(outside + offset)
+                })
+                .next()
+        };
+        [real, effective, saved]
+            .into_iter()
+            .any(|id| outside(id).unwrap_or(u64::from(id)) == 0)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: proc_bsdinfo holds integers, for which zero bytes are a value; the call writes
+        // at most the size given.
+        let ids = unsafe {
+            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+            let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+            let got = libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&raw mut info).cast(),
+                size,
+            );
+            assert_eq!(got, size);
+            [info.pbi_ruid, info.pbi_uid, info.pbi_svuid]
+        };
+        ids.contains(&0)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    // SAFETY: getuid and geteuid take nothing and cannot fail.
+    unsafe {
+        libc::getuid() == 0 || libc::geteuid() == 0
+    }
+}
+
+/// `not_administrator` reads as the process started: on Unix whether a user ID was 0, as the test
+/// read them before any isolation; on Windows refused where the token is elevated, as on the CI
+/// runners, whose user is an administrator without UAC, or the administrators' group is enabled,
+/// as the test asks Windows itself, else confirmed; never unknown.
+pub(crate) fn expect_no_administrator(isolation: Isolation) {
+    use secret_protection_core::{Outcome, Protection};
+    let outcome = isolation.outcome(Protection::NotAdministrator);
+    // Where the process started in a namespace whose parent is not the first, its IDs map to
+    // nothing it can read.
+    #[cfg(target_os = "linux")]
+    if !support::first_user_namespace() && outcome == Outcome::Unknown {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let root = *ROOT_AT_START.get().unwrap();
+        let expected = if root {
+            Outcome::Refused
+        } else {
+            Outcome::Confirmed
+        };
+        assert_eq!(outcome, expected, "{isolation:?}");
+    }
+    #[cfg(windows)]
+    {
+        let expected = if windows::elevated() || windows::administrators_enabled() {
+            Outcome::Refused
+        } else {
+            Outcome::Confirmed
+        };
+        assert_eq!(outcome, expected, "{isolation:?}");
+    }
+    #[cfg(not(any(unix, windows)))]
+    assert_eq!(outcome, Outcome::Unsupported);
+}
+
 /// What a process of one thread reports.
 fn expect_whole_process(isolation: Isolation) {
     // The live answer agrees with what isolation found.
@@ -959,6 +1069,7 @@ fn expect_whole_process(isolation: Isolation) {
     );
     #[cfg(target_os = "linux")]
     linux::expect_whole_process(isolation);
+    expect_no_administrator(isolation);
     #[cfg(target_os = "macos")]
     assert!(
         isolation.no_core_dumps
@@ -968,10 +1079,13 @@ fn expect_whole_process(isolation: Isolation) {
         "{isolation:?}"
     );
     // Error reports keep stacks and registers, and low integrity still writes where a low label
-    // allows: both stay false on Windows.
+    // allows: both stay false on Windows. The heap is left out of the reports, as read back.
     #[cfg(windows)]
     assert!(
-        isolation.no_memory_reading && !isolation.no_core_dumps && !isolation.no_file_changes,
+        isolation.no_memory_reading
+            && !isolation.no_core_dumps
+            && !isolation.no_file_changes
+            && isolation.no_heap_in_reports,
         "{isolation:?}"
     );
     // What Windows applies besides, each read back; and no program starts any more.

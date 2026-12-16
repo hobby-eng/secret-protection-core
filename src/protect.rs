@@ -444,8 +444,8 @@ impl fmt::Debug for WorkArea {
 pub struct Isolation {
     /// On Unix a crash writes no core dump: RLIMIT_CORE is 0, and on Linux and Android the process
     /// is not dumpable, which a pipe in `core_pattern` respects too. Not offered on Windows, whose
-    /// error reports still hold the threads' stacks and registers; [`Isolation::enter`] asks them
-    /// to leave out the heap, which Windows does not let it read back.
+    /// error reports still hold the threads' stacks and registers; there
+    /// [`Isolation::no_heap_in_reports`] says what is left out.
     pub no_core_dumps: bool,
     /// The platform confirmed its restrictions on new access to the process's memory. On
     /// Windows the check covers current process and thread access controls and debugger status.
@@ -510,10 +510,6 @@ pub struct Isolation {
     /// of every thread of the process, as it listed them. A later impersonation can change a
     /// thread's rights.
     pub low_integrity: bool,
-    /// Windows read low integrity or below on the primary token, which the threads that do not
-    /// impersonate follow: known where the threads cannot be listed too, but no answer for a
-    /// thread that impersonates, which [`Isolation::low_integrity`] checks.
-    pub primary_low_integrity: bool,
     /// This call granted the folders `enter_with_folders` was given: new files and folders can
     /// be made, written, renamed and removed beneath them, on Linux also linked, and no file
     /// changes anywhere else (Linux with Landlock, and macOS); on Windows the process is low and
@@ -526,6 +522,28 @@ pub struct Isolation {
     /// The process has no controlling terminal: `/dev/tty` does not open for it
     /// ([`Options::leave_terminal`], Linux and macOS).
     pub no_controlling_terminal: bool,
+    /// Windows read low integrity or below on the primary token, which the threads that do not
+    /// impersonate follow, and on the calling thread's effective token: known where the threads
+    /// cannot be listed too. It reaches the calling thread and those it starts, not every thread
+    /// ([`Reach::Thread`]): no answer for another thread that impersonates, which
+    /// [`Isolation::low_integrity`] checks.
+    pub primary_low_integrity: bool,
+    /// Windows Error Reporting leaves the heap out of the reports of a crash of the process, as
+    /// its flags read back (Windows). A report still holds the stacks and the registers of the
+    /// threads, and the pages a secret's buffer left out of reports stay out of it either way. A
+    /// full dump that an administrator asks of `LocalDumps`, or a postmortem debugger, still takes
+    /// the whole memory.
+    pub no_heap_in_reports: bool,
+    /// The process does not run as root or as an administrator, a refusal that a program makes by
+    /// requiring it: on Unix no user ID of its is 0, the real, the effective, and on Linux,
+    /// Android and macOS the saved one; on Linux the IDs of the first user namespace, to which a
+    /// namespace of its own, as Flatpak's, maps them through `/proc/self/uid_map`, the namespace
+    /// above taken for the first where it is another, which the kernel does not show; unknown where
+    /// they do not map, but for a reading made in the first namespace before, as at a first
+    /// isolation, which stands. On Windows the token is not elevated, and the group of
+    /// administrators is not enabled in the token the calling thread acts with, whose reach is
+    /// that thread. Capabilities of a Linux process are no user ID.
+    pub not_administrator: bool,
     /// What became of each protection, by its place in [`Protection::ALL`].
     outcomes: [Outcome; Protection::COUNT],
     /// Which protections reach every thread of the process.
@@ -737,10 +755,12 @@ impl Findings {
             no_planted_libraries: has(Protection::NoPlantedLibraries),
             desktop_restricted: has(Protection::DesktopRestricted),
             low_integrity: has(Protection::LowIntegrity),
-            primary_low_integrity: has(Protection::PrimaryLowIntegrity),
             folder_writes: has(Protection::FolderWrites),
             memory_limited: has(Protection::MemoryLimited),
             no_controlling_terminal: has(Protection::NoControllingTerminal),
+            primary_low_integrity: has(Protection::PrimaryLowIntegrity),
+            no_heap_in_reports: has(Protection::NoHeapInReports),
+            not_administrator: has(Protection::NotAdministrator),
             outcomes: self.outcomes,
             process_wide: self.process_wide,
         }

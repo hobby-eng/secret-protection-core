@@ -292,6 +292,56 @@ impl Early {
     }
 }
 
+/// Clears the dumpable flag, which keeps core dumps of the process from a pipe in `core_pattern`
+/// and other processes of the user from its memory, but makes xdg-desktop-portal refuse the
+/// process; [`dumpable`] reads what became of it.
+fn give_up_dumpable() {
+    // SAFETY: PR_SET_DUMPABLE takes integers and touches no memory of this process.
+    unsafe {
+        libc::prctl(
+            libc::PR_SET_DUMPABLE,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+        )
+    };
+}
+
+/// Whether the process is dumpable now.
+fn dumpable() -> bool {
+    // SAFETY: PR_GET_DUMPABLE takes no pointer and returns the flag.
+    let flag = unsafe {
+        libc::prctl(
+            libc::PR_GET_DUMPABLE,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+        )
+    };
+    flag != 0
+}
+
+/// Records `NoCoreDumps` and `NoMemoryReading` from the core-dump limit and the dumpable flag as
+/// they read back, and from the process's tracer.
+fn record_dumps_and_reading(found: &mut Findings, core_limit: bool, dumpable: bool) {
+    // A pipe in core_pattern, as systemd-coredump and apport use, ignores RLIMIT_CORE: there
+    // only a process that is not dumpable keeps a crash off the disk.
+    found.check(Protection::NoCoreDumps, core_limit && !dumpable, true);
+    // A tracer attached before the call keeps reading, whatever the flag says. One outside
+    // the PID namespace of /proc shows as none there, and in a user namespace its user owns any
+    // process of that user may attach.
+    let reading = match (dumpable, traced()) {
+        (false, Some(false)) if tracers_show() && started_in_first_user_namespace() => {
+            Outcome::Confirmed
+        }
+        (false, Some(false) | None) => Outcome::Unknown,
+        _ => Outcome::Refused,
+    };
+    found.set(Protection::NoMemoryReading, reading, true);
+}
+
 pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder]) -> Isolation {
     use Protection as P;
     use std::os::fd::AsFd;
@@ -317,29 +367,13 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
     // Before the user namespace: once in one, every process of the user holds CAP_SYS_PTRACE
     // there, which passes Yama, and only a cleared dumpable flag still keeps it out.
     let core_limit = super::unix::forbid_core_dumps();
-    // SAFETY: PR_SET_DUMPABLE takes integers and touches no memory of this process. Once the
-    // filter holds, it refuses this call, and the flag stays 0.
-    unsafe {
-        libc::prctl(
-            libc::PR_SET_DUMPABLE,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-        )
-    };
+    // Read before the filter, which leaves the call alone, as a matter of order only.
+    let not_root = super::unix::not_root();
+    // Once the filter holds, it refuses this call, and the flag stays 0.
+    give_up_dumpable();
     // A host policy can refuse that call: without the flag read back as cleared, no namespace.
     #[cfg(target_os = "linux")]
-    // SAFETY: PR_GET_DUMPABLE takes no pointer and returns the flag.
-    let undumpable = unsafe {
-        libc::prctl(
-            libc::PR_GET_DUMPABLE,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-        )
-    } == 0;
+    let undumpable = !dumpable();
     #[cfg(target_os = "linux")]
     let empty_network = whole_process && undumpable && enter_own_namespaces() && network_empty();
     let speculation = limit_speculation();
@@ -375,33 +409,12 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
     let layer_wide = whole_process || restricted.layer_synced;
     let layered = layer_bits(held) & seccomp::LAYER != 0;
     let folders_held = held.is_some_and(|rules| rules & seccomp::FOLDERS != 0);
-    // SAFETY: PR_GET_DUMPABLE takes no pointer and returns the flag.
-    let dumpable = unsafe {
-        libc::prctl(
-            libc::PR_GET_DUMPABLE,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-        )
-    } != 0;
+    let dumpable = dumpable();
     let self_only =
         held.is_some_and(|rules| rules & seccomp::SIGNALS != 0) && seccomp::names_this_process();
     let mut found = Findings::new();
-    // A pipe in core_pattern, as systemd-coredump and apport use, ignores RLIMIT_CORE: there
-    // only a process that is not dumpable keeps a crash off the disk.
-    found.check(P::NoCoreDumps, core_limit && !dumpable, true);
-    // A tracer attached before the call keeps reading, whatever the flag says. One outside
-    // the PID namespace of /proc shows as none there, and in a user namespace its user owns any
-    // process of that user may attach.
-    let reading = match (dumpable, traced()) {
-        (false, Some(false)) if tracers_show() && started_in_first_user_namespace() => {
-            Outcome::Confirmed
-        }
-        (false, Some(false) | None) => Outcome::Unknown,
-        _ => Outcome::Refused,
-    };
-    found.set(P::NoMemoryReading, reading, true);
+    record_dumps_and_reading(&mut found, core_limit, dumpable);
+    found.set(P::NotAdministrator, not_root, true);
     let filter = held.is_some();
     found.set(
         P::NoNewSockets,
@@ -1119,6 +1132,12 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
             "RLIMIT_CORE reads back 0, and the process is not dumpable"
         }
         (P::NoCoreDumps, O::Refused) => "RLIMIT_CORE or the dumpable flag did not read back",
+        (P::NotAdministrator, O::Confirmed | O::Refused) => {
+            return super::unix::root_evidence(outcome);
+        }
+        (P::NotAdministrator, O::Unknown) => {
+            "the user IDs could not be read, or only in a user namespace other than the first"
+        }
         (P::NoMemoryReading, O::Confirmed) => "not dumpable, and no thread has a tracer",
         (P::NoMemoryReading, O::Refused) => "the process is dumpable, or a thread has a tracer",
         (P::NoMemoryReading, O::Unknown) => {

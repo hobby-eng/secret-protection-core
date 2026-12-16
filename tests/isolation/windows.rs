@@ -188,6 +188,57 @@ pub(super) fn an_impersonating_sibling_keeps_its_own_integrity() {
     assert!(report.primary_low_integrity, "{report:?}");
 }
 
+/// Whether this process's token is elevated, as Windows reports it.
+pub(super) fn elevated() -> bool {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token = ptr::null_mut();
+    // SAFETY: opens this process's token for reading; owned and closed below.
+    let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+    assert_ne!(opened, 0);
+    // SAFETY: the call above handed over the one handle it opened.
+    let token = unsafe { OwnedHandle::from_raw_handle(token.cast()) };
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut length = 0;
+    // SAFETY: the call writes at most the structure given, and the length it needed.
+    let read = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle().cast(),
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut length,
+        )
+    };
+    assert_ne!(read, 0);
+    elevation.TokenIsElevated != 0
+}
+
+/// Whether the administrators' group is enabled in the token this thread acts with, AppContainer
+/// tokens included, asked apart from the crate.
+pub(super) fn administrators_enabled() -> bool {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows_sys::Win32::Security::CheckTokenMembershipEx;
+    use windows_sys::core::w;
+    let mut administrators = ptr::null_mut();
+    let mut member = 0;
+    // SAFETY: the string is NUL-terminated; the call allocates the SID, freed below. A null token
+    // stands for the thread's; flags 1 and 2, CTMF_INCLUDE_APPCONTAINER and CTMF_INCLUDE_LPAC; the
+    // call writes one BOOL.
+    let read = unsafe {
+        ConvertStringSidToSidW(w!("S-1-5-32-544"), &mut administrators) != 0
+            && CheckTokenMembershipEx(ptr::null_mut(), administrators, 1 | 2, &mut member) != 0
+    };
+    // SAFETY: frees the SID the conversion allocated, once.
+    unsafe { LocalFree(administrators) };
+    assert!(read);
+    member != 0
+}
+
 pub(super) fn primary_is_low() -> bool {
     use std::os::windows::io::AsRawHandle;
     token_label_rid(query_own_token(false).as_raw_handle().cast()) <= 4096
