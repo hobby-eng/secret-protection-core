@@ -62,6 +62,18 @@ pub(super) fn cannot_be_opened(pid: u32) {
     assert!(threads >= 3, "{threads} threads");
 }
 
+/// The process's own access list, as the window's entry sets it, refuses to open it for reading
+/// its memory, as it refuses another program of the user, once the debug privilege is gone.
+pub(super) fn own_memory_closed() {
+    drop_debug_privilege();
+    // SAFETY: GetCurrentProcessId takes nothing.
+    let pid = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessId() };
+    // SAFETY: each call opens this process's object, inheriting no handle.
+    expect_refused("the process", &[PROCESS_VM_READ], |access| unsafe {
+        OpenProcess(access, 0, pid)
+    });
+}
+
 /// Removes the debug privilege from this test's own token. A program that holds it opens every
 /// process and thread whatever its access list, which the isolation does not cover, and the
 /// test runner of a CI machine may hold it.

@@ -1,4 +1,5 @@
-// long: pages, access lists, mitigations and integrity of one Windows process, read whole.
+// long: pages, access lists, mitigations, integrity, the administrators' check and error reports
+// of one Windows process, and the window's keeping of them, read whole.
 //! Windows allocations use `VirtualAlloc`. Each region records whether `VirtualLock` and
 //! registration with Windows Error Reporting succeeded. This module also implements process
 //! isolation and console output.
@@ -352,14 +353,110 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
         }
         _ => Outcome::Refused,
     };
-    // Once the token is low, Windows may refuse the process the kernel's inventory: it then walks
-    // its threads through handles it opens to them.
     let Ok(report) = enter_with_census(options, granted, |_| {
-        Ok::<_, std::convert::Infallible>(
-            (threads::current_ids().or_else(|_| threads::own_ids_by_handles())).ok(),
-        )
+        Ok::<_, std::convert::Infallible>(own_census())
     });
     report
+}
+
+/// The threads of a process of its own, from the kernel's inventory; once its token is low,
+/// Windows may refuse that, and it walks its threads through handles it opens to them.
+fn own_census() -> Option<Vec<u32>> {
+    (threads::current_ids().or_else(|_| threads::own_ids_by_handles())).ok()
+}
+
+/// What [`guard_memory`] leaves: the token of the process, open to read it and, where Windows
+/// allowed, to change its defaults; what became of `NoMemoryReading`; and the threads it opened,
+/// for a second walk.
+struct Guard {
+    token: Option<OwnedHandle>,
+    reading: Outcome,
+    pinned: BTreeMap<u32, OwnedHandle>,
+}
+
+/// Keeps the other processes of the user from the memory: the process's access list, the token's
+/// default list, which the threads started later get, and every thread's list, from the census of
+/// [`threads::Phase::Access`], each read back; then a debugger looked for. The access lists are
+/// set while the token still has its own integrity level, and the default one before the threads
+/// are listed, so that a thread started meanwhile gets it.
+fn guard_memory<E>(
+    census: &mut impl FnMut(threads::Phase) -> Result<Option<Vec<u32>>, E>,
+) -> Result<Guard, E> {
+    let mut token = ptr::null_mut();
+    // Once the token is low, Windows may refuse a later call the right to change it: reading it is
+    // enough for the read-backs that follow.
+    // SAFETY: opens the token of this process for reading and changing its defaults, or else for
+    // reading only; owned below.
+    let opened = unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_DEFAULT | TOKEN_QUERY,
+            &mut token,
+        ) != 0
+            || OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) != 0
+    };
+    // SAFETY: the pseudo handle of this process needs no closing and has every right to it,
+    // WRITE_DAC included.
+    let process = restrict_access(unsafe { GetCurrentProcess() }, PROCESS_ACCESS);
+    // A worker keeps its start-up list as the default: a thread that Windows starts in it between
+    // this change and the walk below would otherwise get a list that its package cannot open.
+    let start_up_text = opened
+        .then(|| package_of(token))
+        .flatten()
+        .map(|package| start_up_access(&package));
+    let default_access = start_up_text
+        .as_ref()
+        .map_or(THREAD_ACCESS, |text| text.as_ptr());
+    let default_list = opened && restrict_default(token, default_access);
+    // SAFETY: only a successful token open transfers ownership. Keep the token owned
+    // across protocol errors so an interrupted startup cannot leak it.
+    let token = opened.then(|| unsafe { OwnedHandle::from_raw_handle(token.cast()) });
+    let start_up = start_up_text.and_then(|text| Descriptor::of(text.as_ptr()).ok());
+    let mut pinned = BTreeMap::new();
+    let (threads, _) = inspect_threads(
+        census(threads::Phase::Access)?,
+        true,
+        start_up.as_ref().and_then(Descriptor::access_list),
+        &mut pinned,
+    );
+    let mut debugger = 0;
+    // SAFETY: the pseudo handle of this process needs no closing; the call writes one BOOL.
+    let debugged = unsafe { CheckRemoteDebuggerPresent(GetCurrentProcess(), &mut debugger) } == 0
+        || debugger != 0;
+    let reading = if process && default_list && !debugged {
+        threads
+    } else {
+        Outcome::Refused
+    };
+    Ok(Guard {
+        token,
+        reading,
+        pinned,
+    })
+}
+
+/// The protections a program with a window keeps ([`Isolation::enter_for_window`]): the heap left
+/// out of error reports, the access lists and the debugger check of `NoMemoryReading`, and
+/// `NotAdministrator`; nothing that would close the window's dialogs, drops or clipboard, such as
+/// a job, low integrity or an AppContainer.
+///
+/// `NoMemoryReading` reads refused whatever the lists read back: a program of the user on the same
+/// desktop, at the same integrity level, can still load a DLL of its own into a process with a
+/// window through a window hook (`SetWindowsHookEx`) or a WinEvent hook in its context, which no
+/// access list stops. The policy that turns those off, as `enter` sets it, would also turn off the
+/// legacy input methods and the hooks of accessibility tools, so the window keeps them.
+pub(crate) fn enter_for_window() -> Isolation {
+    let reports = reports_without_heap();
+    let Ok(guard) = guard_memory(&mut |_| Ok::<_, std::convert::Infallible>(own_census()));
+    let unprivileged = (guard.token.as_ref()).map_or(Outcome::Unknown, |token| {
+        not_administrator(token.as_raw_handle().cast())
+    });
+    let mut found = Findings::none_requested();
+    found.set(Protection::NoMemoryReading, Outcome::Refused, true);
+    found.check(Protection::NoHeapInReports, reports, true);
+    found.set(Protection::NotAdministrator, unprivileged, false);
+    found.check(Protection::WholeProcess, true, true);
+    found.finish()
 }
 
 /// Each census is requested at the point it is needed. Only the worker protocol can
@@ -391,68 +488,23 @@ fn enter_with_census<E>(
     );
     let speculation_limited = mitigate(ProcessSideChannelIsolationPolicy, SIDE_CHANNELS, 0);
     let (desktop_restricted, memory_limited) = enter_jobs(options.memory_limit());
-    let mut token = ptr::null_mut();
-    // Once the token is low, Windows may refuse a later call the right to change it: reading it is
-    // enough for the read-backs below.
-    // SAFETY: opens the token of this process for reading and changing its defaults, or else for
-    // reading only; closed below.
-    let opened = unsafe {
-        OpenProcessToken(
-            GetCurrentProcess(),
-            TOKEN_ADJUST_DEFAULT | TOKEN_QUERY,
-            &mut token,
-        ) != 0
-            || OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) != 0
-    };
-    // The access lists are set while the token still has its own integrity level, and the default
-    // one before the threads are listed, so that a thread started meanwhile gets it.
-    // SAFETY: the pseudo handle of this process needs no closing and has every right to it,
-    // WRITE_DAC included.
-    let process = restrict_access(unsafe { GetCurrentProcess() }, PROCESS_ACCESS);
-    // A worker keeps its start-up list as the default: a thread that Windows starts in it between
-    // this change and the walk below would otherwise get a list that its package cannot open.
-    let start_up_text = opened
-        .then(|| package_of(token))
-        .flatten()
-        .map(|package| start_up_access(&package));
-    let default_access = start_up_text
+    let guard = guard_memory(&mut census)?;
+    let token = guard
+        .token
         .as_ref()
-        .map_or(THREAD_ACCESS, |text| text.as_ptr());
-    let default_list = opened && restrict_default(token, default_access);
-    // SAFETY: only a successful token open transfers ownership. Keep the token owned
-    // across protocol errors so an interrupted startup cannot leak it.
-    let _token_owner = opened.then(|| unsafe { OwnedHandle::from_raw_handle(token.cast()) });
-    let start_up = start_up_text.and_then(|text| Descriptor::of(text.as_ptr()).ok());
-    let mut pinned = BTreeMap::new();
-    let (threads, _) = inspect_threads(
-        census(threads::Phase::Access)?,
-        true,
-        start_up.as_ref().and_then(Descriptor::access_list),
-        &mut pinned,
-    );
+        .map(|token| token.as_raw_handle().cast());
     // Low integrity keeps the process from writing up, but not where a low label allows it, such
     // as AppData\LocalLow: it is applied, and file changes stay unreported. An AppContainer
     // token is lower still and refuses the change.
     let (mut low, mut contained, mut unprivileged) = (Outcome::Unknown, false, Outcome::Unknown);
-    if opened {
+    if let Some(token) = token {
         unprivileged = not_administrator(token);
         low = lower_integrity(token);
         contained = without_network(token);
     }
-    let mut debugger = 0;
-    // SAFETY: the pseudo handle of this process needs no closing; the call writes one BOOL.
-    let debugged = unsafe { CheckRemoteDebuggerPresent(GetCurrentProcess(), &mut debugger) } == 0
-        || debugger != 0;
+    let mut pinned = guard.pinned;
     let mut found = Findings::new();
-    found.set(
-        Protection::NoMemoryReading,
-        if process && default_list && !debugged {
-            threads
-        } else {
-            Outcome::Refused
-        },
-        true,
-    );
+    found.set(Protection::NoMemoryReading, guard.reading, true);
     found.check(Protection::NoNewSockets, contained, true);
     found.check(Protection::NoHeapInReports, reports, true);
     // The group is read from the calling thread's token: another thread that impersonates an
@@ -1522,7 +1574,9 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         }
         (P::NoMemoryReading, O::Unknown) => "the live thread inventory was unavailable",
         (P::NoMemoryReading, O::Refused) => {
-            "access checks failed or the debugger check did not confirm an untraced process"
+            "an access list did not hold or no untraced process was confirmed, or the process \
+             entered what a program with a window keeps, where the user's programs can load a DLL \
+             into it through window hooks"
         }
         (P::NoNewSockets, O::Confirmed) => {
             "the token is an AppContainer's without capabilities (its policy, not a connection tried)"

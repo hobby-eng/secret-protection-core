@@ -102,7 +102,7 @@ pub(crate) use apple::free_memory;
 #[cfg(target_os = "macos")]
 pub(crate) use apple::wired_bytes;
 #[cfg(target_vendor = "apple")]
-pub(crate) use apple::{enter_granting, evidence, shared_mappings};
+pub(crate) use apple::{enter_for_window, enter_granting, evidence, shared_mappings};
 #[cfg(target_os = "macos")]
 pub(crate) use apple::{listed_access, owners_ignored};
 #[cfg(not(any(unix, windows)))]
@@ -112,7 +112,7 @@ pub(crate) use linux::Awake;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{attaching_restricted, in_first_user_namespace, one_thread};
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) use linux::{enter_granting, evidence, shared_mappings};
+pub(crate) use linux::{enter_for_window, enter_granting, evidence, shared_mappings};
 #[cfg(any(unix, windows))]
 pub(crate) use typed::Typed;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -144,7 +144,7 @@ pub(crate) use unsupported::{
 pub(crate) use windows::Awake;
 #[cfg(windows)]
 pub(crate) use windows::{
-    Folder, close_inherited, enter_granting, handle_stop_signals, on_stop_signal,
+    Folder, close_inherited, enter_for_window, enter_granting, handle_stop_signals, on_stop_signal,
     pass_stop_signals_to,
 };
 #[cfg(windows)]
@@ -225,6 +225,17 @@ const STEP: std::time::Duration = std::time::Duration::from_millis(2);
     windows
 )))]
 pub(crate) fn enter(_options: crate::protect::Options) -> crate::protect::Isolation {
+    crate::protect::Isolation::default()
+}
+
+/// Nor any for a program with a window.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    windows
+)))]
+pub(crate) fn enter_for_window() -> crate::protect::Isolation {
     crate::protect::Isolation::default()
 }
 
