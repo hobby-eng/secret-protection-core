@@ -342,6 +342,24 @@ fn record_dumps_and_reading(found: &mut Findings, core_limit: bool, dumpable: bo
     found.set(Protection::NoMemoryReading, reading, true);
 }
 
+/// The protections a program with a window keeps ([`Isolation::enter_for_window`]): the core-dump
+/// limit at 0, on Android the dumpable flag cleared, and whether a user ID is root's; nothing that
+/// the window needs, as its sockets, its files and on Linux the portal of its dialogs.
+pub(crate) fn enter_for_window() -> Isolation {
+    let core_limit = super::unix::forbid_core_dumps();
+    // On Linux the dumpable flag stays as it is: xdg-desktop-portal, through which a sandboxed
+    // program opens its file dialogs, refuses a process that is not dumpable, as it cannot open
+    // the process's /proc/PID/root to tell who calls. So the two measures that need the flag
+    // cleared read as they are, refused unless something else cleared it. Android has no portal.
+    #[cfg(target_os = "android")]
+    give_up_dumpable();
+    let mut found = Findings::none_requested();
+    record_dumps_and_reading(&mut found, core_limit, dumpable());
+    found.set(Protection::NotAdministrator, super::unix::not_root(), true);
+    found.check(Protection::WholeProcess, true, true);
+    found.finish()
+}
+
 pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder]) -> Isolation {
     use Protection as P;
     use std::os::fd::AsFd;

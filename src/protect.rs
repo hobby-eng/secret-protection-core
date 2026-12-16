@@ -575,6 +575,31 @@ impl Isolation {
         crate::os::enter_granting(options, folders)
     }
 
+    /// The protections a program with a window keeps, for a program that cannot enter the full
+    /// isolation, which would shut its window's file dialogs, drops and clipboard: each read
+    /// back. On Windows error reports without the heap ([`Protection::NoHeapInReports`]), and the
+    /// access lists of the process, of its threads and of the token's default, with a debugger
+    /// check; [`Protection::NoMemoryReading`] reads refused all the same, as a program of the user
+    /// on the same desktop loads a DLL into a process with a window through a window hook, which
+    /// no access list stops; a program the process starts afterwards copies the restricted default
+    /// access list, so the user's other programs can neither end nor query it. On macOS no core
+    /// dumps ([`Protection::NoCoreDumps`]) and `PT_DENY_ATTACH`, confirmed under the hardened
+    /// runtime with library validation, which keeps other programs' plug-ins out. On iOS the core-dump limit at 0.
+    /// On Android the core-dump limit at 0 and the dumpable flag cleared. On Linux the core-dump
+    /// limit at 0, but the process stays dumpable, as xdg-desktop-portal, through which a
+    /// sandboxed program opens its file dialogs, refuses one that is not: `NoCoreDumps` and
+    /// `NoMemoryReading` read refused there. On each of these systems also whether the process
+    /// runs as root or administrator ([`Protection::NotAdministrator`]), which a program refuses by
+    /// requiring it; every other protection reads [`Outcome::NotRequested`], whether the system
+    /// offers it or not: this call applies none of them. Elsewhere, as in WebAssembly, every
+    /// protection reads [`Outcome::Unsupported`]. The report is what read back at the call: code
+    /// in the process, with no filter to refuse it, can undo each measure later. A full isolation
+    /// may follow.
+    #[must_use = "the report says which protections hold"]
+    pub fn enter_for_window() -> Self {
+        crate::os::enter_for_window()
+    }
+
     /// The strict mode: as [`Isolation::enter_with`], but refuses with [`Missing`] when a
     /// protection in `required` is not confirmed, so that a program stops before it reads a
     /// secret. What was applied stays applied either way.
@@ -694,6 +719,16 @@ impl Findings {
     pub(crate) fn new() -> Self {
         Self {
             outcomes: [Outcome::Unsupported; Protection::COUNT],
+            process_wide: [false; Protection::COUNT],
+        }
+    }
+
+    /// Nothing found yet, for a call that applies a few protections: every one counts as not
+    /// requested.
+    #[cfg(any(unix, windows))]
+    pub(crate) fn none_requested() -> Self {
+        Self {
+            outcomes: [Outcome::NotRequested; Protection::COUNT],
             process_wide: [false; Protection::COUNT],
         }
     }

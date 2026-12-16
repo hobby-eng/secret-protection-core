@@ -235,18 +235,19 @@ Enter isolation in the process that will handle the secret. Apply it before read
 
 ### Isolation
 
-| Signature                                                                                          | Contract                                                                                                                              |
-| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `enter() -> Self`                                                                                  | Applies the default OS restrictions and returns the observed results.                                                                 |
-| `enter_with(options: Options) -> Self`                                                             | Also attempts the selected optional restrictions. Inspect the returned report before accepting input.                                 |
-| `enter_requiring(options: Options, required: &[Protection]) -> Result<Self, Missing>`              | Enters isolation, then checks that each required outcome is `Confirmed`.                                                              |
-| `enter_with_folders(options: Options, folders: &[&WritableFolder]) -> Self`                        | As `enter_with`, and lets the program write beneath `folders`, on Linux and macOS nowhere else ([below](#grant-folders-for-writing)). |
-| `require(self, required: &[Protection]) -> Result<Self, Missing>`                                  | Checks an existing report and returns it on success. Does not apply or probe restrictions again.                                      |
-| `enter_requiring_process_wide(options: Options, required: &[Protection]) -> Result<Self, Missing>` | As `enter_requiring`, but each required protection and `WholeProcess` must also cover every thread of the process.                    |
-| `require_process_wide(self, required: &[Protection]) -> Result<Self, Missing>`                     | As `require`, with the rule of `enter_requiring_process_wide`.                                                                        |
-| `has(&self, protection: Protection) -> bool`                                                       | True when the recorded outcome is `Confirmed`. The named public boolean fields below are shortcuts on the returned report.            |
-| `outcome(&self, protection: Protection) -> Outcome`                                                | Reads the result for one protection.                                                                                                  |
-| `measures(&self) -> Vec<Measure>`                                                                  | One entry per protection in `Protection::ALL` order, including its scope and evidence.                                                |
+| Signature                                                                                          | Contract                                                                                                                                                      |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enter() -> Self`                                                                                  | Applies the default OS restrictions and returns the observed results.                                                                                         |
+| `enter_with(options: Options) -> Self`                                                             | Also attempts the selected optional restrictions. Inspect the returned report before accepting input.                                                         |
+| `enter_requiring(options: Options, required: &[Protection]) -> Result<Self, Missing>`              | Enters isolation, then checks that each required outcome is `Confirmed`.                                                                                      |
+| `enter_with_folders(options: Options, folders: &[&WritableFolder]) -> Self`                        | As `enter_with`, and lets the program write beneath `folders`, on Linux and macOS nowhere else ([below](#grant-folders-for-writing)).                         |
+| `enter_for_window() -> Self`                                                                       | The protections a program with a window keeps, without the restrictions that would shut its dialogs, drops and clipboard ([below](#a-program-with-a-window)). |
+| `require(self, required: &[Protection]) -> Result<Self, Missing>`                                  | Checks an existing report and returns it on success. Does not apply or probe restrictions again.                                                              |
+| `enter_requiring_process_wide(options: Options, required: &[Protection]) -> Result<Self, Missing>` | As `enter_requiring`, but each required protection and `WholeProcess` must also cover every thread of the process.                                            |
+| `require_process_wide(self, required: &[Protection]) -> Result<Self, Missing>`                     | As `require`, with the rule of `enter_requiring_process_wide`.                                                                                                |
+| `has(&self, protection: Protection) -> bool`                                                       | True when the recorded outcome is `Confirmed`. The named public boolean fields below are shortcuts on the returned report.                                    |
+| `outcome(&self, protection: Protection) -> Outcome`                                                | Reads the result for one protection.                                                                                                                          |
+| `measures(&self) -> Vec<Measure>`                                                                  | One entry per protection in `Protection::ALL` order, including its scope and evidence.                                                                        |
 
 `Isolation` records observations at entry. `require` and `enter_requiring` check outcomes only, so a restriction confirmed for the calling thread alone passes them. To require a restriction on **every thread**, use `require_process_wide` or `enter_requiring_process_wide`: each listed protection must have process `reach`, and `WholeProcess` must be confirmed as well. [Worker admission](#run-a-worker) applies the same rule. `Missing` lists every unmet protection at once.
 
@@ -261,6 +262,38 @@ fn main() -> Result<(), Box<dyn Error>> {
     let options = Options::new().refuse_file_locks();
     Isolation::enter_requiring_process_wide(options, &required)?;
     // Read secret input only after this check succeeds.
+    Ok(())
+}
+```
+
+### A program with a window
+
+A program with a window on Windows or macOS cannot enter the full isolation: a job, low integrity or an AppContainer on Windows, and the sandbox on macOS, would shut its window's file dialogs, drops and clipboard, and on Linux the filter would refuse the sockets and files of its toolkit. `Isolation::enter_for_window()` applies what such a program can keep, for the whole process, and reads each back:
+
+| System  | `NoCoreDumps`                                                         | `NoMemoryReading`                                                                                                                                               | Besides            |
+| ------- | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| Windows | `NotRequested`; `NoHeapInReports`, the heap left out of error reports | `Refused`: the access lists of the process, of every thread and of the token's default are set as `enter` sets them, but a window hook loads a DLL all the same | `NotAdministrator` |
+| macOS   | `RLIMIT_CORE` at 0                                                    | `PT_DENY_ATTACH`, confirmed under the hardened runtime without get-task-allow and with library validation                                                       | `NotAdministrator` |
+| Linux   | `RLIMIT_CORE` at 0, but `Refused`: the process stays dumpable         | `Refused`: the process stays dumpable                                                                                                                           | `NotAdministrator` |
+| Android | `RLIMIT_CORE` at 0 and the process not dumpable                       | The cleared dumpable flag, read as `enter` reads it                                                                                                             | `NotAdministrator` |
+| iOS     | `RLIMIT_CORE` at 0                                                    | `NotRequested`                                                                                                                                                  | `NotAdministrator` |
+
+On Windows the access lists keep the user's other programs from opening the process to read its memory, but not from putting code into it: a program of the user on the same desktop, at the same integrity level or above, loads a DLL of its own into a process with a window through a window hook (`SetWindowsHookEx`) or a WinEvent hook in the process's context, which no access list stops, and that DLL reads what it likes. The policy that turns those hooks off, which `enter` sets, would also turn off the legacy input methods and the hooks of accessibility tools such as screen readers, so the call leaves it and reads `NoMemoryReading` refused; a full isolation that follows keeps later hooks out, but not a DLL a hook loaded before it. On macOS, where no sandbox keeps the process from loading code, `NoMemoryReading` needs library validation as well, which the disable-library-validation entitlement turns off: without it a plug-in from a folder the user's other programs can write, such as a colour picker in `~/Library/ColorPickers`, loads into the process, and the outcome reads `Unknown`. On Linux the process stays dumpable: xdg-desktop-portal, through which a Flatpak or Snap program, and GTK 4, KDE or Electron on the host too, open file dialogs, refuses a process that is not, as it cannot open its `/proc/PID/root`; so a pipe in `core_pattern` may still take a core dump, and a process of the user that Yama lets attach may read the memory. `WholeProcess` reads `Confirmed`, as every measure but Windows's reading of the administrators' group holds for the process, and every other protection `NotRequested`, whether the system offers it or not: the call applies none of them. A program that refuses to run as root or administrator requires `NotAdministrator`; on Windows its reach is the calling thread, as the administrators' group is read from that thread's token, so `require` takes it there and `require_process_wide` does not. The report is what read back at the call: code in the process can undo each measure, as nothing filters its calls, so a crash handler that makes the process dumpable again or a library that changes its access lists takes the protection away. On Windows the token's default access list reaches every object the process makes afterwards without a list of its own, named events, mutexes and sections included, and the processes it starts, whose tokens copy it, and what they make in turn: the list lets the user's other programs wait on such an object and read its list, and on a thread query its basic information, which on a process is the right to suspend it (`PROCESS_SUSPEND_RESUME`, the same bit). So a Task Manager that is not elevated can neither end nor query a program the process starts after the call, nor that program's own children, and a program that checks for a copy of itself through a named mutex may fail to open the mutex; start such programs before the call, or with a security descriptor of their own (`CreateProcess`'s process attributes), where that matters. The process's own list keeps the user's other processes from querying it, so Task Manager's details, an accessibility tool and the Restart Manager see less of it. Whether drag and drop, the OLE clipboard and COM calls between processes still work with these lists is not tested. Swap stays the system's, and the program checks it with `unencrypted_swap`. A full isolation may follow, as in a worker the program starts.
+
+```rust
+use secret_protection_core::{Isolation, Protection};
+use std::error::Error;
+
+fn main() -> Result<(), Box<dyn Error>> {
+    // Windows leaves the memory to window hooks and Linux to the dialogs' portal, and iOS has no
+    // such measure: macOS and Android alone keep the user's other programs out of it.
+    let required: &[Protection] = if cfg!(any(target_os = "macos", target_os = "android")) {
+        &[Protection::NoMemoryReading, Protection::NotAdministrator]
+    } else {
+        &[Protection::NotAdministrator]
+    };
+    Isolation::enter_for_window().require(required)?;
+    // Open the window, and read the secret into a protected buffer.
     Ok(())
 }
 ```

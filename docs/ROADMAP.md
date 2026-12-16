@@ -7,10 +7,6 @@ What is planned, in rough order. Done items move to the [changelog](../CHANGELOG
 A program with a window on Windows or macOS cannot enter the full isolation: it would shut the
 window's file dialogs, drops and clipboard. Such a window gets these protections of its own:
 
-- Protections without the isolation, each read back: no core dumps (macOS `RLIMIT_CORE`; Windows
-  error reports without the heap); no reading of the memory by other programs of the same user
-  (Windows: a restrictive process access list and a debugger check; macOS: `PT_DENY_ATTACH` with
-  the hardened-runtime signature check); and a refusal to run as root or administrator.
 - Whether swap is encrypted, as a state a program can read: macOS `vm.swapusage`, Windows page-file
   encryption. Neither system can keep a whole process out of swap, so a program may accept
   encrypted swap where Linux has the no-swap scope; secrets stay in locked pages either way.
