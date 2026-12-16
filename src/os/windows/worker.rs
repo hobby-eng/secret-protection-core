@@ -1232,7 +1232,7 @@ fn verify_server(pipe: &File) -> io::Result<()> {
 
 /// The start's checks, with its hooks on the calling thread only.
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{limited_process, verify_nonce};
     use std::cell::Cell;
     use std::time::{Duration, Instant};
@@ -1455,7 +1455,7 @@ mod tests {
     /// do: a program that holds it opens any process whatever its access list, and the test
     /// runner of a CI machine may hold it. It stays removed from then on, for this process and
     /// the children it starts.
-    fn drop_debug_privilege() {
+    pub(in crate::os::windows) fn drop_debug_privilege() {
         use std::ptr;
         use windows_sys::Win32::Foundation::{
             CloseHandle, ERROR_NOT_ALL_ASSIGNED, ERROR_SUCCESS, GetLastError, LUID,
