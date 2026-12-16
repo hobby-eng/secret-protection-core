@@ -194,10 +194,19 @@ pub(super) fn an_impersonating_sibling_keeps_its_own_integrity() {
     let sibling_rid = sibling.join().unwrap();
     assert!(token_label_rid(primary.as_raw_handle().cast()) <= LOW_RID);
     assert!(sibling_rid > LOW_RID);
-    assert!(!report.low_integrity);
+    assert_eq!(
+        report.outcome(Protection::LowIntegrity),
+        secret_protection_core::Outcome::Refused,
+        "{report:?}"
+    );
     assert!(report.require(&[Protection::LowIntegrity]).is_err());
-    // The primary token reads low on its own outcome, which the impersonation does not change.
+    // The primary token, and the calling thread's, read low on their own outcome, which the
+    // sibling's impersonation does not change; it reaches no thread but those.
     assert!(report.primary_low_integrity, "{report:?}");
+    assert!(
+        (report.require_process_wide(&[Protection::PrimaryLowIntegrity]))
+            .is_err_and(|missing| missing.missing == [Protection::PrimaryLowIntegrity])
+    );
 }
 
 /// Whether this process's token is elevated, as Windows reports it.

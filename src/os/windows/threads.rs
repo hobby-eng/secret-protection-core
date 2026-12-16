@@ -21,7 +21,7 @@ const PROCESS_INFORMATION: i32 = 5;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 /// As many as a roster carries, which the worker reads with the same limit.
 pub(super) const MAX_THREADS: usize = crate::worker::ROSTER_LIMIT;
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
     Access,
     Integrity,
@@ -106,11 +106,12 @@ type NextThread = unsafe extern "system" fn(HANDLE, HANDLE, u32, u32, u32, *mut 
 
 /// The IDs of this process's threads, ascending, with the caller's among them, walked through the
 /// handles that NtGetNextThread opens to them one after another, each with only
-/// THREAD_QUERY_LIMITED_INFORMATION, which the threads' access lists grant their owner: the census of
-/// an ordinary process once its token is low, which the kernel's inventory then refuses. A thread
-/// whose access list refuses that right is passed over, and the walk tells nothing of it, so the
-/// second pass of `inspect_threads` holds the walk to the threads it pinned before; a thread that
-/// starts during the walk may be missed as by any snapshot.
+/// THREAD_QUERY_LIMITED_INFORMATION, which the threads' access lists grant their owner: the second
+/// census of an ordinary process once its token is low, which the kernel's inventory may then
+/// refuse. A thread whose access list refuses that right is passed over, and the walk tells nothing
+/// of it, so `inspect_threads` holds the walk to the threads the first pass pinned, and the level
+/// counts only where that pass pinned every thread it listed. A thread started between the two
+/// censuses with an access list of its own that refuses the right is missed.
 pub(super) fn own_ids_by_handles() -> io::Result<Vec<u32>> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::Foundation::STATUS_NO_MORE_ENTRIES;
@@ -300,6 +301,85 @@ mod tests {
         assert!(report.primary_low_integrity, "{report:?}");
         assert!(report.low_integrity, "{report:?}");
         assert!(report.require(&[crate::Protection::LowIntegrity]).is_ok());
+        // The primary token's outcome reaches the calling thread and those it starts, not every
+        // thread: no worker is admitted by it.
+        let primary = [crate::Protection::PrimaryLowIntegrity];
+        assert!(report.require(&primary).is_ok());
+        assert!(report.require_process_wide(&primary).is_err());
+        finish.send(()).unwrap();
+        sibling.join().unwrap();
+    }
+
+    /// A second census that misses a live thread the first pass pinned, or that cannot be had,
+    /// leaves `LowIntegrity` unknown, and the walk through the threads' handles confirms it; so
+    /// does a first pass that cannot pin a thread it lists, whose list grants its owner nothing
+    /// but to wait on it. The primary token's outcome is confirmed in each. Each case isolates a
+    /// process of its own.
+    #[test]
+    fn a_census_that_misses_a_thread_leaves_the_level_unknown() {
+        use crate::{Options, Outcome, Protection};
+        const CASE: &str = "SPC_TEST_CENSUS_CASE";
+        const TEST: &str =
+            "os::windows::threads::tests::a_census_that_misses_a_thread_leaves_the_level_unknown";
+        let Some(case) = std::env::var_os(CASE) else {
+            for case in ["missing", "none", "walked", "unpinned"] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(CASE, case)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success()
+                        && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                    "{case}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        };
+        let (ready, ids) = std::sync::mpsc::sync_channel(0);
+        let (finish, wait) = std::sync::mpsc::channel::<()>();
+        let sibling = std::thread::spawn(move || {
+            // SAFETY: obtains this thread's ID, valid until the parent releases it.
+            ready.send(unsafe { GetCurrentThreadId() }).unwrap();
+            wait.recv().unwrap();
+        });
+        let id = ids.recv().unwrap();
+        let case = case.to_string_lossy().into_owned();
+        if case == "unpinned" {
+            use std::os::windows::io::AsRawHandle;
+            // A test process of a CI runner may hold the debug privilege, which opens the thread
+            // whatever its list.
+            super::super::worker::tests::drop_debug_privilege();
+            // SYNCHRONIZE alone for the owner, whose implicit rights the OWNER RIGHTS entry
+            // replaces: the first pass may open the thread but not query whose it is, nor pin it.
+            let waited_on_only = windows_sys::core::w!("D:P(A;;0x100000;;;OW)");
+            let handle = sibling.as_raw_handle().cast();
+            assert!(super::super::restrict_access(handle, waited_on_only));
+        }
+        let census = |phase: Phase| -> Result<Option<Vec<u32>>, std::convert::Infallible> {
+            Ok(match (phase, case.as_str()) {
+                (Phase::Access, _) => current_ids().ok(),
+                (Phase::Integrity, "missing") => own_ids_by_handles()
+                    .ok()
+                    .map(|ids| ids.into_iter().filter(|&other| other != id).collect()),
+                (Phase::Integrity, "none") => None,
+                (Phase::Integrity, _) => own_ids_by_handles().ok(),
+            })
+        };
+        let Ok(report) =
+            super::super::enter_with_census(Options::new(), Outcome::NotRequested, census);
+        let expected = if case == "walked" {
+            Outcome::Confirmed
+        } else {
+            Outcome::Unknown
+        };
+        assert_eq!(report.outcome(Protection::LowIntegrity), expected, "{case}");
+        assert_eq!(
+            report.outcome(Protection::PrimaryLowIntegrity),
+            Outcome::Confirmed,
+            "{case}"
+        );
         finish.send(()).unwrap();
         sibling.join().unwrap();
     }
