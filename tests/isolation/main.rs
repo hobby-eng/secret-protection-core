@@ -92,6 +92,8 @@ fn main() {
         ))]
         Ok("shared-memory") => folders::shared_memory_role(),
         Ok("idle") => idle(),
+        #[cfg(any(unix, windows))]
+        Ok("window") => window::window_role(),
         #[cfg(windows)]
         Ok("impersonating-sibling") => windows::an_impersonating_sibling_keeps_its_own_integrity(),
         #[cfg(windows)]
@@ -310,8 +312,14 @@ fn roles_of_0_4_0() {
     });
 }
 
-/// The roles of what 0.5.0 adds: IDs in a user namespace, and a memory limit past 64 GiB.
+/// The roles of what 0.5.0 adds: IDs in a user namespace, a memory limit past 64 GiB, and a
+/// program with a window.
 fn roles_of_0_5_0() {
+    #[cfg(any(unix, windows))]
+    run(
+        "a program with a window keeps its protections and its reach",
+        window::a_program_with_a_window_keeps_its_protections_and_its_reach,
+    );
     #[cfg(target_os = "linux")]
     run(
         "IDs that map to root's only inside a user namespace are no root's",
@@ -1164,5 +1172,7 @@ mod stopping;
 #[cfg(unix)]
 mod terminal;
 
+#[cfg(any(unix, windows))]
+mod window;
 #[cfg(windows)]
 mod windows;

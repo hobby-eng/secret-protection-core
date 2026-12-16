@@ -38,14 +38,8 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
     found.set(Protection::NotAdministrator, super::unix::not_root(), true);
     #[cfg(target_os = "macos")]
     {
-        // Before the sandbox, which may not allow the calls. PT_DENY_ATTACH stops ptrace, not
-        // task_for_pid: only the signature's hardened runtime, without get-task-allow, keeps a
-        // debugging tool of the user from the memory.
-        let reading = match (macos::refuse_debuggers(), macos::hardened()) {
-            (Outcome::Confirmed, Some(true)) => Outcome::Confirmed,
-            (Outcome::Confirmed, _) => Outcome::Unknown,
-            (refused, _) => refused,
-        };
+        // Before the sandbox, which may not allow the calls.
+        let reading = macos::memory_reading();
         let paths = macos::folder_paths(folders);
         let (sockets, files, granted) = macos::enter_sandbox(paths.as_deref().unwrap_or_default());
         let writes = match (folders.is_empty(), granted) {
@@ -67,6 +61,28 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
     }
     #[cfg(not(target_os = "macos"))]
     let _ = folders;
+    found.check(Protection::WholeProcess, true, true);
+    found.finish()
+}
+
+/// The protections a program with a window keeps ([`Isolation::enter_for_window`]): no core dumps,
+/// and on macOS debuggers refused under the hardened runtime with library validation, and whether
+/// a user ID is root's; no sandbox, which would shut the window's file dialogs, drops and
+/// services.
+pub(crate) fn enter_for_window() -> Isolation {
+    let mut found = Findings::none_requested();
+    found.check(
+        Protection::NoCoreDumps,
+        super::unix::forbid_core_dumps(),
+        true,
+    );
+    #[cfg(target_os = "macos")]
+    found.set(
+        Protection::NoMemoryReading,
+        macos::memory_reading_for_window(),
+        true,
+    );
+    found.set(Protection::NotAdministrator, super::unix::not_root(), true);
     found.check(Protection::WholeProcess, true, true);
     found.finish()
 }
@@ -177,15 +193,17 @@ mod macos {
         }
         found
     }
-    /// CS_OPS_STATUS of sys/codesign.h, and the status flags it reports: the hardened runtime, and
-    /// the get-task-allow entitlement, which lets a debugger in anyway.
+    /// CS_OPS_STATUS of sys/codesign.h, and the status flags it reports: the hardened runtime, the
+    /// get-task-allow entitlement, which lets a debugger in anyway, and library validation, kept
+    /// (`CS_REQUIRE_LV`) or forced (`CS_FORCED_LV`), which the disable-library-validation
+    /// entitlement turns off.
     const STATUS: libc::c_uint = 0;
     const RUNTIME: u32 = 0x0001_0000;
     const GET_TASK_ALLOW: u32 = 0x0000_0004;
+    const LIBRARY_VALIDATION: u32 = 0x0000_2000 | 0x0000_0010;
 
-    /// Whether the code signature keeps other processes of the user from the memory: the hardened
-    /// runtime, without get-task-allow. `None` when the status cannot be read.
-    pub(super) fn hardened() -> Option<bool> {
+    /// The code-signing status flags of this process, `None` when they cannot be read.
+    fn status() -> Option<u32> {
         let mut flags = 0u32;
         // SAFETY: csops writes at most the four bytes of status into `flags`, which lives for
         // the call; getpid takes nothing.
@@ -197,7 +215,38 @@ mod macos {
                 size_of::<u32>(),
             )
         } == 0;
-        read.then_some(flags & RUNTIME != 0 && flags & GET_TASK_ALLOW == 0)
+        read.then_some(flags)
+    }
+
+    /// Whether the code signature keeps other processes of the user from the memory: the hardened
+    /// runtime, without get-task-allow. `None` when the status cannot be read.
+    pub(super) fn hardened() -> Option<bool> {
+        status().map(|flags| flags & RUNTIME != 0 && flags & GET_TASK_ALLOW == 0)
+    }
+
+    /// [`memory_reading`] for a program with a window, which no sandbox keeps from loading code:
+    /// confirmed only where library validation holds too, as a program without it, by the
+    /// disable-library-validation entitlement, loads a plug-in from a folder the user's other
+    /// programs can write, such as a colour picker of `~/Library/ColorPickers`, which then runs
+    /// in it.
+    pub(super) fn memory_reading_for_window() -> Outcome {
+        match memory_reading() {
+            Outcome::Confirmed if status().is_none_or(|flags| flags & LIBRARY_VALIDATION == 0) => {
+                Outcome::Unknown
+            }
+            outcome => outcome,
+        }
+    }
+
+    /// What becomes of `NoMemoryReading`: debuggers refused from now on, which stops ptrace, not
+    /// task_for_pid, so only the signature's hardened runtime, without get-task-allow, keeps a
+    /// debugging tool of the user from the memory.
+    pub(super) fn memory_reading() -> Outcome {
+        match (refuse_debuggers(), hardened()) {
+            (Outcome::Confirmed, Some(true)) => Outcome::Confirmed,
+            (Outcome::Confirmed, _) => Outcome::Unknown,
+            (refused, _) => refused,
+        }
     }
 
     /// P_TRACED of sys/proc.h, as `kern.proc.pid` reports it in `kp_proc.p_flag`.
@@ -670,7 +719,8 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         (P::NoMemoryReading, O::Refused) => "a debugger is attached, or PT_DENY_ATTACH was refused",
         (P::NoMemoryReading, O::Unknown) => {
             "the process could not be asked whether it is traced, or it runs without the hardened \
-             runtime or with get-task-allow, so a debugging tool of the user may read it"
+             runtime or with get-task-allow, so a debugging tool of the user may read it, or, as a \
+             program with a window, without library validation, so a plug-in may load in it"
         }
         (P::NoNewPrograms, O::Unknown) => "the sandbox profile allows no new program; not probed",
         (P::NoNewPrograms, O::Refused) => "the sandbox was not entered",
