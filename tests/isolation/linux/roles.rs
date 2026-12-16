@@ -111,6 +111,37 @@ pub(crate) fn limited_role() {
     );
 }
 
+/// The `mapped-root` role: in a user namespace of its own, its user mapped to 0, the process reads
+/// root's IDs, which are its user's outside: `NotAdministrator` maps them through `uid_map` and
+/// reads confirmed, not refused for the 0 inside.
+pub(crate) fn mapped_root_role() {
+    use secret_protection_core::{Outcome, Protection};
+    // SAFETY: getuid only reads.
+    let uid = unsafe { libc::getuid() };
+    if uid == 0 {
+        crate::support::skip_role("the process runs as root outside the namespace too");
+    }
+    // SAFETY: unshare takes flags only; this role runs on the process's one thread.
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER) } != 0 {
+        crate::support::skip_role("no user namespace of its own here");
+    }
+    let mapped = std::fs::write("/proc/self/setgroups", "deny")
+        .and_then(|()| std::fs::write("/proc/self/uid_map", format!("0 {uid} 1")));
+    if mapped.is_err() {
+        crate::support::skip_role("its user could not be mapped in the namespace");
+    }
+    let (mut real, mut effective, mut saved) = (1, 1, 1);
+    // SAFETY: getresuid writes the three IDs, which live for the call.
+    let read = unsafe { libc::getresuid(&mut real, &mut effective, &mut saved) };
+    assert_eq!((read, real, effective, saved), (0, 0, 0, 0));
+    let isolation = Isolation::enter();
+    assert_eq!(
+        isolation.outcome(Protection::NotAdministrator),
+        Outcome::Confirmed,
+        "{isolation:?}"
+    );
+}
+
 /// The `wide-limited` role: limits past the 64 GiB that 16 bits of MiB held reach `RLIMIT_DATA`
 /// whole, both bounds, unless one was lower already: the largest, `u32::MAX` MiB, then 1 TiB.
 /// Where `rlim_t` has 32 bits, as on 32-bit Linux with glibc, 4,096 MiB cannot be held and reads

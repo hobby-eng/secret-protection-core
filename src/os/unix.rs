@@ -24,6 +24,8 @@ mod relay;
 mod screen;
 mod signals;
 mod terminal;
+#[cfg(test)]
+mod test_support;
 mod worker;
 
 pub(crate) use inherited::close_inherited;
@@ -43,6 +45,10 @@ pub(crate) use terminal::{
     HiddenTerminal, SavedTerminal, handlers_done, restore_input_finally,
     restore_on_signal as restore_input_on_signal, terminal_size,
 };
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use test_support::stop_output_for_test;
+#[cfg(test)]
+pub(crate) use test_support::{ErrorTo, pseudo_terminal, set_nonblocking_for_test};
 pub(crate) use worker::WorkerProcess;
 
 impl Pages {
@@ -345,83 +351,6 @@ fn advise(start: NonNull<u8>, bytes: usize) -> (bool, bool) {
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
 fn advise(_start: NonNull<u8>, _bytes: usize) -> (bool, bool) {
     (false, false)
-}
-
-/// A new pseudo-terminal for the tests: its controller, and the terminal end, which is no
-/// controlling terminal of this process. ptsname's name lives in the C library's one buffer, so
-/// tests that run at once take turns at it.
-#[cfg(test)]
-pub(crate) fn pseudo_terminal() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    static NAMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _turn = NAMING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // SAFETY: posix_openpt opens a new controller, checked, then owned once here; grantpt and
-    // unlockpt take its descriptor; ptsname gives a NUL-terminated name that open reads at once,
-    // in this turn.
-    unsafe {
-        let controller = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
-        assert!(controller >= 0);
-        let controller = OwnedFd::from_raw_fd(controller);
-        assert_eq!(libc::grantpt(controller.as_raw_fd()), 0);
-        assert_eq!(libc::unlockpt(controller.as_raw_fd()), 0);
-        let name = libc::ptsname(controller.as_raw_fd());
-        assert!(!name.is_null());
-        let terminal = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
-        assert!(terminal >= 0);
-        (controller, OwnedFd::from_raw_fd(terminal))
-    }
-}
-
-/// Standard error pointed at `descriptor` for a test in a process of its own, the old one put back
-/// when this drops.
-#[cfg(test)]
-pub(crate) struct ErrorTo(std::os::fd::OwnedFd);
-
-#[cfg(test)]
-impl ErrorTo {
-    pub(crate) fn new(descriptor: i32) -> Self {
-        use std::os::fd::FromRawFd;
-        // SAFETY: dup and dup2 take integers; the copy is owned once, here.
-        unsafe {
-            let saved = libc::dup(libc::STDERR_FILENO);
-            assert!(saved >= 0);
-            assert_eq!(
-                libc::dup2(descriptor, libc::STDERR_FILENO),
-                libc::STDERR_FILENO
-            );
-            Self(std::os::fd::OwnedFd::from_raw_fd(saved))
-        }
-    }
-}
-
-#[cfg(test)]
-impl Drop for ErrorTo {
-    fn drop(&mut self) {
-        use std::os::fd::AsRawFd;
-        // SAFETY: dup2 takes integers; the copy lives until this returns.
-        unsafe { libc::dup2(self.0.as_raw_fd(), libc::STDERR_FILENO) };
-    }
-}
-
-/// Makes reads of `file` not wait, for a test that takes what a terminal showed.
-#[cfg(test)]
-pub(crate) fn set_nonblocking_for_test(file: &impl std::os::fd::AsRawFd) {
-    // SAFETY: fcntl takes a descriptor the caller holds, and integers.
-    unsafe {
-        let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
-        libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
-    }
-}
-
-/// Stops the output of the terminal on `terminal`, as Ctrl+S does, or lets it go on again: on
-/// Linux, where a stopped pseudo-terminal takes no more output.
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn stop_output_for_test(terminal: &impl std::os::fd::AsRawFd, stopped: bool) {
-    let action = if stopped { libc::TCOOFF } else { libc::TCOON };
-    // SAFETY: tcflow takes a descriptor the caller holds, and an integer.
-    assert_eq!(unsafe { libc::tcflow(terminal.as_raw_fd(), action) }, 0);
 }
 
 /// Whether `descriptor` is closed, as fcntl tells by EBADF alone: another error tells nothing.
@@ -787,6 +716,130 @@ pub(crate) fn core_dumps_off() -> bool {
     none
 }
 
+/// What becomes of `NotAdministrator`: whether no user ID of the process is root's, 0, the real,
+/// the effective and the saved one, through which a process could become root again (Linux,
+/// Android and macOS; elsewhere the first two). `Unknown` where they cannot be read. On Linux the
+/// IDs are those of the first user namespace: in a namespace of its own, as Flatpak, bubblewrap
+/// and rootless containers make, each maps through `/proc/self/uid_map` to its ID in the
+/// namespace above, taken for the system's; where one does not map, as in the namespace of a Linux
+/// isolation, which has no map, the reading made in the first namespace stands, if there was one,
+/// else `Unknown`.
+pub(super) fn not_root() -> crate::Outcome {
+    let outcome = root_outcome;
+    #[cfg(target_os = "linux")]
+    {
+        use crate::Outcome;
+        use std::sync::atomic::{AtomicU8, Ordering};
+        /// The last reading made in the first user namespace, as `Outcome::to_bits`, or 255 for
+        /// none yet.
+        static FIRST: AtomicU8 = AtomicU8::new(u8::MAX);
+        if super::linux::in_first_user_namespace() {
+            let read = outcome(user_ids());
+            FIRST.store(read.to_bits(), Ordering::Relaxed);
+            return read;
+        }
+        match user_ids().and_then(ids_in_parent) {
+            Some(ids) => outcome(Some(ids)),
+            None => Outcome::from_bits(FIRST.load(Ordering::Relaxed)).unwrap_or(Outcome::Unknown),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    outcome(user_ids())
+}
+
+/// What `NotAdministrator`'s outcome says of the user IDs it read, the same on every Unix: iOS
+/// lets a program read no saved ID, and the effective one stands for it there.
+pub(super) fn root_evidence(outcome: crate::Outcome) -> Option<&'static str> {
+    #[cfg(target_os = "ios")]
+    const READ: [&str; 2] = [
+        "neither the real nor the effective user ID is 0",
+        "the real or the effective user ID is 0, root's",
+    ];
+    #[cfg(not(target_os = "ios"))]
+    const READ: [&str; 2] = [
+        "none of the real, effective and saved user IDs is 0",
+        "a real, effective or saved user ID is 0, root's",
+    ];
+    match outcome {
+        crate::Outcome::Confirmed => Some(READ[0]),
+        crate::Outcome::Refused => Some(READ[1]),
+        _ => None,
+    }
+}
+
+/// What the real, effective and saved user IDs say of root: refused where one is 0, confirmed where
+/// none is, unknown where they could not be read.
+fn root_outcome(ids: Option<[libc::uid_t; 3]>) -> crate::Outcome {
+    match ids {
+        Some(ids) if ids.contains(&0) => crate::Outcome::Refused,
+        Some(_) => crate::Outcome::Confirmed,
+        None => crate::Outcome::Unknown,
+    }
+}
+
+/// `ids`, read in this process's user namespace, as the IDs they map to in the namespace above it,
+/// through its `uid_map`: `None` where the map cannot be read or an ID does not map. The kernel
+/// shows no process the namespace above its own, so where that is not the first, as under a
+/// namespace nested in another, its IDs are taken for the system's.
+#[cfg(target_os = "linux")]
+fn ids_in_parent(ids: [libc::uid_t; 3]) -> Option<[libc::uid_t; 3]> {
+    let map = std::fs::read_to_string("/proc/self/uid_map").ok()?;
+    let mut mapped = [0; 3];
+    for (id, outside) in ids.iter().zip(&mut mapped) {
+        *outside = map_id(&map, *id)?;
+    }
+    Some(mapped)
+}
+
+/// The ID that `id` maps to through `map`, the text of a `uid_map`: lines of three numbers, the
+/// first ID inside, the first outside and how many follow.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn map_id(map: &str, id: libc::uid_t) -> Option<libc::uid_t> {
+    map.lines().find_map(|line| {
+        let mut numbers = line.split_whitespace().map(|word| word.parse::<u64>().ok());
+        let (inside, outside, count) = (numbers.next()??, numbers.next()??, numbers.next()??);
+        let offset = u64::from(id)
+            .checked_sub(inside)
+            .filter(|&offset| offset < count)?;
+        libc::uid_t::try_from(outside.checked_add(offset)?).ok()
+    })
+}
+
+/// The real, effective and saved user IDs of the process; the saved one is the effective one where
+/// the system keeps no saved ID a program can read.
+fn user_ids() -> Option<[libc::uid_t; 3]> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let (mut real, mut effective, mut saved) = (0, 0, 0);
+        // SAFETY: getresuid writes the three IDs, which live for the call.
+        let read = unsafe { libc::getresuid(&mut real, &mut effective, &mut saved) } == 0;
+        read.then_some([real, effective, saved])
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: proc_bsdinfo holds integers and arrays of them, for which zero bytes are a value.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+        // SAFETY: the call writes at most `size` bytes, the size of the struct given.
+        let got = unsafe {
+            libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&raw mut info).cast(),
+                size,
+            )
+        };
+        (got == size).then_some([info.pbi_ruid, info.pbi_uid, info.pbi_svuid])
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    // SAFETY: getuid and geteuid take nothing and cannot fail.
+    unsafe {
+        let effective = libc::geteuid();
+        Some([libc::getuid(), effective, effective])
+    }
+}
+
 /// Sets both limits of RLIMIT_CORE to 0, so that a crash writes no core file and the limit cannot
 /// be raised again, and returns whether they read back so.
 pub(super) fn forbid_core_dumps() -> bool {
@@ -963,5 +1016,38 @@ fn read_input_byte(input: libc::c_int, byte: &mut u8) -> io::Result<bool> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{map_id, root_outcome};
+    use crate::Outcome;
+
+    /// Root's ID in any of the three refuses, whichever it is; none confirms; IDs that could not be
+    /// read leave it unknown.
+    #[test]
+    fn any_id_of_root_refuses() {
+        for ids in [[0, 1000, 1000], [1000, 0, 1000], [1000, 1000, 0], [0, 0, 0]] {
+            assert_eq!(root_outcome(Some(ids)), Outcome::Refused, "{ids:?}");
+        }
+        assert_eq!(root_outcome(Some([1000, 1001, 1002])), Outcome::Confirmed);
+        assert_eq!(root_outcome(None), Outcome::Unknown);
+    }
+
+    /// An ID maps through the line whose range holds it, at its offset there; one that no line
+    /// holds, as the overflow ID of a namespace without a map, maps to nothing, and so does a line
+    /// of another form.
+    #[test]
+    fn an_id_maps_through_the_line_that_holds_it() {
+        let map = "         0       1000          1\n      1000     100000      65536\n";
+        assert_eq!(map_id(map, 0), Some(1000));
+        assert_eq!(map_id(map, 1000), Some(100_000));
+        assert_eq!(map_id(map, 66_535), Some(165_535));
+        assert_eq!(map_id(map, 66_536), None);
+        assert_eq!(map_id(map, 1), None);
+        assert_eq!(map_id("", 65_534), None);
+        assert_eq!(map_id("0 1000", 0), None);
+        assert_eq!(map_id("0 4294967295 2", 1), None);
     }
 }

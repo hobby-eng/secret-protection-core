@@ -35,6 +35,7 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
         super::unix::forbid_core_dumps(),
         true,
     );
+    found.set(Protection::NotAdministrator, super::unix::not_root(), true);
     #[cfg(target_os = "macos")]
     {
         // Before the sandbox, which may not allow the calls. PT_DENY_ATTACH stops ptrace, not
@@ -658,6 +659,10 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
     Some(match (protection, outcome) {
         (P::NoCoreDumps, O::Confirmed) => "RLIMIT_CORE reads back 0",
         (P::NoCoreDumps, O::Refused) => "RLIMIT_CORE did not read back 0",
+        (P::NotAdministrator, O::Confirmed | O::Refused) => {
+            return super::unix::root_evidence(outcome);
+        }
+        (P::NotAdministrator, O::Unknown) => "the user IDs could not be read",
         (P::NoMemoryReading, O::Confirmed) => {
             "PT_DENY_ATTACH accepted with no debugger attached, under the hardened runtime without \
              get-task-allow"

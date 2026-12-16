@@ -4,11 +4,12 @@
 
 ### Changes in behavior
 
-- `Protection::ALL` is one entry longer, for `PrimaryLowIntegrity`, so code that names its type, `[Protection; 21]`, no longer compiles; `Isolation` has the field `primary_low_integrity`.
+- `Protection::ALL` is three entries longer, for `PrimaryLowIntegrity`, `NoHeapInReports` and `NotAdministrator`, so code that names its type, `[Protection; 21]`, no longer compiles; `Isolation` has a field for each.
 - `Options::limit_memory` takes `u32` MiB, where it took `u16`: a cap past 64 GiB, up to 4 PiB less 1 MiB, for memory-hard work of terabytes. A call with a `u16` value needs `u32::from`; one with a literal builds as it is. A size the system's limit cannot hold, as past 4 GiB on 32-bit Linux with glibc, sets none and reads `Refused`. [Options](docs/API.md#options)
 
 ### New features
 
+- Two protections more, read back by every isolation: `NoHeapInReports`, Windows Error Reporting leaving the heap out of a crash's report, which the isolation asked for before without reading it back; and `NotAdministrator`, a process that runs as neither root nor administrator, which a program that refuses to run as either requires. [Protections](docs/API.md#protection-identifiers-and-report-fields)
 - On Windows the integrity level has two outcomes: `PrimaryLowIntegrity` for the primary token alone, known where the threads cannot be listed too, and `LowIntegrity` as before, for the primary token and the effective token of every thread. An isolated process of its own now confirms `LowIntegrity`: where Windows refuses it the kernel's inventory once its token is low, it walks its threads through handles it opens to them, held to the threads it saw before. [Protections](docs/API.md#protection-identifiers-and-report-fields)
 - `Worker::call_cancellable` takes a flag that, turning true, ends the wait for the answer, as a recorded stop signal such as Ctrl+C does once `StopHandling` is installed; it answers `CallEnd::Cancelled` or `CallEnd::Answered`. A cancel already there when the call starts sends nothing and keeps the worker; one during the call gives the worker up, as a deadline does, which may be given too: on Windows the worker is terminated at once. [Run a worker](docs/API.md#run-a-worker)
 - `equal_bytes` compares two slices of bytes in a time that does not depend on their contents, for a code, a tag or a checksum held against the one expected, through the `subtle` crate, the crate's one new dependency. [Compare secret bytes](docs/API.md#compare-secret-bytes)
