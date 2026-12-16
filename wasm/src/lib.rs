@@ -5,11 +5,11 @@
 use std::{io::ErrorKind, time::Duration};
 
 use secret_protection_core::{
-    ClosedSecret, InheritedError, Isolation, Keep, Keystroke, Options, STACK_END_MARGIN_BYTES,
-    Secret, SecretLine, SecretVec, StackError, StackProperties, Step1K, Step2K, Step4K, Step8K,
-    Step16K, SwapError, WorkArea, Worker, WorkerError, clear_stack_bytes, clear_stack_steps,
-    close_inherited, open_channels, run_on_protected_stack, unencrypted_swap, unlocked_counts,
-    with_cleared_stack,
+    CaptureExclusion, ClosedSecret, InheritedError, Isolation, Keep, Keystroke, Options,
+    STACK_END_MARGIN_BYTES, Secret, SecretLine, SecretVec, StackError, StackProperties, Step1K,
+    Step2K, Step4K, Step8K, Step16K, SwapError, WorkArea, Worker, WorkerError, clear_stack_bytes,
+    clear_stack_steps, close_inherited, equal_bytes, exclude_from_capture, open_channels,
+    run_on_protected_stack, unencrypted_swap, unlocked_counts, with_cleared_stack,
 };
 
 /// The heap buffers: storing, refusing an overflow, truncating, work areas, closed secrets, the
@@ -64,10 +64,11 @@ pub extern "C" fn input() -> u32 {
     count(&[codec, accepted, refused, removed])
 }
 
-/// What needs processes, stacks or channels answers `Unsupported` without trapping: every worker
-/// start, timed ones with a zero and the longest deadline too, protected stacks, channels, the
-/// closing of inherited descriptors and the swap check. Isolation reports nothing, and a cleared
-/// stack still runs its closure. Ten checks.
+/// What needs processes, stacks, channels or windows answers `Unsupported` without trapping: every
+/// worker start, timed ones with a zero and the longest deadline too, protected stacks, channels,
+/// the closing of inherited descriptors, the swap check and a window's exclusion from captures.
+/// Isolation reports nothing, for a program with a window too, a cleared stack still runs its
+/// closure, and the comparison of secret bytes tells equal from unequal. Thirteen checks.
 #[unsafe(no_mangle)]
 pub extern "C" fn fallbacks() -> u32 {
     let options = Options::new();
@@ -85,8 +86,15 @@ pub extern "C" fn fallbacks() -> u32 {
     let swap = unencrypted_swap() == Err(SwapError::Unsupported);
     let cleared = with_cleared_stack(|| 42_u32) == 42;
     let isolation = Isolation::enter() == Isolation::default();
+    let for_window = Isolation::enter_for_window() == Isolation::default();
+    let mut nothing = 0_u8;
+    // SAFETY: WebAssembly has no such setting and reads nothing at the pointer.
+    let capture = unsafe { exclude_from_capture(std::ptr::NonNull::from(&mut nothing).cast()) }
+        == CaptureExclusion::Unsupported;
+    let compared = equal_bytes(b"code", b"code") && !equal_bytes(b"code", b"cod3");
     count(&[
         ordinary, zero, longest, terminal, stack, channels, inherited, swap, cleared, isolation,
+        for_window, capture, compared,
     ])
 }
 

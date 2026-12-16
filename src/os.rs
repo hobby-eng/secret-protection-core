@@ -106,9 +106,9 @@ pub(crate) use apple::free_memory;
 #[cfg(target_vendor = "apple")]
 pub(crate) use apple::{enter_for_window, enter_granting, evidence, shared_mappings};
 #[cfg(target_os = "macos")]
-pub(crate) use apple::{listed_access, owners_ignored};
+pub(crate) use apple::{exclude_from_capture, unencrypted_swap, wired_bytes};
 #[cfg(target_os = "macos")]
-pub(crate) use apple::{unencrypted_swap, wired_bytes};
+pub(crate) use apple::{listed_access, owners_ignored};
 #[cfg(not(any(unix, windows)))]
 pub(crate) use heap::Pages;
 #[cfg(target_os = "linux")]
@@ -145,7 +145,7 @@ pub(crate) use unsupported::{
     WorkerProcess, leave_terminal, open_channels, run_on_stack, starts_clean, worker_streams,
 };
 #[cfg(windows)]
-pub(crate) use windows::Awake;
+pub(crate) use windows::{Awake, exclude_from_capture};
 #[cfg(windows)]
 pub(crate) use windows::{
     Folder, close_inherited, enter_for_window, enter_granting, handle_stop_signals, on_stop_signal,
