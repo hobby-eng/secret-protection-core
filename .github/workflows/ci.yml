@@ -8,10 +8,12 @@ on:
     branches: ["**"]
   pull_request:
   workflow_dispatch:
-  # The release workflow runs the same checks on the tag before it packages anything.
+  # The release workflow runs the same checks before it packages anything, on the release commit
+  # by hand before the tag and then on the tag.
   workflow_call:
 
-# A newer push to the same branch or pull request makes a running check pointless.
+# A newer push to the same branch or pull request makes a running check pointless, and so does a
+# release run started by hand on the branch, whose checks are these, in the same group.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

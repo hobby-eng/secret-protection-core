@@ -3,6 +3,16 @@ name: Release provenance
 on:
   push:
     tags: ["v*"]
+  # CI-05: the release commit runs this workflow up to the package, by hand on a draft branch,
+  # before it is tagged: `gh workflow run release.yml --ref <branch> -f tag=v<version>`. Such a run
+  # checks the version against the tag it names and attests nothing: only the run a tag push starts
+  # attests.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag the release commit is to get, such as v0.5.0
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -12,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The package is made only from a tag that passes, on that commit, the checks and tests of every
+  # The package is made only from a commit that passes, in this run, the checks and tests of every
   # system, the RustSec audit and 90 seconds of each sanitizer-backed fuzz target. The long
   # campaign, 30 minutes a target, runs in fuzz.yml, which the tag starts and this does not wait for.
   checks:
@@ -54,11 +64,24 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Package the tagged crate and verify its build
+      # The tag must name the manifest's version: the tag the run is on, or before the tag, on its
+      # draft branch, the one the run was given. A run by hand on a tag must be given that tag.
+      - name: Package the crate and verify its build
+        env:
+          GIVEN_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           version="$(cargo pkgid --locked | sed 's/.*[#@]//')"
-          test "$GITHUB_REF_NAME" = "v$version"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              test "$GIVEN_TAG" = "$tag"
+            fi
+          else
+            tag="$GIVEN_TAG"
+            echo "Run on $GITHUB_REF_NAME, not on a tag, for the tag $tag: nothing is attested."
+          fi
+          test "$tag" = "v$version"
           cargo package --locked
           crate="secret-protection-core-$version.crate"
           mkdir release
@@ -72,7 +95,9 @@ jobs:
           path: release/
           if-no-files-found: error
 
+  # Only the run a tag push starts attests; a run by hand ends with the package as an artifact.
   attest:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 10

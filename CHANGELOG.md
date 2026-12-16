@@ -29,8 +29,9 @@
 
 - CI runs the tests on iOS, in a booted iPhone simulator, and on Android, in an emulator of an x86-64 device, a target kept for tests as an ARM64 image cannot run on the x86-64 runner; ARM64 Android and iOS devices stay built and linted.
 - A test checks that docs/API.md names every public item of the crate, members with their owners, so that a change to the API cannot leave the guide behind.
-- Two fuzz targets more: `uid_map`, the IDs of a user namespace as `NotAdministrator` maps them, and `page_files`, the registry's list of page files as `unencrypted_swap` reads it.
-- More tests on macOS and Windows: a program with a window, a window left out of captures, the end of a Windows session, the integrity outcomes and their census, and memory limits past 64 GiB.
+- Three fuzz targets more: `uid_map`, the IDs of a user namespace as `NotAdministrator` maps them, `page_files`, the registry's list of page files as `unencrypted_swap` reads it, and `mappings`, the header lines of `/proc/self/smaps` as the mapping census reads them.
+- More tests on macOS and Windows: a program with a window, a window left out of captures, the end of a Windows session, the integrity outcomes and their census, and, on Linux too, memory limits past 64 GiB.
+- The release workflow runs by hand too, on the release commit before it is tagged: the same checks, dependency audit, fuzzing and package as on the tag, with the version checked against the tag it is given. Only the run a tag push starts attests the package.
 
 ## 0.4.1 (2026-12-07)
 
