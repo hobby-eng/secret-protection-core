@@ -12,7 +12,8 @@ pub enum StopSignal {
     Interrupt,
     /// SIGQUIT, Ctrl+\.
     Quit,
-    /// SIGTERM; on Windows the end of the session or a shutdown.
+    /// SIGTERM; on Windows the end of the session or a shutdown, and a request to close the
+    /// hidden window [`StopHandling::install`] makes, as `taskkill` without `/F` sends.
     Terminate,
     /// SIGHUP, the terminal gone; on Windows the console window closed.
     Hangup,
@@ -103,9 +104,15 @@ impl StopHandling {
     /// [`on_stop_signal`]. SIGABRT, once, puts the terminal back and hangs the command up before
     /// the process ends. On Windows a console control handler takes Ctrl+C, Ctrl+Break and the
     /// console's closing: it records the first, puts the terminal back, stops a private screen's
-    /// writes and runs the work of [`on_stop_signal`], the closing waiting up to 4.5 s for
-    /// [`cleanup_done`]; it passes nothing on, as a command that shares the console gets the
-    /// console's events by itself. Ctrl+C reaches the handler only where the process takes it: one
+    /// writes and runs the work of [`on_stop_signal`], the closing waiting for [`cleanup_done`]
+    /// up to 4.5 s from the signal; it passes nothing on, as a command that shares the console
+    /// gets the console's events by itself. A hidden window, made once per process on a thread of
+    /// its own, takes the end of the session (`WM_ENDSESSION`) as [`StopSignal::Terminate`] in the
+    /// same way, as a process that loads `user32.dll` gets no console event for it, and a request
+    /// to close it (`WM_CLOSE`) too, without the wait; the console's handler and the window's
+    /// thread may run the work at once. The install is an error where the handler or the window
+    /// could not be made, after both were tried, and the window's error stands for the rest of
+    /// the process. Ctrl+C reaches the handler only where the process takes it: one
     /// that ignores Ctrl+C, as a process started in a new process group does until it calls
     /// `SetConsoleCtrlHandler(NULL, FALSE)`, gets none, and a console whose input mode lacks
     /// `ENABLE_PROCESSED_INPUT` reads Ctrl+C as a key, as [`crate::read_hidden_line`], which takes
@@ -214,8 +221,9 @@ pub fn suspend_now() {
 /// thousands of signals not yet taken, is dropped, and the work runs fewer times than signals
 /// came; [`stop_signal`] still names the first. No program started later inherits the pipe, which
 /// macOS marks so a moment after making it: a program that starts programs from other threads
-/// calls this before them. On Windows the console's own handler
-/// thread runs it. Once per process; a second call is `AlreadyExists`.
+/// calls this before them. On Windows the console's own handler thread runs it, or the hidden
+/// window's thread for the end of the session and a request to close the window. Once per
+/// process; a second call is `AlreadyExists`.
 pub fn on_stop_signal(work: impl Fn(StopSignal) + Send + Sync + 'static) -> io::Result<()> {
     #[cfg(any(unix, windows))]
     return crate::os::on_stop_signal(Box::new(work));
@@ -226,8 +234,10 @@ pub fn on_stop_signal(work: impl Fn(StopSignal) + Send + Sync + 'static) -> io::
     }
 }
 
-/// Says the program's cleanup after a stop signal is done, so that the handler of a Windows
-/// console that is closing lets it close at once. Nothing elsewhere.
+/// Says the program's cleanup after a stop signal is done, so that on Windows the handler of a
+/// console that is closing, or the hidden window at the end of the session, lets the process end
+/// at once. It holds for the rest of the process: a later end waits for no cleanup. Nothing
+/// elsewhere.
 pub fn cleanup_done() {
     CLEANED.store(true, Ordering::SeqCst);
 }

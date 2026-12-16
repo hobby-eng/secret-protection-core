@@ -16,6 +16,7 @@ mod console;
 mod folder;
 mod memory;
 mod place;
+mod session;
 mod signals;
 mod swap;
 mod threads;
