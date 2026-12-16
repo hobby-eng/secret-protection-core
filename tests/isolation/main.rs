@@ -1123,12 +1123,18 @@ fn expect_whole_process(isolation: Isolation) {
             .spawn();
         assert!(started.is_err(), "a program started after the isolation");
     }
-    // The sandbox allows no new program, which no probe confirms yet.
+    // The sandbox answers that it allows no new program, and none starts.
     #[cfg(target_os = "macos")]
-    assert_eq!(
-        isolation.outcome(secret_protection_core::Protection::NoNewPrograms),
-        secret_protection_core::Outcome::Unknown
-    );
+    {
+        assert_eq!(
+            isolation.outcome(secret_protection_core::Protection::NoNewPrograms),
+            secret_protection_core::Outcome::Confirmed
+        );
+        let started = Command::new(std::env::current_exe().unwrap())
+            .env(ROLE, "idle")
+            .spawn();
+        assert!(started.is_err(), "a program started after the isolation");
+    }
 }
 
 /// Another program of the same user cannot read the memory of the isolated process.

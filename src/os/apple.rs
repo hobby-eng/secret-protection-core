@@ -51,13 +51,7 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
         found.set(Protection::NoMemoryReading, reading, true);
         found.set(Protection::NoNewSockets, sockets, true);
         found.set(Protection::NoFileChanges, files, true);
-        // The profile allows neither a new program nor a fork; no probe confirms it yet.
-        let programs = if macos::entered() {
-            Outcome::Unknown
-        } else {
-            Outcome::Refused
-        };
-        found.set(Protection::NoNewPrograms, programs, true);
+        found.set(Protection::NoNewPrograms, macos::new_programs(), true);
     }
     #[cfg(not(target_os = "macos"))]
     let _ = folders;
@@ -109,6 +103,53 @@ mod macos {
             error: *mut *mut libc::c_char,
         ) -> libc::c_int;
         fn sandbox_free_error(error: *mut libc::c_char);
+        /// Whether the sandbox of process `pid` refuses `operation` on what follows, of the
+        /// kind `filter` names: 1 for refused, 0 for allowed, -1 for an error; libsystem_sandbox,
+        /// whose sandbox.h is not public, though the call is stable and in wide use.
+        fn sandbox_check(
+            pid: libc::pid_t,
+            operation: *const libc::c_char,
+            filter: libc::c_int,
+            ...
+        ) -> libc::c_int;
+        /// The flag that keeps a check out of the system log, as a refusal is otherwise logged;
+        /// libsystem_sandbox exports its value.
+        static SANDBOX_CHECK_NO_REPORT: libc::c_int;
+    }
+
+    /// SANDBOX_FILTER_NONE and SANDBOX_FILTER_PATH of the filter types, what follows the
+    /// operation in [`sandbox_check`]: nothing, or a path.
+    const FILTER_NONE: libc::c_int = 0;
+    const FILTER_PATH: libc::c_int = 1;
+
+    /// Whether this crate's sandbox refuses the process a new program and a fork, as the sandbox
+    /// itself answers, which runs neither: `Confirmed` where it refuses both, `Refused` where it
+    /// allows one or the profile is not in, `Unknown` where it cannot answer.
+    pub(super) fn new_programs() -> Outcome {
+        if !entered() {
+            return Outcome::Refused;
+        }
+        // SAFETY: getpid takes nothing; the flag is a constant the library sets before any code of
+        // the program runs; each check reads its NUL-terminated names, and the filter says how
+        // many arguments follow: a path, or none.
+        let (exec, fork) = unsafe {
+            let pid = libc::getpid();
+            let no_report = SANDBOX_CHECK_NO_REPORT;
+            (
+                sandbox_check(
+                    pid,
+                    c"process-exec".as_ptr(),
+                    FILTER_PATH | no_report,
+                    c"/bin/sh".as_ptr(),
+                ),
+                sandbox_check(pid, c"process-fork".as_ptr(), FILTER_NONE | no_report),
+            )
+        };
+        match (exec, fork) {
+            (1, 1) => Outcome::Confirmed,
+            (0, _) | (_, 0) => Outcome::Refused,
+            _ => Outcome::Unknown,
+        }
     }
 
     /// The sandbox refuses everything except reading files other than terminal devices (a name
@@ -767,8 +808,15 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
              runtime or with get-task-allow, so a debugging tool of the user may read it, or, as a \
              program with a window, without library validation, so a plug-in may load in it"
         }
-        (P::NoNewPrograms, O::Unknown) => "the sandbox profile allows no new program; not probed",
-        (P::NoNewPrograms, O::Refused) => "the sandbox was not entered",
+        (P::NoNewPrograms, O::Confirmed) => {
+            "this crate's sandbox is in, and answers that it refuses a new program and a fork"
+        }
+        (P::NoNewPrograms, O::Unknown) => {
+            "the sandbox could not answer whether it refuses a new program or a fork"
+        }
+        (P::NoNewPrograms, O::Refused) => {
+            "the sandbox was not entered, or it allows a new program or a fork"
+        }
         (P::NoNewSockets, O::Confirmed) => {
             "this crate's sandbox is in, and a UDP socket was refused"
         }
