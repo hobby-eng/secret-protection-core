@@ -18,6 +18,7 @@ All application-facing types and functions are exported from the crate root, `se
 | [Stop signals](#stop-signals)                       | `StopHandling`, `StopSignal`, `Suspend`, `stop_signal`, `record_cancel`, `forget_cancel`, `suspend_requested`, `suspend_now`, `on_stop_signal`, `cleanup_done`, [`run_passing_stop_signals`, `own_program`, `CommandEnd`](#a-command-in-a-fresh-process)                                                                                                                                                                                                                                                                                 |
 | [Saving files](#save-files)                         | `publish_new_file`, `publish_new_folder`, `StagedFolder`, `PublishError`, `new_private_file`, `new_private_folder`, `rename_new`, `remove_left`                                                                                                                                                                                                                                                                                                                                                                                          |
 | [Normalization](#normalize-a-password)              | [`Nfkd`](#normalize-a-password), with the feature `nfkd`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| [Comparison](#compare-secret-bytes)                 | `equal_bytes`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 [Error handling and formatting](#error-handling-and-formatting) covers the standard Rust traits used by these types. [Faults for tests](#faults-for-a-programs-tests) let a program's own tests see a closing refused. [Fuzz builds](#fuzz-builds-only) expose the crate's readers to fuzz targets.
 
@@ -836,6 +837,18 @@ secret-protection-core = { version = "0.4.1", features = ["nfkd"] }
 | `Nfkd::write(self) -> Result<Secret, SecretError>` | The NFKD in a `Secret` of exactly that length; `NoMemory` where the system gives no pages for it, or for the second buffer that ordering combining marks needs; in strict work `NotGuaranteed` where its pages lack a guarantee asked. |
 
 Both passes run with the stack cleared after them. `unicode-normalization`'s own iterator keeps the combining marks it is still ordering in a heap buffer from the fifth on, which nothing wipes; `Nfkd` orders them in a second `Secret` instead, in time linear in the text's length. Spaces and case stay, and nothing is trimmed: which characters a program refuses, such as controls, is its own rule. Keep the text itself in protected memory too, such as a `SecretLine`, and pass `as_str()`. The tests check the result against `unicode-normalization`'s own NFKD for every code point and for long runs of marks out of order. NFKD of an assigned character never changes between Unicode versions, but a code point that a later version assigns may normalize differently then: a program that derives keys from a password can pin the version of `unicode-normalization` in its own `Cargo.toml`.
+
+## Compare secret bytes
+
+`equal_bytes(a: &[u8], b: &[u8]) -> bool` says whether two slices hold the same bytes, in a time that does not depend on their contents: for a code a person typed, a tag or a checksum of a secret, held against the one expected. `==` stops at the first byte that differs, so its time tells how many leading bytes were right, and a guess can be built byte by byte. Slices of different lengths compare unequal at once: their lengths are taken to be no secret, so compare values of a fixed length, such as tags. The comparison is that of the [`subtle`](https://crates.io/crates/subtle) crate, whose optimization barrier is a best effort to keep the compiler from ending the loop early, as `subtle` itself says: no language binds how long a processor takes, a crate of the same build that turns on `subtle`'s feature `core_hint_black_box` changes the barrier for every user of `subtle` there, and the caller's own branch on the answer is the caller's.
+
+```rust
+use secret_protection_core::equal_bytes;
+
+fn tag_matches(expected: &[u8; 32], received: &[u8; 32]) -> bool {
+    equal_bytes(expected, received)
+}
+```
 
 ## Error handling and formatting
 
