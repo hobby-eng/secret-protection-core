@@ -45,7 +45,7 @@ use windows_sys::Win32::System::Console::{
 };
 use windows_sys::Win32::System::Diagnostics::Debug::CheckRemoteDebuggerPresent;
 use windows_sys::Win32::System::ErrorReporting::{
-    WER_FAULT_REPORTING_FLAG_NOHEAP, WerRegisterExcludedMemoryBlock, WerSetFlags,
+    WER_FAULT_REPORTING_FLAG_NOHEAP, WerGetFlags, WerRegisterExcludedMemoryBlock, WerSetFlags,
     WerUnregisterExcludedMemoryBlock,
 };
 use windows_sys::Win32::System::JobObjects::{
@@ -369,8 +369,7 @@ fn enter_with_census<E>(
     granted: Outcome,
     mut census: impl FnMut(threads::Phase) -> Result<Option<Vec<u32>>, E>,
 ) -> Result<Isolation, E> {
-    // SAFETY: changes only what Windows Error Reporting collects when this process fails.
-    unsafe { WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP) };
+    let reports = reports_without_heap();
     if options.dynamic_code {
         mitigate(
             ProcessDynamicCodePolicy,
@@ -434,8 +433,9 @@ fn enter_with_census<E>(
     // Low integrity keeps the process from writing up, but not where a low label allows it, such
     // as AppData\LocalLow: it is applied, and file changes stay unreported. An AppContainer
     // token is lower still and refuses the change.
-    let (mut low, mut contained) = (Outcome::Unknown, false);
+    let (mut low, mut contained, mut unprivileged) = (Outcome::Unknown, false, Outcome::Unknown);
     if opened {
+        unprivileged = not_administrator(token);
         low = lower_integrity(token);
         contained = without_network(token);
     }
@@ -454,6 +454,10 @@ fn enter_with_census<E>(
         true,
     );
     found.check(Protection::NoNewSockets, contained, true);
+    found.check(Protection::NoHeapInReports, reports, true);
+    // The group is read from the calling thread's token: another thread that impersonates an
+    // administrator is not seen.
+    found.set(Protection::NotAdministrator, unprivileged, false);
     found.check(Protection::SpeculationLimited, speculation_limited, true);
     found.check(Protection::WholeProcess, true, true);
     found.check(Protection::NoNewPrograms, no_programs, true);
@@ -501,6 +505,81 @@ fn enter_with_census<E>(
         true,
     );
     Ok(found.finish())
+}
+
+/// Asks Windows Error Reporting to leave the heap out of the reports of this process, and returns
+/// whether its flags read back so.
+fn reports_without_heap() -> bool {
+    // SAFETY: changes only what Windows Error Reporting collects when this process fails.
+    unsafe { WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP) };
+    let mut flags = 0;
+    // SAFETY: the pseudo handle of this process needs no closing; the call writes one DWORD.
+    let read = unsafe { WerGetFlags(GetCurrentProcess(), &mut flags) } == S_OK;
+    read && flags & WER_FAULT_REPORTING_FLAG_NOHEAP != 0
+}
+
+/// BUILTIN\Administrators, the group of the computer's administrators.
+const ADMINISTRATORS: PCWSTR = w!("S-1-5-32-544");
+
+/// Whether the process runs as no administrator: `token`, its own, is not elevated, and the
+/// administrators' group is not enabled in the token its calling thread acts with, as for a
+/// program the system runs; see [`administrator_outcome`].
+fn not_administrator(token: HANDLE) -> Outcome {
+    use windows_sys::Win32::Security::{CheckTokenMembershipEx, TOKEN_ELEVATION, TokenElevation};
+    /// `CTMF_INCLUDE_APPCONTAINER` and `CTMF_INCLUDE_LPAC`: an AppContainer's token is read for the
+    /// group too, a less privileged one's included, as the crate's worker is, where without them
+    /// the call answers no member for it.
+    const APP_CONTAINERS: u32 = 1 | 2;
+    /// `CTMF_INCLUDE_APPCONTAINER` alone, for a Windows before 10 version 1703, which refuses the
+    /// LPAC flag as an invalid parameter.
+    const APP_CONTAINER: u32 = 1;
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut length = 0;
+    // SAFETY: the call writes at most the structure given, and the length it needed.
+    let elevation_read = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut length,
+        )
+    } != 0;
+    let mut administrators = ptr::null_mut();
+    // SAFETY: the string is NUL-terminated; the call allocates the SID, freed below.
+    let converted = unsafe { ConvertStringSidToSidW(ADMINISTRATORS, &mut administrators) } != 0;
+    let member = converted.then(|| {
+        [APP_CONTAINERS, APP_CONTAINER]
+            .into_iter()
+            .find_map(|flags| {
+                let mut member = 0;
+                // SAFETY: a null token stands for the one the calling thread acts with; the SID lives
+                // until it is freed below; the call writes one BOOL.
+                let read = unsafe {
+                    CheckTokenMembershipEx(ptr::null_mut(), administrators, flags, &mut member)
+                } != 0;
+                read.then_some(member != 0)
+            })
+    });
+    if !administrators.is_null() {
+        // SAFETY: frees the SID the conversion allocated, once, after its last use.
+        unsafe { LocalFree(administrators) };
+    }
+    administrator_outcome(
+        elevation_read.then_some(elevation.TokenIsElevated != 0),
+        member.flatten(),
+    )
+}
+
+/// What the token's elevation and the group's membership, each `None` where it could not be read,
+/// say of an administrator: `Refused` where either shows one, `Confirmed` where both were read and
+/// neither does, else `Unknown`.
+fn administrator_outcome(elevated: Option<bool>, member: Option<bool>) -> Outcome {
+    match (elevated, member) {
+        (Some(true), _) | (_, Some(true)) => Outcome::Refused,
+        (Some(false), Some(false)) => Outcome::Confirmed,
+        _ => Outcome::Unknown,
+    }
 }
 
 /// `ProhibitDynamicCode` of PROCESS_MITIGATION_DYNAMIC_CODE_POLICY.
@@ -1422,6 +1501,19 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
     use {Outcome as O, Protection as P};
     Some(match (protection, outcome) {
         (P::NoCoreDumps, O::Unsupported) => "error reports keep the threads' stacks and registers",
+        (P::NoHeapInReports, O::Confirmed) => {
+            "Windows Error Reporting's flags read back with the heap left out"
+        }
+        (P::NoHeapInReports, O::Refused) => {
+            "Windows Error Reporting's flags did not read back with the heap left out"
+        }
+        (P::NotAdministrator, O::Confirmed) => {
+            "the token is not elevated, and the administrators' group is not enabled"
+        }
+        (P::NotAdministrator, O::Refused) => {
+            "the token is elevated, or the administrators' group is enabled"
+        }
+        (P::NotAdministrator, O::Unknown) => "the token's elevation or groups could not be read",
         (P::NoFileChanges, O::Unsupported) => {
             "low integrity still writes where a low label allows it"
         }
@@ -1519,4 +1611,37 @@ pub(crate) fn stack_end(here: usize, _step: usize) -> Option<super::StackEnd> {
         .ok()?
         .checked_add(2 * page_size())?;
     low.checked_add(reserved).map(super::StackEnd::at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::administrator_outcome;
+    use crate::Outcome;
+
+    /// Either reading that shows an administrator refuses, whatever the other; both read and
+    /// neither showing one confirms; a reading missing, with nothing shown, leaves it unknown.
+    #[test]
+    fn either_reading_of_an_administrator_refuses() {
+        for refused in [
+            (Some(true), Some(false)),
+            (Some(false), Some(true)),
+            (Some(true), None),
+            (None, Some(true)),
+        ] {
+            assert_eq!(
+                administrator_outcome(refused.0, refused.1),
+                Outcome::Refused
+            );
+        }
+        assert_eq!(
+            administrator_outcome(Some(false), Some(false)),
+            Outcome::Confirmed
+        );
+        for unknown in [(Some(false), None), (None, Some(false)), (None, None)] {
+            assert_eq!(
+                administrator_outcome(unknown.0, unknown.1),
+                Outcome::Unknown
+            );
+        }
+    }
 }

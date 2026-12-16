@@ -246,19 +246,23 @@ pub enum Protection {
     DesktopRestricted,
     /// [`Isolation::low_integrity`].
     LowIntegrity,
-    /// [`Isolation::primary_low_integrity`].
-    PrimaryLowIntegrity,
     /// [`Isolation::folder_writes`].
     FolderWrites,
     /// [`Isolation::memory_limited`].
     MemoryLimited,
     /// [`Isolation::no_controlling_terminal`].
     NoControllingTerminal,
+    /// [`Isolation::primary_low_integrity`].
+    PrimaryLowIntegrity,
+    /// [`Isolation::no_heap_in_reports`].
+    NoHeapInReports,
+    /// [`Isolation::not_administrator`].
+    NotAdministrator,
 }
 
 impl Protection {
     /// How many protections there are.
-    pub(crate) const COUNT: usize = 22;
+    pub(crate) const COUNT: usize = 24;
 
     /// Every protection, in the order of the fields of [`Isolation`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -280,10 +284,12 @@ impl Protection {
         Self::NoPlantedLibraries,
         Self::DesktopRestricted,
         Self::LowIntegrity,
-        Self::PrimaryLowIntegrity,
         Self::FolderWrites,
         Self::MemoryLimited,
         Self::NoControllingTerminal,
+        Self::PrimaryLowIntegrity,
+        Self::NoHeapInReports,
+        Self::NotAdministrator,
     ];
 
     /// Its place in [`Protection::ALL`].
@@ -311,10 +317,12 @@ impl Protection {
             Self::NoPlantedLibraries => "no planted libraries",
             Self::DesktopRestricted => "no writing to the clipboard or to other windows",
             Self::LowIntegrity => "low integrity",
-            Self::PrimaryLowIntegrity => "a low primary token",
             Self::FolderWrites => "write access to the granted folders",
             Self::MemoryLimited => "memory limited",
             Self::NoControllingTerminal => "no controlling terminal",
+            Self::PrimaryLowIntegrity => "a low primary token",
+            Self::NoHeapInReports => "error reports without the heap",
+            Self::NotAdministrator => "not run as root or administrator",
         }
     }
 }
