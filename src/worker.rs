@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use zeroize::Zeroize;
@@ -84,6 +85,116 @@ impl fmt::Display for WorkerError {
 }
 
 impl std::error::Error for WorkerError {}
+
+/// How a call that a cancel could end came out ([`Worker::call_cancellable`]).
+#[derive(Debug)]
+pub enum CallEnd {
+    /// The worker's answer, read whole before the wait saw a cancel.
+    Answered(Secret),
+    /// The call was cancelled before its answer: by its flag, or by a stop signal. The worker is
+    /// kept where the cancel was there when the call started, as nothing was sent then, else given
+    /// up, even before the request's first byte went out, which [`Worker::given_up`] tells.
+    Cancelled,
+}
+
+/// How often a wait that a cancel can end looks at it: a flag set by another thread, or a stop
+/// signal recorded, is seen within this.
+#[cfg_attr(
+    not(any(unix, windows, test)),
+    expect(
+        dead_code,
+        reason = "no worker starts here, so no wait looks for a cancel"
+    )
+)]
+pub(crate) const CANCEL_LOOK: Duration = Duration::from_millis(20);
+
+/// What ends the wait of an exchange before its answer: its deadline, and in a call that a cancel
+/// can end, the cancel's flag and the stop signals.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Until<'a> {
+    pub(crate) deadline: Option<Instant>,
+    cancel: Option<&'a AtomicBool>,
+}
+
+impl<'a> Until<'a> {
+    /// A wait that `deadline` ends early where there is one, and `cancel` where given: the flag
+    /// turning true, or a stop signal recorded.
+    pub(crate) const fn new(deadline: Option<Instant>, cancel: Option<&'a AtomicBool>) -> Self {
+        Self { deadline, cancel }
+    }
+
+    /// Whether work that ended at `finished` is late: at the deadline or past it. The one rule of
+    /// the clock, on Unix and Windows alike.
+    #[cfg_attr(
+        not(any(unix, windows, test)),
+        expect(
+            dead_code,
+            reason = "no worker starts here, so no wait looks for a cancel"
+        )
+    )]
+    pub(crate) fn late_at(self, finished: Instant) -> bool {
+        self.deadline.is_some_and(|deadline| finished >= deadline)
+    }
+
+    /// Whether nothing but the answer ends the wait.
+    #[cfg_attr(
+        not(any(unix, windows, test)),
+        expect(
+            dead_code,
+            reason = "no worker starts here, so no wait looks for a cancel"
+        )
+    )]
+    pub(crate) const fn unbounded(self) -> bool {
+        self.deadline.is_none() && self.cancel.is_none()
+    }
+
+    /// Whether the call was cancelled: its flag is true, or a stop signal was recorded.
+    pub(crate) fn cancelled(self) -> bool {
+        self.cancel
+            .is_some_and(|flag| flag.load(Ordering::SeqCst) || crate::stop_signal().is_some())
+    }
+
+    /// How long the wait from `now` may last before it looks again: until the deadline, and at
+    /// most [`CANCEL_LOOK`] where a cancel can end it; `None` for no end.
+    #[cfg_attr(
+        not(any(unix, windows, test)),
+        expect(
+            dead_code,
+            reason = "no worker starts here, so no wait looks for a cancel"
+        )
+    )]
+    pub(crate) fn next_look(self, now: Instant) -> Option<Duration> {
+        let left = (self.deadline).map(|deadline| deadline.saturating_duration_since(now));
+        match (left, self.cancel.is_some()) {
+            (Some(left), true) => Some(left.min(CANCEL_LOOK)),
+            (None, true) => Some(CANCEL_LOOK),
+            (left, false) => left,
+        }
+    }
+}
+
+/// The error of an exchange that a cancel ended, inside the crate: [`Worker::call_cancellable`]
+/// answers [`CallEnd::Cancelled`] for it.
+pub(crate) fn cancelled() -> io::Error {
+    io::Error::other(Cancel)
+}
+
+/// Whether `error` is the one [`cancelled`] makes.
+fn is_cancel(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Cancel>())
+}
+
+/// What [`cancelled`] carries, so that no other error is taken for a cancel.
+#[derive(Debug)]
+struct Cancel;
+
+impl fmt::Display for Cancel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the call was cancelled")
+    }
+}
+
+impl std::error::Error for Cancel {}
 
 impl Worker {
     /// The least a shutdown waits for a worker to end by itself once its channels are closed, and
@@ -187,10 +298,10 @@ impl Worker {
         let unreadable = || io::Error::new(io::ErrorKind::InvalidData, "no report of a worker");
         let mut report = [0; REPORT_BYTES];
         process
-            .exchanging(deadline, |process, deadline| {
+            .exchanging(Until::new(deadline, None), |process, until| {
                 #[cfg(windows)]
-                process.observe_threads(deadline)?;
-                process.read_exact_until(&mut report, deadline)
+                process.observe_threads(until)?;
+                process.read_exact_until(&mut report, until)
             })
             .map_err(|error| {
                 // A late start keeps the words it has everywhere.
@@ -219,7 +330,7 @@ impl Worker {
     /// A failed exchange closes the transport, attempts shutdown and prevents further calls.
     /// Waiting for the reply has no deadline.
     pub fn call(&mut self, request: &[u8], most: usize) -> io::Result<Secret> {
-        self.calling(request, most, None)
+        self.calling(request, most, Until::default())
     }
 
     /// As [`Worker::call`], but the call fails with `TimedOut` when the exchange has not finished
@@ -236,15 +347,51 @@ impl Worker {
         most: usize,
         deadline: Duration,
     ) -> io::Result<Secret> {
-        self.calling(request, most, due(deadline))
+        self.calling(request, most, Until::new(due(deadline), None))
     }
 
-    fn calling(
+    /// As [`Worker::call`], but a cancel can end the wait for the answer: `cancel` turning true,
+    /// as another thread sets it for a button, or a stop signal recorded
+    /// ([`crate::stop_signal`]), as Ctrl+C is once [`crate::StopHandling`] is installed. The wait
+    /// looks at both every 20 ms, and on Unix at once when a signal cuts it short. A cancel already
+    /// there when the call starts sends nothing and keeps the worker. One that comes during the
+    /// call, even before its first byte goes out, gives the worker up, as a deadline does: its
+    /// channels close and later calls fail with `BrokenPipe`. On Unix it then ends by itself,
+    /// wiping what it holds, or is terminated after the end grace where a stable handle exists
+    /// (Linux with a pidfd), and the call returns after that shutdown, up to twice the end grace;
+    /// on Windows, where nothing else stops a pipe call that waits on it, the worker is terminated
+    /// at once, without the grace, and wipes nothing. The answer is [`CallEnd::Answered`] where the
+    /// call had read it whole when the cancel was seen; on Windows the first of the two to be
+    /// marked, the work done or the cancel, decides. With `deadline` the exchange is also bounded
+    /// as by [`Worker::call_within`], whose `TimedOut` comes first where both end it, a deadline
+    /// already passed at the start included. A stop signal recorded before the call, and not
+    /// forgotten ([`crate::forget_cancel`]), cancels it at once.
+    pub fn call_cancellable(
         &mut self,
         request: &[u8],
         most: usize,
-        deadline: Option<Instant>,
-    ) -> io::Result<Secret> {
+        cancel: &AtomicBool,
+        deadline: Option<Duration>,
+    ) -> io::Result<CallEnd> {
+        let until = Until::new(deadline.and_then(due), Some(cancel));
+        match self.calling(request, most, until) {
+            Ok(answer) => Ok(CallEnd::Answered(answer)),
+            Err(error) if is_cancel(&error) => Ok(CallEnd::Cancelled),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether the worker was given up: an exchange with it failed, ran past its deadline, or was
+    /// cancelled once the call had started, so that its channels are closed and every later call
+    /// fails with `BrokenPipe`. A request refused before it is sent, as one of 4 GiB or more, keeps
+    /// the worker. After [`CallEnd::Cancelled`] it tells a cancel that was there when the call
+    /// started, which keeps the worker, from one that came during the call.
+    #[must_use]
+    pub fn given_up(&self) -> bool {
+        self.broken
+    }
+
+    fn calling(&mut self, request: &[u8], most: usize, until: Until<'_>) -> io::Result<Secret> {
         if self.broken {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
@@ -254,7 +401,15 @@ impl Worker {
         let length = u32::try_from(request.len()).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "a request of 4 GiB or more")
         })?;
-        let answer = self.exchange(length, request, most, deadline);
+        // Nothing sent yet: the worker stays as it is. A deadline already passed comes first, as
+        // the exchange then gives it up with `TimedOut`.
+        let late = until
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline);
+        if until.cancelled() && !late {
+            return Err(cancelled());
+        }
+        let answer = self.exchange(length, request, most, until);
         if answer.is_err() {
             self.broken = true;
             self.finish();
@@ -272,9 +427,9 @@ impl Worker {
     }
 
     /// Sets how long every later shutdown of this worker waits for it to end by itself, and again
-    /// after a termination: [`Worker::end`], its drop, and a call that failed or passed its
-    /// deadline. On Windows a call ends the worker at its deadline, as nothing else stops a pipe
-    /// call that waits on it: the grace then only waits for that end. Less than
+    /// after a termination: [`Worker::end`], its drop, and a call that failed, passed its deadline
+    /// or was cancelled. On Windows a call ends the worker at its deadline or its cancel, as nothing
+    /// else stops a pipe call that waits on it: the grace then only waits for that end. Less than
     /// [`Worker::LEAST_END_GRACE`] (one second) is raised to it, so that a worker gets as long as
     /// before to wipe what it holds; a grace too long for the clock, or of 2³² − 1 ms (about 49.7
     /// days) or more on Windows, waits without end.
@@ -296,12 +451,12 @@ impl Worker {
         length: u32,
         request: &[u8],
         most: usize,
-        deadline: Option<Instant>,
+        until: Until<'_>,
     ) -> io::Result<Secret> {
-        self.process.exchanging(deadline, |process, deadline| {
-            process.write_all_until(&length.to_le_bytes(), deadline)?;
-            process.write_all_until(request, deadline)?;
-            read_answer(|buffer| process.read_exact_until(buffer, deadline), most)
+        self.process.exchanging(until, |process, until| {
+            process.write_all_until(&length.to_le_bytes(), until)?;
+            process.write_all_until(request, until)?;
+            read_answer(|buffer| process.read_exact_until(buffer, until), most)
         })
     }
 }
@@ -565,6 +720,18 @@ pub(crate) fn requests(
 mod tests {
     use super::*;
 
+    /// The deadline's own instant is late, as every instant past it; before it, and without a
+    /// deadline, nothing is.
+    #[test]
+    fn the_deadline_s_own_instant_is_late() {
+        let at = Instant::now();
+        let until = Until::new(Some(at), None);
+        assert!(until.late_at(at));
+        assert!(until.late_at(at + Duration::from_nanos(1)));
+        assert!(!until.late_at(at - Duration::from_nanos(1)));
+        assert!(!Until::new(None, None).late_at(at));
+    }
+
     /// On a 32-bit system an answer longer than a `Secret` can hold is refused before anything is
     /// allocated, whatever the caller's limit.
     #[cfg(target_pointer_width = "32")]
@@ -695,6 +862,41 @@ mod tests {
         ] {
             assert_eq!(setting(other), None, "{other}");
         }
+    }
+
+    /// A wait looks again at its deadline, and every 20 ms where a cancel can end it; only the
+    /// flag, of the two waits, makes a cancel, and only the crate's own error counts as one.
+    #[test]
+    fn a_wait_looks_for_its_cancel_often_and_for_its_deadline_at_it() {
+        let now = Instant::now();
+        let soon = Some(now + Duration::from_millis(5));
+        let later = Some(now + Duration::from_secs(5));
+        let flag = AtomicBool::new(false);
+        assert!(Until::default().unbounded());
+        assert_eq!(Until::default().next_look(now), None);
+        assert_eq!(
+            Until::new(later, None).next_look(now),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            Until::new(None, Some(&flag)).next_look(now),
+            Some(Duration::from_millis(20))
+        );
+        assert_eq!(
+            Until::new(later, Some(&flag)).next_look(now),
+            Some(Duration::from_millis(20))
+        );
+        assert_eq!(
+            Until::new(soon, Some(&flag)).next_look(now),
+            Some(Duration::from_millis(5))
+        );
+        assert!(!Until::new(None, Some(&flag)).cancelled());
+        flag.store(true, Ordering::SeqCst);
+        assert!(Until::new(None, Some(&flag)).cancelled());
+        assert!(!Until::new(later, None).cancelled());
+        assert!(is_cancel(&cancelled()));
+        assert!(!is_cancel(&io::Error::other("the call was cancelled")));
+        assert!(!is_cancel(&io::ErrorKind::Interrupted.into()));
     }
 
     /// A report is taken only as a worker of this crate writes it.

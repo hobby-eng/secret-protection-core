@@ -19,7 +19,7 @@ use windows_sys::core::{HRESULT, PCWSTR};
 const CLIENT_ACCESS: u32 = FILE_GENERIC_READ | FILE_WRITE_DATA;
 /// The name of every worker's pipe, before its 32 random hexadecimal digits.
 use super::Descriptor;
-use crate::worker::PIPE_PREFIX;
+use crate::worker::{PIPE_PREFIX, Until};
 /// The pipe's buffers, each way.
 const PIPE_BUFFER: u32 = 64 << 10;
 /// How long a worker keeps trying its pipe while another process holds it.
@@ -127,51 +127,45 @@ impl WorkerProcess {
         }
     }
 
-    /// Runs `work` under one watchdog for the whole `deadline`, so that its reads and writes wait
-    /// without one each.
-    pub(crate) fn exchanging<T>(
+    /// Runs `work` under one watchdog for the whole exchange, which ends the worker at the deadline
+    /// or at a cancel, so that its reads and writes wait without one each.
+    pub(crate) fn exchanging<'a, T>(
         &mut self,
-        deadline: Option<std::time::Instant>,
-        work: impl FnOnce(&mut Self, Option<std::time::Instant>) -> io::Result<T>,
+        until: Until<'a>,
+        work: impl FnOnce(&mut Self, Until<'a>) -> io::Result<T>,
     ) -> io::Result<T> {
-        if deadline.is_none() {
-            return work(self, None);
+        if until.unbounded() {
+            return work(self, until);
         }
-        let watched = (self.process.try_clone()).map_err(|error| late_past(deadline, error))?;
-        within(&watched, deadline, || work(self, None))
+        let watched =
+            (self.process.try_clone()).map_err(|error| late_past(until.deadline, error))?;
+        within(&watched, until, || work(self, Until::default()))
     }
 
-    /// Reads all of `buffer` from the worker; with a `deadline`, ends the worker when it passes
-    /// and fails with `TimedOut`.
+    /// Reads all of `buffer` from the worker; at the deadline, or at a cancel, ends the worker and
+    /// fails with `TimedOut` or the cancel's error.
     pub(crate) fn read_exact_until(
         &mut self,
         buffer: &mut [u8],
-        deadline: Option<std::time::Instant>,
+        until: Until<'_>,
     ) -> io::Result<()> {
         let from = self.from.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
-        within(&self.process, deadline, || from.read_exact(buffer))
+        within(&self.process, until, || from.read_exact(buffer))
     }
 
-    /// Writes all of `data` to the worker; with a `deadline`, as [`Self::read_exact_until`].
-    pub(crate) fn write_all_until(
-        &mut self,
-        data: &[u8],
-        deadline: Option<std::time::Instant>,
-    ) -> io::Result<()> {
+    /// Writes all of `data` to the worker, ended early as [`Self::read_exact_until`] is.
+    pub(crate) fn write_all_until(&mut self, data: &[u8], until: Until<'_>) -> io::Result<()> {
         let to = self.to.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
-        within(&self.process, deadline, || {
+        within(&self.process, until, || {
             to.write_all(data)?;
             to.flush()
         })
     }
 
-    /// [`Self::observe_threads_now`] within `deadline`.
-    pub(crate) fn observe_threads(
-        &mut self,
-        deadline: Option<std::time::Instant>,
-    ) -> io::Result<()> {
+    /// [`Self::observe_threads_now`], ended early as [`Self::read_exact_until`] is.
+    pub(crate) fn observe_threads(&mut self, until: Until<'_>) -> io::Result<()> {
         let watched = self.process.try_clone()?;
-        within(&watched, deadline, || self.observe_threads_now())
+        within(&watched, until, || self.observe_threads_now())
     }
 
     /// The pipe client has already been matched to this worker's PID. Keep its exact
@@ -240,69 +234,94 @@ impl WorkerProcess {
     }
 }
 
-/// Runs `work`; with a `deadline`, a watchdog ends the worker if `work` has not returned by then, so
-/// that a pipe call waiting on it fails, and the result is `TimedOut`. One state decides which came
-/// first: the work marks it done, or the watchdog marks it fired before it ends the worker, so a
-/// worker whose work ended in time is never ended for being late.
+/// Runs `work`; a watchdog ends the worker if `work` has not returned by the deadline, or when a
+/// cancel comes, which it looks for every [`crate::worker::CANCEL_LOOK`], so that a pipe call
+/// waiting on the worker fails, and the result is `TimedOut` or the cancel's error. One state
+/// decides between the work and the watchdog: the work marks it done, or the watchdog marks why it
+/// fired before it ends the worker, so a worker whose work ended in time is never ended for being
+/// late. The clock decides after: work that returns at the deadline or past it is late, whatever
+/// the state says, as on Unix; a cancel the watchdog marked counts where the work, which the
+/// worker's end breaks, returned before the deadline.
 fn within<T>(
     process: &OwnedHandle,
-    deadline: Option<std::time::Instant>,
+    until: Until<'_>,
     work: impl FnOnce() -> io::Result<T>,
 ) -> io::Result<T> {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicU8, Ordering};
-    use std::sync::mpsc::channel;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
     use windows_sys::Win32::System::Threading::TerminateProcess;
     const RUNNING: u8 = 0;
     const DONE: u8 = 1;
-    const FIRED: u8 = 2;
-    let Some(deadline) = deadline else {
+    const LATE: u8 = 2;
+    const CANCELLED: u8 = 3;
+    if until.unbounded() {
         return work();
-    };
+    }
     let end = || {
         // SAFETY: ends the worker through a handle the caller owns, with that right.
         unsafe { TerminateProcess(process.as_raw_handle().cast(), 1) };
     };
-    if passed(Some(deadline)) {
+    if passed(until.deadline) {
         end();
         return Err(late());
     }
-    let state = Arc::new(AtomicU8::new(RUNNING));
-    let late_now = |error| late_past(Some(deadline), error);
-    let watched = process.try_clone().map_err(late_now)?;
+    if until.cancelled() {
+        end();
+        return Err(crate::worker::cancelled());
+    }
+    let state = AtomicU8::new(RUNNING);
+    let late_now = |error| late_past(until.deadline, error);
     let (done, waiting) = channel::<()>();
-    let watchdog = {
-        let state = Arc::clone(&state);
-        std::thread::Builder::new()
+    let (result, finished) = std::thread::scope(|scope| {
+        let (state, end) = (&state, &end);
+        let watchdog = std::thread::Builder::new()
             .name("worker-deadline".into())
-            .spawn(move || {
-                // Woken when the work ends, or at the deadline.
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                let _ = waiting.recv_timeout(left);
-                let fired = state
-                    .compare_exchange(RUNNING, FIRED, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok();
-                if fired {
-                    // SAFETY: ends the worker through a handle this thread owns, with that right.
-                    unsafe { TerminateProcess(watched.as_raw_handle().cast(), 1) };
+            .spawn_scoped(scope, move || {
+                // Woken when the work ends; else at the deadline, or to look for a cancel.
+                let fired = loop {
+                    let wait = until.next_look(std::time::Instant::now());
+                    let woken = match wait {
+                        Some(wait) => waiting.recv_timeout(wait),
+                        None => waiting.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                    };
+                    if woken != Err(RecvTimeoutError::Timeout) {
+                        return;
+                    }
+                    if passed(until.deadline) {
+                        break LATE;
+                    }
+                    if until.cancelled() {
+                        break CANCELLED;
+                    }
+                };
+                if state
+                    .compare_exchange(RUNNING, fired, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    end();
                 }
             })
-            .map_err(late_now)?
-    };
-    let result = work();
-    let in_time = state
-        .compare_exchange(RUNNING, DONE, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok();
-    let finished = std::time::Instant::now();
-    drop(done);
-    let _ = watchdog.join();
+            .map_err(late_now)?;
+        let result = work();
+        // Marked before the watchdog is woken: once done, it ends nothing.
+        let _ = state.compare_exchange(RUNNING, DONE, Ordering::AcqRel, Ordering::Acquire);
+        let finished = std::time::Instant::now();
+        drop(done);
+        let _ = watchdog.join();
+        Ok::<_, io::Error>((result, finished))
+    })?;
     // The clock decides as well: work that ended past the deadline failed, even before the
     // watchdog ran.
-    if !in_time || finished > deadline {
-        end();
-        return Err(late());
+    let late_by_clock = until.late_at(finished);
+    match state.load(Ordering::Acquire) {
+        LATE => Err(late()),
+        _ if late_by_clock => {
+            end();
+            Err(late())
+        }
+        CANCELLED => Err(crate::worker::cancelled()),
+        _ => result,
     }
-    result
 }
 
 /// `error`, as `TimedOut` keeping its text where `deadline` has passed: the one mapping of a
@@ -1495,9 +1514,10 @@ mod tests {
             .into();
         // SAFETY: waits on a handle this test owns, at most the time given.
         let state = |wait| unsafe { WaitForSingleObject(worker.as_raw_handle().cast(), wait) };
+        use crate::worker::Until;
         let quick = super::within(
             &worker,
-            Some(Instant::now() + Duration::from_secs(10)),
+            Until::new(Some(Instant::now() + Duration::from_secs(10)), None),
             || Ok(7),
         );
         assert_eq!(quick?, 7);
@@ -1508,7 +1528,7 @@ mod tests {
         );
         let slow = super::within(
             &worker,
-            Some(Instant::now() + Duration::from_millis(100)),
+            Until::new(Some(Instant::now() + Duration::from_millis(100)), None),
             || {
                 std::thread::sleep(Duration::from_millis(400));
                 Ok(())
@@ -1519,6 +1539,94 @@ mod tests {
             Err(std::io::ErrorKind::TimedOut)
         );
         assert_eq!(state(5000), WAIT_OBJECT_0, "the late worker was not ended");
+        Ok(())
+    }
+
+    /// A cancel ends the worker that the work waits on, within a look of the flag turning true,
+    /// and the work's result is the cancel; work that ends before the flag keeps its result and
+    /// the worker. A waiting process stands in for the worker.
+    #[test]
+    fn a_cancel_ends_the_worker_and_its_work() -> std::io::Result<()> {
+        use crate::worker::Until;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        let worker: std::os::windows::io::OwnedHandle = std::process::Command::new("cmd")
+            .args(["/c", "ping -n 30 127.0.0.1 > nul"])
+            .spawn()?
+            .into();
+        // SAFETY: waits on a handle this test owns, at most the time given.
+        let state = |wait| unsafe { WaitForSingleObject(worker.as_raw_handle().cast(), wait) };
+        let flag = AtomicBool::new(false);
+        let quick = super::within(&worker, Until::new(None, Some(&flag)), || Ok(7));
+        assert_eq!(quick?, 7);
+        assert_eq!(
+            state(0),
+            WAIT_TIMEOUT,
+            "work that ended first ended the worker"
+        );
+        let started = Instant::now();
+        let cancelled = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(150));
+                flag.store(true, Ordering::SeqCst);
+            });
+            super::within(&worker, Until::new(None, Some(&flag)), || {
+                // A pipe read that the end of the worker breaks: here a wait for that end.
+                let ended = state(10_000) == WAIT_OBJECT_0;
+                Ok(ended)
+            })
+        });
+        assert!(cancelled.is_err_and(|error| error.to_string() == "the call was cancelled"));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            state(0),
+            WAIT_OBJECT_0,
+            "the cancelled worker was not ended"
+        );
+        Ok(())
+    }
+
+    /// Where a deadline and a cancel both end the work, the one that comes first decides: a
+    /// deadline before the flag is `TimedOut`, a flag before the deadline the cancel. A waiting
+    /// process stands in for the worker, a new one for each order, and the work waits for its
+    /// end, as a pipe call that the worker's end breaks does.
+    #[test]
+    fn the_first_of_a_deadline_and_a_cancel_decides() -> std::io::Result<()> {
+        use crate::worker::Until;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        for (deadline_ms, flag_ms, timed_out) in [(100, 250, true), (300, 50, false)] {
+            let worker: std::os::windows::io::OwnedHandle = std::process::Command::new("cmd")
+                .args(["/c", "ping -n 30 127.0.0.1 > nul"])
+                .spawn()?
+                .into();
+            let flag = AtomicBool::new(false);
+            let deadline = Some(Instant::now() + Duration::from_millis(deadline_ms));
+            let ended = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(flag_ms));
+                    flag.store(true, Ordering::SeqCst);
+                });
+                super::within(&worker, Until::new(deadline, Some(&flag)), || {
+                    // SAFETY: waits on a handle this test owns, at most 10 seconds.
+                    unsafe { WaitForSingleObject(worker.as_raw_handle().cast(), 10_000) };
+                    Ok(())
+                })
+            });
+            let error = ended.unwrap_err();
+            if timed_out {
+                assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
+            } else {
+                assert_eq!(error.to_string(), "the call was cancelled");
+            }
+        }
         Ok(())
     }
 
