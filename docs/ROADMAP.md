@@ -28,8 +28,6 @@ Other changes:
 - On Windows, one outcome for the integrity level of the primary token and one for the threads'
   tokens, with a check of the threads that confirms in an ordinary process; today the two are one
   outcome, which reads `Unknown` where the threads cannot be listed.
-- `WorkArea::wipe`, which zeroes the whole area in place between uses.
-- A check that [the API description](API.md) names every public item.
 
 ## Later
 
