@@ -777,3 +777,96 @@ pub(super) fn inherited_windows_role() {
         "{last:?}"
     );
 }
+
+/// In a child process, whose stop signals stay its own.
+pub(super) fn the_end_of_the_session_is_a_stop_signal() {
+    let output = super::child("session-end").wait_with_output().unwrap();
+    crate::support::role_ended("session-end", output.status, &output.stderr);
+}
+
+/// The `session-end` role: with the handlers installed, the hidden window that takes the end of
+/// the session lets it end, ends nothing for a session that goes on after all, outlives a quit
+/// posted to its thread and a request to close it, which records `Terminate` and runs the
+/// program's work, and at the session's end runs that work again before the message returns, the
+/// wait for the cleanup cut short by `cleanup_done`.
+pub(super) fn session_end_role() {
+    use secret_protection_core::{
+        StopHandling, StopSignal, cleanup_done, on_stop_signal, stop_signal,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ENDSESSION_LOGOFF, FindWindowExW, GetWindowThreadProcessId, IsWindow, PostThreadMessageW,
+        SendMessageW, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION, WM_QUIT,
+    };
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    on_stop_signal(|signal| {
+        if signal == StopSignal::Terminate {
+            RAN.fetch_add(1, Ordering::SeqCst);
+            cleanup_done();
+        }
+    })
+    .unwrap();
+    StopHandling::new().install().unwrap();
+    // Deliberate copy of the class's name in src/os/windows/session.rs: the test finds the window
+    // by it, as another program would, and fails where the two differ.
+    let class: Vec<u16> = concat!(
+        "secret-protection-core ",
+        env!("CARGO_PKG_VERSION"),
+        " session end"
+    )
+    .encode_utf16()
+    .chain([0])
+    .collect();
+    let mut window = ptr::null_mut();
+    let thread = loop {
+        // SAFETY: names the class, and the window after which to look, or none.
+        window = unsafe { FindWindowExW(ptr::null_mut(), window, class.as_ptr(), ptr::null()) };
+        assert!(!window.is_null(), "no window of this process takes the end");
+        let mut process = 0;
+        // SAFETY: the call writes one DWORD for a window that exists.
+        let thread = unsafe { GetWindowThreadProcessId(window, &mut process) };
+        if process == std::process::id() {
+            break thread;
+        }
+    };
+    let logoff = ENDSESSION_LOGOFF as isize;
+    // SAFETY: each message goes to the window's own thread, which answers it before the call
+    // returns; none carries a pointer.
+    let asked = unsafe { SendMessageW(window, WM_QUERYENDSESSION, 0, logoff) };
+    assert_eq!(asked, 1, "the window keeps the session from ending");
+    // SAFETY: as above.
+    unsafe { SendMessageW(window, WM_ENDSESSION, 0, logoff) };
+    assert_eq!(
+        stop_signal(),
+        None,
+        "a session that goes on ended something"
+    );
+    // A quit posted to the thread, then a request to close: the window takes the second, which
+    // asks the process to end, and stays.
+    // SAFETY: posts a message without a pointer to a thread of this process.
+    assert_ne!(unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) }, 0);
+    // SAFETY: as for the messages above.
+    unsafe { SendMessageW(window, WM_CLOSE, 0, 0) };
+    assert_eq!(stop_signal(), Some(StopSignal::Terminate));
+    assert_eq!(
+        RAN.load(Ordering::SeqCst),
+        1,
+        "the program's work did not run"
+    );
+    // SAFETY: IsWindow takes a handle only.
+    assert_ne!(unsafe { IsWindow(window) }, 0, "the window was destroyed");
+    let started = Instant::now();
+    // SAFETY: as above.
+    unsafe { SendMessageW(window, WM_ENDSESSION, 1, logoff) };
+    assert_eq!(
+        RAN.load(Ordering::SeqCst),
+        2,
+        "the end of the session ran nothing"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+}
