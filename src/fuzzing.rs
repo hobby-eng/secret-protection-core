@@ -17,7 +17,7 @@ pub fn terminal_filter(data: &[u8]) {
 }
 
 /// The worker's reading of the setting its parent wrote.
-pub fn setting(text: &str) -> Option<(u32, bool, &str)> {
+pub fn setting(text: &str) -> Option<(u64, bool, &str)> {
     crate::worker::setting(text)
 }
 
@@ -30,7 +30,7 @@ pub fn windows_channel(terminal: bool, rest: Option<&str>) -> bool {
 pub const PIPE_PREFIX: &str = crate::worker::PIPE_PREFIX;
 
 /// The options that `bits` name, as bits again.
-pub fn options_again(bits: u32) -> u32 {
+pub fn options_again(bits: u64) -> u64 {
     Options::from_bits(bits).to_bits()
 }
 

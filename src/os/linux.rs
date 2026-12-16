@@ -277,7 +277,7 @@ impl Early {
                 .leave_terminal
                 .then(super::unix::give_up_terminal)
                 .unwrap_or(Outcome::NotRequested),
-            memory: options.memory_mib > 0 && super::unix::limit_data(options.memory_mib),
+            memory: options.memory_limit().is_some_and(super::unix::limit_data),
         }
     }
 
@@ -285,7 +285,7 @@ impl Early {
         found.set(Protection::NoControllingTerminal, self.terminal, true);
         found.option(
             Protection::MemoryLimited,
-            options.memory_mib > 0,
+            options.memory_limit().is_some(),
             self.memory,
             true,
         );

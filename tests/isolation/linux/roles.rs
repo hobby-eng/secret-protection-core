@@ -111,6 +111,46 @@ pub(crate) fn limited_role() {
     );
 }
 
+/// The `wide-limited` role: limits past the 64 GiB that 16 bits of MiB held reach `RLIMIT_DATA`
+/// whole, both bounds, unless one was lower already: the largest, `u32::MAX` MiB, then 1 TiB.
+/// Where `rlim_t` has 32 bits, as on 32-bit Linux with glibc, 4,096 MiB cannot be held and reads
+/// as refused, the limit as it was, and 4,095 MiB, the most it holds, is set.
+pub(crate) fn wide_limited_role() {
+    use secret_protection_core::{Options, Outcome, Protection};
+    let data = || {
+        let mut data = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes the struct, which lives for the call.
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_DATA, &mut data) }, 0);
+        (u64::from(data.rlim_cur), u64::from(data.rlim_max))
+    };
+    // Each limit asked, in MiB, and whether the system's limit type holds it.
+    let steps: &[(u32, bool)] = if libc::rlim_t::try_from(1_u64 << 40).is_ok() {
+        &[(u32::MAX, true), (1 << 20, true)]
+    } else {
+        &[(4096, false), (4095, true)]
+    };
+    for &(mebibytes, held) in steps {
+        let before = data();
+        let isolation = Isolation::enter_with(Options::new().limit_memory(mebibytes));
+        let after = data();
+        let bytes = u64::from(mebibytes) << 20;
+        if held {
+            assert!(isolation.memory_limited, "{mebibytes} MiB: {isolation:?}");
+            assert_eq!(after, (before.0.min(bytes), before.1.min(bytes)));
+        } else {
+            assert_eq!(
+                isolation.outcome(Protection::MemoryLimited),
+                Outcome::Refused,
+                "{mebibytes} MiB"
+            );
+            assert_eq!(after, before);
+        }
+    }
+}
+
 /// The `forked` role: the signal rule names the process that asked for it. A child made by
 /// `fork` inherits the rule with its parent's number: it must not report the protection until
 /// it asks and gets a rule of its own, and a thread that did not ask never reports another

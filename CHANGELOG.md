@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changes in behavior
+
+- `Options::limit_memory` takes `u32` MiB, where it took `u16`: a cap past 64 GiB, up to 4 PiB less 1 MiB, for memory-hard work of terabytes. A call with a `u16` value needs `u32::from`; one with a literal builds as it is. A size the system's limit cannot hold, as past 4 GiB on 32-bit Linux with glibc, sets none and reads `Refused`. [Options](docs/API.md#options)
+
 ## 0.4.1 (2026-12-07)
 
 Version 0.4.1 fixes worker starts on Windows when several workers of one program start at the same time. Nothing changes for code built for 0.4.0.

@@ -96,6 +96,8 @@ fn main() {
         #[cfg(windows)]
         Ok("limited-later-windows") => windows::limited_later_role(),
         #[cfg(windows)]
+        Ok("wide-limited-windows") => windows::wide_limited_role(),
+        #[cfg(windows)]
         Ok("console-keys") => console::console_keys_role(),
         #[cfg(unix)]
         Ok("stop-signals") => stopping::stop_signals_role(),
@@ -109,6 +111,8 @@ fn main() {
         Ok("locked") => linux::locked_role(),
         #[cfg(target_os = "linux")]
         Ok("limited") => linux::limited_role(),
+        #[cfg(target_os = "linux")]
+        Ok("wide-limited") => linux::wide_limited_role(),
         #[cfg(target_os = "linux")]
         Ok("in-user-namespace") => linux::in_user_namespace_role(),
         #[cfg(not(target_arch = "wasm32"))]
@@ -297,9 +301,31 @@ fn roles_of_0_4_0() {
     });
 }
 
+/// The roles of what 0.5.0 adds: a memory limit past 64 GiB.
+fn roles_of_0_5_0() {
+    #[cfg(any(target_os = "linux", windows))]
+    run(
+        "a memory limit past 64 GiB reaches the system whole",
+        a_memory_limit_past_64_gib_reaches_the_system_whole,
+    );
+}
+
+/// In a child process, which may limit its memory to 1 TiB.
+#[cfg(any(target_os = "linux", windows))]
+fn a_memory_limit_past_64_gib_reaches_the_system_whole() {
+    let role = if cfg!(windows) {
+        "wide-limited-windows"
+    } else {
+        "wide-limited"
+    };
+    let output = child(role).wait_with_output().unwrap();
+    support::role_ended(role, output.status, &output.stderr);
+}
+
 /// Every check, in a process that plays no role.
 fn checks() {
     roles_of_0_4_0();
+    roles_of_0_5_0();
     #[cfg(windows)]
     run("low integrity includes impersonating threads", || {
         let output = child("impersonating-sibling").wait_with_output().unwrap();

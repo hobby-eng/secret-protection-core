@@ -387,7 +387,7 @@ fn enter_with_census<E>(
         SECURE_PROCESSES_ALLOWED,
     );
     let speculation_limited = mitigate(ProcessSideChannelIsolationPolicy, SIDE_CHANNELS, 0);
-    let (desktop_restricted, memory_limited) = enter_jobs(options.memory_mib);
+    let (desktop_restricted, memory_limited) = enter_jobs(options.memory_limit());
     let mut token = ptr::null_mut();
     // Once the token is low, Windows may refuse a later call the right to change it: reading it is
     // enough for the read-backs below.
@@ -461,7 +461,7 @@ fn enter_with_census<E>(
     found.check(Protection::DesktopRestricted, desktop_restricted, true);
     found.option(
         Protection::MemoryLimited,
-        options.memory_mib > 0,
+        options.memory_limit().is_some(),
         memory_limited,
         true,
     );
@@ -637,38 +637,33 @@ fn job_limits_hold() -> bool {
         && basic.ActiveProcessLimit == 1
 }
 
-/// The desktop limits ([`DESKTOP_LIMITS`], one process) and, where `mebibytes` is above 0, the
+/// The desktop limits ([`DESKTOP_LIMITS`], one process) and, where `limit` gives bytes, the
 /// process-memory limit, and whether each reads back. They go in one job, nested in the job the
 /// process is in, if any, so that the process's own job names them all: Windows nests a job with
 /// desktop limits in a job with or without them, as a test run by Cargo, whose processes it keeps
 /// in a job of its own, shows, and a query reads only the process's own job, while the limits of
 /// the jobs above it hold too.
-fn enter_jobs(mebibytes: u16) -> (bool, bool) {
-    let asked = mebibytes > 0;
+fn enter_jobs(limit: Option<u64>) -> (bool, bool) {
     let held = job_limits_hold();
-    // A limit the job it is in has already, at the size asked or below, holds as it is.
-    if held && (!asked || memory_limit_holds(mebibytes)) {
-        return (true, asked);
+    // A size past the address space names no limit.
+    let bytes = limit.map(|bytes| usize::try_from(bytes).ok());
+    match bytes {
+        // A limit the job it is in has already, at the size asked or below, holds as it is.
+        None if held => return (true, false),
+        Some(Some(bytes)) if held && memory_limit_holds(bytes) => return (true, true),
+        Some(None) => return (held || enter_restricted_job(None).0, false),
+        _ => {}
     }
-    let bytes = asked
-        .then(|| usize::try_from(u64::from(mebibytes) << 20).ok())
-        .flatten();
-    if asked && bytes.is_none() {
-        // A size past the address space names no limit.
-        return (held || enter_restricted_job(None).0, false);
-    }
+    let bytes = bytes.flatten();
     let (desktop, memory) = enter_restricted_job(bytes);
     // Where its memory limit did not read back, a job with that limit alone may still nest; the
     // desktop limits of a job above it hold all the same.
-    let memory = memory || (asked && enter_memory_job(mebibytes));
+    let memory = memory || bytes.is_some_and(enter_memory_job);
     (desktop || held, memory)
 }
 
-/// Whether the job the process is in limits its memory to `mebibytes` MiB or less already.
-fn memory_limit_holds(mebibytes: u16) -> bool {
-    let Ok(limit) = usize::try_from(u64::from(mebibytes) << 20) else {
-        return false;
-    };
+/// Whether the job the process is in limits its memory to `limit` bytes or less already.
+fn memory_limit_holds(limit: usize) -> bool {
     let mut read = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     // SAFETY: a null job names the one this process is in; the call writes the struct it is
     // given, whose size it is told.
@@ -744,12 +739,9 @@ fn enter_restricted_job(memory: Option<usize>) -> (bool, bool) {
     (job_limits_hold(), memory_holds)
 }
 
-/// Puts the process into a job of its own whose process-memory limit is `mebibytes` MiB, nested
+/// Puts the process into a job of its own whose process-memory limit is `limit` bytes, nested
 /// inside the job it is in, and returns whether the limit reads back through that job's handle.
-fn enter_memory_job(mebibytes: u16) -> bool {
-    let Ok(limit) = usize::try_from(u64::from(mebibytes) << 20) else {
-        return false;
-    };
+fn enter_memory_job(limit: usize) -> bool {
     let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
     let mut wanted = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     wanted.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
