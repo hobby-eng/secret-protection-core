@@ -985,14 +985,16 @@ fn expect_whole_process(isolation: Isolation) {
         );
         use secret_protection_core::{Outcome, Protection};
         assert!(windows::primary_is_low());
-        let level = isolation.outcome(Protection::LowIntegrity);
-        assert!(
-            matches!(level, Outcome::Confirmed | Outcome::Unknown),
-            "{level:?}"
+        // Both readings of the level confirm in a process of its own, its threads walked through
+        // their handles where the kernel's inventory is refused.
+        assert_eq!(
+            isolation.outcome(Protection::PrimaryLowIntegrity),
+            Outcome::Confirmed
         );
         assert_eq!(
-            isolation.require(&[Protection::LowIntegrity]).is_ok(),
-            level == Outcome::Confirmed
+            isolation.outcome(Protection::LowIntegrity),
+            Outcome::Confirmed,
+            "{isolation:?}"
         );
         let started = Command::new(std::env::current_exe().unwrap())
             .env(ROLE, "idle")
