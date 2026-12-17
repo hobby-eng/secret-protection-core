@@ -323,8 +323,20 @@ jobs:
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           "$sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
           "$sdkmanager" --list_installed | grep -E 'emulator|platform-tools|system-images'
+          # One folder for the device, named to both tools: the emulator looks in ANDROID_AVD_HOME
+          # first, and an avdmanager that writes elsewhere, where the emulator does not search, is
+          # followed where it wrote.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
             --name tests --package "$IMAGE" --device pixel_6
+          ini=$(find "$ANDROID_AVD_HOME" "$HOME/.android" "${XDG_CONFIG_HOME:-$HOME/.config}/.android" \
+            -name tests.ini -print -quit 2> /dev/null || true)
+          if [ -z "$ini" ]; then
+            echo "::error::avdmanager wrote no tests.ini where it was looked for"
+            exit 1
+          fi
+          echo "ANDROID_AVD_HOME=$(dirname "$ini")" >> "$GITHUB_ENV"
       - name: Boot the emulator
         run: |
           set -euo pipefail
