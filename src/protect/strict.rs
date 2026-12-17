@@ -435,25 +435,43 @@ mod tests {
     /// Strict work inside strict work requires both, and its refusal is the outer work's too.
     #[test]
     fn inner_strict_work_requires_both_and_hands_its_refusal_out() {
+        let ran = std::sync::atomic::AtomicBool::new(false);
+        let mut refused = None;
         let outer = within(bit(Guarantee::Locked), || {
             let inner = strict(&[Guarantee::OutOfDumps], 1 << 20, || {
+                ran.store(true, std::sync::atomic::Ordering::Relaxed);
                 assert_eq!(
                     strict_required(),
                     [Guarantee::Locked, Guarantee::OutOfDumps]
                 );
                 admit(true, false, true)
             });
-            assert!(matches!(
-                inner,
-                Err(StrictError::NotGuaranteed(Guarantee::OutOfDumps))
-            ));
+            let Err(StrictError::NotGuaranteed(guarantee)) = inner else {
+                panic!("{inner:?}");
+            };
+            // The buffer's refusal where the work ran. Only a limit on locked memory below the
+            // stack, as the Android emulator of CI has, refuses it before the work, with Locked.
+            if ran.load(std::sync::atomic::Ordering::Relaxed) {
+                assert_eq!(guarantee, Guarantee::OutOfDumps);
+            } else {
+                assert_eq!(guarantee, Guarantee::Locked);
+                #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+                assert!(
+                    crate::os::lock_limit().is_some_and(|limit| limit < 1 << 20),
+                    "a stack refused under the lock limit {:?}",
+                    crate::os::lock_limit()
+                );
+                #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+                panic!("the stack of the strict work was refused");
+            }
+            refused = Some(guarantee);
             assert_eq!(strict_required(), [Guarantee::Locked]);
             "went on"
         });
-        assert!(matches!(
-            outer,
-            Err(StrictError::NotGuaranteed(Guarantee::OutOfDumps))
-        ));
+        assert!(
+            matches!(outer, Err(StrictError::NotGuaranteed(guarantee)) if Some(guarantee) == refused),
+            "{outer:?}"
+        );
     }
 
     /// Strict work that requires nothing is strict work all the same: strict work inside it that
