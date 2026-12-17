@@ -628,8 +628,7 @@ mod tests {
     /// under it; before the start has the number, it waits for nothing and sends nothing.
     #[test]
     fn an_abort_on_the_thread_starting_a_command_hangs_it_up() {
-        let mut command = std::process::Command::new("sleep");
-        command.arg("30");
+        let mut command = crate::os::unix::waiting_command(30);
         // SAFETY: the child sets SIGHUP to its default before `exec`, a call a child of `fork`
         // may make: a parent that ignores it, as under `nohup`, would pass that on.
         unsafe {
