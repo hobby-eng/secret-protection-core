@@ -1,5 +1,5 @@
-//! Helpers of the Unix module's tests: a pseudo-terminal, standard error pointed elsewhere, and
-//! reads that do not wait.
+//! Helpers of the Unix module's tests: a pseudo-terminal, standard error pointed elsewhere, reads
+//! that do not wait, and a command that waits a while.
 
 /// A new pseudo-terminal for the tests: its controller, and the terminal end, which is no
 /// controlling terminal of this process. ptsname's name lives in the C library's one buffer, so
@@ -71,4 +71,43 @@ pub(crate) fn stop_output_for_test(terminal: &impl std::os::fd::AsRawFd, stopped
     let action = if stopped { libc::TCOOFF } else { libc::TCOON };
     // SAFETY: tcflow takes a descriptor the caller holds, and an integer.
     assert_eq!(unsafe { libc::tcflow(terminal.as_raw_fd(), action) }, 0);
+}
+
+/// The turn of the tests that start a command under the stop-signal relay or end the relay: its
+/// state is the process's one, so two such tests at once would end each other's relay.
+static RELAY_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Waits for the relay's turn and holds it while the guard lives.
+pub(crate) fn relay_turn() -> std::sync::MutexGuard<'static, ()> {
+    RELAY_TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The variable that has [`waits_when_asked`] wait, for so many seconds.
+const WAIT_SECONDS: &str = "SPC_TEST_WAIT_SECONDS";
+
+/// A command that waits `seconds` and ends with 0, as `sleep` does, and as `true` does for 0: this
+/// test program run again for [`waits_when_asked`] alone. The iOS simulator found neither `sleep`
+/// nor `true` by name, but starts the test's own program.
+pub(crate) fn waiting_command(seconds: u64) -> std::process::Command {
+    // The test's name, as the harness lists it: the module's path without the crate's name.
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let mut command = std::process::Command::new(crate::own_program().unwrap());
+    command
+        .args(["--exact", &format!("{module}::waits_when_asked")])
+        .args(["--test-threads=1", "--quiet"])
+        .env(WAIT_SECONDS, seconds.to_string())
+        .stdout(std::process::Stdio::null());
+    command
+}
+
+/// Waits the seconds [`WAIT_SECONDS`] names, in the process [`waiting_command`] starts; in the
+/// test run itself, which does not name them, it ends at once.
+#[test]
+fn waits_when_asked() {
+    if let Some(seconds) = std::env::var_os(WAIT_SECONDS) {
+        let seconds: u64 = seconds.to_str().unwrap().parse().unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(seconds));
+    }
 }
