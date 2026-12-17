@@ -432,14 +432,36 @@ mod tests {
         }
     }
 
-    /// Strict work inside strict work requires both, and its refusal is the outer work's too.
-    #[test]
-    fn inner_strict_work_requires_both_and_hands_its_refusal_out() {
-        let ran = std::sync::atomic::AtomicBool::new(false);
+    /// The first of `Locked` and `OutOfDumps` that a protected stack of 1 MiB lacks now, `None`
+    /// where the system gives one with both.
+    fn lacked_by_a_stack() -> Option<Guarantee> {
+        let required = StackProperties {
+            locked: true,
+            out_of_dumps: true,
+            out_of_children: false,
+        };
+        match run_on_protected_stack(1 << 20, required, || ()) {
+            Ok(_) => None,
+            Err(StackError::NotProtected(has)) => lacking(
+                bit(Guarantee::Locked) | bit(Guarantee::OutOfDumps),
+                has.locked,
+                has.out_of_dumps,
+                has.out_of_children,
+            ),
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// Strict work that requires `OutOfDumps` inside strict work that requires `Locked`, whose
+    /// buffer lacks `OutOfDumps`: the inner work's refusal, which must be the outer work's too,
+    /// and whether the inner work ran.
+    fn nested_refusal() -> (Guarantee, bool) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let ran = AtomicBool::new(false);
         let mut refused = None;
         let outer = within(bit(Guarantee::Locked), || {
             let inner = strict(&[Guarantee::OutOfDumps], 1 << 20, || {
-                ran.store(true, std::sync::atomic::Ordering::Relaxed);
+                ran.store(true, Ordering::Relaxed);
                 assert_eq!(
                     strict_required(),
                     [Guarantee::Locked, Guarantee::OutOfDumps]
@@ -449,21 +471,6 @@ mod tests {
             let Err(StrictError::NotGuaranteed(guarantee)) = inner else {
                 panic!("{inner:?}");
             };
-            // The buffer's refusal where the work ran. Only a limit on locked memory below the
-            // stack, as the Android emulator of CI has, refuses it before the work, with Locked.
-            if ran.load(std::sync::atomic::Ordering::Relaxed) {
-                assert_eq!(guarantee, Guarantee::OutOfDumps);
-            } else {
-                assert_eq!(guarantee, Guarantee::Locked);
-                #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-                assert!(
-                    crate::os::lock_limit().is_some_and(|limit| limit < 1 << 20),
-                    "a stack refused under the lock limit {:?}",
-                    crate::os::lock_limit()
-                );
-                #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
-                panic!("the stack of the strict work was refused");
-            }
             refused = Some(guarantee);
             assert_eq!(strict_required(), [Guarantee::Locked]);
             "went on"
@@ -472,6 +479,35 @@ mod tests {
             matches!(outer, Err(StrictError::NotGuaranteed(guarantee)) if Some(guarantee) == refused),
             "{outer:?}"
         );
+        (refused.unwrap(), ran.load(Ordering::Relaxed))
+    }
+
+    /// Strict work inside strict work requires both, and its refusal is the outer work's too: the
+    /// buffer's where the system gives the stack and the work ran, else the stack's, before the
+    /// work, for the first guarantee it lacks. macOS and iOS keep no stack out of dumps, and the
+    /// Android emulator of CI refused the lock of one this size.
+    #[test]
+    fn inner_strict_work_requires_both_and_hands_its_refusal_out() {
+        // The stacks of the probes and of the work are locked under one limit, which other tests
+        // share: where it leaves little room, one may get a lock another is refused, and the
+        // attempt is made again, a few times at most.
+        for attempt in 1..=5 {
+            let before = lacked_by_a_stack();
+            let (refused, ran) = nested_refusal();
+            let after = lacked_by_a_stack();
+            let agrees = if ran {
+                refused == Guarantee::OutOfDumps && (before.is_none() || after.is_none())
+            } else {
+                [before, after].contains(&Some(refused))
+            };
+            if agrees {
+                return;
+            }
+            assert!(
+                attempt < 5,
+                "refused {refused:?}, the work ran: {ran}; the stack lacked {before:?}, then {after:?}"
+            );
+        }
     }
 
     /// Strict work that requires nothing is strict work all the same: strict work inside it that
