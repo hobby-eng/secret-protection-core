@@ -198,7 +198,8 @@ mod tests {
             .unwrap();
         let (pipe, _writer) = std::io::pipe().unwrap();
         let open = open_channels().unwrap();
-        assert!(open.complete);
+        // iOS lists no shared mappings, so every inventory there is incomplete.
+        assert_eq!(open.complete, !cfg!(target_os = "ios"));
         let of = |descriptor: i32| {
             open.channels
                 .iter()

@@ -124,7 +124,7 @@ pub(crate) use unix::data_and_address_limits;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub(crate) use unix::lock_limit;
 #[cfg(all(test, unix))]
-pub(crate) use unix::{ErrorTo, PAUSE, pseudo_terminal, set_nonblocking_for_test};
+pub(crate) use unix::{ErrorTo, PAUSE, pseudo_terminal, set_nonblocking_for_test, waiting_command};
 #[cfg(unix)]
 pub(crate) use unix::{
     HiddenTerminal, SavedTerminal, WorkerProcess, close_inherited, core_dumps_off,

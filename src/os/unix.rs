@@ -48,7 +48,9 @@ pub(crate) use terminal::{
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use test_support::stop_output_for_test;
 #[cfg(test)]
-pub(crate) use test_support::{ErrorTo, pseudo_terminal, set_nonblocking_for_test};
+pub(crate) use test_support::{
+    ErrorTo, pseudo_terminal, set_nonblocking_for_test, waiting_command,
+};
 pub(crate) use worker::WorkerProcess;
 
 impl Pages {

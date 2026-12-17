@@ -193,9 +193,10 @@ mod tests {
     /// While one command takes the stop signals, a second is refused rather than share them.
     #[test]
     fn one_command_at_a_time_takes_the_signals() {
-        let first = std::thread::spawn(|| run_passing_stop_signals(Command::new("sleep").arg("2")));
+        use crate::os::waiting_command;
+        let first = std::thread::spawn(|| run_passing_stop_signals(&mut waiting_command(2)));
         std::thread::sleep(std::time::Duration::from_millis(500));
-        let second = run_passing_stop_signals(&mut Command::new("true"));
+        let second = run_passing_stop_signals(&mut waiting_command(0));
         assert_eq!(
             second.map(|_| ()).map_err(|error| error.kind()),
             Err(io::ErrorKind::ResourceBusy)
