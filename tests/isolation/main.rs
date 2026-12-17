@@ -1142,13 +1142,63 @@ fn expect_whole_process(isolation: Isolation) {
     {
         assert_eq!(
             isolation.outcome(secret_protection_core::Protection::NoNewPrograms),
-            secret_protection_core::Outcome::Confirmed
+            secret_protection_core::Outcome::Confirmed,
+            "{}",
+            sandbox_answers()
         );
         let started = Command::new(std::env::current_exe().unwrap())
             .env(ROLE, "idle")
             .spawn();
         assert!(started.is_err(), "a program started after the isolation");
     }
+}
+
+/// What the sandbox answers to each check behind `NoNewPrograms`, with the error of a check that
+/// failed, for the message of a failed test: the start of a program by each name the system may know it by, and
+/// a fork.
+#[cfg(target_os = "macos")]
+fn sandbox_answers() -> String {
+    unsafe extern "C" {
+        fn sandbox_check(
+            pid: libc::pid_t,
+            operation: *const libc::c_char,
+            filter: libc::c_int,
+            ...
+        ) -> libc::c_int;
+        static SANDBOX_CHECK_NO_REPORT: libc::c_int;
+    }
+    // SAFETY: the library sets the flag before any code of the program runs.
+    let no_report = unsafe { SANDBOX_CHECK_NO_REPORT };
+    let ask = |operation: &std::ffi::CStr, path: bool| {
+        // SAFETY: __error gives this thread's errno, cleared here; getpid takes nothing; each check
+        // reads its NUL-terminated names, and the filter, 1 for a path or 0 for none, says how many
+        // arguments follow.
+        let answer = unsafe {
+            *libc::__error() = 0;
+            if path {
+                sandbox_check(
+                    libc::getpid(),
+                    operation.as_ptr(),
+                    1 | no_report,
+                    c"/bin/sh".as_ptr(),
+                )
+            } else {
+                sandbox_check(libc::getpid(), operation.as_ptr(), no_report)
+            }
+        };
+        let operation = operation.to_string_lossy();
+        if answer == -1 {
+            format!("{operation}: -1 ({})", std::io::Error::last_os_error())
+        } else {
+            format!("{operation}: {answer}")
+        }
+    };
+    format!(
+        "sandbox_check, with the flag {no_report:#x}: {}; {}; {}",
+        ask(c"process-exec*", true),
+        ask(c"process-exec", true),
+        ask(c"process-fork", false)
+    )
 }
 
 /// Another program of the same user cannot read the memory of the isolated process.
