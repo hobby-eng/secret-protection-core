@@ -278,10 +278,11 @@ mod macos {
     }
 
     /// [`memory_reading`] for a program with a window, which no sandbox keeps from loading code:
-    /// confirmed only where library validation holds too, as a program without it, by the
-    /// disable-library-validation entitlement, loads a plug-in from a folder the user's other
-    /// programs can write, such as a colour picker of `~/Library/ColorPickers`, which then runs
-    /// in it.
+    /// confirmed only where the status shows library validation too, as without library
+    /// validation a plug-in from a folder the user's other programs can write, such as a colour
+    /// picker of `~/Library/ColorPickers`, may load and run in it. The hardened runtime includes
+    /// library validation, but signed ad hoc with it alone a program's status shows none, so it
+    /// cannot be confirmed; `codesign --options runtime,library` sets it in the status.
     pub(super) fn memory_reading_for_window() -> Outcome {
         match memory_reading() {
             Outcome::Confirmed if status().is_none_or(|flags| flags & LIBRARY_VALIDATION == 0) => {
