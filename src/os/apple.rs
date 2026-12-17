@@ -122,9 +122,14 @@ mod macos {
     const FILTER_NONE: libc::c_int = 0;
     const FILTER_PATH: libc::c_int = 1;
 
+    /// The names the start of a new program is asked by, in turn: a check looks up the operation
+    /// by its exact name, and the profile language writes it both ways.
+    const EXEC_OPERATIONS: [&std::ffi::CStr; 2] = [c"process-exec*", c"process-exec"];
+
     /// Whether this crate's sandbox refuses the process a new program and a fork, as the sandbox
     /// itself answers, which runs neither: `Confirmed` where it refuses both, `Refused` where it
-    /// allows one or the profile is not in, `Unknown` where it cannot answer.
+    /// allows one or the profile is not in, `Unknown` where it cannot answer. The start of a
+    /// program is asked by each name in [`EXEC_OPERATIONS`] until one gets an answer.
     pub(super) fn new_programs() -> Outcome {
         if !entered() {
             return Outcome::Refused;
@@ -135,13 +140,20 @@ mod macos {
         let (exec, fork) = unsafe {
             let pid = libc::getpid();
             let no_report = SANDBOX_CHECK_NO_REPORT;
+            let exec = EXEC_OPERATIONS
+                .iter()
+                .map(|operation| {
+                    sandbox_check(
+                        pid,
+                        operation.as_ptr(),
+                        FILTER_PATH | no_report,
+                        c"/bin/sh".as_ptr(),
+                    )
+                })
+                .find(|answer| matches!(answer, 0 | 1))
+                .unwrap_or(-1);
             (
-                sandbox_check(
-                    pid,
-                    c"process-exec".as_ptr(),
-                    FILTER_PATH | no_report,
-                    c"/bin/sh".as_ptr(),
-                ),
+                exec,
                 sandbox_check(pid, c"process-fork".as_ptr(), FILTER_NONE | no_report),
             )
         };
