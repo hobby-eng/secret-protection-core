@@ -14,8 +14,8 @@ pub(crate) fn a_window_is_left_out_of_captures() {
 }
 
 /// The `capture` role on Windows: a top-level window of its own is left out of captures, or
-/// shown black on a Windows older than 10 version 2004, as its affinity reads back; one destroyed
-/// is refused. A runner without a composed desktop may refuse a live window too, which the role
+/// shown black on a Windows older than 10 version 2004, as its affinity reads back; a child
+/// window is refused. A runner without a composed desktop may refuse a live window too, which the role
 /// says once the desktop, asked directly, refuses both affinities as well.
 #[cfg(windows)]
 pub(crate) fn capture_role() {
@@ -24,7 +24,7 @@ pub(crate) fn capture_role() {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowDisplayAffinity, RegisterClassExW,
-        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WNDCLASSEXW,
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WNDCLASSEXW, WS_CHILD,
         WS_OVERLAPPEDWINDOW,
     };
     use windows_sys::core::w;
@@ -86,11 +86,30 @@ pub(crate) fn capture_role() {
         }
         other => panic!("{other:?}"),
     }
-    // SAFETY: destroys the window made above, once.
+    // A live child meets the public safety contract. Only top-level windows support affinity.
+    // SAFETY: the parent and the module's window class are still live.
+    let child = unsafe {
+        CreateWindowExW(
+            0,
+            w!("secret-protection-core capture test"),
+            w!("child"),
+            WS_CHILD,
+            0,
+            0,
+            10,
+            10,
+            window.as_ptr(),
+            std::ptr::null_mut(),
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null(),
+        )
+    };
+    let child = NonNull::new(child).unwrap();
+    // SAFETY: this process owns the child and keeps it live until the call returns.
+    let refused = unsafe { exclude_from_capture(child.cast()) };
+    assert_eq!(refused, CaptureExclusion::Refused);
+    // SAFETY: destroying the parent also destroys its child, once.
     assert_ne!(unsafe { DestroyWindow(window.as_ptr()) }, 0);
-    // SAFETY: the handle names no window now, which Windows refuses; it touches no memory.
-    let gone = unsafe { exclude_from_capture(window.cast()) };
-    assert_eq!(gone, CaptureExclusion::Refused);
 }
 
 /// The `capture` role on macOS: a window of AppKit's, made on the main thread, is marked to be left

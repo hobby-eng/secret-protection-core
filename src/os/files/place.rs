@@ -558,10 +558,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("spc-place-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
-        folder
+        crate::fixture_root(&format!("place-{name}"))
     }
 
     /// What is staged lies in a private folder of the save, which only the user may change; a

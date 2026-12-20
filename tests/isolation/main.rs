@@ -1075,6 +1075,45 @@ pub(crate) fn expect_no_administrator(isolation: Isolation) {
     assert_eq!(outcome, Outcome::Unsupported);
 }
 
+/// `protected_returns` reads what the process started with: on Windows on x86-64 and ARM64 its
+/// policy, which always answers there; on Linux on x86-64 the thread's shadow stack, where the
+/// kernel lists it, and the same as `/proc/thread-self/status` says; elsewhere not offered.
+pub(crate) fn expect_protected_returns(isolation: Isolation) {
+    use secret_protection_core::{Outcome, Protection};
+    let outcome = isolation.outcome(Protection::ProtectedReturns);
+    #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+    assert!(
+        matches!(outcome, Outcome::Confirmed | Outcome::Refused),
+        "{isolation:?}"
+    );
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_arch = "x86_64"
+    ))]
+    {
+        let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+        let features = status
+            .lines()
+            .find_map(|line| line.strip_prefix("x86_Thread_features:"));
+        let expected = match features {
+            Some(features) if features.split_whitespace().any(|name| name == "shstk") => {
+                Outcome::Confirmed
+            }
+            Some(_) => Outcome::Refused,
+            None => Outcome::Unknown,
+        };
+        assert_eq!(outcome, expected, "{isolation:?}");
+    }
+    #[cfg(not(any(
+        all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+        all(
+            any(target_os = "linux", target_os = "android"),
+            target_arch = "x86_64"
+        )
+    )))]
+    assert_eq!(outcome, Outcome::Unsupported, "{isolation:?}");
+}
+
 /// What a process of one thread reports.
 fn expect_whole_process(isolation: Isolation) {
     // The live answer agrees with what isolation found.
@@ -1092,6 +1131,7 @@ fn expect_whole_process(isolation: Isolation) {
     #[cfg(target_os = "linux")]
     linux::expect_whole_process(isolation);
     expect_no_administrator(isolation);
+    expect_protected_returns(isolation);
     #[cfg(target_os = "macos")]
     assert!(
         isolation.no_core_dumps

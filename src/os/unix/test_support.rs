@@ -73,6 +73,17 @@ pub(crate) fn stop_output_for_test(terminal: &impl std::os::fd::AsRawFd, stopped
     assert_eq!(unsafe { libc::tcflow(terminal.as_raw_fd(), action) }, 0);
 }
 
+/// The turn of the tests that start a command under the stop-signal relay or end the relay: its
+/// state is the process's one, so two such tests at once would end each other's relay.
+static RELAY_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Waits for the relay's turn and holds it while the guard lives.
+pub(crate) fn relay_turn() -> std::sync::MutexGuard<'static, ()> {
+    RELAY_TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The variable that has [`waits_when_asked`] wait, for so many seconds.
 const WAIT_SECONDS: &str = "SPC_TEST_WAIT_SECONDS";
 

@@ -111,6 +111,10 @@ mod stack;
 
 #[cfg(target_os = "linux")]
 pub(crate) use awake::Awake;
+#[cfg(all(fuzzing, target_os = "linux"))]
+pub(crate) use mappings::mapping_header;
+#[cfg(all(fuzzing, target_os = "linux"))]
+pub(crate) use stack::check_stack_map;
 pub(crate) use stack::stack_end;
 
 #[cfg(target_os = "linux")]
@@ -356,6 +360,7 @@ pub(crate) fn enter_for_window() -> Isolation {
     let mut found = Findings::none_requested();
     record_dumps_and_reading(&mut found, core_limit, dumpable());
     found.set(Protection::NotAdministrator, super::unix::not_root(), true);
+    found.set(Protection::ProtectedReturns, protected_returns(), false);
     found.check(Protection::WholeProcess, true, true);
     found.finish()
 }
@@ -433,6 +438,7 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
     let mut found = Findings::new();
     record_dumps_and_reading(&mut found, core_limit, dumpable);
     found.set(P::NotAdministrator, not_root, true);
+    found.set(P::ProtectedReturns, protected_returns(), false);
     let filter = held.is_some();
     found.set(
         P::NoNewSockets,
@@ -1143,9 +1149,46 @@ mod seccomp {
 mod landlock_layer;
 
 /// What a call observed for `protection` when it reports `outcome`, in words.
+/// Whether the kernel keeps a shadow stack for the calling thread, on x86-64: the first line of
+/// `x86_Thread_features` in its status lists `shstk` where glibc turned it on, for a program built
+/// for it. `Unknown` where the kernel lists no such line, as before Linux 6.6.
+fn protected_returns() -> Outcome {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let Ok(status) = std::fs::read_to_string("/proc/thread-self/status") else {
+            return Outcome::Unknown;
+        };
+        let features = status
+            .lines()
+            .find_map(|line| line.strip_prefix("x86_Thread_features:"));
+        match features {
+            Some(features) if features.split_whitespace().any(|name| name == "shstk") => {
+                Outcome::Confirmed
+            }
+            Some(_) => Outcome::Refused,
+            None => Outcome::Unknown,
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    Outcome::Unsupported
+}
+
 pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'static str> {
     use {Outcome as O, Protection as P};
     Some(match (protection, outcome) {
+        (P::ProtectedReturns, O::Confirmed) => {
+            "the thread's x86_Thread_features lists a shadow stack (shstk)"
+        }
+        (P::ProtectedReturns, O::Refused) => {
+            "the thread's x86_Thread_features lists no shadow stack: glibc turns it on only for a \
+             program built for it"
+        }
+        (P::ProtectedReturns, O::Unknown) => {
+            "the kernel lists no x86_Thread_features, as before Linux 6.6"
+        }
+        (P::ProtectedReturns, O::Unsupported) => {
+            "on ARM64 the compiler would have to build pointer authentication into the program"
+        }
         (P::NoCoreDumps, O::Confirmed) => {
             "RLIMIT_CORE reads back 0, and the process is not dumpable"
         }
@@ -1190,8 +1233,7 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
             "the kernel did not return a state for at least one mechanism"
         }
         (P::WholeProcess, O::Confirmed) => {
-            "the process had one thread at the call, or the filter, and the Landlock layer where \
-             there is one, reached every thread (TSYNC)"
+            "what this call isolates reaches the whole process; each measure says how far it goes"
         }
         (P::WholeProcess, O::Refused) => {
             "the process had other threads, or could not be shown to have one, and the filter or \
@@ -1232,7 +1274,9 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         (P::MemoryLocked, O::Unknown) => {
             "all memory was locked once, here or in the process this one was forked from"
         }
-        (P::MemoryLimited, O::Confirmed) => "RLIMIT_DATA reads back at the size asked",
+        (P::MemoryLimited, O::Confirmed) => {
+            "both RLIMIT_DATA limits read back at or below the requested size"
+        }
         (P::MemoryLimited, O::Refused) => {
             "RLIMIT_DATA was refused or did not read back, or the size does not fit rlim_t"
         }
@@ -1243,7 +1287,7 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
             "the process leads its session, which keeps its terminal, or TIOCNOTTY was refused"
         }
         (P::NoControllingTerminal, O::Unknown) => {
-            "/dev/tty failed to open for a reason other than having no terminal"
+            "the terminal or the session and process IDs could not be checked"
         }
         _ => return None,
     })

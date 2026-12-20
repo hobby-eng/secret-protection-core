@@ -154,6 +154,13 @@ pub extern "C" fn clear_in_steps(kib: u32, bytes: u32, margin: u32) -> u32 {
     cleared as u32
 }
 
+/// The same frames without clearing, to check that the host can see their contents.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub extern "C" fn uncleared_work(mark: u32) -> u32 {
+    deep(mark, 10)
+}
+
 /// Work that fills frames some 40 KiB deep with `mark`, run by `with_cleared_stack`; `run.mjs`
 /// looks for the mark and for anything else left below.
 #[unsafe(no_mangle)]

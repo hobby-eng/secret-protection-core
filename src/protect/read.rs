@@ -37,13 +37,17 @@ impl Secret {
                 larger.len = held.len;
                 held = larger;
             }
+            // A reader may dirty its room and then unwind, return an error or report EOF.
+            // Wipe in every case. Only a successful nonempty read counts as received data.
             held.written = true;
-            held.count_if_unlocked(held.is_locked());
             let room = &mut held.pages.as_mut_slice()[held.len..held.capacity];
             let room_bytes = room.len();
             match reader.read(room) {
                 Ok(0) => return Ok(held),
-                Ok(count) if count <= room_bytes => held.len += count,
+                Ok(count) if count <= room_bytes => {
+                    held.count_if_unlocked(held.is_locked());
+                    held.len += count;
+                }
                 Ok(_) => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -105,6 +109,23 @@ mod tests {
     /// place shows.
     fn counting(length: usize) -> Vec<u8> {
         (0..=250_u8).cycle().take(length).collect()
+    }
+
+    #[test]
+    fn a_reader_can_dirty_the_room_even_at_eof() {
+        struct Dirty;
+        impl io::Read for Dirty {
+            fn read(&mut self, room: &mut [u8]) -> io::Result<usize> {
+                room.fill(42);
+                Ok(0)
+            }
+        }
+        let mut empty = Secret::read_from(Dirty, 4, &[]).unwrap();
+        assert!(empty.written && !empty.counted);
+        empty.push(&[]).unwrap();
+        assert!(empty.as_mut_bytes().is_empty() && !empty.counted);
+        empty.push(b"x").unwrap();
+        assert_eq!(empty.counted, !empty.is_locked());
     }
 
     /// An input within the bound comes whole, in a first buffer no larger than the bound.

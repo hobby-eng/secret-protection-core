@@ -340,7 +340,15 @@ pub(super) fn options_add_one_filter_at_most() {
                 assert_eq!(libc::kill(libc::getpid(), 0), 0);
                 let own_process = libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0);
                 assert!(own_process >= 0);
-                let sent = libc::syscall(libc::SYS_pidfd_send_signal, own_process, 0, 0, 0);
+                // pidfd_open returned a fresh descriptor owned only by this role.
+                let own_process = OwnedFd::from_raw_fd(i32::try_from(own_process).unwrap());
+                let sent = libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    own_process.as_raw_fd(),
+                    0,
+                    0,
+                    0,
+                );
                 assert_eq!(error_of(sent), Some(libc::EACCES));
             }
             let file = File::open("/dev/null").unwrap();

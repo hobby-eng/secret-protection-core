@@ -19,6 +19,9 @@ mod wasm;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(all(fuzzing, target_os = "linux"))]
+pub(crate) use linux::{check_stack_map, mapping_header};
+
 /// The reading of a `uid_map`, for its fuzz target.
 #[cfg(all(fuzzing, target_os = "linux"))]
 pub(crate) use unix::map_id;
@@ -124,7 +127,9 @@ pub(crate) use unix::data_and_address_limits;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub(crate) use unix::lock_limit;
 #[cfg(all(test, unix))]
-pub(crate) use unix::{ErrorTo, PAUSE, pseudo_terminal, set_nonblocking_for_test, waiting_command};
+pub(crate) use unix::{
+    ErrorTo, PAUSE, pseudo_terminal, relay_turn, set_nonblocking_for_test, waiting_command,
+};
 #[cfg(unix)]
 pub(crate) use unix::{
     HiddenTerminal, SavedTerminal, WorkerProcess, close_inherited, core_dumps_off,

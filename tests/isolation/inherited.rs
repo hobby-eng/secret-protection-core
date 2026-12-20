@@ -66,8 +66,17 @@ pub(crate) fn inherited_descriptors_are_closed_but_those_kept() {
 /// The `inherited` role: keeps what only reads, then closes it too. A process started for this
 /// role has one thread and owns no descriptor from 3 on.
 pub(crate) fn inherited_role() {
-    // SAFETY: fcntl with F_GETFD takes integers and only reads.
-    let open = |descriptor: i32| unsafe { libc::fcntl(descriptor, libc::F_GETFD) } != -1;
+    let open = |descriptor: i32| {
+        // SAFETY: fcntl with F_GETFD takes integers and only reads.
+        if unsafe { libc::fcntl(descriptor, libc::F_GETFD) } != -1 {
+            return true;
+        }
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::EBADF)
+        );
+        false
+    };
     assert!(READING.iter().chain(&OTHERS).all(|&d| open(d)));
     // SAFETY: nothing in this process owns a descriptor from 3 on (above).
     let kept = unsafe { protect::close_inherited(Keep::ReadOnly) }.unwrap();

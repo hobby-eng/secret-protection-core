@@ -201,7 +201,10 @@ impl Secret {
             .checked_add(bytes.len())
             .filter(|&end| end <= self.capacity)
             .ok_or(full)?;
-        self.written |= !bytes.is_empty();
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.written = true;
         self.count_if_unlocked(self.is_locked());
         self.pages.as_mut_slice()[self.len..end].copy_from_slice(bytes);
         self.len = end;
@@ -290,6 +293,9 @@ impl Secret {
 
     /// The bytes pushed so far, to change in place; as a slice, they cannot outgrow the buffer.
     pub fn as_mut_bytes(&mut self) -> &mut [u8] {
+        if self.len == 0 {
+            return &mut [];
+        }
         self.written = true;
         self.count_if_unlocked(self.is_locked());
         &mut self.pages.as_mut_slice()[..self.len]
@@ -471,10 +477,10 @@ pub struct Isolation {
     /// A reversible or enabled state gives `Refused`. Otherwise an unreadable state gives `Unknown`.
     /// Windows checks its side-channel mitigation policy.
     pub speculation_limited: bool,
-    /// Whether isolation has process scope: one thread at entry, or the filter, and the layer
-    /// where there is one, on every thread, by [`Options::all_threads`] on Linux or by an
-    /// earlier call made with one thread. Check the outcome and reach of each protection an
-    /// application needs.
+    /// Whether the requested isolation has process scope. Full isolation on Linux
+    /// needs one thread at entry or a filter and any layer covering all threads. Android
+    /// cannot establish process scope for full isolation.
+    /// Window isolation reports only the scope of its subset. Check each measure's reach.
     pub whole_process: bool,
     /// File locks are refused (Linux and Android, with [`Options::refuse_file_locks`]).
     pub file_locks_refused: bool,
@@ -544,6 +550,17 @@ pub struct Isolation {
     /// administrators is not enabled in the token the calling thread acts with, whose reach is
     /// that thread. Capabilities of a Linux process are no user ID.
     pub not_administrator: bool,
+    /// The processor guards the return addresses of the process, so that a write past a buffer
+    /// cannot turn a return into a jump of the attacker's choosing. On Windows on x86-64 its
+    /// shadow stacks (CET), on Windows on ARM64 pointer authentication, as the process's
+    /// mitigation policy reads: a worker asks for it at its creation, the only time a process can
+    /// get it, and Windows gives it where the processor has it; another process reads what it was
+    /// started with. In compatibility mode, the one asked for, a broken return ends the process in
+    /// a module marked compatible (`/CETCOMPAT` on x86-64), as Windows' own DLLs are. On Linux on
+    /// x86-64 a shadow stack the kernel keeps for the calling thread, which glibc turns on only
+    /// for a program built for it (docs/ROADMAP.md). Elsewhere it is not offered: on ARM64 Linux
+    /// and Apple's systems the compiler would have to build it in.
+    pub protected_returns: bool,
     /// What became of each protection, by its place in [`Protection::ALL`].
     outcomes: [Outcome; Protection::COUNT],
     /// Which protections reach every thread of the process.
@@ -564,12 +581,12 @@ impl Isolation {
     }
 
     /// As [`Isolation::enter_with`], and lets the program make files and folders beneath
-    /// `folders`, and nowhere else: [`Protection::FolderWrites`]. Each folder must still be the
-    /// new, empty one [`WritableFolder::create`] made, on Windows with its access list and low
-    /// label as made, read again here, and on Linux and macOS this must be the process's first
-    /// isolation, as a later layer only narrows what an earlier one allows; docs/API.md lists the
-    /// calls Linux lets through. On Windows the low integrity level writes where the folders' low
-    /// label allows it, and in other low-labelled places too.
+    /// `folders`, on Linux and macOS there alone ([`Protection::FolderWrites`]). Each folder must
+    /// still be the new, empty one [`WritableFolder::create`] made, on Windows with its access list
+    /// and low label as made, read again here, and on Linux and macOS this must be the process's
+    /// first isolation, as a later layer only narrows what an earlier one allows; docs/API.md lists
+    /// the calls Linux lets through. On Windows the low integrity level writes where the folders'
+    /// low label allows it, and in other low-labelled places too.
     #[cfg(any(unix, windows))]
     pub fn enter_with_folders(options: Options, folders: &[&WritableFolder]) -> Self {
         crate::os::enter_granting(options, folders)
@@ -586,11 +603,11 @@ impl Isolation {
     /// dumps ([`Protection::NoCoreDumps`]) and `PT_DENY_ATTACH`, confirmed under the hardened
     /// runtime with library validation, which keeps other programs' plug-ins out. On iOS the core-dump limit at 0.
     /// On Android the core-dump limit at 0 and the dumpable flag cleared. On Linux the core-dump
-    /// limit at 0, but the process stays dumpable, as xdg-desktop-portal, through which a
-    /// sandboxed program opens its file dialogs, refuses one that is not: `NoCoreDumps` and
-    /// `NoMemoryReading` read refused there. On each of these systems also whether the process
-    /// runs as root or administrator ([`Protection::NotAdministrator`]), which a program refuses by
-    /// requiring it; every other protection reads [`Outcome::NotRequested`], whether the system
+    /// limit at 0, and the dumpable flag left as it is for xdg-desktop-portal: where the process
+    /// stays dumpable, `NoCoreDumps` and `NoMemoryReading` read refused. On each of these systems
+    /// also whether the process runs as root or administrator ([`Protection::NotAdministrator`]),
+    /// which a program refuses by requiring it, and [`Protection::WholeProcess`] for how far these
+    /// measures reach. Every other protection reads [`Outcome::NotRequested`], whether the system
     /// offers it or not: this call applies none of them. Elsewhere, as in WebAssembly, every
     /// protection reads [`Outcome::Unsupported`]. The report is what read back at the call: code
     /// in the process, with no filter to refuse it, can undo each measure later. A full isolation
@@ -796,6 +813,7 @@ impl Findings {
             primary_low_integrity: has(Protection::PrimaryLowIntegrity),
             no_heap_in_reports: has(Protection::NoHeapInReports),
             not_administrator: has(Protection::NotAdministrator),
+            protected_returns: has(Protection::ProtectedReturns),
             outcomes: self.outcomes,
             process_wide: self.process_wide,
         }

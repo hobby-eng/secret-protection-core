@@ -395,6 +395,10 @@ pub(crate) fn hidden_reach_role() {
         // SAFETY: fcntl and dup2 take integers; each number taken is closed below.
         unsafe {
             if libc::fcntl(number, libc::F_GETFD) == -1 {
+                assert_eq!(
+                    std::io::Error::last_os_error().raw_os_error(),
+                    Some(libc::EBADF)
+                );
                 assert_eq!(libc::dup2(terminal.as_raw_fd(), number), number);
                 taken.push(number);
             }

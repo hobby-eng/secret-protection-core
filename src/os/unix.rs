@@ -49,7 +49,7 @@ pub(crate) use terminal::{
 pub(crate) use test_support::stop_output_for_test;
 #[cfg(test)]
 pub(crate) use test_support::{
-    ErrorTo, pseudo_terminal, set_nonblocking_for_test, waiting_command,
+    ErrorTo, pseudo_terminal, relay_turn, set_nonblocking_for_test, waiting_command,
 };
 pub(crate) use worker::WorkerProcess;
 
@@ -916,7 +916,7 @@ pub(super) fn limit_data(bytes: u64) -> bool {
 /// Gives up the controlling terminal (TIOCNOTTY) and reads back that `/dev/tty` no longer opens
 /// ([`crate::Options::leave_terminal`]): `Refused` for a session leader, which keeps it untouched,
 /// as on Linux the call would hang the terminal up for the whole session, and where the call
-/// fails; `Unknown` where `/dev/tty` cannot be tried.
+/// fails; `Unknown` where the IDs or `/dev/tty` cannot be checked.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(super) fn give_up_terminal() -> crate::Outcome {
     use crate::Outcome;
@@ -926,7 +926,11 @@ pub(super) fn give_up_terminal() -> crate::Outcome {
         Err(()) => return Outcome::Unknown,
     };
     // SAFETY: getsid and getpid take nothing but the process number 0, which names this process.
-    let leader = unsafe { libc::getsid(0) == libc::getpid() };
+    let (session, pid) = unsafe { (libc::getsid(0), libc::getpid()) };
+    if session <= 0 || pid <= 0 {
+        return Outcome::Unknown;
+    }
+    let leader = session == pid;
     // SAFETY: TIOCNOTTY takes no argument and acts on the process, not on memory.
     let left = !leader && unsafe { libc::ioctl(terminal.as_raw_fd(), libc::TIOCNOTTY) } == 0;
     drop(terminal);
@@ -1019,6 +1023,28 @@ fn read_input_byte(input: libc::c_int, byte: &mut u8) -> io::Result<bool> {
             }
         }
     }
+}
+
+/// `end` at a number above standard error, so that a standard stream the caller closed stays
+/// closed and moving one pipe to 0 or 1 in a child cannot overwrite another first: a descriptor
+/// takes the lowest free number, which may be 0, 1 or 2.
+pub(super) fn above_streams(end: OwnedFd) -> io::Result<OwnedFd> {
+    if end.as_raw_fd() > 2 {
+        return Ok(end);
+    }
+    copy_above_streams(&end)
+}
+
+/// A copy of `end` at the lowest free number from 3, closed on exec.
+pub(super) fn copy_above_streams(end: &OwnedFd) -> io::Result<OwnedFd> {
+    // SAFETY: fcntl copies a descriptor borrowed for the call to the lowest free number from 3,
+    // with close-on-exec; the copy is new, and owned once, below.
+    let copy = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `copy` is a descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
 }
 
 #[cfg(test)]

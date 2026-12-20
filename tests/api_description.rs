@@ -560,7 +560,9 @@ impl Description {
         let as_path = self.spans.iter().any(|span| {
             span.match_indices(&path).any(|(at, _)| {
                 let after = span[at + path.len()..].chars().next();
-                !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                let before = span[..at].chars().next_back();
+                let in_name = |c: char| c.is_alphanumeric() || c == '_';
+                !before.is_some_and(in_name) && !after.is_some_and(in_name)
             })
         });
         as_path
@@ -575,4 +577,17 @@ fn identifiers(span: &str) -> impl Iterator<Item = String> + '_ {
     span.split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
+}
+
+#[test]
+fn a_member_path_needs_both_identifier_boundaries() {
+    let member = item(Some("Secret"), "locked", "fn", "src/protect.rs");
+    assert!(Description::of("`crate::Secret::locked`").names(&member));
+    for longer in [
+        "`ClosedSecret::locked`",
+        "`_Secret::locked`",
+        "`Secret::locked_more`",
+    ] {
+        assert!(!Description::of(longer).names(&member));
+    }
 }
