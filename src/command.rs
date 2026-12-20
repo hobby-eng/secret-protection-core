@@ -194,6 +194,7 @@ mod tests {
     #[test]
     fn one_command_at_a_time_takes_the_signals() {
         use crate::os::waiting_command;
+        let _turn = crate::os::relay_turn();
         let first = std::thread::spawn(|| run_passing_stop_signals(&mut waiting_command(2)));
         std::thread::sleep(std::time::Duration::from_millis(500));
         let second = run_passing_stop_signals(&mut waiting_command(0));
