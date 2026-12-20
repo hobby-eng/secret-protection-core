@@ -154,13 +154,14 @@ pub enum NoSwap {
 /// On Linux, where the process's group lets it use swap, starts this program again with its
 /// arguments in a scope of the user's systemd that allows it none (`systemd-run --user --scope -p
 /// MemorySwapMax=0`), with the variable `marker` set, a name of the program's own; started again,
-/// it says what holds there. Where that systemd-run expands `${…}` and `$$` in a command line, as
-/// it does from version 254, every `$` of the path and the arguments goes as `$$`, so that they
-/// reach the program as they were. Call it first in `main`: the process is replaced, and what it
-/// held or had not written out goes. It is started again by its path: a file put there since the
-/// check, as an update does, starts instead, with the same arguments. Where it cannot, it says
-/// why.
-/// [`unencrypted_swap`] then tells what swap may still take.
+/// it says what holds there. A first scope runs `/bin/echo $$`: where it does not answer, the
+/// program goes on as it is (`NoScope`), and where it answers `$`, systemd-run expands `${…}` and
+/// `$$` in a command line, as systemd 259 does even with `--expand-environment=no`, and every `$`
+/// of the path and the arguments goes as `$$`, so that they reach the program as they were. Call it
+/// first in `main`: the process is replaced, and what it held or had not written out goes. It is
+/// started again by its path: a file put there since the check, as an update does, starts instead,
+/// with the same arguments. Where it cannot, it says why. [`unencrypted_swap`] then tells what swap
+/// may still take.
 pub fn restart_without_swap(marker: &str) -> NoSwap {
     #[cfg(target_os = "linux")]
     {
