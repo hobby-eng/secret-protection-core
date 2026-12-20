@@ -5,7 +5,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// How many buffers, work areas and protected stacks of the process have held a secret in pages
-/// not locked, which can reach swap, since the process started ([`unlocked_counts`]).
+/// not locked, which can reach swap, including the baseline inherited at ordinary Unix fork
+/// ([`unlocked_counts`]).
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UnlockedCounts {
@@ -42,12 +43,15 @@ pub(crate) fn count_unlocked(kind: Unlocked) {
     counter.fetch_add(1, Ordering::Relaxed);
 }
 
-/// How many buffers, work areas and protected stacks of the process have held a secret in pages
-/// not locked, each counted once, from its first write: on Windows also a `ClosedSecret` whose
-/// closing took its lock, and on WebAssembly, where nothing is locked, every one written. A job
-/// reads the counts before and after: where none grew, nothing it made, nor any library it called
-/// on this crate, put a secret where it could reach swap. Buffers refused before a byte went in,
-/// as by `Secret::locked` or `require`, are not counted.
+/// How many buffers, work areas and protected stacks of the process have held a secret in pages not
+/// locked, each counted once, from its first write: on Windows also a `ClosedSecret` whose closing
+/// took its lock, and on WebAssembly, where nothing is locked, every one written. Lending a mutable
+/// slice that is not empty counts as a write; reading into a buffer counts once a read brings bytes,
+/// fails or unwinds, as such a read may have written part of the secret, and the room it was lent
+/// is wiped at the drop whatever came, an end of input, an error or an unwind. A job reads the counts
+/// before and after: the difference includes other threads' buffers and leaves out buffers counted
+/// before. Each field is read alone and wraps after `usize::MAX`; a child of an ordinary Unix fork
+/// starts from its parent's counts.
 pub fn unlocked_counts() -> UnlockedCounts {
     UnlockedCounts {
         buffers: BUFFERS.load(Ordering::Relaxed),

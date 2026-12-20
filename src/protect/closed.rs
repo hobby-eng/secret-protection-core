@@ -115,12 +115,14 @@ impl ClosedSecret {
     /// Appends `bytes`, as [`Secret::push`].
     pub fn push(&mut self, bytes: &[u8]) -> Result<(), SecretError> {
         let pushed = {
-            let _open = Open::new(
+            let guard = Open::new(
                 self.secret.pages.region(),
                 Access::ReadWrite,
                 &mut self.state,
             );
-            self.secret.push(bytes)
+            let result = self.secret.push(bytes);
+            guard.state.written |= self.secret.written;
+            result
         };
         self.count_if_unlocked();
         pushed
@@ -149,11 +151,13 @@ impl ClosedSecret {
     /// Passes the stored bytes to `change` for writing and requests closure when it returns.
     pub fn write<R>(&mut self, change: impl FnOnce(&mut [u8]) -> R) -> R {
         let changed = {
-            let _open = Open::new(
+            let guard = Open::new(
                 self.secret.pages.region(),
                 Access::ReadWrite,
                 &mut self.state,
             );
+            // Mark before the callback so that unwinding counts a lost lock too.
+            guard.state.written |= self.secret.len != 0;
             change(self.secret.as_mut_bytes())
         };
         self.count_if_unlocked();
@@ -270,8 +274,6 @@ fn serves(has: Access, needs: Access) -> bool {
 /// use, the process ends here: a reference to them would be undefined behaviour, and the access a
 /// fault.
 fn open(region: Region, needs: Access, state: &mut State) {
-    // A use that may write marks the pages written before the closing after it.
-    state.written |= needs == Access::ReadWrite;
     if !state.closes {
         return;
     }
