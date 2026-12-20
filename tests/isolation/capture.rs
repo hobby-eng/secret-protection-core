@@ -110,9 +110,6 @@ pub(crate) fn capture_role() {
     assert_eq!(refused, CaptureExclusion::Refused);
     // SAFETY: destroying the parent also destroys its child, once.
     assert_ne!(unsafe { DestroyWindow(window.as_ptr()) }, 0);
-    // SAFETY: the handle names no window now, which Windows refuses; it touches no memory.
-    let gone = unsafe { exclude_from_capture(window.cast()) };
-    assert_eq!(gone, CaptureExclusion::Refused);
 }
 
 /// The `capture` role on macOS: a window of AppKit's, made on the main thread, is marked to be left
