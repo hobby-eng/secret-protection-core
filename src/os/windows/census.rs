@@ -121,10 +121,21 @@ impl Drop for Asker {
 /// GENERIC_WRITE for a file; SECTION_MAP_WRITE for shared memory; KEY_SET_VALUE and
 /// KEY_CREATE_SUB_KEY for a registry key; PROCESS_VM_WRITE, PROCESS_CREATE_THREAD and
 /// PROCESS_DUP_HANDLE for a process; THREAD_SET_CONTEXT for a thread.
-/// For a file also FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC and WRITE_OWNER,
-/// which change it without its data.
-const FILE_WRITES: u32 =
-    0x2 | 0x4 | 0x10 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000;
+/// For a file also FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC, WRITE_OWNER and
+/// ACCESS_SYSTEM_SECURITY, which change it without its data, and for a folder
+/// FILE_DELETE_CHILD, which removes what it holds. For every other kind WRITE_DAC and
+/// WRITE_OWNER too, and for a process PROCESS_CREATE_PROCESS, which starts one in its name.
+const FILE_WRITES: u32 = 0x2
+    | 0x4
+    | 0x10
+    | 0x40
+    | 0x100
+    | 0x1_0000
+    | 0x4_0000
+    | 0x8_0000
+    | 0x100_0000
+    | 0x1000_0000
+    | 0x4000_0000;
 /// A pipe's: all but FILE_WRITE_ATTRIBUTES, which a pipe's reading end carries and which
 /// changes only how the handle waits.
 const PIPE_WRITES: u32 = FILE_WRITES & !0x100;
@@ -687,12 +698,24 @@ fn mapped_name(address: *const core::ffi::c_void) -> String {
 mod tests {
     use super::*;
 
+    /// The right to delete what a folder holds writes, alone and beside a right to read.
+    #[test]
+    fn deleting_a_folder_entry_counts_as_writing() {
+        const FILE_DELETE_CHILD: u32 = 0x40;
+        const FILE_READ_ATTRIBUTES: u32 = 0x80;
+        for access in [FILE_DELETE_CHILD, FILE_DELETE_CHILD | FILE_READ_ATTRIBUTES] {
+            assert!(writes(ChannelKind::Unknown, access));
+            assert!(access & FILE_WRITES != 0 && access & PIPE_WRITES != 0);
+        }
+        assert!(!writes(ChannelKind::Unknown, FILE_READ_ATTRIBUTES));
+    }
+
     /// The census lists a file this test opens for writing, as a writable file.
     #[test]
     fn the_census_finds_a_file_opened_for_writing() {
         use std::os::windows::io::AsRawHandle;
         let path = std::env::temp_dir().join(format!("spc-census-{}", std::process::id()));
-        let file = std::fs::File::create(&path).unwrap();
+        let file = std::fs::File::create_new(&path).unwrap();
         let census = open_channels().unwrap();
         let handle = i32::try_from(file.as_raw_handle().addr()).unwrap();
         let found = census

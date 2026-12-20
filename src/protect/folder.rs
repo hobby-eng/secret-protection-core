@@ -123,10 +123,11 @@ impl WritableFolder {
         &self.path
     }
 
-    /// Whether only this user can reach it, as made: false where the file system keeps no Unix
-    /// modes. On macOS also false where an access list on it or above it allows anything to
-    /// anyone, or where someone else could move it or a folder above it, or change a symbolic link
-    /// on its path (docs/API.md).
+    /// Whether only this user can reach it, as made, by the owner and mode the file system reports:
+    /// a mount that keeps no Unix modes may report this user and 0700 for every file, and then the
+    /// mount's own options set the access. On macOS also false where an access list on it or
+    /// above it allows anything to anyone, or where someone else could move it or a folder above
+    /// it, or change a symbolic link on its path (docs/API.md).
     pub fn is_private(&self) -> bool {
         self.private
     }
@@ -425,8 +426,7 @@ mod tests {
     /// A final `/.` is no part of the path kept, which a check follows by name.
     #[test]
     fn a_folder_keeps_its_path_without_a_final_separator() {
-        let place = std::env::temp_dir().join(format!("spc-folder-test-{}", std::process::id()));
-        std::fs::create_dir_all(&place).unwrap();
+        let place = crate::fixture_root("folder-test");
         let made = place.join("made");
         let folder = WritableFolder::create(format!("{}/.", made.display())).unwrap();
         assert_eq!(folder.path().as_os_str(), made.as_os_str());
