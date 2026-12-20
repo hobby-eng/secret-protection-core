@@ -201,7 +201,10 @@ impl Secret {
             .checked_add(bytes.len())
             .filter(|&end| end <= self.capacity)
             .ok_or(full)?;
-        self.written |= !bytes.is_empty();
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.written = true;
         self.count_if_unlocked(self.is_locked());
         self.pages.as_mut_slice()[self.len..end].copy_from_slice(bytes);
         self.len = end;
@@ -290,6 +293,9 @@ impl Secret {
 
     /// The bytes pushed so far, to change in place; as a slice, they cannot outgrow the buffer.
     pub fn as_mut_bytes(&mut self) -> &mut [u8] {
+        if self.len == 0 {
+            return &mut [];
+        }
         self.written = true;
         self.count_if_unlocked(self.is_locked());
         &mut self.pages.as_mut_slice()[..self.len]
@@ -308,6 +314,11 @@ impl Secret {
 
 impl Drop for Secret {
     fn drop(&mut self) {
+        // A reader of `read_from` that unwinds may have written part of a secret into its room.
+        if std::thread::panicking() {
+            let locked = self.is_locked();
+            self.count_if_unlocked(locked);
+        }
         // zeroize's writes, which the compiler keeps although nothing reads the bytes again. A
         // child of `fork` leaves its parent's pages alone: they are gone there, or zeros.
         if self.written && self.pages.here() {
@@ -471,10 +482,10 @@ pub struct Isolation {
     /// A reversible or enabled state gives `Refused`. Otherwise an unreadable state gives `Unknown`.
     /// Windows checks its side-channel mitigation policy.
     pub speculation_limited: bool,
-    /// Whether isolation has process scope: one thread at entry, or the filter, and the layer
-    /// where there is one, on every thread, by [`Options::all_threads`] on Linux or by an
-    /// earlier call made with one thread. Check the outcome and reach of each protection an
-    /// application needs.
+    /// Whether the requested isolation has process scope. Full isolation on Linux
+    /// needs one thread at entry or a filter and any layer covering all threads. Android
+    /// cannot establish process scope for full isolation.
+    /// Window isolation reports only the scope of its subset. Check each measure's reach.
     pub whole_process: bool,
     /// File locks are refused (Linux and Android, with [`Options::refuse_file_locks`]).
     pub file_locks_refused: bool,
@@ -564,12 +575,12 @@ impl Isolation {
     }
 
     /// As [`Isolation::enter_with`], and lets the program make files and folders beneath
-    /// `folders`, and nowhere else: [`Protection::FolderWrites`]. Each folder must still be the
-    /// new, empty one [`WritableFolder::create`] made, on Windows with its access list and low
-    /// label as made, read again here, and on Linux and macOS this must be the process's first
-    /// isolation, as a later layer only narrows what an earlier one allows; docs/API.md lists the
-    /// calls Linux lets through. On Windows the low integrity level writes where the folders' low
-    /// label allows it, and in other low-labelled places too.
+    /// `folders`, on Linux and macOS there alone ([`Protection::FolderWrites`]). Each folder must
+    /// still be the new, empty one [`WritableFolder::create`] made, on Windows with its access list
+    /// and low label as made, read again here, and on Linux and macOS this must be the process's
+    /// first isolation, as a later layer only narrows what an earlier one allows; docs/API.md lists
+    /// the calls Linux lets through. On Windows the low integrity level writes where the folders'
+    /// low label allows it, and in other low-labelled places too.
     #[cfg(any(unix, windows))]
     pub fn enter_with_folders(options: Options, folders: &[&WritableFolder]) -> Self {
         crate::os::enter_granting(options, folders)

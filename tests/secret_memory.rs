@@ -811,6 +811,17 @@ mod linux {
         let mut values = SecretVec::<u64>::with_capacity(4);
         let mut area = WorkArea::new(4096).unwrap();
         assert_eq!(protect::unlocked_counts(), before);
+        closed.push(&[]).unwrap();
+        closed.write(|room| assert!(room.is_empty()));
+        assert!(closed.push(&[1; 17]).is_err());
+        let mut empty = Secret::read_from(std::io::empty(), 4, &[]).unwrap();
+        empty.push(&[]).unwrap();
+        assert!(empty.as_mut_bytes().is_empty());
+        #[cfg(feature = "nfkd")]
+        assert!(protect::Nfkd::of("").write().unwrap().as_bytes().is_empty());
+        assert_eq!(protect::unlocked_counts(), before);
+        empty.push(b"x").unwrap();
+        assert_eq!(protect::unlocked_counts().buffers, before.buffers + 1);
         closed.push(b"one").unwrap();
         closed.push(b"two").unwrap();
         closed.write(|bytes| bytes[0] = b'0');
@@ -819,7 +830,7 @@ mod linux {
         area.as_mut_slice()[0] = 1;
         area.as_mut_slice()[1] = 2;
         let after = protect::unlocked_counts();
-        assert_eq!(after.buffers - before.buffers, 2);
+        assert_eq!(after.buffers - before.buffers, 3);
         assert_eq!(after.work_areas - before.work_areas, 1);
         assert_eq!(after.stacks, before.stacks);
     }
@@ -850,9 +861,25 @@ mod linux {
 
     /// The variable that marks the role's program as started again.
     const NO_SWAP_MARKER: &str = "SECRET_PROTECTION_CORE_TEST_NO_SWAP";
+    /// An argument that systemd-run would change if it expanded it.
+    const LITERAL: &str = "archive-${HOME}-$$-$X";
+    /// The argument the role had before its restart, for the restarted role to compare.
+    const BEFORE: &str = "SECRET_PROTECTION_CORE_TEST_ARGUMENT";
 
-    /// Says what `restart_without_swap` found, and whether the program was started again.
+    /// Says what `restart_without_swap` found, and whether the program was started again; started
+    /// again, its argument must be the one it had before.
     pub(super) fn restarted_without_swap() {
+        let argument = std::env::args_os().nth(1);
+        if std::env::var_os(NO_SWAP_MARKER).is_some() {
+            assert_eq!(
+                argument,
+                std::env::var_os(BEFORE),
+                "the restart changed the argument"
+            );
+        } else if let Some(argument) = &argument {
+            // SAFETY: the role runs on the main thread alone, before any other starts.
+            unsafe { std::env::set_var(BEFORE, argument) };
+        }
         let found = secret_protection_core::restart_without_swap(NO_SWAP_MARKER);
         eprintln!("{found:?} {}", std::env::var_os(NO_SWAP_MARKER).is_some());
     }
@@ -868,7 +895,9 @@ mod linux {
             assert!(output.status.success(), "{said}");
             said
         };
-        let direct = said(Command::new(&program));
+        let mut direct = Command::new(program);
+        direct.arg(LITERAL);
+        let direct = said(direct);
         if secret_protection_core::swap_forbidden() {
             assert_eq!(direct, "Forbidden false");
         } else {
@@ -885,12 +914,20 @@ mod linux {
                 .arg(program);
             command
         };
-        let user_scope = scope(std::path::Path::new("/bin/true"))
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
-        if user_scope {
-            assert_eq!(said(scope(&program)), "Forbidden true");
+        let unchanged = |literal| {
+            scope(std::path::Path::new("/bin/echo"), literal)
+                .arg("$$")
+                .stderr(std::process::Stdio::null())
+                .output()
+                .is_ok_and(|output| output.status.success() && output.stdout == b"$$\n")
+        };
+        if let Some(literal) = [true, false]
+            .into_iter()
+            .find(|&literal| unchanged(literal))
+        {
+            let mut in_scope = scope(program, literal);
+            in_scope.arg(LITERAL);
+            assert_eq!(said(in_scope), "Forbidden true");
         } else {
             crate::support::not_checked("no scope of the user's: the start without swap");
         }

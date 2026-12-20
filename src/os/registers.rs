@@ -294,42 +294,59 @@ mod tests {
     /// variadic call or a signal would save on the stack below the clearing.
     #[test]
     fn no_register_a_call_may_change_holds_the_work_after_a_clearing() {
-        let result = crate::with_cleared_stack(|| work(MARK));
+        let (raw, before) = capture(false);
+        assert_eq!(raw, !MARK);
+        assert_eq!(before[7], MARK, "{before:x?}");
+        assert_eq!(before[17], MARK, "{before:x?}");
+        let (result, saved) = capture(true);
+        assert_eq!(result, !MARK);
+        assert!(!saved.contains(&MARK), "{saved:x?}");
+    }
+
+    /// Use the same capture site for the control and the clearing. Initialize the
+    /// destination first so zeroing the array cannot clobber the registers under test.
+    #[inline(never)]
+    fn capture(clear: bool) -> (u64, [u64; 9 + 2 * 16]) {
         let mut saved = [0u64; 9 + 2 * 16];
+        let ptr = saved.as_mut_ptr();
+        let result = if clear {
+            crate::with_cleared_stack(|| work(MARK))
+        } else {
+            work(MARK)
+        };
         // SAFETY: stores the registers, as they are, into the array, which lives for the call.
         unsafe {
             asm!(
-                "mov [{s}], rax",
-                "mov [{s} + 8], rcx",
-                "mov [{s} + 16], rdx",
-                "mov [{s} + 24], rsi",
-                "mov [{s} + 32], rdi",
-                "mov [{s} + 40], r8",
-                "mov [{s} + 48], r9",
-                "mov [{s} + 56], r10",
-                "mov [{s} + 64], r11",
-                "movdqu [{s} + 72], xmm0",
-                "movdqu [{s} + 88], xmm1",
-                "movdqu [{s} + 104], xmm2",
-                "movdqu [{s} + 120], xmm3",
-                "movdqu [{s} + 136], xmm4",
-                "movdqu [{s} + 152], xmm5",
-                "movdqu [{s} + 168], xmm6",
-                "movdqu [{s} + 184], xmm7",
-                "movdqu [{s} + 200], xmm8",
-                "movdqu [{s} + 216], xmm9",
-                "movdqu [{s} + 232], xmm10",
-                "movdqu [{s} + 248], xmm11",
-                "movdqu [{s} + 264], xmm12",
-                "movdqu [{s} + 280], xmm13",
-                "movdqu [{s} + 296], xmm14",
-                "movdqu [{s} + 312], xmm15",
-                s = in(reg) saved.as_mut_ptr(),
+                "mov [r12], rax",
+                "mov [r12 + 8], rcx",
+                "mov [r12 + 16], rdx",
+                "mov [r12 + 24], rsi",
+                "mov [r12 + 32], rdi",
+                "mov [r12 + 40], r8",
+                "mov [r12 + 48], r9",
+                "mov [r12 + 56], r10",
+                "mov [r12 + 64], r11",
+                "movdqu [r12 + 72], xmm0",
+                "movdqu [r12 + 88], xmm1",
+                "movdqu [r12 + 104], xmm2",
+                "movdqu [r12 + 120], xmm3",
+                "movdqu [r12 + 136], xmm4",
+                "movdqu [r12 + 152], xmm5",
+                "movdqu [r12 + 168], xmm6",
+                "movdqu [r12 + 184], xmm7",
+                "movdqu [r12 + 200], xmm8",
+                "movdqu [r12 + 216], xmm9",
+                "movdqu [r12 + 232], xmm10",
+                "movdqu [r12 + 248], xmm11",
+                "movdqu [r12 + 264], xmm12",
+                "movdqu [r12 + 280], xmm13",
+                "movdqu [r12 + 296], xmm14",
+                "movdqu [r12 + 312], xmm15",
+                in("r12") ptr,
                 options(nostack, preserves_flags),
             );
         }
-        assert_eq!(result, !MARK);
-        assert!(!saved.contains(&MARK), "{saved:x?}");
+        (result, saved)
     }
 }
 
@@ -361,8 +378,26 @@ mod tests {
     /// After a clearing no register a call may change holds what the work left there.
     #[test]
     fn no_register_a_call_may_change_holds_the_work_after_a_clearing() {
-        let result = crate::with_cleared_stack(|| work(MARK));
+        let (raw, before) = capture(false);
+        assert_eq!(raw, !MARK);
+        assert_eq!(before[10], MARK, "{before:x?}");
+        assert_eq!(before[26], MARK, "{before:x?}");
+        let (result, saved) = capture(true);
+        assert_eq!(result, !MARK);
+        assert!(!saved.contains(&MARK), "{saved:x?}");
+    }
+
+    /// Use the same capture site for the control and the clearing. Initialize the
+    /// destination first so zeroing the array cannot clobber the registers under test.
+    #[inline(never)]
+    fn capture(clear: bool) -> (u64, [u64; 18 + 2 * 32]) {
         let mut saved = [0u64; 18 + 2 * 32];
+        let ptr = saved.as_mut_ptr();
+        let result = if clear {
+            crate::with_cleared_stack(|| work(MARK))
+        } else {
+            work(MARK)
+        };
         // SAFETY: stores the registers, as they are, into the array, which lives for the call;
         // x18, the platform's on Apple's systems, is left out, and x9 holds the array's address.
         unsafe {
@@ -393,12 +428,11 @@ mod tests {
                 "stp q26, q27, [x9, #416]",
                 "stp q28, q29, [x9, #448]",
                 "stp q30, q31, [x9, #480]",
-                inout("x9") saved.as_mut_ptr() => _,
+                inout("x9") ptr => _,
                 options(nostack, preserves_flags),
             );
         }
-        assert_eq!(result, !MARK);
-        assert!(!saved.contains(&MARK), "{saved:x?}");
+        (result, saved)
     }
 
     /// Sets the first seven elements of p3, a pattern nothing else makes there.
