@@ -62,6 +62,7 @@ pub(crate) fn window_role() {
         super::windows::own_memory_closed();
     }
     super::expect_no_administrator(isolation);
+    super::expect_protected_returns(isolation);
     for left in [
         Protection::NoNewSockets,
         Protection::NoFileChanges,
