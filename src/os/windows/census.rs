@@ -121,11 +121,21 @@ impl Drop for Asker {
 /// GENERIC_WRITE for a file; SECTION_MAP_WRITE for shared memory; KEY_SET_VALUE and
 /// KEY_CREATE_SUB_KEY for a registry key; PROCESS_VM_WRITE, PROCESS_CREATE_THREAD and
 /// PROCESS_DUP_HANDLE for a process; THREAD_SET_CONTEXT for a thread.
-/// For a file also FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC and WRITE_OWNER,
-/// which change it without its data, and for a folder FILE_DELETE_CHILD, which removes what it
-/// holds.
-const FILE_WRITES: u32 =
-    0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000;
+/// For a file also FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC, WRITE_OWNER and
+/// ACCESS_SYSTEM_SECURITY, which change it without its data, and for a folder
+/// FILE_DELETE_CHILD, which removes what it holds. For every other kind WRITE_DAC and
+/// WRITE_OWNER too, and for a process PROCESS_CREATE_PROCESS, which starts one in its name.
+const FILE_WRITES: u32 = 0x2
+    | 0x4
+    | 0x10
+    | 0x40
+    | 0x100
+    | 0x1_0000
+    | 0x4_0000
+    | 0x8_0000
+    | 0x100_0000
+    | 0x1000_0000
+    | 0x4000_0000;
 /// A pipe's: all but FILE_WRITE_ATTRIBUTES, which a pipe's reading end carries and which
 /// changes only how the handle waits.
 const PIPE_WRITES: u32 = FILE_WRITES & !0x100;
