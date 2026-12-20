@@ -586,11 +586,11 @@ impl Isolation {
     /// dumps ([`Protection::NoCoreDumps`]) and `PT_DENY_ATTACH`, confirmed under the hardened
     /// runtime with library validation, which keeps other programs' plug-ins out. On iOS the core-dump limit at 0.
     /// On Android the core-dump limit at 0 and the dumpable flag cleared. On Linux the core-dump
-    /// limit at 0, but the process stays dumpable, as xdg-desktop-portal, through which a
-    /// sandboxed program opens its file dialogs, refuses one that is not: `NoCoreDumps` and
-    /// `NoMemoryReading` read refused there. On each of these systems also whether the process
-    /// runs as root or administrator ([`Protection::NotAdministrator`]), which a program refuses by
-    /// requiring it; every other protection reads [`Outcome::NotRequested`], whether the system
+    /// limit at 0, and the dumpable flag left as it is for xdg-desktop-portal: where the process
+    /// stays dumpable, `NoCoreDumps` and `NoMemoryReading` read refused. On each of these systems
+    /// also whether the process runs as root or administrator ([`Protection::NotAdministrator`]),
+    /// which a program refuses by requiring it, and [`Protection::WholeProcess`] for how far these
+    /// measures reach. Every other protection reads [`Outcome::NotRequested`], whether the system
     /// offers it or not: this call applies none of them. Elsewhere, as in WebAssembly, every
     /// protection reads [`Outcome::Unsupported`]. The report is what read back at the call: code
     /// in the process, with no filter to refuse it, can undo each measure later. A full isolation
