@@ -46,11 +46,12 @@ pub(crate) fn count_unlocked(kind: Unlocked) {
 /// How many buffers, work areas and protected stacks of the process have held a secret in pages not
 /// locked, each counted once, from its first write: on Windows also a `ClosedSecret` whose closing
 /// took its lock, and on WebAssembly, where nothing is locked, every one written. Lending a mutable
-/// slice that is not empty counts as a write; reading into a buffer counts only once a read brings
-/// bytes, though the room it was lent is wiped at the drop whatever came, an error or an unwind
-/// too. A job reads the counts before and after: the difference includes other threads' buffers and
-/// leaves out buffers counted before. Each field is read alone and wraps after `usize::MAX`; a
-/// child of an ordinary Unix fork starts from its parent's counts.
+/// slice that is not empty counts as a write; reading into a buffer counts once a read brings bytes
+/// or fails, as a failed read may have written part of the secret, and the room it was lent is
+/// wiped at the drop whatever came, an end of input, an error or an unwind. A job reads the counts
+/// before and after: the difference includes other threads' buffers and leaves out buffers counted
+/// before. Each field is read alone and wraps after `usize::MAX`; a child of an ordinary Unix fork
+/// starts from its parent's counts.
 pub fn unlocked_counts() -> UnlockedCounts {
     UnlockedCounts {
         buffers: BUFFERS.load(Ordering::Relaxed),
