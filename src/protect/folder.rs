@@ -125,9 +125,9 @@ impl WritableFolder {
 
     /// Whether only this user can reach it, as made, by the owner and mode the file system reports:
     /// a mount that keeps no Unix modes may report this user and 0700 for every file, and then the
-    /// mount's own options set the access (docs/API.md). On macOS also false where an access list on it or above it allows anything to
-    /// anyone, or where someone else could move it or a folder above it, or change a symbolic link
-    /// on its path (docs/API.md).
+    /// mount's own options set the access. On macOS also false where an access list on it or
+    /// above it allows anything to anyone, or where someone else could move it or a folder above
+    /// it, or change a symbolic link on its path (docs/API.md).
     pub fn is_private(&self) -> bool {
         self.private
     }
