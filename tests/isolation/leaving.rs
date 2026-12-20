@@ -220,6 +220,12 @@ pub(crate) fn a_clearing_of_the_main_stack_leaves_none_of_its_work() {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn stack_marks_role() {
     use protect::{CLEARED_STACK_BYTES, CLEARING_CUSHION_BYTES, STACK_END_MARGIN_BYTES};
+    let anchor = 0_u8;
+    let top = std::hint::black_box(&raw const anchor).addr();
+    deepen(4 << 20, MARK);
+    let seen = mark_below(top).unwrap();
+    assert!(top - seen > 3 << 20, "control depth {}", top - seen);
+    // Reading the mapping used stack space. Paint again before the first clearing.
     deepen(4 << 20, MARK);
     // Steps of 4 KiB in frames a little larger: the count stays under the depth it covers.
     let cleared = protect::clear_stack_bytes(usize::MAX);
@@ -236,6 +242,12 @@ pub(crate) fn stack_marks_role() {
     assert!(cleared > 3 << 20, "{cleared}");
     no_marks_below(here, "steps of 16 KiB");
     at_depth(5 << 20, &|| {
+        let anchor = 0_u8;
+        let top = std::hint::black_box(&raw const anchor).addr();
+        let raw = marked::<{ 8 << 10 }>();
+        let visible = mark_below(top);
+        assert_eq!(raw, !MARK);
+        assert!(visible.is_some(), "missing 8 KiB control at 5 MiB");
         let done = protect::with_cleared_stack_steps::<protect::Step16K, CLEARING_CUSHION_BYTES, _>(
             CLEARED_STACK_BYTES,
             STACK_END_MARGIN_BYTES,
@@ -246,6 +258,12 @@ pub(crate) fn stack_marks_role() {
         no_marks_below(here, "8 KiB of work at the deepest point, steps of 16 KiB");
     });
     at_depth(6 << 20, &|| {
+        let anchor = 0_u8;
+        let top = std::hint::black_box(&raw const anchor).addr();
+        let raw = marked::<{ 2 << 10 }>();
+        let visible = mark_below(top);
+        assert_eq!(raw, !MARK);
+        assert!(visible.is_some(), "missing 2 KiB control at 6 MiB");
         let done = protect::with_cleared_stack_steps::<protect::Step8K, CLEARING_CUSHION_BYTES, _>(
             CLEARED_STACK_BYTES,
             STACK_END_MARGIN_BYTES,
@@ -256,6 +274,12 @@ pub(crate) fn stack_marks_role() {
         no_marks_below(here, "2 KiB of work at the deepest point, steps of 8 KiB");
     });
     at_depth(7 << 20, &|| {
+        let anchor = 0_u8;
+        let top = std::hint::black_box(&raw const anchor).addr();
+        let raw = marked::<{ 2 << 10 }>();
+        let visible = mark_below(top);
+        assert_eq!(raw, !MARK);
+        assert!(visible.is_some(), "missing 2 KiB control at 7 MiB");
         assert_eq!(marked::<{ 2 << 10 }>(), !MARK);
         let cleared = protect::clear_stack_bytes(usize::MAX);
         let here = std::hint::black_box(&raw const cleared).addr();
@@ -295,6 +319,17 @@ fn marked<const N: usize>() -> u8 {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[inline(never)]
 fn no_marks_below(here: usize, clearing: &str) {
+    assert_eq!(
+        mark_below(here),
+        None,
+        "{clearing}: work's marks left on the stack"
+    );
+}
+
+/// The first long run of the work's byte, in exactly the range used by both checks.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[inline(never)]
+fn mark_below(here: usize) -> Option<usize> {
     use std::os::unix::fs::FileExt;
     let maps = std::fs::read("/proc/self/maps").unwrap();
     let bottom = String::from_utf8_lossy(&maps)
@@ -311,10 +346,7 @@ fn no_marks_below(here: usize, clearing: &str) {
     let marked = below
         .windows(64)
         .position(|bytes| bytes.iter().all(|&byte| byte == MARK));
-    assert_eq!(
-        marked, None,
-        "{clearing}: work's marks left at {bottom:#x} + the offset"
-    );
+    marked.map(|offset| bottom + offset)
 }
 
 /// The stack limit, 32 MiB at most.

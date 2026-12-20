@@ -916,7 +916,7 @@ pub(super) fn limit_data(bytes: u64) -> bool {
 /// Gives up the controlling terminal (TIOCNOTTY) and reads back that `/dev/tty` no longer opens
 /// ([`crate::Options::leave_terminal`]): `Refused` for a session leader, which keeps it untouched,
 /// as on Linux the call would hang the terminal up for the whole session, and where the call
-/// fails; `Unknown` where `/dev/tty` cannot be tried.
+/// fails; `Unknown` where the IDs or `/dev/tty` cannot be checked.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(super) fn give_up_terminal() -> crate::Outcome {
     use crate::Outcome;
@@ -926,7 +926,11 @@ pub(super) fn give_up_terminal() -> crate::Outcome {
         Err(()) => return Outcome::Unknown,
     };
     // SAFETY: getsid and getpid take nothing but the process number 0, which names this process.
-    let leader = unsafe { libc::getsid(0) == libc::getpid() };
+    let (session, pid) = unsafe { (libc::getsid(0), libc::getpid()) };
+    if session <= 0 || pid <= 0 {
+        return Outcome::Unknown;
+    }
+    let leader = session == pid;
     // SAFETY: TIOCNOTTY takes no argument and acts on the process, not on memory.
     let left = !leader && unsafe { libc::ioctl(terminal.as_raw_fd(), libc::TIOCNOTTY) } == 0;
     drop(terminal);

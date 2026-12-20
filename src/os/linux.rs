@@ -111,6 +111,10 @@ mod stack;
 
 #[cfg(target_os = "linux")]
 pub(crate) use awake::Awake;
+#[cfg(all(fuzzing, target_os = "linux"))]
+pub(crate) use mappings::mapping_header;
+#[cfg(all(fuzzing, target_os = "linux"))]
+pub(crate) use stack::check_stack_map;
 pub(crate) use stack::stack_end;
 
 #[cfg(target_os = "linux")]
@@ -1190,8 +1194,7 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
             "the kernel did not return a state for at least one mechanism"
         }
         (P::WholeProcess, O::Confirmed) => {
-            "the process had one thread at the call, or the filter, and the Landlock layer where \
-             there is one, reached every thread (TSYNC)"
+            "what this call isolates reaches the whole process; each measure says how far it goes"
         }
         (P::WholeProcess, O::Refused) => {
             "the process had other threads, or could not be shown to have one, and the filter or \
@@ -1232,7 +1235,9 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         (P::MemoryLocked, O::Unknown) => {
             "all memory was locked once, here or in the process this one was forked from"
         }
-        (P::MemoryLimited, O::Confirmed) => "RLIMIT_DATA reads back at the size asked",
+        (P::MemoryLimited, O::Confirmed) => {
+            "both RLIMIT_DATA limits read back at or below the requested size"
+        }
         (P::MemoryLimited, O::Refused) => {
             "RLIMIT_DATA was refused or did not read back, or the size does not fit rlim_t"
         }
@@ -1243,7 +1248,7 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
             "the process leads its session, which keeps its terminal, or TIOCNOTTY was refused"
         }
         (P::NoControllingTerminal, O::Unknown) => {
-            "/dev/tty failed to open for a reason other than having no terminal"
+            "the terminal or the session and process IDs could not be checked"
         }
         _ => return None,
     })
