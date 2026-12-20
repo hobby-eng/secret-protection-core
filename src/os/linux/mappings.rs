@@ -32,28 +32,30 @@ pub(in crate::os) fn remember(start: NonNull<u8>) -> bool {
         }
         OWNER.store(own, Ordering::Release);
     }
-    for slot in &OWN {
-        if slot
-            .compare_exchange(0, start, Ordering::AcqRel, Ordering::Relaxed)
-            .is_ok()
-        {
-            return true;
-        }
-    }
-    false
+    take_slot(&OWN, start)
 }
 
 #[cfg(target_os = "linux")]
 pub(in crate::os) fn forget(start: NonNull<u8>) {
-    let start = start.as_ptr() as usize;
-    for slot in &OWN {
-        if slot
-            .compare_exchange(start, 0, Ordering::AcqRel, Ordering::Relaxed)
+    free_slot(&OWN, start.as_ptr() as usize);
+}
+
+/// Whether a free slot of `table` took `start`.
+#[cfg(any(target_os = "linux", test))]
+fn take_slot(table: &[AtomicUsize], start: usize) -> bool {
+    table.iter().any(|slot| {
+        slot.compare_exchange(0, start, Ordering::AcqRel, Ordering::Relaxed)
             .is_ok()
-        {
-            return;
-        }
-    }
+    })
+}
+
+/// Frees the slot of `table` that holds `start`, if one does.
+#[cfg(any(target_os = "linux", test))]
+fn free_slot(table: &[AtomicUsize], start: usize) {
+    let _ = table.iter().any(|slot| {
+        slot.compare_exchange(start, 0, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    });
 }
 
 /// The shared mappings the process can write, from /proc/self/smaps: those with `sh` and `mw`
@@ -63,7 +65,7 @@ pub(crate) fn shared_mappings() -> Option<Vec<crate::SharedMapping>> {
     let text = std::fs::read_to_string("/proc/self/smaps").ok()?;
     let mut found = Vec::new();
     let mut current: Option<crate::SharedMapping> = None;
-    for line in text.lines() {
+    for line in text.split_terminator('\n') {
         if let Some(flags) = line.strip_prefix("VmFlags:") {
             let mapping = current.take()?;
             let flags: Vec<&str> = flags.split_whitespace().collect();
@@ -89,17 +91,32 @@ fn own(mapping: &crate::SharedMapping) -> bool {
 
 /// A mapping's first line in /proc/self/smaps: "start-end perms offset device inode name".
 fn header(line: &str) -> Option<crate::SharedMapping> {
-    let mut parts = line.split_whitespace();
-    let (start, end) = parts.next()?.split_once('-')?;
+    // The kernel pads the fixed columns with spaces. Once the path begins, every
+    // byte is part of the name, including tabs, repeated spaces and trailing CR.
+    let (range, mut rest) = line.split_once(' ')?;
+    let (start, end) = range.split_once('-')?;
     let start = usize::from_str_radix(start, 16).ok()?;
     let end = usize::from_str_radix(end, 16).ok()?;
-    // Past the permissions, offset, device and inode.
-    parts.nth(3)?;
+    for _ in 0..3 {
+        rest = rest.trim_start_matches(' ').split_once(' ')?.1;
+    }
+    let inode_and_path = rest.trim_start_matches(' ');
+    if inode_and_path.is_empty() {
+        return None;
+    }
+    let name = inode_and_path
+        .split_once(' ')
+        .map_or("", |(_, path)| path.trim_start_matches(' '));
     Some(crate::SharedMapping {
         start,
         length: end.checked_sub(start)?,
-        name: parts.collect::<Vec<_>>().join(" "),
+        name: name.to_owned(),
     })
+}
+
+#[cfg(all(fuzzing, target_os = "linux"))]
+pub(crate) fn mapping_header(line: &str) -> Option<crate::SharedMapping> {
+    header(line)
 }
 
 #[cfg(test)]
@@ -122,24 +139,28 @@ mod tests {
         assert_eq!(header("VmFlags: rd wr sh mr mw me"), None);
     }
 
-    /// Once every slot is taken `remember` answers false, so that its caller gives the secret
-    /// memory back for ordinary pages; a start forgotten frees its slot again.
-    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_path_after_the_inode_is_not_a_list_of_fields() {
+        for suffix in ["", "/a  b\tc \r", "/a\u{a0}b", "[anon:two  words]"] {
+            let line = format!("10-20 rw-s 0 00:01 0    {suffix}");
+            assert_eq!(header(&line).unwrap().name, suffix);
+        }
+        assert_eq!(header("10-20 rw-s 0 00:01 0").unwrap().name, "");
+        assert!(header("20-10 rw-s 0 00:01 0").is_none());
+    }
+
+    /// Once every slot is taken a start finds none, so that its caller gives the secret memory
+    /// back for ordinary pages; a start forgotten frees its slot again. A table of the test's own,
+    /// as other tests' secrets take and free slots of the process's one meanwhile.
     #[test]
     fn a_full_table_takes_no_more_starts() {
-        let start = |index: usize| {
-            NonNull::new(std::ptr::without_provenance_mut::<u8>((index + 1) << 12)).unwrap()
-        };
-        // Other tests' secrets may hold slots meanwhile: count what this one took.
-        let taken = (0..=OWN.len())
-            .take_while(|&index| remember(start(index)))
-            .count();
-        assert!(taken <= OWN.len());
-        assert!(!remember(start(OWN.len() + 1)));
-        forget(start(0));
-        assert!(taken == 0 || remember(start(0)));
-        for index in 0..taken {
-            forget(start(index));
-        }
+        let table: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+        let start = |index: usize| (index + 1) << 12;
+        assert!((0..table.len()).all(|index| take_slot(&table, start(index))));
+        assert!(!take_slot(&table, start(table.len())));
+        free_slot(&table, start(0));
+        assert!(take_slot(&table, start(table.len())));
+        free_slot(&table, start(table.len() + 1));
+        assert!(!take_slot(&table, start(table.len() + 2)));
     }
 }

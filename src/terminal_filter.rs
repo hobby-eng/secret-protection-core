@@ -8,7 +8,7 @@ const ESC: u8 = 0x1b;
 const FINALS: &[u8] = b"mABCDEFGHfJK";
 /// The one private mode that passes, set and reset: the private screen.
 const PRIVATE: &[u8] = b"?1049";
-/// The longest CSI sequence passed on; a longer one is dropped.
+/// Maximum CSI body length, excluding the introducer and final byte.
 const LONGEST: usize = 32;
 /// What gives a terminal back that a worker left with the private screen up: cleared, then left.
 const CLEAR_AND_LEAVE: &[u8] = b"\x1b[2J\x1b[H\x1b[?1049l";
@@ -86,6 +86,8 @@ enum State {
     String,
     /// After ESC inside a string sequence: `\` ends it.
     StringEscape,
+    /// Possible UTF-8 string terminator (C2 9C), even across writes.
+    StringC2,
     /// Inside a UTF-8 character: its bytes so far, how many there are and how many it takes.
     Utf8([u8; 4], usize, usize),
 }
@@ -268,18 +270,14 @@ fn step<F: FnMut(&[u8])>(state: &mut State, byte: u8, out: &mut Out<'_, F>) -> O
             ESC => State::Escape,
             _ => State::Text,
         },
-        State::String => match byte {
+        State::StringEscape if byte == b'\\' => State::Text,
+        State::StringC2 if byte == 0x9c => State::Text,
+        State::String | State::StringEscape | State::StringC2 => match byte {
             0x07 => State::Text,
             ESC => State::StringEscape,
+            0xc2 => State::StringC2,
             _ => State::String,
         },
-        State::StringEscape => {
-            if byte == b'\\' {
-                State::Text
-            } else {
-                State::String
-            }
-        }
     };
     switch
 }
@@ -382,6 +380,25 @@ mod tests {
             all.extend_from_slice(piece);
         });
         all
+    }
+
+    #[test]
+    fn a_string_ends_only_at_a_whole_terminator_across_writes() {
+        for end in ["\u{9c}", "\x1b\\", "\x07"] {
+            let input = format!("A\u{9d}x\u{dc}y{end}B");
+            for cut in 0..=input.len() {
+                let mut filter = TerminalFilter::new();
+                let mut output = Vec::new();
+                let (a, b) = input.as_bytes().split_at(cut);
+                for part in [a, b] {
+                    filter.filter(TerminalStream::Output, part, |p| {
+                        output.extend_from_slice(p)
+                    });
+                }
+                assert_eq!(output, b"AB");
+            }
+        }
+        assert_eq!(shown(b"\x1b]a\x9cb\x1b\x1b\\ok"), b"ok");
     }
 
     /// Random writes of sequences that pass and that do not, C1 controls and UTF-8: what passes

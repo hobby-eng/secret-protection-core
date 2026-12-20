@@ -10,7 +10,9 @@ use std::io;
 /// which must not reach the next answer, then sets the settings at once rather than after the
 /// output drains, which a stopped terminal never does, and reads them back. On Windows the
 /// console's input mode, and the output mode of standard error's, else standard output's, screen
-/// buffer.
+/// buffer. On Unix the copy is used by its number: restore it on a thread that shares the
+/// descriptor table of the one that saved it, as every thread does but one that took a table of
+/// its own (`unshare(CLONE_FILES)` on Linux).
 pub struct TerminalState(crate::os::SavedTerminal);
 
 impl TerminalState {

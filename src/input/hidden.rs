@@ -22,9 +22,11 @@ pub enum CtrlC {
 /// The terminal switched so that it shows nothing typed and hands each key over at once: its
 /// echo and its own line editing off, Ctrl+S and Ctrl+Q no flow control, and the signal keys as
 /// [`CtrlC`] says, as the terminal reads back before anything is read. The keys waiting when it
-/// opens are dropped, but for a Ctrl+C among them, typed once the switch had made it a key, which
-/// comes first. [`HiddenInput::restore`], or the drop, puts the settings back and drops
-/// the keys typed and not read, but for those typed after a signal handler's restore.
+/// opens are dropped, but for a Ctrl+C found among them, typed once the switch had made it a key,
+/// which comes first. On Windows it looks through at most 65,536 waiting records before they are
+/// dropped, so a Ctrl+C past them, or one typed between that look and the drop, or any where the
+/// look fails, goes with the rest. [`HiddenInput::restore`], or the drop, puts the settings back
+/// and drops the keys typed and not read, but for those typed after a signal handler's restore.
 ///
 /// It belongs to the thread that opened it, as a [`crate::Worker`] does, and is neither `Send`
 /// nor `Sync`; another thread puts the terminal back with [`crate::restore_terminal_on_signal`].
@@ -68,10 +70,11 @@ impl HiddenInput {
 
     /// The next character typed, `None` at the end of the input: Enter as `'\r'` or `'\n'`, an
     /// arrow or a function key as its escape sequence, a character at a time, through a buffer
-    /// that is wiped. Bytes that are no UTF-8 are an error. A signal whose handler runs on this
-    /// thread while it waits for a character gives `Interrupted`, with `SA_RESTART` or without (on
-    /// Windows Ctrl+Break), and so does every reading once a signal handler has put the terminal
-    /// back, as [`CtrlC::Signal`] times it.
+    /// that is wiped. Invalid UTF-8 is an error. On Unix a signal handled on this thread
+    /// while waiting for the first byte gives `Interrupted` even with `SA_RESTART` set.
+    /// On Windows Ctrl+Break can interrupt the wait for the first UTF-16 unit.
+    /// After that the read finishes the character unless a handler restores the terminal,
+    /// which interrupts every reading as [`CtrlC::Signal`] describes.
     pub fn next_char(&mut self) -> io::Result<Option<char>> {
         self.0.next_char(true)
     }

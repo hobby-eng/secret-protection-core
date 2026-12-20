@@ -23,6 +23,11 @@ pub struct Nfkd<'a> {
     reorders: bool,
 }
 
+// A long compatibility decomposition can exceed usize on a 32-bit target.
+fn add_width(bytes: usize, part: char) -> usize {
+    bytes.saturating_add(part.len_utf8())
+}
+
 impl<'a> Nfkd<'a> {
     /// Counts the UTF-8 bytes of the NFKD of `text` without writing them.
     pub fn of(text: &'a str) -> Self {
@@ -30,8 +35,7 @@ impl<'a> Nfkd<'a> {
             let (mut bytes, mut last, mut reorders) = (0, 0, false);
             for character in text.chars() {
                 decompose_compatible(character, |part| {
-                    // Saturating: on a 32-bit target a long text could wrap the count.
-                    bytes = usize::saturating_add(bytes, part.len_utf8());
+                    bytes = add_width(bytes, part);
                     let class = canonical_combining_class(part);
                     reorders |= class != 0 && class < last;
                     last = class;
@@ -45,7 +49,8 @@ impl<'a> Nfkd<'a> {
         })
     }
 
-    /// The length of the NFKD in UTF-8 bytes.
+    /// The UTF-8 length, saturated at [`usize::MAX`]. A value above [`isize::MAX`]
+    /// cannot fit in a buffer and [`Self::write`] refuses it.
     pub fn bytes(&self) -> usize {
         self.bytes
     }
@@ -147,6 +152,13 @@ mod tests {
         let written = counted.write().unwrap();
         assert_eq!(written.as_bytes().len(), bytes, "{text:?}");
         written.as_bytes().to_vec()
+    }
+
+    #[test]
+    fn the_normalized_length_saturates_instead_of_wrapping() {
+        assert_eq!(add_width(usize::MAX - 2, 'é'), usize::MAX);
+        assert_eq!(add_width(usize::MAX - 1, 'é'), usize::MAX);
+        assert_eq!(Nfkd::of("\u{fdfa}").bytes(), 33);
     }
 
     /// Compatibility characters decompose; spaces and case stay.

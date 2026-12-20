@@ -284,6 +284,11 @@ fn stack_in(maps: &[u8], here: usize, limit: Option<usize>, page: usize) -> Opti
     None
 }
 
+#[cfg(all(fuzzing, target_os = "linux"))]
+pub(crate) fn check_stack_map(maps: &[u8]) {
+    std::hint::black_box(stack_in(maps, 0x1800, Some(8 << 20), 4096));
+}
+
 /// The lowest page at or above `end` from which every page up to `here` is mapped without a break:
 /// down a piece at a time while all of it is mapped, then halving the piece that is not.
 fn reached(end: usize, here: usize, page: usize) -> Option<usize> {

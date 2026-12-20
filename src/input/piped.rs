@@ -55,9 +55,12 @@ pub(crate) fn line_of(
         if line.push(std::slice::from_ref(&*byte)).is_err() {
             // The rest of the line goes through the same wiped byte, up to its break.
             // One byte past the bound tells a line that ends there from one that goes on.
-            let mut dropped = 0;
+            let mut remaining = most_dropped;
             while *byte != b'\n' && read_byte(&mut byte)? {
-                if dropped == most_dropped && *byte != b'\n' {
+                if *byte == b'\n' {
+                    break;
+                }
+                if remaining == 0 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         format!(
@@ -67,7 +70,7 @@ pub(crate) fn line_of(
                         ),
                     ));
                 }
-                dropped += 1;
+                remaining -= 1;
             }
             return Err(super::too_long());
         }
@@ -178,6 +181,20 @@ mod tests {
             Some(io::ErrorKind::OutOfMemory)
         );
         assert!(!read);
+    }
+
+    #[test]
+    fn the_last_lookahead_can_be_a_line_break_at_either_limit() {
+        for (bound, input) in [(0, &b"ax\nb"[..]), (usize::MAX, b"axxx\nb")] {
+            let mut bytes = input.iter().copied();
+            let error = line_of(1, bound, |byte| {
+                *byte = bytes.next().unwrap();
+                Ok(true)
+            })
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(bytes.next(), Some(b'b'));
+        }
     }
 
     /// The rest of a line too long is dropped up to 64 KiB, and what lies past that stays: it comes
