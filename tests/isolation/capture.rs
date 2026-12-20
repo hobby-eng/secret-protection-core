@@ -24,7 +24,7 @@ pub(crate) fn capture_role() {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowDisplayAffinity, RegisterClassExW,
-        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WNDCLASSEXW,
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WNDCLASSEXW, WS_CHILD,
         WS_OVERLAPPEDWINDOW,
     };
     use windows_sys::core::w;
