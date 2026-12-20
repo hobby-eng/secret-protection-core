@@ -616,7 +616,8 @@ pub(super) fn closed_on_exec_pipe() -> io::Result<(std::os::fd::OwnedFd, std::os
             return Err(io::Error::last_os_error());
         }
     }
-    Ok((reader, writer))
+    // A pipe takes the lowest free numbers: a standard stream the caller closed stays closed.
+    Ok((super::above_streams(reader)?, super::above_streams(writer)?))
 }
 
 #[cfg(test)]

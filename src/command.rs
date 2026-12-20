@@ -101,6 +101,10 @@ pub fn own_program() -> io::Result<PathBuf> {
 /// way; whether a process ignores Ctrl+C passes on to the processes it starts, so a program that
 /// ignores it, as one started in a new process group does until it takes it again, starts its
 /// commands ignoring it too.
+///
+/// A piped standard input is closed at once, so the command finds its input ended. Its output
+/// is not drained: give it inherited, null or file output, as a command that fills a pipe never
+/// ends.
 pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd> {
     // One command at a time takes the signals: a second is refused while the first runs.
     let _waiting = Waiting::take()?;
@@ -111,30 +115,42 @@ pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd>
     #[cfg(unix)]
     let starting = crate::os::command_starting();
     let mut child = command.spawn()?;
+    // The Unix stop-aware wait precedes Child::wait. No writer is returned to the caller.
+    drop(child.stdin.take());
     let passed = crate::os::pass_stop_signals_to(Some(child.id()));
     #[cfg(unix)]
     drop(starting);
     if let Err(error) = passed {
         // No relay can be held for it: the command ends here, reaped, before the error goes back.
-        let _ = child.kill();
-        let _ = child.wait();
+        collect_failed(&mut child);
         return Err(error);
     }
     #[cfg(unix)]
     let waited = crate::os::wait_unreaped(child.id());
-    #[cfg(not(unix))]
-    let waited: io::Result<()> = Ok(());
     let _ = crate::os::pass_stop_signals_to(None);
     #[cfg(unix)]
     let refused = crate::os::passing_refused();
     #[cfg(not(unix))]
     let refused = false;
     crate::signals::clear_suspend();
-    waited?;
+    #[cfg(unix)]
+    if let Err(error) = waited {
+        collect_failed(&mut child);
+        return Err(error);
+    }
     child.wait().map(|status| CommandEnd {
         refused,
         ..end_of(status)
     })
+}
+
+/// The relay is disarmed. Only signal a child whose number is still held for us.
+/// An error from waitid (even ECHILD from a policy) need not prevent Child::wait.
+fn collect_failed(child: &mut std::process::Child) {
+    if matches!(child.try_wait(), Ok(None)) {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
 }
 
 /// The one command the stop signals go to, taken while it runs.

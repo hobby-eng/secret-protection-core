@@ -491,7 +491,10 @@ fn open_anew(copy: &OwnedFd, node: Node) -> Option<OwnedFd> {
 /// controlling terminal, as after `su`, whose terminal keeps the first user's owner and mode.
 /// `None` where it cannot be, as where a sandbox refuses the open.
 pub(super) fn reopened(copy: &OwnedFd, node: Node, flags: libc::c_int) -> Option<OwnedFd> {
-    by_name(copy, node, flags).or_else(|| controlling(copy, flags))
+    by_name(copy, node, flags)
+        .or_else(|| controlling(copy, flags))
+        // An open takes the lowest free number: a standard stream the caller closed stays closed.
+        .and_then(|opened| super::above_streams(opened).ok())
 }
 
 /// The terminal `copy` is opened anew by the name it has, where the node opened is `node`; `None`

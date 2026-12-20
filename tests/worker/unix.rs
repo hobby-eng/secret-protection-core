@@ -62,10 +62,22 @@ pub(super) fn a_worker_inherits_nothing_its_libraries_could_find() {
     let mut status: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: as above.
     assert_eq!(unsafe { libc::fstat(ends[0], &mut status) }, 0);
+    assert!(ends.iter().all(|fd| (3..256).contains(fd)), "{ends:?}");
+    let parents = status.st_ino.to_string();
+    let control = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(ROLE, "pipes-control")
+        .env_remove("SECRET_PROTECTION_CORE_WORKER")
+        .output()
+        .unwrap();
+    assert!(control.status.success(), "{control:?}");
+    let observed = std::str::from_utf8(&control.stdout).unwrap().trim();
+    assert!(
+        observed.split(',').any(|inode| inode == parents),
+        "{observed}"
+    );
     let mut worker = Worker::start(Options::new(), &required()).unwrap();
     let found = worker.call(b"pipes before main", 1000).unwrap();
     let found = found.as_str().unwrap();
-    let parents = status.st_ino.to_string();
     assert!(!found.split(',').any(|inode| inode == parents), "{found}");
     for end in ends {
         // SAFETY: closes a descriptor made above, once.
@@ -251,9 +263,22 @@ pub(super) fn streamless() {
         // SAFETY: closes a standard stream of this process, which nothing here uses again.
         unsafe { libc::close(stream) };
     }
+    let still_closed = || {
+        for stream in 0..=2 {
+            // SAFETY: F_GETFD only reads descriptor state.
+            assert_eq!(unsafe { libc::fcntl(stream, libc::F_GETFD) }, -1);
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::EBADF)
+            );
+        }
+    };
+    still_closed();
     let mut worker = Worker::start(Options::new(), &required()).unwrap();
+    still_closed();
     assert_eq!(worker.call(b"public", 100).unwrap().as_bytes(), b"cilbup");
     let mut on_terminal = Worker::start_on_terminal(Options::new(), &required()).unwrap();
+    still_closed();
     assert_eq!(
         on_terminal.call(b"public", 100).unwrap().as_bytes(),
         b"cilbup"
