@@ -142,7 +142,8 @@ pub enum NoSwap {
     /// cgroup v1 or where the kernel does not count swap.
     NotTaken,
     /// The user's systemd made no scope that allows no swap: no user manager, as over SSH without
-    /// lingering, in a container or WSL, or no `/usr/bin/systemd-run`.
+    /// lingering, in a container or WSL, or no `/usr/bin/systemd-run` or `/bin/echo`; or no first
+    /// scope answered `/bin/echo $$` with `$$`, so the arguments could not be passed unchanged.
     NoScope,
     /// The program was not started again: `marker` is no variable name, or its file or
     /// systemd-run did not start.
@@ -154,9 +155,14 @@ pub enum NoSwap {
 /// On Linux, where the process's group lets it use swap, starts this program again with its
 /// arguments in a scope of the user's systemd that allows it none (`systemd-run --user --scope -p
 /// MemorySwapMax=0`), with the variable `marker` set, a name of the program's own; started again,
-/// it says what holds there. Call it first in `main`: the process is replaced, and what it held or
-/// had not written out goes. It is started again by its path: a file put there since the check, as
-/// an update does, starts instead, with the same arguments. Where it cannot, it says why.
+/// it says what holds there. systemd-run expands `${…}` and `$$` in a scope's command line unless
+/// told `--expand-environment=no`, an option of version 254 on: a first scope runs `/bin/echo $$`
+/// with the option, and where that answers `$$` the restart passes it too; where systemd-run does
+/// not know it, a scope without it must answer `$$`, as before version 254. Where neither does, the
+/// program goes on as it is (`NoScope`), as it does where no scope starts. Call it first in
+/// `main`: the process is replaced, and what it held or had not written out goes. It is started
+/// again by its path: a file put there since the check, as an update does, starts instead, with
+/// the same arguments, which reach it unchanged. Where it cannot, it says why.
 /// [`unencrypted_swap`] then tells what swap may still take.
 pub fn restart_without_swap(marker: &str) -> NoSwap {
     #[cfg(target_os = "linux")]
@@ -190,6 +196,37 @@ mod restart {
         "MemorySwapMax=0",
     ];
 
+    /// The option that keeps systemd-run from expanding `${…}` and `$$` in a scope's command line,
+    /// which it does from version 254, the version that brought the option.
+    const LITERAL: &str = "--expand-environment=no";
+
+    fn scope(name: Option<String>, literal: bool) -> Command {
+        let mut command = Command::new(SYSTEMD_RUN);
+        (command.args(NO_SWAP_SCOPE).args(literal.then_some(LITERAL)))
+            .args(name)
+            .arg("--");
+        command
+    }
+
+    /// How a scope passes a command line unchanged: with the option where a first scope with it
+    /// answers `/bin/echo $$` with `$$`, without it where one without it does, as a systemd-run
+    /// that does not know the option; `None` where neither does, or no scope starts.
+    fn literal_scope() -> Option<bool> {
+        let unchanged = |literal| {
+            let output = scope(None, literal)
+                .args(["/bin/echo", "$$"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            Some(output.status.success() && output.stdout == b"$$\n")
+        };
+        if unchanged(true)? {
+            return Some(true);
+        }
+        unchanged(false)?.then_some(false)
+    }
+
     pub(super) fn without_swap(marker: &str) -> NoSwap {
         if marker.is_empty() || marker.contains(['=', '\0']) {
             return NoSwap::NotStarted;
@@ -201,22 +238,11 @@ mod restart {
         if std::env::var_os(marker).is_some() {
             return NoSwap::NotTaken;
         }
-        let scope = |name: Option<String>| {
-            let mut command = Command::new(SYSTEMD_RUN);
-            command.args(NO_SWAP_SCOPE).args(name).arg("--");
-            command
-        };
-        // A scope tried first, as the program is gone once systemd-run has taken its place.
-        let made = scope(None)
-            .arg("/bin/true")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
-        if !made {
+        // A scope tried first, as the program is gone once systemd-run has taken its place; it
+        // tells too how the command line reaches the program unchanged.
+        let Some(literal) = literal_scope() else {
             return NoSwap::NoScope;
-        }
+        };
         // A program file replaced since its start reads as deleted, and is not started again. The
         // file is started by its path: one put there meanwhile, as an update does, starts instead.
         let Some(program) = std::env::current_exe().ok().filter(|path| path.is_file()) else {
@@ -229,12 +255,28 @@ mod restart {
             .map_or(0, |since| since.as_nanos());
         let name = format!("--unit=no-swap-{}-{started}", std::process::id());
         // Comes back only where the start failed.
-        let _ = scope(Some(name))
+        let _ = scope(Some(name), literal)
             .arg(program)
             .args(std::env::args_os().skip(1))
             .env(marker, "1")
             .exec();
         NoSwap::NotStarted
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_option_comes_before_the_program() {
+            let command = scope(Some("--unit=name".to_owned()), true);
+            let options: Vec<_> = command.get_args().collect();
+            assert_eq!(
+                options[NO_SWAP_SCOPE.len()..],
+                [LITERAL, "--unit=name", "--"]
+            );
+            assert_eq!(scope(None, false).get_args().last(), Some("--".as_ref()));
+        }
     }
 }
 
@@ -792,8 +834,7 @@ pub(crate) mod cgroup {
         /// and never through a link; the group's own comes first.
         #[test]
         fn limits_come_only_from_the_process_own_folder() {
-            let base = std::env::temp_dir().join(format!("spc-cgroup-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&base);
+            let base = crate::fixture_root("cgroup");
             let folder = base.join("slice/job");
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join("memory.swap.max"), "max\n").unwrap();
@@ -995,9 +1036,7 @@ mod linux {
 
         impl Root {
             fn new(name: &str) -> Self {
-                let path = std::env::temp_dir().join(format!("spc-{name}-{}", std::process::id()));
-                let _ = fs::remove_dir_all(&path);
-                fs::create_dir_all(&path).unwrap();
+                let path = crate::fixture_root(name);
                 Self(path)
             }
 

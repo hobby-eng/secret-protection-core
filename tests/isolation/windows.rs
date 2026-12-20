@@ -451,7 +451,7 @@ pub(super) fn census_role() {
     // SAFETY: nothing in this role owns an inherited handle but the standard ones.
     unsafe { close_inherited(Keep::Nothing) }.unwrap();
     let path = std::env::temp_dir().join(format!("spc-census-role-{}", std::process::id()));
-    let file = std::fs::File::create(&path).unwrap();
+    let file = std::fs::File::create_new(&path).unwrap();
     let census = open_channels().unwrap();
     assert!(census.complete, "{census:?}");
     let numbers: Vec<i32> = census
@@ -701,7 +701,7 @@ pub(super) fn inherited_handles_are_closed() {
     assert_ne!(made, 0);
     // A file the role may read and change the attributes of, not the data.
     let path = std::env::temp_dir().join(format!("spc-inherited-{}", std::process::id()));
-    std::fs::write(&path, b"public").unwrap();
+    std::io::Write::write_all(&mut std::fs::File::create_new(&path).unwrap(), b"public").unwrap();
     let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: opens the file just made by its NUL-terminated name, inheritable; closed below.
     let attributes_only = unsafe {

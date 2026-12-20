@@ -1667,7 +1667,7 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         (P::MicrosoftSignedOnly, O::Confirmed) => "the signature policy reads back",
         (P::MicrosoftSignedOnly, O::Refused) => "the signature policy did not read back",
         (P::MemoryLimited, O::Confirmed) => {
-            "a job of its own holds the process, with its memory limit read back at the size asked"
+            "a job limits process memory to the requested size or less"
         }
         (P::FolderWrites, O::Confirmed) => {
             "the process is low, and each folder is still the new one made, labelled low"

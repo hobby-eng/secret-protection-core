@@ -886,9 +886,24 @@ mod linux {
 
     /// Where its group already forbids swap the role finds that; elsewhere it starts again in a
     /// scope without swap or says why not. In a scope of the user's that allows swap, where the
-    /// user's systemd makes one, it starts again, and swap is forbidden there.
+    /// user's systemd makes one, it starts again, and swap is forbidden there. The role runs from
+    /// a folder with `$` in its name, which the restart must pass as it is too.
     pub(super) fn a_program_starts_again_without_swap() {
-        let program = std::env::current_exe().unwrap();
+        let own = std::env::current_exe().unwrap();
+        let folder = own
+            .parent()
+            .unwrap()
+            .join(format!("restart-$HOME-$${}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let program = folder.join("role");
+        if std::fs::hard_link(&own, &program).is_err() {
+            std::fs::copy(&own, &program).unwrap();
+        }
+        a_program_in_a_dollar_folder_starts_again(&program);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    fn a_program_in_a_dollar_folder_starts_again(program: &std::path::Path) {
         let said = |mut command: Command| {
             let output = command.env(ROLE, "no-swap").output().unwrap();
             let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -906,11 +921,15 @@ mod linux {
                 "{direct}"
             );
         }
-        let scope = |program: &std::path::Path| {
+        // This scope keeps the argument as the library's own does, so that the role gets the
+        // literal one and its restart is what is tested.
+        let scope = |program: &std::path::Path, literal: bool| {
             let mut command = Command::new("/usr/bin/systemd-run");
             command
                 .args(["--user", "--scope", "--quiet", "-p", "MemoryMax=256M"])
-                .args(["-p", "MemorySwapMax=infinity", "--"])
+                .args(["-p", "MemorySwapMax=infinity"])
+                .args(literal.then_some("--expand-environment=no"))
+                .arg("--")
                 .arg(program);
             command
         };
