@@ -143,10 +143,12 @@ const FILE_WRITES: u32 = 0x2
 /// A pipe's: all but FILE_WRITE_ATTRIBUTES, which a pipe's reading end carries and which
 /// changes only how the handle waits.
 const PIPE_WRITES: u32 = FILE_WRITES & !0x100;
-const SECTION_WRITES: u32 = 0x2 | 0x1000_0000 | 0x4000_0000;
-const KEY_WRITES: u32 = 0x2 | 0x4 | 0x1000_0000 | 0x4000_0000;
-const PROCESS_WRITES: u32 = 0x20 | 0x2 | 0x40 | 0x1000_0000;
-const THREAD_WRITES: u32 = 0x10 | 0x1000_0000;
+/// WRITE_DAC and WRITE_OWNER, which change any object's access list or owner.
+const SECURITY_WRITES: u32 = 0x4_0000 | 0x8_0000;
+const SECTION_WRITES: u32 = 0x2 | 0x10 | 0x1_0000 | 0x1000_0000 | 0x4000_0000 | SECURITY_WRITES;
+const KEY_WRITES: u32 = 0x2 | 0x4 | 0x20 | 0x1_0000 | 0x1000_0000 | 0x4000_0000 | SECURITY_WRITES;
+const PROCESS_WRITES: u32 = 0x2 | 0x8 | 0x20 | 0x40 | 0x80 | 0x200 | 0x1000_0000 | SECURITY_WRITES;
+const THREAD_WRITES: u32 = 0x10 | 0x20 | 0x80 | 0x400 | 0x1000_0000 | SECURITY_WRITES;
 
 /// PROCESS_HANDLE_TABLE_ENTRY_INFO of the Windows headers.
 #[repr(C)]
