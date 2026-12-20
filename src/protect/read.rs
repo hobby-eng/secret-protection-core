@@ -37,8 +37,9 @@ impl Secret {
                 larger.len = held.len;
                 held = larger;
             }
-            // A reader may dirty its room and then unwind, return an error or report EOF.
-            // Wipe in every case. Only a successful nonempty read counts as received data.
+            // A reader may dirty its room and then unwind, return an error or report EOF:
+            // the room is wiped in every case. A read that brings bytes counts, and so does one
+            // that fails, as it may have written part of what it read; an end of input does not.
             held.written = true;
             let room = &mut held.pages.as_mut_slice()[held.len..held.capacity];
             let room_bytes = room.len();
