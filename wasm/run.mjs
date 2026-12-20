@@ -39,8 +39,11 @@ const exports = instance.exports;
 function leftovers(call) {
   const memory = new Uint8Array(exports.memory.buffer);
   const top = exports.stack_here();
+  if (top < PAINTED || top > memory.length) {
+    throw new Error("stack outside the paintable region");
+  }
   memory.fill(PAINT, top - PAINTED, top);
-  call();
+  const result = call();
   const below = new Uint8Array(exports.memory.buffer).subarray(top - PAINTED, top);
   let left = 0;
   for (const byte of below) {
@@ -61,19 +64,38 @@ function leftovers(call) {
       skipped += 1;
     }
   }
-  return { left, zeros, skipped };
+  const view = new DataView(below.buffer, below.byteOffset, below.byteLength);
+  let depth = 0;
+  for (let at = 0; at <= below.length - 64; at += 1) {
+    let count = 0;
+    while (count < 16 && view.getUint32(at + count * 4, true) === MARK) {
+      count += 1;
+    }
+    if (count === 16) {
+      depth = below.length - at;
+      break;
+    }
+  }
+  return { left, zeros, skipped, depth, result };
 }
+
+const raw = leftovers(() => exports.uncleared_work(MARK));
+if (raw.result !== 11 || raw.depth <= 32 * 1024) {
+  throw new Error("uncleared frames missing or too shallow");
+}
+console.log("uncleared work visible at depth", raw.depth);
 
 const LEAST = exports.least_margin();
 const clearings = [1, 2, 4, 8, 16].map((kib) => [
   `steps of ${kib} KiB`,
   () => exports.clear_in_steps(kib, CLEARED, LEAST),
+  CLEARED,
 ]);
-clearings.push(["work cleared by with_cleared_stack", () => exports.cleared_work(MARK)]);
+clearings.push(["work cleared by with_cleared_stack", () => exports.cleared_work(MARK), 11]);
 let clean = 0;
-for (const [name, call] of clearings) {
-  const { left, zeros, skipped } = leftovers(call);
-  const passed = left === 0 && skipped === 0 && zeros >= CLEARED;
+for (const [name, call, expected] of clearings) {
+  const { left, zeros, skipped, depth, result } = leftovers(call);
+  const passed = result === expected && depth === 0 && left === 0 && skipped === 0 && zeros >= CLEARED;
   clean += passed ? 1 : 0;
   console.log(
     `  ${name}: zeros ${zeros} bytes down, ${left} other bytes left, ${skipped} painted among them`,
