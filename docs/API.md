@@ -269,7 +269,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 ### A program with a window
 
-A program with a window on Windows or macOS cannot enter the full isolation: a job, low integrity or an AppContainer on Windows, and the sandbox on macOS, would shut its window's file dialogs, drops and clipboard, and on Linux the filter would refuse the sockets and files of its toolkit. `Isolation::enter_for_window()` applies what such a program can keep, for the whole process, and reads each back:
+A program with a window on Windows or macOS cannot enter the full isolation: a job, low integrity or an AppContainer on Windows, and the sandbox on macOS, would shut its window's file dialogs, drops and clipboard, and on Linux the filter would refuse the sockets and files of its toolkit. `Isolation::enter_for_window()` reports `WholeProcess` for this subset. Check the reach of each individual measure. The window subset includes the following checks.
 
 | System  | `NoCoreDumps`                                                         | `NoMemoryReading`                                                                                                                                               | Besides            |
 | ------- | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
