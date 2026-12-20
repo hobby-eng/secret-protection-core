@@ -20,6 +20,8 @@ use std::sync::mpsc;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::child;
 use super::child::Child;
+#[cfg(target_os = "linux")]
+use super::copy_above_streams;
 use crate::worker::Until;
 
 /// The parent's end of a worker: the worker's standard input and output, and the process.
