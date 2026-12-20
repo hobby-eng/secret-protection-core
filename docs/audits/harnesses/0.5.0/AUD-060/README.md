@@ -10,11 +10,33 @@ the later harness commit available locally. The following Bash commands stage on
 the scripts in a fresh directory. They stop on a different HEAD or an existing directory.
 Check each script against its Git blob before running it.
 
-```sh
-./docs/audits/harnesses/0.5.0/AUD-060/run-main.sh
-./docs/audits/harnesses/0.5.0/AUD-060/run-fuzz.sh
-./docs/audits/harnesses/0.5.0/AUD-060/run-miri.sh
-./docs/audits/harnesses/0.5.0/AUD-060/run-asan.sh
+The historical `run-fuzz.sh` uses a 90-second budget. Reserve it for CI. Local fuzzing
+has a hard limit of 30 seconds per target. The other scripts invoke `run-command.sh`
+directly, so the staging step restores its executable bit. The replay uses the
+ignored evidence directory to keep the package inputs clean. Only the runner
+path changes in the Bash input stream. The verified scripts stay intact on disk.
+Start with a clean checkout and no existing evidence directory for this round.
+Each script runs even if a previous one returned a nonzero status.
+
+```bash
+set -euo pipefail
+test "$(git rev-parse HEAD)" = 85881f7fcd1cf30db40c23841b302c6a9d7b03f8
+source_commit=3c64399b9166143c89435e8f55dd7209d1808929
+source_dir=docs/audits/harnesses/0.5.0/AUD-060
+dir=docs/audits/AUD-060-evidence
+mkdir "$dir"
+git check-ignore -q "$dir/"
+for file in run-command.sh run-main.sh run-miri.sh run-asan.sh run-fuzz.sh; do
+  git show "$source_commit:$source_dir/$file" > "$dir/$file"
+  test "$(git hash-object "$dir/$file")" = "$(git rev-parse "$source_commit:$source_dir/$file")"
+done
+chmod u+x "$dir/run-command.sh"
+failed=0
+for file in run-main.sh run-miri.sh run-asan.sh; do
+  grep -q '^runner=' "$dir/$file"
+  sed "s|^runner=.*|runner=$dir/run-command.sh|" "$dir/$file" | bash || failed=1
+done
+test "$failed" = 0
 ```
 
 `run-main.sh` checks formatting, metadata, Clippy on the host and every target in
