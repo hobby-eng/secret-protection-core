@@ -77,6 +77,7 @@ pub(crate) fn enter_for_window() -> Isolation {
         true,
     );
     found.set(Protection::NotAdministrator, super::unix::not_root(), true);
+    found.set(Protection::ProtectedReturns, Outcome::Unsupported, true);
     found.check(Protection::WholeProcess, true, true);
     found.finish()
 }
@@ -809,6 +810,9 @@ pub(crate) fn shared_mappings() -> Option<Vec<crate::SharedMapping>> {
 pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'static str> {
     use {Outcome as O, Protection as P};
     Some(match (protection, outcome) {
+        (P::ProtectedReturns, O::Unsupported) => {
+            "pointer authentication is the arm64e ABI, which Apple keeps for its own programs"
+        }
         (P::NoCoreDumps, O::Confirmed) => "RLIMIT_CORE reads back 0",
         (P::NoCoreDumps, O::Refused) => "RLIMIT_CORE did not read back 0",
         (P::NotAdministrator, O::Confirmed | O::Refused) => {
@@ -835,8 +839,8 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
             "the sandbox was not entered, or it allows a new program or a fork"
         }
         (P::NoNewSockets, O::Confirmed) => {
-            "this crate's sandbox is in, and it refused a UDP socket on the loopback address its bind \
-             or its connection"
+            "this crate's sandbox is in, and it refused the bind or the connection of a loopback \
+             UDP socket"
         }
         (P::NoNewSockets, O::Refused) => {
             "a UDP socket on the loopback address was bound and connected"

@@ -258,11 +258,13 @@ pub enum Protection {
     NoHeapInReports,
     /// [`Isolation::not_administrator`].
     NotAdministrator,
+    /// [`Isolation::protected_returns`].
+    ProtectedReturns,
 }
 
 impl Protection {
     /// How many protections there are.
-    pub(crate) const COUNT: usize = 24;
+    pub(crate) const COUNT: usize = 25;
 
     /// Every protection, in the order of the fields of [`Isolation`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -290,6 +292,7 @@ impl Protection {
         Self::PrimaryLowIntegrity,
         Self::NoHeapInReports,
         Self::NotAdministrator,
+        Self::ProtectedReturns,
     ];
 
     /// Its place in [`Protection::ALL`].
@@ -322,6 +325,7 @@ impl Protection {
             Self::NoControllingTerminal => "no controlling terminal",
             Self::PrimaryLowIntegrity => "a low primary token",
             Self::NoHeapInReports => "error reports without the heap",
+            Self::ProtectedReturns => "return addresses the processor guards",
             Self::NotAdministrator => "not run as root or administrator",
         }
     }

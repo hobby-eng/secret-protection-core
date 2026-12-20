@@ -360,6 +360,7 @@ pub(crate) fn enter_for_window() -> Isolation {
     let mut found = Findings::none_requested();
     record_dumps_and_reading(&mut found, core_limit, dumpable());
     found.set(Protection::NotAdministrator, super::unix::not_root(), true);
+    found.set(Protection::ProtectedReturns, protected_returns(), false);
     found.check(Protection::WholeProcess, true, true);
     found.finish()
 }
@@ -437,6 +438,7 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
     let mut found = Findings::new();
     record_dumps_and_reading(&mut found, core_limit, dumpable);
     found.set(P::NotAdministrator, not_root, true);
+    found.set(P::ProtectedReturns, protected_returns(), false);
     let filter = held.is_some();
     found.set(
         P::NoNewSockets,
@@ -1146,10 +1148,49 @@ mod seccomp {
 #[cfg(target_os = "linux")]
 mod landlock_layer;
 
+/// Whether the kernel keeps a shadow stack for the calling thread, on x86-64: the first line of
+/// `x86_Thread_features` in its status lists `shstk` where glibc turned it on, for a program built
+/// for it. `Unknown` where the kernel lists no such line, as before Linux 6.6.
+fn protected_returns() -> Outcome {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let Ok(status) = std::fs::read_to_string("/proc/thread-self/status") else {
+            return Outcome::Unknown;
+        };
+        let features = status
+            .lines()
+            .find_map(|line| line.strip_prefix("x86_Thread_features:"));
+        match features {
+            Some(features) if features.split_whitespace().any(|name| name == "shstk") => {
+                Outcome::Confirmed
+            }
+            Some(_) => Outcome::Refused,
+            None => Outcome::Unknown,
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    Outcome::Unsupported
+}
+
 /// What a call observed for `protection` when it reports `outcome`, in words.
 pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'static str> {
     use {Outcome as O, Protection as P};
     Some(match (protection, outcome) {
+        (P::ProtectedReturns, O::Confirmed) => {
+            "the thread's x86_Thread_features lists a shadow stack (shstk)"
+        }
+        (P::ProtectedReturns, O::Refused) => {
+            "the thread's x86_Thread_features lists no shadow stack: glibc turns it on only for a \
+             program built for it"
+        }
+        (P::ProtectedReturns, O::Unknown) => {
+            "the thread's status could not be read, or lists no x86_Thread_features, as before \
+             Linux 6.6 or in a kernel built without user shadow stacks"
+        }
+        (P::ProtectedReturns, O::Unsupported) => {
+            "read on x86-64 alone; on ARM64 the compiler would have to build pointer \
+             authentication into the program"
+        }
         (P::NoCoreDumps, O::Confirmed) => {
             "RLIMIT_CORE reads back 0, and the process is not dumpable"
         }
