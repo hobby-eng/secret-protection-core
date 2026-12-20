@@ -86,7 +86,29 @@ pub(crate) fn capture_role() {
         }
         other => panic!("{other:?}"),
     }
-    // SAFETY: destroys the window made above, once.
+    // A live child meets the public safety contract. Only top-level windows support affinity.
+    // SAFETY: the parent and the module's window class are still live.
+    let child = unsafe {
+        CreateWindowExW(
+            0,
+            w!("secret-protection-core capture test"),
+            w!("child"),
+            WS_CHILD,
+            0,
+            0,
+            10,
+            10,
+            window.as_ptr(),
+            std::ptr::null_mut(),
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null(),
+        )
+    };
+    let child = NonNull::new(child).unwrap();
+    // SAFETY: this process owns the child and keeps it live until the call returns.
+    let refused = unsafe { exclude_from_capture(child.cast()) };
+    assert_eq!(refused, CaptureExclusion::Refused);
+    // SAFETY: destroying the parent also destroys its child, once.
     assert_ne!(unsafe { DestroyWindow(window.as_ptr()) }, 0);
     // SAFETY: the handle names no window now, which Windows refuses; it touches no memory.
     let gone = unsafe { exclude_from_capture(window.cast()) };
