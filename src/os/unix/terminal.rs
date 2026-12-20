@@ -29,18 +29,25 @@ const LOCAL_OFF: libc::tcflag_t =
 /// The control keys a hidden reading may change: how a read waits, and the quit and suspend keys
 /// (macOS's delayed suspend too), which a reading that leaves Ctrl+C a signal makes keys.
 #[cfg(target_vendor = "apple")]
-const CHANGED_KEYS: [usize; 5] = [
+const CHANGED_KEYS: [usize; 6] = [
     libc::VMIN,
     libc::VTIME,
+    libc::VINTR,
     libc::VQUIT,
     libc::VSUSP,
     libc::VDSUSP,
 ];
 #[cfg(not(target_vendor = "apple"))]
-const CHANGED_KEYS: [usize; 4] = [libc::VMIN, libc::VTIME, libc::VQUIT, libc::VSUSP];
+const CHANGED_KEYS: [usize; 5] = [
+    libc::VMIN,
+    libc::VTIME,
+    libc::VINTR,
+    libc::VQUIT,
+    libc::VSUSP,
+];
 
-/// The keys of [`CHANGED_KEYS`] after the two of a read's waiting.
-const SIGNAL_KEYS: usize = 2;
+/// The keys of [`CHANGED_KEYS`] after the wait settings and interrupt key.
+const SIGNAL_KEYS: usize = 3;
 
 /// What it switches off in the input modes: Ctrl+C on a break, and what would change or lose a
 /// typed key: Ctrl+S and Ctrl+Q as flow control, a dropped carriage return (Enter), and the
@@ -708,6 +715,7 @@ fn hidden_from(original: &libc::termios, ctrl_c: CtrlC) -> libc::termios {
         // NOFLSH: the terminal drops no output on Ctrl+C, such as the clearing of a private
         // screen that a write just handed over, so a leave counted done stays done.
         hidden.c_lflag |= libc::ISIG | libc::NOFLSH;
+        hidden.c_cc[libc::VINTR] = CTRL_C;
         for &key in CHANGED_KEYS.get(SIGNAL_KEYS..).unwrap_or_default() {
             hidden.c_cc[key] = libc::_POSIX_VDISABLE;
         }
@@ -1718,6 +1726,23 @@ mod tests {
             // SAFETY: read writes at most the buffer's length into it.
             let read = unsafe { libc::read(reader.as_raw_fd(), rest.as_mut_ptr().cast(), 8) };
             assert_eq!(usize::try_from(read).unwrap_or(0), left, "{written}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn signal_mode_sets_and_restores_the_interrupt_key() -> io::Result<()> {
+        let _one = one_reading();
+        let (_controller, terminal) = pseudo_terminal();
+        let fd = terminal.as_raw_fd();
+        for original in [libc::_POSIX_VDISABLE, 26, CTRL_C] {
+            let mut before = settings(fd)?;
+            before.c_cc[libc::VINTR] = original;
+            set(fd, &before)?;
+            let mut hidden = HiddenTerminal::on(fd, None, CtrlC::Signal)?;
+            assert_eq!(settings(fd)?.c_cc[libc::VINTR], CTRL_C);
+            hidden.restore()?;
+            assert_eq!(settings(fd)?.c_cc[libc::VINTR], original);
         }
         Ok(())
     }
