@@ -323,7 +323,8 @@ fn own_terminal() -> io::Result<Option<OwnedFd>> {
                 "the terminal opens neither by a name of its own nor as the controlling terminal",
             )
         })?;
-        return above_streams(opened).map(Some);
+        // `reopened` numbers it above the standard streams already.
+        return Ok(Some(opened));
     }
     Ok(None)
 }

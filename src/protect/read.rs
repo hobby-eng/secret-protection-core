@@ -44,7 +44,11 @@ impl Secret {
             held.written = true;
             let room = &mut held.pages.as_mut_slice()[held.len..held.capacity];
             let room_bytes = room.len();
-            match reader.read(room) {
+            let read = reader.read(room);
+            if !matches!(read, Ok(0)) {
+                held.count_if_unlocked(held.is_locked());
+            }
+            match read {
                 Ok(0) => return Ok(held),
                 Ok(count) if count <= room_bytes => held.len += count,
                 Ok(_) => {
