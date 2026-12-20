@@ -578,3 +578,16 @@ fn identifiers(span: &str) -> impl Iterator<Item = String> + '_ {
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
 }
+
+#[test]
+fn a_member_path_needs_both_identifier_boundaries() {
+    let member = item(Some("Secret"), "locked", "fn", "src/protect.rs");
+    assert!(Description::of("`crate::Secret::locked`").names(&member));
+    for longer in [
+        "`ClosedSecret::locked`",
+        "`_Secret::locked`",
+        "`Secret::locked_more`",
+    ] {
+        assert!(!Description::of(longer).names(&member));
+    }
+}
