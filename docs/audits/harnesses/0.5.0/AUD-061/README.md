@@ -4,7 +4,11 @@ These read-only harnesses belong to the release-candidate V2 audit of
 `2a53fdc847438683c724fe79c25c8b3f0effd321` on `draft-0.5.0`. They cover the whole snapshot and
 use locked dependencies and synthetic or public test inputs.
 
-Run from the repository root after setting the workspace toolchain homes named in `AGENTS.md`:
+The reviewed commit predates these scripts. Start in the repository root with the
+workspace toolchain homes configured, the reviewed commit already checked out, and
+the later harness commit available locally. The following Bash commands stage only
+the scripts in a fresh directory. They stop on a different HEAD or an existing directory.
+Check each script against its Git blob before running it.
 
 ```sh
 ./docs/audits/harnesses/0.5.0/AUD-061/run-main.sh
