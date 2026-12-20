@@ -241,8 +241,10 @@ fn target_of(id: libc::pid_t) -> io::Result<Target> {
     }
     let raw =
         libc::c_int::try_from(opened).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-    // SAFETY: a descriptor the call just opened, which nothing else owns.
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: a descriptor the call just opened, which nothing else owns; then above the
+    // standard streams, so that one the caller closed stays closed.
+    let fd = super::above_streams(unsafe { OwnedFd::from_raw_fd(raw) })?;
+    let raw = fd.as_raw_fd();
     // SAFETY: a zeroed siginfo_t is valid to write into; WNOWAIT and WNOHANG reap and wait for
     // nothing.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
