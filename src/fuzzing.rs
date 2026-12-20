@@ -189,6 +189,13 @@ pub fn cgroup_memory_place(
     })
 }
 
+/// Exercises the stack map reader on raw bytes and the shared mapping parser on UTF-8.
+#[cfg(target_os = "linux")]
+pub fn mapping_header(bytes: &[u8]) -> Option<crate::SharedMapping> {
+    crate::os::check_stack_map(bytes);
+    crate::os::mapping_header(std::str::from_utf8(bytes).ok()?)
+}
+
 /// The ID that `id` maps to through `map`, the text of a `/proc/self/uid_map`, as `NotAdministrator`
 /// reads the IDs of a process that started in a user namespace of its own.
 #[cfg(target_os = "linux")]
