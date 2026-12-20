@@ -45,10 +45,7 @@ impl Secret {
             let room_bytes = room.len();
             match reader.read(room) {
                 Ok(0) => return Ok(held),
-                Ok(count) if count <= room_bytes => {
-                    held.count_if_unlocked(held.is_locked());
-                    held.len += count;
-                }
+                Ok(count) if count <= room_bytes => held.len += count,
                 Ok(_) => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
