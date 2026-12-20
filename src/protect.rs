@@ -555,6 +555,20 @@ pub struct Isolation {
     /// administrators is not enabled in the token the calling thread acts with, whose reach is
     /// that thread. Capabilities of a Linux process are no user ID.
     pub not_administrator: bool,
+    /// The processor guards return addresses, so that a write past a buffer cannot turn a return
+    /// into a jump of the attacker's choosing. On Windows on x86-64 the process's shadow stacks
+    /// (CET), as its mitigation policy reads, where the processor has them: a program linked with
+    /// `/CETCOMPAT` (`-C link-arg=/CETCOMPAT` with MSVC's linker) has them from its start, and a
+    /// worker asks for them at its creation, the only time a process can get them; a broken return
+    /// then ends the process in a module so marked, as Windows' own DLLs are. On Windows on ARM64
+    /// pointer authentication of return addresses, which Windows 11 turns on for every process on
+    /// some machines and for none on others, and which guards only code that signs them, as
+    /// Windows' own does and this crate's Rust does not yet (docs/ROADMAP.md); a worker asks for it
+    /// too. On Linux and Android on x86-64 a shadow stack the kernel keeps for the calling thread,
+    /// which glibc turns on only for a program built for it, as stable Rust cannot build one yet.
+    /// Elsewhere it is not offered: on ARM64 Linux and Apple's systems the compiler would have to
+    /// build it in.
+    pub protected_returns: bool,
     /// What became of each protection, by its place in [`Protection::ALL`].
     outcomes: [Outcome; Protection::COUNT],
     /// Which protections reach every thread of the process.
@@ -601,7 +615,8 @@ impl Isolation {
     /// limit at 0, and the dumpable flag left as it is for xdg-desktop-portal: where the process
     /// stays dumpable, `NoCoreDumps` and `NoMemoryReading` read refused. On each of these systems
     /// also whether the process runs as root or administrator ([`Protection::NotAdministrator`]),
-    /// which a program refuses by requiring it, and [`Protection::WholeProcess`] for how far these
+    /// which a program refuses by requiring it, what it was started with of
+    /// [`Protection::ProtectedReturns`], and [`Protection::WholeProcess`] for how far these
     /// measures reach. Every other protection reads [`Outcome::NotRequested`], whether the system
     /// offers it or not: this call applies none of them. Elsewhere, as in WebAssembly, every
     /// protection reads [`Outcome::Unsupported`]. The report is what read back at the call: code
@@ -808,6 +823,7 @@ impl Findings {
             primary_low_integrity: has(Protection::PrimaryLowIntegrity),
             no_heap_in_reports: has(Protection::NoHeapInReports),
             not_administrator: has(Protection::NotAdministrator),
+            protected_returns: has(Protection::ProtectedReturns),
             outcomes: self.outcomes,
             process_wide: self.process_wide,
         }

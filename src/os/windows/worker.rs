@@ -26,6 +26,7 @@ const PIPE_BUFFER: u32 = 64 << 10;
 const PATIENCE: Duration = Duration::from_secs(1);
 /// The variables of this process that a worker gets beside its own: without them Windows starts
 /// no process in an AppContainer, whose own folder it then puts in the place of the last three.
+/// Windows on ARM64 adds `PROCESSOR_ARCHITECTURE`, the processor's name, itself.
 const SYSTEM_VARIABLES: [&str; 4] = ["SystemRoot", "LOCALAPPDATA", "TEMP", "TMP"];
 
 /// The parent's end of a worker: its pipe, as one handle to write to and one to read from, and
@@ -870,20 +871,13 @@ impl Container {
             CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
             EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, STARTUPINFOEXW,
         };
-        let made = || -> io::Result<_> {
+        let made = |returns: bool| -> io::Result<_> {
             Ok((
-                Attributes::new(self.sid)?,
+                Attributes::new(self.sid, returns)?,
                 Descriptor::of(super::PROCESS_ACCESS)?,
                 Descriptor::of(super::THREAD_ACCESS)?,
             ))
         };
-        let (attributes, process_list, thread_list) = made()
-            .map_err(|error| named("the worker's process attributes were not made", error))?;
-        let (process_attributes, thread_attributes) =
-            (process_list.attributes(), thread_list.attributes());
-        let mut startup = STARTUPINFOEXW::default();
-        startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-        startup.lpAttributeList = attributes.list;
         let own = (crate::worker::WORKER, std::ffi::OsString::from(setting));
         let kept = SYSTEM_VARIABLES.map(|name| Some((name, std::env::var_os(name)?)));
         let mut variables: Vec<_> = kept.into_iter().flatten().chain([own]).collect();
@@ -895,38 +889,75 @@ impl Container {
             environment.extend(value.encode_wide().chain([0]));
         }
         environment.push(0);
-        let mut command: Vec<u16> = [u16::from(b'"')]
-            .into_iter()
-            .chain(path[..path.len() - 1].iter().copied())
-            .chain([u16::from(b'"'), 0])
-            .collect();
         let mut information = PROCESS_INFORMATION::default();
-        // The last look at the deadline before the process exists.
-        if passed(deadline) {
-            return Err(late());
-        }
-        // SAFETY: every pointer is valid for the call: the NUL-terminated path, the command line,
-        // which the call may change, the two security attributes, the environment block ending in
-        // two NULs, and the startup information with its attribute list. No handle is inherited.
-        let started = unsafe {
-            CreateProcessW(
-                path.as_ptr(),
-                command.as_mut_ptr(),
-                &process_attributes,
-                &thread_attributes,
-                0,
-                EXTENDED_STARTUPINFO_PRESENT
-                    | CREATE_UNICODE_ENVIRONMENT
-                    | DETACHED_PROCESS
-                    | flags,
-                environment.as_mut_ptr().cast(),
-                ptr::null(),
-                &startup.StartupInfo,
-                &mut information,
-            )
-        } != 0;
-        if !started {
-            let error = io::Error::last_os_error();
+        // A Windows that knows no second word of the policy refuses it, before 1703 already as
+        // the attributes are made, later as the start: the start is made again without it. Only
+        // such a refusal does that, as a wrong length, a parameter or a request not supported;
+        // another error ends the start, which a retry would make without the word for no cause.
+        const REFUSED_WORD: [i32; 3] = [24, 50, 87];
+        let refuses_word = |error: &io::Error| {
+            error
+                .raw_os_error()
+                .is_some_and(|code| REFUSED_WORD.contains(&code))
+        };
+        let mut returns = RETURNS_MITIGATION != 0;
+        let started = loop {
+            let (attributes, process_list, thread_list) = match made(returns) {
+                Ok(made) => made,
+                Err(error) if returns && refuses_word(&error) => {
+                    returns = false;
+                    continue;
+                }
+                Err(error) => {
+                    return Err(named(
+                        "the worker's process attributes were not made",
+                        error,
+                    ));
+                }
+            };
+            let (process_attributes, thread_attributes) =
+                (process_list.attributes(), thread_list.attributes());
+            let mut startup = STARTUPINFOEXW::default();
+            startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+            startup.lpAttributeList = attributes.list;
+            let mut command: Vec<u16> = [u16::from(b'"')]
+                .into_iter()
+                .chain(path[..path.len() - 1].iter().copied())
+                .chain([u16::from(b'"'), 0])
+                .collect();
+            // The last look at the deadline before the process exists.
+            if passed(deadline) {
+                return Err(late());
+            }
+            // SAFETY: every pointer is valid for the call: the NUL-terminated path, the command
+            // line, which the call may change, the two security attributes, the environment block
+            // ending in two NULs, and the startup information with its attribute list. No handle
+            // is inherited.
+            let started = unsafe {
+                CreateProcessW(
+                    path.as_ptr(),
+                    command.as_mut_ptr(),
+                    &process_attributes,
+                    &thread_attributes,
+                    0,
+                    EXTENDED_STARTUPINFO_PRESENT
+                        | CREATE_UNICODE_ENVIRONMENT
+                        | DETACHED_PROCESS
+                        | flags,
+                    environment.as_mut_ptr().cast(),
+                    ptr::null(),
+                    &startup.StartupInfo,
+                    &mut information,
+                )
+            } != 0;
+            let refused = io::Error::last_os_error();
+            if !started && returns && refuses_word(&refused) {
+                returns = false;
+                continue;
+            }
+            break started.then_some(()).ok_or(refused);
+        };
+        if let Err(error) = started {
             return Err(io::Error::new(
                 error.kind(),
                 format!(
@@ -997,7 +1028,7 @@ struct Attributes {
 struct Values {
     capabilities: windows_sys::Win32::Security::SECURITY_CAPABILITIES,
     packages: u32,
-    mitigations: u64,
+    mitigations: [u64; 2],
     children: u32,
 }
 
@@ -1009,8 +1040,21 @@ const ATTRIBUTES: u32 = 4;
 /// label (56), System32's copy first (60).
 const CREATION_MITIGATIONS: u64 = (1 << 32) | (1 << 52) | (1 << 56) | (1 << 60);
 
+/// The second word of the policy, `PROCESS_CREATION_MITIGATION_POLICY2_*` of winbase.h, which a
+/// process gets only at its creation: on x86-64 CET's shadow stacks always on, in compatibility
+/// mode (bit 28), and on ARM64 pointer authentication of return addresses always on (bit 44).
+/// Windows gives them where the processor has them, and the worker reads back what it got.
+#[cfg(target_arch = "x86_64")]
+const RETURNS_MITIGATION: u64 = 1 << 28;
+#[cfg(target_arch = "aarch64")]
+const RETURNS_MITIGATION: u64 = 1 << 44;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+const RETURNS_MITIGATION: u64 = 0;
+
 impl Attributes {
-    fn new(container: PSID) -> io::Result<Self> {
+    /// The attributes of a worker's start, with the protection of return addresses where
+    /// `returns`, as a second word of the mitigation policy.
+    fn new(container: PSID, returns: bool) -> io::Result<Self> {
         use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
         use windows_sys::Win32::System::Threading::{
             InitializeProcThreadAttributeList,
@@ -1030,7 +1074,7 @@ impl Attributes {
                 Reserved: 0,
             },
             packages: PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT,
-            mitigations: CREATION_MITIGATIONS,
+            mitigations: [CREATION_MITIGATIONS, RETURNS_MITIGATION],
             children: PROCESS_CREATION_CHILD_PROCESS_RESTRICTED,
         });
         let mut size = 0;
@@ -1063,7 +1107,11 @@ impl Attributes {
             (
                 PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
                 (&raw const value.mitigations).cast(),
-                size_of::<u64>(),
+                if returns {
+                    size_of::<[u64; 2]>()
+                } else {
+                    size_of::<u64>()
+                },
             ),
             (
                 PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,

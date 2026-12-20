@@ -745,6 +745,28 @@ fn a_worker_answers_isolated() {
     }
     let mut worker = result.unwrap();
     assert!(worker.isolation().whole_process, "{worker:?}");
+    // The guard of returns, asked for at the worker's creation, reads back on Windows, confirmed
+    // where the processor has it.
+    #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        use secret_protection_core::Outcome;
+        let returns = worker.isolation().outcome(Protection::ProtectedReturns);
+        assert!(
+            matches!(
+                returns,
+                Outcome::Confirmed | Outcome::Refused | Outcome::Unknown
+            ),
+            "{worker:?}"
+        );
+        // The worker asks for what this process may have been given by Windows or its link, so
+        // it has the guard wherever this process has it.
+        if own_returns_policy() {
+            assert_eq!(returns, Outcome::Confirmed, "{worker:?}");
+        }
+        if returns == Outcome::Refused {
+            crate::support::not_checked("a processor that guards return addresses");
+        }
+    }
     assert_eq!(worker.call(b"public", 100).unwrap().as_bytes(), b"cilbup");
     // Its debug text shows what holds, and nothing it was sent.
     let shown = format!("{worker:?}");
@@ -778,7 +800,17 @@ fn a_worker_gets_nothing_but_its_pipes() {
     let names = environment.as_str().unwrap();
     // Windows starts no process in an AppContainer without a few variables of its own, and
     // points those of the user's folders at the container's.
-    let systems: &[&str] = if cfg!(windows) {
+    // Windows on ARM64 adds PROCESSOR_ARCHITECTURE itself to an environment that lacks it: the
+    // name of the processor, nothing of the parent's.
+    let systems: &[&str] = if cfg!(all(windows, target_arch = "aarch64")) {
+        &[
+            "SystemRoot",
+            "LOCALAPPDATA",
+            "TEMP",
+            "TMP",
+            "PROCESSOR_ARCHITECTURE",
+        ]
+    } else if cfg!(windows) {
         &["SystemRoot", "LOCALAPPDATA", "TEMP", "TMP"]
     } else {
         &[]
@@ -1284,3 +1316,21 @@ mod unix;
 #[cfg(windows)]
 #[path = "worker/windows.rs"]
 mod windows;
+
+/// Whether Windows guards this process's return addresses, by the policy the library reads:
+/// shadow stacks on x86-64, pointer authentication on ARM64.
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn own_returns_policy() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    use windows_sys::Win32::System::Threading::ProcessUserPointerAuthPolicy as POLICY;
+    #[cfg(target_arch = "x86_64")]
+    use windows_sys::Win32::System::Threading::ProcessUserShadowStackPolicy as POLICY;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessMitigationPolicy};
+    let mut flags = 0_u32;
+    // SAFETY: the call writes four bytes of flags into `flags`, which lives for the call; the
+    // pseudo handle of this process needs no closing.
+    let read = unsafe {
+        GetProcessMitigationPolicy(GetCurrentProcess(), POLICY, (&raw mut flags).cast(), 4)
+    } != 0;
+    read && flags & 1 != 0
+}

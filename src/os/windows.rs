@@ -73,6 +73,10 @@ use windows_sys::Win32::System::Memory::{
     VirtualFree, VirtualLock, VirtualProtect, VirtualUnlock,
 };
 use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+#[cfg(target_arch = "aarch64")]
+use windows_sys::Win32::System::Threading::ProcessUserPointerAuthPolicy as RETURNS_POLICY;
+#[cfg(target_arch = "x86_64")]
+use windows_sys::Win32::System::Threading::ProcessUserShadowStackPolicy as RETURNS_POLICY;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadStackLimits,
     GetProcessIdOfThread, GetProcessMitigationPolicy, OpenProcessToken, OpenThread,
@@ -469,6 +473,7 @@ pub(crate) fn enter_for_window() -> Isolation {
     found.set(Protection::NoMemoryReading, Outcome::Refused, true);
     found.check(Protection::NoHeapInReports, reports, true);
     found.set(Protection::NotAdministrator, unprivileged, false);
+    found.set(Protection::ProtectedReturns, protected_returns(), true);
     found.check(Protection::WholeProcess, true, true);
     found.finish()
 }
@@ -524,6 +529,7 @@ fn enter_with_census<E>(
     // The group is read from the calling thread's token: another thread that impersonates an
     // administrator is not seen.
     found.set(Protection::NotAdministrator, unprivileged, false);
+    found.set(Protection::ProtectedReturns, protected_returns(), true);
     found.check(Protection::SpeculationLimited, speculation_limited, true);
     found.check(Protection::WholeProcess, true, true);
     found.check(Protection::NoNewPrograms, no_programs, true);
@@ -729,6 +735,32 @@ fn mitigate(policy: PROCESS_MITIGATION_POLICY, flags: u32, ways_out: u32) -> boo
     // SAFETY: the policy reads one DWORD, which lives for the call.
     unsafe { SetProcessMitigationPolicy(policy, (&raw const flags).cast(), size_of::<u32>()) };
     holds(policy, flags, ways_out)
+}
+
+/// Whether the processor guards the process's return addresses, by the first flag of its policy:
+/// shadow stacks (CET) on x86-64, pointer authentication on ARM64. A process gets either only at
+/// its creation; `Unknown` where Windows does not answer, as a Windows older than the policy.
+fn protected_returns() -> Outcome {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        let mut read = 0_u32;
+        // SAFETY: the policy writes one DWORD; the pseudo handle of this process needs no closing.
+        let got = unsafe {
+            GetProcessMitigationPolicy(
+                GetCurrentProcess(),
+                RETURNS_POLICY,
+                (&raw mut read).cast(),
+                size_of::<u32>(),
+            )
+        } != 0;
+        match (got, read & 1 != 0) {
+            (false, _) => Outcome::Unknown,
+            (true, true) => Outcome::Confirmed,
+            (true, false) => Outcome::Refused,
+        }
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    Outcome::Unsupported
 }
 
 /// Whether a mitigation policy whose structure is one DWORD has every flag of `flags` and none
@@ -1590,6 +1622,17 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         (P::NoCoreDumps, O::Unsupported) => "error reports keep the threads' stacks and registers",
         (P::NoHeapInReports, O::Confirmed) => {
             "Windows Error Reporting's flags read back with the heap left out"
+        }
+        (P::ProtectedReturns, O::Confirmed) => {
+            "the process's policy reads back shadow stacks on x86-64, or pointer authentication \
+             on ARM64; they guard modules marked compatible and code that signs return addresses"
+        }
+        (P::ProtectedReturns, O::Refused) => {
+            "the policy reads back off: on x86-64 the program is not linked with /CETCOMPAT, \
+             or the process was started without it, or the processor or Windows lacks it"
+        }
+        (P::ProtectedReturns, O::Unknown) => {
+            "Windows did not answer the policy, as a Windows older than the policy does"
         }
         (P::NoHeapInReports, O::Refused) => {
             "Windows Error Reporting's flags did not read back with the heap left out"
