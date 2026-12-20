@@ -15,8 +15,8 @@ pub(crate) fn a_window_is_left_out_of_captures() {
 
 /// The `capture` role on Windows: a top-level window of its own is left out of captures, or
 /// shown black on a Windows older than 10 version 2004, as its affinity reads back; a child
-/// window is refused. A runner without a composed desktop may refuse a live window too, which the role
-/// says once the desktop, asked directly, refuses both affinities as well.
+/// window is refused. A runner without a composed desktop may refuse a live window too, which the
+/// role says once the desktop, asked directly, refuses both affinities as well.
 #[cfg(windows)]
 pub(crate) fn capture_role() {
     use std::ptr::NonNull;
