@@ -560,7 +560,9 @@ impl Description {
         let as_path = self.spans.iter().any(|span| {
             span.match_indices(&path).any(|(at, _)| {
                 let after = span[at + path.len()..].chars().next();
-                !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                let before = span[..at].chars().next_back();
+                let in_name = |c: char| c.is_alphanumeric() || c == '_';
+                !before.is_some_and(in_name) && !after.is_some_and(in_name)
             })
         });
         as_path
