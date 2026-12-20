@@ -136,9 +136,9 @@ jobs:
   # compiled only there, so warnings fail the job. macos-15-intel is the Intel macOS runner this
   # workflow uses; GitHub lists the Intel runners it still offers at
   # https://docs.github.com/en/actions/reference/runners/github-hosted-runners
-  # On Windows both toolchains run the tests: MSVC, and GNU, which links with MinGW. Clippy runs
-  # here for the two targets the checks job does not lint, as rust-toolchain.toml lists neither:
-  # Linux ARM64 and Windows with MSVC.
+  # On Windows both toolchains run the tests: MSVC, and GNU, which links with MinGW; windows-11-arm
+  # runs them on ARM64. Clippy runs here for the targets the checks job does not lint, as
+  # rust-toolchain.toml lists none of them: Linux ARM64 and Windows with MSVC on both processors.
   native:
     strategy:
       fail-fast: false
@@ -152,6 +152,8 @@ jobs:
             clippy: true
           - os: windows-latest
             target: x86_64-pc-windows-gnu
+          - os: windows-11-arm
+            clippy: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
