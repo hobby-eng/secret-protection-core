@@ -1,0 +1,28 @@
+[package]
+name = "spc-audit-062"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+secret-protection-core = { path = "../../../../..", features = ["nfkd", "fault-injection"] }
+libc = "=0.2.191"
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+too_many_lines = "deny"
+mod_module_files = "deny"
+undocumented_unsafe_blocks = "deny"
+
+
+[lib]
+crate-type = ["cdylib"]
