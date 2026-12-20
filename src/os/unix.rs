@@ -1021,6 +1021,28 @@ fn read_input_byte(input: libc::c_int, byte: &mut u8) -> io::Result<bool> {
     }
 }
 
+/// `end` at a number above standard error, so that a standard stream the caller closed stays
+/// closed and moving one pipe to 0 or 1 in a child cannot overwrite another first: a descriptor
+/// takes the lowest free number, which may be 0, 1 or 2.
+pub(super) fn above_streams(end: OwnedFd) -> io::Result<OwnedFd> {
+    if end.as_raw_fd() > 2 {
+        return Ok(end);
+    }
+    copy_above_streams(&end)
+}
+
+/// A copy of `end` at the lowest free number from 3, closed on exec.
+pub(super) fn copy_above_streams(end: &OwnedFd) -> io::Result<OwnedFd> {
+    // SAFETY: fcntl copies a descriptor borrowed for the call to the lowest free number from 3,
+    // with close-on-exec; the copy is new, and owned once, below.
+    let copy = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `copy` is a descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{map_id, root_outcome};
