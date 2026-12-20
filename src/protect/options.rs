@@ -317,7 +317,7 @@ impl Protection {
             Self::NoPlantedLibraries => "no planted libraries",
             Self::DesktopRestricted => "no writing to the clipboard or to other windows",
             Self::LowIntegrity => "low integrity",
-            Self::FolderWrites => "writes only beneath the granted folders",
+            Self::FolderWrites => "write access to the granted folders",
             Self::MemoryLimited => "memory limited",
             Self::NoControllingTerminal => "no controlling terminal",
             Self::PrimaryLowIntegrity => "a low primary token",
