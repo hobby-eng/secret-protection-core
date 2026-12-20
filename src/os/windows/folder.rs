@@ -696,7 +696,7 @@ mod tests {
     /// A folder in a Startup folder is told by where it really lies.
     #[test]
     fn a_startup_folder_is_found_where_it_really_lies() {
-        let root = std::env::temp_dir().join(format!("spc-startup-{}", std::process::id()));
+        let root = crate::fixture_root("startup");
         let startup = root.join("Startup");
         std::fs::create_dir_all(&startup).unwrap();
         std::fs::create_dir_all(root.join("Other")).unwrap();

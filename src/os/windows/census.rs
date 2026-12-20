@@ -121,10 +121,25 @@ impl Drop for Asker {
 /// GENERIC_WRITE for a file; SECTION_MAP_WRITE for shared memory; KEY_SET_VALUE and
 /// KEY_CREATE_SUB_KEY for a registry key; PROCESS_VM_WRITE, PROCESS_CREATE_THREAD and
 /// PROCESS_DUP_HANDLE for a process; THREAD_SET_CONTEXT for a thread.
-/// For a file also FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC and WRITE_OWNER,
-/// which change it without its data.
-const FILE_WRITES: u32 =
-    0x2 | 0x4 | 0x10 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000;
+/// For a file also FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC, WRITE_OWNER and
+/// ACCESS_SYSTEM_SECURITY, which change it without its data, and for a folder
+/// FILE_DELETE_CHILD, which removes what it holds. For every other kind WRITE_DAC and
+/// WRITE_OWNER too; for shared memory SECTION_EXTEND_SIZE and DELETE; for a key KEY_CREATE_LINK
+/// and DELETE; for a process PROCESS_CREATE_PROCESS, which starts one in its name,
+/// PROCESS_VM_OPERATION, which maps a section into it, and PROCESS_SET_INFORMATION; for a thread
+/// THREAD_SET_INFORMATION and THREAD_SET_LIMITED_INFORMATION, which set text others read, as its
+/// description, and THREAD_SET_THREAD_TOKEN.
+const FILE_WRITES: u32 = 0x2
+    | 0x4
+    | 0x10
+    | 0x40
+    | 0x100
+    | 0x1_0000
+    | 0x4_0000
+    | 0x8_0000
+    | 0x100_0000
+    | 0x1000_0000
+    | 0x4000_0000;
 /// A pipe's: all but FILE_WRITE_ATTRIBUTES, which a pipe's reading end carries and which
 /// changes only how the handle waits.
 const PIPE_WRITES: u32 = FILE_WRITES & !0x100;
@@ -687,12 +702,49 @@ fn mapped_name(address: *const core::ffi::c_void) -> String {
 mod tests {
     use super::*;
 
+    /// The right to delete what a folder holds writes, alone and beside a right to read.
+    #[test]
+    fn deleting_a_folder_entry_counts_as_writing() {
+        const FILE_DELETE_CHILD: u32 = 0x40;
+        const FILE_READ_ATTRIBUTES: u32 = 0x80;
+        for access in [FILE_DELETE_CHILD, FILE_DELETE_CHILD | FILE_READ_ATTRIBUTES] {
+            assert!(writes(ChannelKind::Unknown, access));
+            assert!(access & FILE_WRITES != 0 && access & PIPE_WRITES != 0);
+        }
+        assert!(!writes(ChannelKind::Unknown, FILE_READ_ATTRIBUTES));
+    }
+
+    /// Rights that reach into another process, a thread, a key or shared memory without writing
+    /// its data count as writing; the rights to read and wait do not.
+    #[test]
+    fn rights_that_reach_another_object_count_as_writing() {
+        const SYNCHRONIZE: u32 = 0x10_0000;
+        for (rights, writing) in [
+            (0x8, PROCESS_WRITES),   // PROCESS_VM_OPERATION
+            (0x200, PROCESS_WRITES), // PROCESS_SET_INFORMATION
+            (0x20, THREAD_WRITES),   // THREAD_SET_INFORMATION
+            (0x400, THREAD_WRITES),  // THREAD_SET_LIMITED_INFORMATION
+            (0x80, THREAD_WRITES),   // THREAD_SET_THREAD_TOKEN
+            (0x20, KEY_WRITES),      // KEY_CREATE_LINK
+            (0x1_0000, KEY_WRITES),  // DELETE
+            (0x10, SECTION_WRITES),  // SECTION_EXTEND_SIZE
+        ] {
+            assert!(rights & writing != 0, "{rights:#x}");
+        }
+        // PROCESS_QUERY_LIMITED_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION, KEY_READ and
+        // SECTION_QUERY | SECTION_MAP_READ, each with SYNCHRONIZE.
+        assert_eq!((0x1000 | SYNCHRONIZE) & PROCESS_WRITES, 0);
+        assert_eq!((0x800 | SYNCHRONIZE) & THREAD_WRITES, 0);
+        assert_eq!((0x2_0019 | SYNCHRONIZE) & KEY_WRITES, 0);
+        assert_eq!((0x1 | 0x4 | SYNCHRONIZE) & SECTION_WRITES, 0);
+    }
+
     /// The census lists a file this test opens for writing, as a writable file.
     #[test]
     fn the_census_finds_a_file_opened_for_writing() {
         use std::os::windows::io::AsRawHandle;
         let path = std::env::temp_dir().join(format!("spc-census-{}", std::process::id()));
-        let file = std::fs::File::create(&path).unwrap();
+        let file = std::fs::File::create_new(&path).unwrap();
         let census = open_channels().unwrap();
         let handle = i32::try_from(file.as_raw_handle().addr()).unwrap();
         let found = census

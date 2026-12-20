@@ -58,11 +58,9 @@ impl std::fmt::Display for PublishError {
                 write!(f, "{} exists already; nothing was replaced", path.display())
             }
             Self::Stopped => f.write_str("a stop signal came; nothing was saved"),
-            Self::Replaced(path) => write!(
-                f,
-                "{} no longer leads to what the save made",
-                path.display()
-            ),
+            Self::Replaced(path) => {
+                write!(f, "could not verify the saved object at {}", path.display())
+            }
             Self::Io(error) => write!(f, "nothing was saved: {error}"),
             Self::LeftCopy { staging, cause } => {
                 write!(f, "{cause}; its staged copy stays at {}", staging.display())
@@ -448,10 +446,7 @@ mod tests {
     use std::io::Write;
 
     fn scratch(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("spc-files-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&folder);
-        fs::create_dir_all(&folder).unwrap();
-        folder
+        crate::fixture_root(&format!("files-{name}"))
     }
 
     /// A file saved appears whole, private, with no staged copy beside it; a second save at the

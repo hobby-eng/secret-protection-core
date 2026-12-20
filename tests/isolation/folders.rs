@@ -45,7 +45,7 @@ pub(crate) fn checks() {
 /// Runs `role` in a child of its own, in a new folder of the test that is removed after it.
 fn role_ends_well(role: &str) {
     let place = std::env::temp_dir().join(format!("spc-folders-{}-{role}", std::process::id()));
-    fs::create_dir(&place).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&place).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .env(ROLE, role)
         .env(PLACE, &place)

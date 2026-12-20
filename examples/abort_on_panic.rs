@@ -46,7 +46,11 @@ fn main() {
             let entered = PrivateScreen::enter().map(|again| again.write("late screen words"));
             let report = format!("left {left}, entered {}", entered.is_ok());
             if let Some(path) = std::env::var_os("SECRET_PROTECTION_CORE_ABORT_REPORT") {
-                std::fs::write(path, report).unwrap();
+                std::io::Write::write_all(
+                    &mut std::fs::File::create_new(path).unwrap(),
+                    report.as_bytes(),
+                )
+                .unwrap();
             }
             done.send(()).unwrap();
         });
