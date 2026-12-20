@@ -88,7 +88,7 @@ fn keeps_its_reach() {
         "secret-protection-core-window-{}",
         std::process::id()
     ));
-    std::fs::write(&path, b"public").unwrap();
+    std::io::Write::write_all(&mut std::fs::File::create_new(&path).unwrap(), b"public").unwrap();
     std::fs::remove_file(&path).unwrap();
     #[cfg(unix)]
     let status = std::process::Command::new("/bin/sh")
