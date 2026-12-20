@@ -17,6 +17,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::ptr;
 use std::sync::mpsc;
 
+use super::above_streams;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::child;
 use super::child::Child;
@@ -74,7 +75,7 @@ impl WorkerProcess {
         }
         let (input, to) = channel()?;
         let (from, output) = channel()?;
-        let streams = [above_streams(input)?, above_streams(output)?];
+        let streams = [input, output];
         // Reserve the waiter before creating a child. It remains responsible for reaping
         // even when the parent cannot terminate the worker or drops a failed startup.
         #[cfg(target_os = "linux")]
@@ -233,7 +234,7 @@ fn channel() -> io::Result<(OwnedFd, OwnedFd)> {
     let (reads, writes) = std::os::unix::net::UnixStream::pair()?;
     #[cfg(not(target_os = "linux"))]
     let (reads, writes) = io::pipe()?;
-    Ok((reads.into(), writes.into()))
+    Ok((above_streams(reads.into())?, above_streams(writes.into())?))
 }
 
 /// What an exchange that ended at `finished` gives: `TimedOut` once the deadline had come, at it
@@ -264,6 +265,24 @@ fn deliver(
 ) {
     match child {
         Ok(child) => {
+            // A pidfd can also take a vacant standard stream. Keep the original handle
+            // until the duplicate is ready, so even a failed start can reap its child.
+            #[cfg(target_os = "linux")]
+            let mut child = child;
+            #[cfg(target_os = "linux")]
+            if let Child::Descriptor(fd) = &mut child
+                && fd.as_raw_fd() <= 2
+            {
+                match copy_above_streams(fd) {
+                    Ok(copy) => *fd = std::sync::Arc::new(copy),
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        child.terminate();
+                        let _ = done.send(child.wait());
+                        return;
+                    }
+                }
+            }
             if ready.send(Ok(child.clone())).is_err() {
                 child.terminate();
             }
@@ -307,22 +326,6 @@ fn own_terminal() -> io::Result<Option<OwnedFd>> {
         return above_streams(opened).map(Some);
     }
     Ok(None)
-}
-
-/// `end` at a number above standard error, so that moving one pipe to 0 or 1 in the worker cannot
-/// overwrite the other first.
-fn above_streams(end: OwnedFd) -> io::Result<OwnedFd> {
-    if end.as_raw_fd() > 2 {
-        return Ok(end);
-    }
-    // SAFETY: fcntl copies a descriptor this function owns to the lowest free number from 3, with
-    // close-on-exec; the copy is new, and owned once, below.
-    let copy = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
-    if copy < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `copy` is a descriptor that nothing else owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
 }
 
 /// Starts `program` with `variables` as its whole environment and `streams` as its standard input

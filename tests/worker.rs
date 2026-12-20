@@ -45,11 +45,15 @@ static EXIT_GATE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new(
 /// How long such a worker stays, at most: long past every wait of its parent, so that within a
 /// check it ends only when it is killed.
 const LINGER_SECONDS: u32 = 30;
-/// Inodes of up to 16 FIFOs found at descriptors 3 through 255 before `main`. Two words retain
+/// Inodes of all FIFOs found at descriptors 3 through 255 before `main`. Two words retain
 /// the full inode even when the target has no 64-bit atomics.
 #[cfg(unix)]
-static PIPES_BEFORE_MAIN: [[std::sync::atomic::AtomicU32; 2]; 16] =
-    [const { [const { std::sync::atomic::AtomicU32::new(0) }; 2] }; 16];
+static PIPES_BEFORE_MAIN: [[std::sync::atomic::AtomicU32; 3]; 253] =
+    [const { [const { std::sync::atomic::AtomicU32::new(0) }; 3] }; 253];
+
+/// An unreadable descriptor invalidates the observation even if the other pipes were seen.
+#[cfg(unix)]
+static PIPE_SCAN_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Fills [`PIPES_BEFORE_MAIN`], before `main`, with calls that need nothing set up.
 #[cfg(unix)]
@@ -60,12 +64,16 @@ extern "C" fn record_pipes_before_main() {
         let mut status: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: as above.
         let open = unsafe { libc::fstat(descriptor, &mut status) } == 0;
+        if !open && std::io::Error::last_os_error().raw_os_error() != Some(libc::EBADF) {
+            PIPE_SCAN_FAILED.store(true, Ordering::Relaxed);
+        }
         let pipe = open && status.st_mode & libc::S_IFMT == libc::S_IFIFO;
-        if let Some([low, high]) = PIPES_BEFORE_MAIN.get(found).filter(|_| pipe) {
+        if let Some([low, high, present]) = PIPES_BEFORE_MAIN.get(found).filter(|_| pipe) {
             #[allow(clippy::useless_conversion, reason = "ino_t can be u32 or u64")]
             let inode = u64::from(status.st_ino);
             low.store(inode as u32, Ordering::Relaxed);
             high.store((inode >> 32) as u32, Ordering::Relaxed);
+            present.store(1, Ordering::Relaxed);
             found += 1;
         }
     }
@@ -105,13 +113,17 @@ fn answer(request: &[u8]) -> Secret {
         #[cfg(unix)]
         b"stderr" => identity(libc::STDERR_FILENO),
         #[cfg(unix)]
+        b"pipes before main" if PIPE_SCAN_FAILED.load(Ordering::Relaxed) => {
+            panic!("could not inspect the inherited descriptors")
+        }
+        #[cfg(unix)]
         b"pipes before main" => PIPES_BEFORE_MAIN
             .iter()
-            .map(|[low, high]| {
+            .filter(|entry| entry[2].load(Ordering::Relaxed) != 0)
+            .map(|[low, high, _]| {
                 u64::from(low.load(Ordering::Relaxed))
                     | (u64::from(high.load(Ordering::Relaxed)) << 32)
             })
-            .take_while(|&inode| inode != 0)
             .map(|inode| inode.to_string())
             .collect::<Vec<_>>()
             .join(","),
@@ -186,11 +198,29 @@ fn descriptors() -> String {
     };
     let mut numbers: Vec<i32> = std::fs::read_dir(listed)
         .unwrap()
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .map(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
         .collect();
+    // The listing has closed. Its number may have been a hole below another open fd.
+    numbers.retain(|&number| {
+        // SAFETY: F_GETFD only reads the state of this descriptor.
+        if unsafe { libc::fcntl(number, libc::F_GETFD) } != -1 {
+            return true;
+        }
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::EBADF)
+        );
+        false
+    });
     numbers.sort_unstable();
-    // The highest is the listing's own descriptor.
-    numbers.pop();
     numbers
         .iter()
         .map(|&number| {
@@ -334,6 +364,18 @@ fn main() {
         Ok("unserved") => return unserved(),
         #[cfg(windows)]
         Ok("many-at-once") => return many_at_once_in_a_new_profile(),
+        #[cfg(unix)]
+        Ok("pipes-control") => {
+            let pipes = answer(b"pipes before main");
+            #[allow(
+                clippy::print_stdout,
+                reason = "the control reports the inherited pipes"
+            )]
+            {
+                println!("{}", pipes.as_str().unwrap());
+            }
+            return;
+        }
         #[cfg(unix)]
         Ok("kept") => return unix::kept(),
         #[cfg(unix)]
@@ -495,12 +537,23 @@ fn main() {
     run(
         "the first workers of a program start together while its profile is made",
         || {
-            // A copy of this program under another name has an AppContainer of its own, which
-            // its first starts make together; the copy deletes it before it ends.
+            // A copy of this program under a name no run had before has an AppContainer of its
+            // own, which its first starts make together; the copy deletes it before it ends. The
+            // time in the name keeps a profile that an earlier run of the same number left alone.
             let program = std::env::current_exe().unwrap();
-            let copy =
-                program.with_file_name(format!("worker-new-profile-{}.exe", std::process::id()));
-            std::fs::copy(&program, &copy).unwrap();
+            let started = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let copy = program.with_file_name(format!(
+                "worker-new-profile-{}-{started}.exe",
+                std::process::id()
+            ));
+            {
+                let mut source = std::fs::File::open(&program).unwrap();
+                let mut target = std::fs::File::create_new(&copy).unwrap();
+                std::io::copy(&mut source, &mut target).unwrap();
+            }
             let output = std::process::Command::new(&copy)
                 .env(ROLE, "many-at-once")
                 .output();
@@ -718,6 +771,8 @@ fn a_worker_gets_nothing_but_its_pipes() {
     #[cfg(unix)]
     // SAFETY: dup takes an integer and returns a new descriptor, closed below.
     let leaked = unsafe { libc::dup(0) };
+    #[cfg(unix)]
+    assert!(leaked > 2);
     let mut worker = Worker::start(Options::new(), &required()).unwrap();
     let environment = worker.call(b"environment", 1000).unwrap();
     let names = environment.as_str().unwrap();
@@ -899,14 +954,44 @@ fn a_worker_starts_no_worker() {
 
 /// A process of the same user may open the worker's pipe before the worker does, as a program
 /// that looks at every pipe would. It is put off, and the worker starts all the same. Here a
-/// thread of the test takes the pipe as soon as it is listed, a few times.
+/// thread of the test takes the pipe as soon as it is listed, a few times. It opens only a
+/// worker's pipe that was not there when it began, so as to leave other programs' running workers
+/// alone, and it stops and is joined however the test ends.
 #[cfg(windows)]
 fn a_stray_client_does_not_stop_the_start() {
     use std::sync::atomic::AtomicUsize;
+    /// Stops the thread and waits for it when dropped, on a failed assertion too.
+    struct Stray(
+        std::sync::Arc<AtomicBool>,
+        Option<std::thread::JoinHandle<()>>,
+    );
+    impl Drop for Stray {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+            if let Some(thread) = self.1.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+    let workers = || -> std::collections::HashSet<std::ffi::OsString> {
+        std::fs::read_dir(r"\\.\pipe\")
+            .map(|entries| {
+                entries
+                    .map_while(Result::ok)
+                    .map(|entry| entry.file_name())
+                    .filter(|name| {
+                        name.to_string_lossy()
+                            .starts_with("secret-protection-core.")
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let before = workers();
     let done = std::sync::Arc::new(AtomicBool::new(false));
     let taken = std::sync::Arc::new(AtomicUsize::new(0));
     let (stop, count) = (std::sync::Arc::clone(&done), std::sync::Arc::clone(&taken));
-    let stray = std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         while !stop.load(Ordering::Relaxed) {
             // A listing that fails ends this pass; the next one lists again.
             for entry in std::fs::read_dir(r"\\.\pipe\")
@@ -916,7 +1001,8 @@ fn a_stray_client_does_not_stop_the_start() {
                 let ours = entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with("secret-protection-core.");
+                    .starts_with("secret-protection-core.")
+                    && !before.contains(&entry.file_name());
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
@@ -932,6 +1018,7 @@ fn a_stray_client_does_not_stop_the_start() {
             }
         }
     });
+    let stray = Stray(done, Some(thread));
     // The thread is listing pipes by the time a worker's appears. Every start succeeds; one in
     // which the thread came first is enough, and several are tried for it.
     std::thread::sleep(Duration::from_millis(200));
@@ -942,8 +1029,7 @@ fn a_stray_client_does_not_stop_the_start() {
             break;
         }
     }
-    done.store(true, Ordering::Relaxed);
-    stray.join().unwrap();
+    drop(stray);
     assert!(
         taken.load(Ordering::Relaxed) > 0,
         "the test never took a pipe"

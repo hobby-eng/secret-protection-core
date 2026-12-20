@@ -430,6 +430,7 @@ mod tests {
     /// recorded its signal, so that the program finds the signal once the command has ended.
     #[test]
     fn the_end_of_a_command_waits_for_a_handler_recording() {
+        let _turn = crate::os::unix::relay_turn();
         TAKING.fetch_add(1, Ordering::SeqCst);
         let stopping = std::thread::spawn(stop);
         std::thread::sleep(std::time::Duration::from_millis(50));

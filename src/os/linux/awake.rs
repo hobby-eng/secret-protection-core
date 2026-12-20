@@ -25,7 +25,11 @@ pub(crate) struct Awake {
 
 impl Awake {
     pub(crate) fn new(reason: &str) -> io::Result<Self> {
-        let (waiting, mut input) = io::pipe()?;
+        let (waiting, input) = io::pipe()?;
+        // A pipe takes the lowest free numbers: a standard stream the caller closed stays closed.
+        let above = |end: std::os::fd::OwnedFd| crate::os::unix::above_streams(end);
+        let waiting = io::PipeReader::from(above(waiting.into())?);
+        let mut input = io::PipeWriter::from(above(input.into())?);
         // In the pipe before anyone reads it, so that no write meets a reader already gone.
         input.write_all(b"\n")?;
         let who = std::env::current_exe()

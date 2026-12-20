@@ -112,8 +112,15 @@ pub(crate) fn a_build_that_aborts_on_a_panic_puts_the_terminal_back() {
         let (controller, terminal) = pseudo_terminal().unwrap();
         let original = settings(terminal.as_raw_fd());
         let start = std::time::Instant::now();
-        let report = std::env::temp_dir().join(format!("spc-abort-{}", std::process::id()));
-        let _ = std::fs::remove_file(&report);
+        let root = std::env::temp_dir().join(format!("spc-abort-{}", std::process::id()));
+        let report = root.join("report");
+        if mode == "reenter" {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&root)
+                .unwrap();
+        }
         let mut child = Command::new(&example)
             .arg(mode)
             .env("TERM", "xterm")
@@ -156,7 +163,8 @@ pub(crate) fn a_build_that_aborts_on_a_panic_puts_the_terminal_back() {
                 // The owner's ordinary leave went through, its new screen was refused, and the
                 // program's hook saw both before the abort.
                 let said = std::fs::read_to_string(&report);
-                let _ = std::fs::remove_file(&report);
+                std::fs::remove_file(&report).unwrap();
+                std::fs::remove_dir(&root).unwrap();
                 assert_eq!(said.ok().as_deref(), Some("left true, entered false"));
                 // One screen entered and left; none after the hook began.
                 assert!(shown.contains("owner words"), "{shown:?}");

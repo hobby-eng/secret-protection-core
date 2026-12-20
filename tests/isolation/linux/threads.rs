@@ -5,6 +5,19 @@
 
 use super::*;
 
+/// Only a policy denial counts as refusal. A collision belongs to another owner.
+fn try_new_file(path: &std::path::Path) -> bool {
+    match fs::File::create_new(path) {
+        Ok(file) => {
+            drop(file);
+            fs::remove_file(path).unwrap();
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => false,
+        Err(error) => panic!("creating {path:?}: {error}"),
+    }
+}
+
 /// The `all-threads` role, and the `one-thread-only` role without the option.
 pub(crate) fn threads_role(sync: bool) {
     use secret_protection_core::{Options, Protection, Reach};
@@ -17,12 +30,7 @@ pub(crate) fn threads_role(sync: bool) {
         while asked.recv().is_ok() {
             let socket = std::net::UdpSocket::bind("127.0.0.1:0").is_ok();
             let path = std::env::temp_dir().join(format!("spc-threads-{}", std::process::id()));
-            let file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .is_ok();
-            let _ = fs::remove_file(&path);
+            let file = try_new_file(&path);
             answer.send((socket, file)).unwrap();
         }
     });
@@ -110,12 +118,7 @@ pub(crate) fn foreign_sibling_role() {
         ready.send(()).unwrap();
         while asked.recv().is_ok() {
             let path = std::env::temp_dir().join(format!("spc-foreign-{}", std::process::id()));
-            let made = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .is_ok();
-            let _ = fs::remove_file(&path);
+            let made = try_new_file(&path);
             answer.send(made).unwrap();
         }
     });

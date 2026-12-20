@@ -92,7 +92,12 @@ fn open_state(descriptor: i32) -> Option<bool> {
     if unsafe { libc::fcntl(descriptor, libc::F_GETFD) } != -1 {
         return Some(true);
     }
-    (std::io::Error::last_os_error().raw_os_error() == Some(libc::EBADF)).then_some(false)
+    failed_query(std::io::Error::last_os_error().raw_os_error())
+}
+
+/// Only EBADF proves that the descriptor was closed.
+fn failed_query(code: Option<i32>) -> Option<bool> {
+    (code == Some(libc::EBADF)).then_some(false)
 }
 
 /// Each number from 3 below the process's limit that is open, in order: a closing without a
@@ -162,9 +167,9 @@ mod tests {
     fn a_closed_descriptor_is_told_from_an_unknown_one() {
         let (reader, _writer) = std::io::pipe().unwrap();
         assert_eq!(open_state(reader.as_raw_fd()), Some(true));
-        let number = reader.as_raw_fd();
-        drop(reader);
-        assert_eq!(open_state(number), Some(false));
+        for code in [Some(libc::EACCES), Some(libc::EPERM), None] {
+            assert_eq!(failed_query(code), None);
+        }
         assert_eq!(open_state(-1), Some(false));
     }
 }

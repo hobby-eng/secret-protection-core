@@ -835,11 +835,15 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
             "the sandbox was not entered, or it allows a new program or a fork"
         }
         (P::NoNewSockets, O::Confirmed) => {
-            "this crate's sandbox is in, and a UDP socket was refused"
+            "this crate's sandbox is in, and it refused a UDP socket on the loopback address its bind \
+             or its connection"
         }
-        (P::NoNewSockets, O::Refused) => "a UDP socket was not refused",
+        (P::NoNewSockets, O::Refused) => {
+            "a UDP socket on the loopback address was bound and connected"
+        }
         (P::NoNewSockets, O::Unknown) => {
-            "a UDP socket was refused, but this crate's sandbox profile is not in"
+            "a UDP socket's bind or connection was refused, but this crate's sandbox profile is \
+             not in"
         }
         (P::NoFileChanges, O::Confirmed) => {
             "this crate's sandbox is in, and a new file was refused"
@@ -864,7 +868,7 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
             "the process leads its session, which keeps its terminal, or TIOCNOTTY was refused"
         }
         (P::NoControllingTerminal, O::Unknown) => {
-            "/dev/tty failed to open for a reason other than having no terminal"
+            "the terminal or the session and process IDs could not be checked"
         }
         _ => return None,
     })
