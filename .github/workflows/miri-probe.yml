@@ -1,0 +1,45 @@
+# Temporary: Miri on the release candidate's pure tests, on a runner rather than the laptop.
+name: Miri probe
+on:
+  push:
+    branches: [draft/miri]
+permissions:
+  contents: read
+jobs:
+  miri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            flags: -Zmiri-strict-provenance
+          - target: x86_64-unknown-linux-gnu
+            flags: -Zmiri-strict-provenance -Zmiri-tree-borrows
+          - target: i686-unknown-linux-gnu
+            flags: -Zmiri-strict-provenance
+          - target: s390x-unknown-linux-gnu
+            flags: -Zmiri-strict-provenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly with Miri
+        run: |
+          rustup toolchain install nightly-2026-12-06 --profile minimal --component miri,rust-src
+          cargo +nightly-2026-12-06 miri setup --target ${{ matrix.target }}
+      - name: Run Miri on the pure tests
+        env:
+          MIRIFLAGS: ${{ matrix.flags }}
+        run: >
+          cargo +nightly-2026-12-06 miri test --locked --all-features --lib
+          --target ${{ matrix.target }} --
+          worker::tests::a_setting worker::tests::a_report_of_other worker::tests::only_complete
+          worker::tests::whole_process worker::tests::a_required_thread worker::tests::a_refused_start
+          worker::tests::a_roster protect::options os::tests::a_reservation os::tests::unwritten_bytes
+          input::tests::utf8 input::tests::utf16 input::tests::the_count input::tests::keystrokes_cross
+          os::unix::worker::tests os::allocator swap::linux::tests::escapes swap::tests::page_files
+          swap::tests::a_write_after swap::tests::mac_swap compare::tests
+          os::unix::screen::tests::a_lent_text terminal_filter::tests os::linux::mappings::tests
+          swap::restart::tests
