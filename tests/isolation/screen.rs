@@ -313,7 +313,7 @@ pub(crate) fn screen_prepared_role() {
     };
     // The session's thread, by its name, against the one that entered.
     let screen_thread = threads().into_iter().find(|thread| {
-        std::fs::read_to_string(format!("/proc/self/task/{thread}/comm"))
+        crate::support::proc_text(format!("/proc/self/task/{thread}/comm"))
             .is_ok_and(|name| name.trim() == "private-screen")
     });
     // SAFETY: getpid only reads; the main thread's number is the process's.
@@ -376,7 +376,7 @@ pub(crate) fn threads() -> Vec<String> {
 /// `no_new_privs`.
 #[cfg(target_os = "linux")]
 pub(crate) fn restrictions(thread: &str) -> Vec<String> {
-    let status = std::fs::read_to_string(format!("/proc/self/task/{thread}/status")).unwrap();
+    let status = crate::support::proc_text(format!("/proc/self/task/{thread}/status")).unwrap();
     status
         .lines()
         .filter(|line| {
@@ -391,7 +391,7 @@ pub(crate) fn restrictions(thread: &str) -> Vec<String> {
 /// The signals the thread `thread` blocks, as the kernel's `SigBlk` gives them.
 #[cfg(target_os = "linux")]
 fn blocked_mask(thread: &str) -> u64 {
-    let status = std::fs::read_to_string(format!("/proc/self/task/{thread}/status")).unwrap();
+    let status = crate::support::proc_text(format!("/proc/self/task/{thread}/status")).unwrap();
     let line = status.lines().find_map(|line| line.strip_prefix("SigBlk:"));
     u64::from_str_radix(line.unwrap().trim(), 16).unwrap()
 }
@@ -462,7 +462,7 @@ pub(crate) fn screen_namespace_role() {
 /// How many threads the kernel counts in this process ("Threads:" of `/proc/self/status`).
 #[cfg(target_os = "linux")]
 fn threads_counted() -> Option<usize> {
-    std::fs::read_to_string("/proc/self/status")
+    crate::support::proc_text("/proc/self/status")
         .ok()?
         .lines()
         .find_map(|line| line.strip_prefix("Threads:"))?

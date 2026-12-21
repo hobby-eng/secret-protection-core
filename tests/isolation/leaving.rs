@@ -408,7 +408,7 @@ fn lowest_free() -> libc::rlim_t {
 /// The process's address space now, in bytes, as /proc/self/status gives it.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn vm_size() -> usize {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let status = crate::support::proc_text("/proc/self/status").unwrap();
     let size = status
         .lines()
         .find_map(|line| line.strip_prefix("VmSize:"))

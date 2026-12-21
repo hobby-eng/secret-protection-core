@@ -41,7 +41,7 @@ pub(crate) fn locked_role() {
         buffer.iter().map(|&byte| usize::from(byte)).sum::<usize>(),
         1 << 20
     );
-    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let status = crate::support::proc_text("/proc/self/status").unwrap();
     let locked_kib: u64 = status
         .lines()
         .find_map(|line| line.strip_prefix("VmLck:"))
@@ -489,7 +489,7 @@ pub(crate) fn old_marks_role() {
     target_endian = "little"
 ))]
 fn filters() -> Option<u32> {
-    fs::read_to_string("/proc/thread-self/status")
+    crate::support::proc_text("/proc/thread-self/status")
         .ok()?
         .lines()
         .find_map(|line| line.strip_prefix("Seccomp_filters:"))?

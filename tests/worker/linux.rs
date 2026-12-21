@@ -238,7 +238,7 @@ pub(super) fn separate_table() {
 
 fn kernel_secret(secret: &Secret) -> bool {
     let addr = secret.as_bytes().as_ptr() as usize;
-    std::fs::read_to_string("/proc/self/maps")
+    crate::support::proc_text("/proc/self/maps")
         .unwrap()
         .lines()
         .any(|line| {

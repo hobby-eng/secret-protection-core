@@ -989,7 +989,7 @@ pub(super) fn expect_whole_process(isolation: Isolation) {
         // No ID map is written in the new user namespace.
         // SAFETY: getuid and getgid only read.
         assert_eq!(unsafe { (libc::getuid(), libc::getgid()) }, (65534, 65534));
-        let devices = fs::read_to_string("/proc/self/net/dev").unwrap();
+        let devices = crate::support::proc_text("/proc/self/net/dev").unwrap();
         let interfaces: Vec<&str> = devices
             .lines()
             .skip(2)
@@ -1048,7 +1048,7 @@ fn pseudo_terminal() -> (OwnedFd, OwnedFd) {
 /// Whether the pages of `secret` are secret memory, as /proc/self/maps names them.
 fn is_secret_memory(secret: &Secret) -> bool {
     let address = secret.as_bytes().as_ptr() as usize;
-    let maps = fs::read_to_string("/proc/self/maps").unwrap();
+    let maps = crate::support::proc_text("/proc/self/maps").unwrap();
     maps.lines().any(|line| {
         let range = line
             .split(' ')

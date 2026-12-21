@@ -161,7 +161,7 @@ pub(crate) fn repeated_role() {
 
 /// How many seccomp filters the calling thread holds.
 fn seccomp_filters() -> Option<u32> {
-    fs::read_to_string("/proc/thread-self/status")
+    crate::support::proc_text("/proc/thread-self/status")
         .ok()?
         .lines()
         .find_map(|line| line.strip_prefix("Seccomp_filters:"))?

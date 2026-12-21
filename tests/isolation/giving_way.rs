@@ -51,7 +51,7 @@ pub(crate) fn screen_up_role() {
         .map_err(Clone::clone)
         .and_then(|screen| screen.write(&words).map_err(|error| error.to_string()));
     let screen_thread = threads().into_iter().find(|thread| {
-        std::fs::read_to_string(format!("/proc/self/task/{thread}/comm"))
+        crate::support::proc_text(format!("/proc/self/task/{thread}/comm"))
             .is_ok_and(|name| name.trim() == "private-screen")
     });
     // SAFETY: getpid only reads; the main thread's number is the process's.

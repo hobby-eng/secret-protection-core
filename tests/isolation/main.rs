@@ -829,7 +829,7 @@ fn other_terminals_are_out_of_reach(name: &std::ffi::CStr) {
 /// 5.9 and later; `None` before). `/proc/self` would show the first thread of the process.
 #[cfg(target_os = "linux")]
 fn seccomp_filters() -> Option<u32> {
-    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+    let status = crate::support::proc_text("/proc/thread-self/status").unwrap();
     status
         .lines()
         .find_map(|line| line.strip_prefix("Seccomp_filters:"))

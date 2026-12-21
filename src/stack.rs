@@ -940,9 +940,10 @@ mod tests {
     }
 
     /// The VmFlags of the mapping that holds `address`, and the permissions of the bytes just
-    /// below and just above that mapping.
+    /// below and just above that mapping. Read as bytes, as a mapped file's path need not be UTF-8.
     fn around(address: usize) -> (String, String, String) {
-        let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+        let smaps =
+            String::from_utf8_lossy(&std::fs::read("/proc/self/smaps").unwrap()).into_owned();
         let mut ranges = Vec::new();
         for line in smaps.lines() {
             if let Some(flags) = line.strip_prefix("VmFlags:") {

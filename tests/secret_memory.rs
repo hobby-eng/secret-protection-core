@@ -651,7 +651,7 @@ mod linux {
 
     /// The highest resident memory of the process since the last reset, in KiB.
     fn peak_kib() -> u64 {
-        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let status = crate::support::proc_text("/proc/self/status").unwrap();
         let line = status
             .lines()
             .find_map(|line| line.strip_prefix("VmHWM:"))
@@ -672,7 +672,7 @@ mod linux {
 
     /// Whether the process may lock memory without limit (`CAP_IPC_LOCK`, bit 14 of `CapEff`).
     fn may_lock_without_limit() -> bool {
-        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let status = crate::support::proc_text("/proc/self/status").unwrap();
         let effective = status
             .lines()
             .find_map(|line| line.strip_prefix("CapEff:"))
@@ -842,7 +842,7 @@ mod linux {
     }
 
     pub(super) fn mappings() -> Vec<Mapping> {
-        let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+        let smaps = crate::support::proc_text("/proc/self/smaps").unwrap();
         let mut mappings: Vec<Mapping> = Vec::new();
         for line in smaps.lines() {
             if let Some(flags) = line.strip_prefix("VmFlags:") {

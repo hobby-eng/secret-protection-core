@@ -1089,10 +1089,10 @@ mod tests {
     }
 
     /// The range and the permissions of the mapping that holds `address`, as /proc/self/maps lists
-    /// them.
+    /// them: as bytes, as a mapped file's path need not be UTF-8.
     #[cfg(target_os = "linux")]
     fn mapping(address: usize) -> (std::ops::Range<usize>, String) {
-        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let maps = String::from_utf8_lossy(&std::fs::read("/proc/self/maps").unwrap()).into_owned();
         maps.lines()
             .find_map(|line| {
                 let (range, rest) = line.split_once(' ')?;

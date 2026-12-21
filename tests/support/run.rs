@@ -124,6 +124,13 @@ pub(crate) fn role_ended(role: &str, status: ExitStatus, stderr: &[u8]) {
     }
 }
 
+/// A file of /proc as text. A name in it, a mapped file's path or a command's, need not be UTF-8
+/// and reads with U+FFFD for what is not; the fields around it are ASCII and read as they are.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn proc_text(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
+    std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// A tracer outside a nested Linux PID namespace is invisible to the process.
 #[cfg(target_os = "linux")]
 pub(crate) fn initial_pid_namespace() -> bool {
