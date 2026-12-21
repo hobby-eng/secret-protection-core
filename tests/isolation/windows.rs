@@ -758,17 +758,44 @@ pub(super) fn inherited_windows_role() {
             .iter()
             .any(|channel| channel.descriptor == handle)
     };
+    // Whether `handle` is open now, asked of Windows before any later call can reuse its number.
+    let open = |handle: i32| {
+        let mut flags = 0;
+        // SAFETY: only reads the flags of a handle by its number into the local.
+        let read = unsafe {
+            GetHandleInformation(
+                ptr::without_provenance_mut(usize::try_from(handle).unwrap()),
+                &mut flags,
+            )
+        };
+        read != 0
+    };
     let before = open_channels().unwrap();
     assert!(
         listed(&before, read) && listed(&before, write),
         "{before:?}"
     );
+    // The file reached the role, and the census counts its attributes' right as writing.
+    let file = before
+        .channels
+        .iter()
+        .find(|channel| channel.descriptor == attributes_only);
+    assert_eq!(
+        file.map(|channel| channel.writable),
+        Some(Some(true)),
+        "{before:?}"
+    );
     // SAFETY: nothing in this role owns an inherited handle but the standard ones.
     let kept = unsafe { close_inherited(Keep::ReadOnly) }.unwrap();
+    assert!(
+        open(read) && !open(write) && !open(attributes_only),
+        "{kept:?}"
+    );
     assert!(kept.contains(&read) && !kept.contains(&write), "{kept:?}");
     assert!(!kept.contains(&attributes_only), "{kept:?}");
     let after = open_channels().unwrap();
     assert!(listed(&after, read) && !listed(&after, write), "{after:?}");
+    assert!(!listed(&after, attributes_only), "{after:?}");
     // SAFETY: as above.
     assert_eq!(unsafe { close_inherited(Keep::Nothing) }, Ok(Vec::new()));
     let last = open_channels().unwrap();
