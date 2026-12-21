@@ -130,7 +130,8 @@ pub(crate) use unix::data_and_address_limits;
 pub(crate) use unix::lock_limit;
 #[cfg(all(test, unix))]
 pub(crate) use unix::{
-    ErrorTo, PAUSE, pseudo_terminal, relay_turn, set_nonblocking_for_test, waiting_command,
+    ErrorTo, PAUSE, WAIT_GATE, pseudo_terminal, relay_turn, set_nonblocking_for_test,
+    waiting_command,
 };
 #[cfg(unix)]
 pub(crate) use unix::{

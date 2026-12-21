@@ -49,7 +49,7 @@ pub(crate) use terminal::{
 pub(crate) use test_support::stop_output_for_test;
 #[cfg(test)]
 pub(crate) use test_support::{
-    ErrorTo, pseudo_terminal, relay_turn, set_nonblocking_for_test, waiting_command,
+    ErrorTo, WAIT_GATE, pseudo_terminal, relay_turn, set_nonblocking_for_test, waiting_command,
 };
 pub(crate) use worker::WorkerProcess;
 
