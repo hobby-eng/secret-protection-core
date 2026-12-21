@@ -145,8 +145,8 @@ pub enum NoSwap {
     /// lingering, in a container or WSL, or no `/usr/bin/systemd-run` or `/bin/echo`; or no first
     /// scope answered `/bin/echo $$` with `$$`, so the arguments could not be passed unchanged.
     NoScope,
-    /// The program was not started again: `marker` is no variable name, or its file or
-    /// systemd-run did not start.
+    /// The program was not started again: `marker` is no variable name, its file at its path is
+    /// not the one running, replaced or deleted since its start, or systemd-run did not start.
     NotStarted,
     /// Swap is kept off on Linux only.
     Unsupported,
@@ -161,8 +161,9 @@ pub enum NoSwap {
 /// not know it, a scope without it must answer `$$`, as before version 254. Where neither does, the
 /// program goes on as it is (`NoScope`), as it does where no scope starts. Call it first in
 /// `main`: the process is replaced, and what it held or had not written out goes. It is started
-/// again by its path: a file put there since the check, as an update does, starts instead, with
-/// the same arguments, which reach it unchanged. Where it cannot, it says why.
+/// again by its path, where the file there is the one running, by device and inode: a file put
+/// there since that check, as an update does, starts instead, with the same arguments, which reach
+/// it unchanged. Where it cannot, it says why.
 /// [`unencrypted_swap`] then tells what swap may still take.
 pub fn restart_without_swap(marker: &str) -> NoSwap {
     #[cfg(target_os = "linux")]
@@ -208,6 +209,18 @@ mod restart {
         command
     }
 
+    /// Whether `path` and `running` lead to one regular file, by device and inode: false where
+    /// either cannot be read. `/proc/self/exe` leads to the program running, deleted or not.
+    pub(super) fn same_file(path: &std::path::Path, running: &std::path::Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(path), std::fs::metadata(running)) {
+            (Ok(named), Ok(running)) => {
+                named.is_file() && (named.dev(), named.ino()) == (running.dev(), running.ino())
+            }
+            _ => false,
+        }
+    }
+
     /// How a scope passes a command line unchanged: with the option where a first scope with it
     /// answers `/bin/echo $$` with `$$`, without it where one without it does, as a systemd-run
     /// that does not know the option; `None` where neither does, or no scope starts.
@@ -243,9 +256,14 @@ mod restart {
         let Some(literal) = literal_scope() else {
             return NoSwap::NoScope;
         };
-        // A program file replaced since its start reads as deleted, and is not started again. The
-        // file is started by its path: one put there meanwhile, as an update does, starts instead.
-        let Some(program) = std::env::current_exe().ok().filter(|path| path.is_file()) else {
+        // A program file replaced or deleted since its start is not started again: the file at
+        // the path must be the one running, by device and inode, not one that only takes the
+        // place, or the name with " (deleted)" that Linux gives a deleted program. The file is
+        // started by its path: one put there after this look, as an update does, starts instead.
+        let Some(program) = std::env::current_exe()
+            .ok()
+            .filter(|path| same_file(path, std::path::Path::new("/proc/self/exe")))
+        else {
             return NoSwap::NotStarted;
         };
         // A name of its own: systemd names a scope after the process, which keeps its number and
@@ -276,6 +294,33 @@ mod restart {
                 [LITERAL, "--unit=name", "--"]
             );
             assert_eq!(scope(None, false).get_args().last(), Some("--".as_ref()));
+        }
+
+        /// The program is started again only from a path to the very file running: not from a
+        /// file put in its place, nor from one named as Linux names a deleted program; a file
+        /// renamed, or whose own name ends so, still is the one.
+        #[test]
+        fn only_the_file_running_is_started_again() {
+            use std::os::fd::AsRawFd;
+            let base = crate::fixture_root("restart-identity");
+            let program = base.join("program");
+            std::fs::write(&program, "running").unwrap();
+            let held = std::fs::File::open(&program).unwrap();
+            let running = std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+            assert!(same_file(&program, &running));
+            let renamed = base.join("program (deleted)");
+            std::fs::rename(&program, &renamed).unwrap();
+            assert!(same_file(&renamed, &running));
+            std::fs::remove_file(&renamed).unwrap();
+            // The kernel's name of the deleted file, and a file put at the old path.
+            std::fs::write(&renamed, "another").unwrap();
+            std::fs::write(&program, "another").unwrap();
+            assert!(!same_file(&renamed, &running));
+            assert!(!same_file(&program, &running));
+            assert!(!same_file(&base.join("missing"), &running));
+            assert!(!same_file(&base, &base));
+            drop(held);
+            std::fs::remove_dir_all(&base).unwrap();
         }
     }
 }
@@ -326,7 +371,7 @@ pub(crate) mod cgroup {
     /// group's own first, read through the group's folder, opened once: `None` unless the folder
     /// lies on that mount and lists this process in `cgroup.procs`, so that no mount moved or bound
     /// over the path, and no link above it, puts another folder there. A file a group lacks, or one
-    /// on another mount, is `None`.
+    /// on another mount, or one that cannot be read, is `None`.
     pub(crate) fn files_up(place: &Place, names: &[&str]) -> Option<Levels> {
         use std::os::fd::AsRawFd;
         let on_mount = |file: &File| mount_of_file(file) == Some(place.mount);
@@ -347,10 +392,9 @@ pub(crate) mod cgroup {
         for _ in 0..=place.above {
             let mut files = Vec::with_capacity(names.len());
             for name in names {
-                files.push(match open(&up.join(name), 0).filter(on_mount) {
-                    Some(file) => Some(read(file)?),
-                    None => None,
-                });
+                // A file that opens but cannot be read is one the group lacks, as one that does not
+                // open: the other files of the group, and the other groups, still count.
+                files.push(open(&up.join(name), 0).filter(on_mount).and_then(read));
             }
             levels.push(files);
             up.push("..");
@@ -430,14 +474,16 @@ pub(crate) mod cgroup {
     }
 
     /// `path` opened for reading as it is, no link, without waiting and as no controlling
-    /// terminal, whatever turns up there.
+    /// terminal, whatever turns up there, at a number above standard error, so that a closed
+    /// standard input never reads it.
     fn open(path: &Path, flags: libc::c_int) -> Option<File> {
         use std::os::unix::fs::OpenOptionsExt;
         let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
-        (std::fs::OpenOptions::new().read(true))
+        let file = (std::fs::OpenOptions::new().read(true))
             .custom_flags(flags)
             .open(path)
-            .ok()
+            .ok()?;
+        crate::os::above_streams(file.into()).ok().map(File::from)
     }
 
     fn read(mut file: File) -> Option<Vec<u8>> {
@@ -882,6 +928,38 @@ pub(crate) mod cgroup {
             assert_eq!(limits_at(&place(&link, mount, 1)), None);
             std::fs::write(&procs, "1\n").unwrap();
             assert_eq!(limits_at(&place(&folder, mount, 1)), None);
+            std::fs::remove_dir_all(&base).unwrap();
+        }
+
+        /// A file that opens but cannot be read, here a folder in its place, is one the group
+        /// lacks, not the loss of every group: a known limit whose use cannot be read leaves no
+        /// room, and the limit above it still counts.
+        #[test]
+        fn an_unreadable_file_is_one_the_group_lacks() {
+            let base = crate::fixture_root("cgroup-unreadable");
+            let folder = base.join("slice/job");
+            std::fs::create_dir_all(folder.join("memory.current")).unwrap();
+            std::fs::write(folder.join("memory.max"), "1048576\n").unwrap();
+            std::fs::write(base.join("slice/memory.max"), "4194304\n").unwrap();
+            std::fs::write(base.join("slice/memory.current"), "1024\n").unwrap();
+            let procs = format!("{}\n", std::process::id());
+            std::fs::write(folder.join("cgroup.procs"), procs).unwrap();
+            let mount = mount_of_file(&File::open(&folder).unwrap()).unwrap();
+            let place = Place {
+                mount,
+                folder: folder.clone(),
+                above: 1,
+            };
+            let names = ["memory.max", "memory.current", "memory.stat"];
+            let levels = files_up(&place, &names).unwrap();
+            let own = vec![Some(b"1048576\n".to_vec()), None, None];
+            let above = vec![Some(b"4194304\n".to_vec()), Some(b"1024\n".to_vec()), None];
+            assert_eq!(levels, vec![own, above]);
+            let rooms: Vec<_> = levels
+                .iter()
+                .map(|files| room(Version::V2, files))
+                .collect();
+            assert_eq!(rooms, [Some(0), Some(4_194_304 - 1024)]);
             std::fs::remove_dir_all(&base).unwrap();
         }
     }
