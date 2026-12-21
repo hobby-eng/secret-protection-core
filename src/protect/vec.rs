@@ -404,7 +404,10 @@ mod tests {
     #[test]
     fn values_lie_in_protected_pages_where_the_system_allows() {
         let values = SecretVec::<u64>::with_capacity(512);
-        assert_eq!(values.is_locked(), cfg!(any(unix, windows)));
+        // Tests beside this one may use up a lock limit as low as 64 KiB.
+        if !crate::os::tight_lock_limit() {
+            assert_eq!(values.is_locked(), cfg!(any(unix, windows)));
+        }
         assert_eq!(
             values.is_out_of_children(),
             crate::Secret::with_capacity(16).is_out_of_children()

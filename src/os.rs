@@ -703,6 +703,17 @@ mod heap {
     }
 }
 
+/// Whether this process may lock so little memory, under 1 MiB as the 64 KiB of some Linux
+/// systems, that tests running beside one another can use it up: a test then takes a lock that was
+/// refused as one the system may refuse.
+#[cfg(test)]
+pub(crate) fn tight_lock_limit() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    return lock_limit().is_some_and(|limit| limit < 1 << 20);
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    false
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]

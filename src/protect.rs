@@ -1019,11 +1019,14 @@ mod tests {
         assert_eq!(secret.as_str(), None);
     }
 
-    /// One page fits any usual RLIMIT_MEMLOCK (64 KiB or more) and any working set.
+    /// One page fits any usual RLIMIT_MEMLOCK (64 KiB or more) and any working set, but tests
+    /// beside this one may use up a limit as low as 64 KiB.
     #[test]
     fn a_secret_is_locked_and_out_of_dumps_where_the_system_allows() {
         let secret = Secret::with_capacity(1024);
-        assert_eq!(secret.is_locked(), cfg!(any(unix, windows)));
+        if !crate::os::tight_lock_limit() {
+            assert_eq!(secret.is_locked(), cfg!(any(unix, windows)));
+        }
         assert_eq!(
             secret.is_out_of_dumps(),
             cfg!(any(target_os = "linux", target_os = "android", windows))
@@ -1150,7 +1153,10 @@ mod tests {
         assert_eq!(format!("{secret:?}"), "ClosedSecret(hidden)");
         // It says of its pages what a secret made the same way says.
         let open = Secret::with_capacity(32);
-        assert!(!secret.is_empty() && secret.is_locked() == open.is_locked());
+        assert!(!secret.is_empty());
+        if !crate::os::tight_lock_limit() {
+            assert_eq!(secret.is_locked(), open.is_locked());
+        }
         assert_eq!(secret.is_out_of_dumps(), open.is_out_of_dumps());
         assert_eq!(secret.is_out_of_children(), open.is_out_of_children());
     }
