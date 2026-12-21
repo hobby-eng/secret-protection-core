@@ -48,6 +48,9 @@ fn main() {
         Ok("gated") => return linux::a_secret_under_a_fork_handlers_lock(),
         Ok("unwritten") => return linux::buffers_let_go_unwritten(),
         Ok("unwound") => return linux::only_the_readers_own_unwind_counts(),
+        Ok("cache") => return linux::small_secrets_take_kept_pages(),
+        Ok("cache-mixed") => return linux::the_cache_keeps_no_lesser_page(),
+        Ok("lock-retry") => return linux::a_refused_lock_takes_the_room_kept_pages_held(),
         Ok("raised") => return linux::the_first_lock_raises_the_soft_limit(),
         Ok("no-swap") => return linux::restarted_without_swap(),
         Ok("memory") => return linux::tells_available_memory(),
@@ -139,10 +142,33 @@ fn main() {
         "six hundred secrets made one after another each report their core-dump exclusion",
         six_hundred_secrets_made_one_after_another_report_their_core_dump_exclusion,
     );
-    #[cfg(any(unix, windows))]
+    #[cfg(all(any(unix, windows), not(target_os = "linux")))]
     run(
         "a locked page let go serves the next secret of a page or less, wiped",
         a_locked_page_let_go_serves_the_next_small_secret_wiped,
+    );
+    // The kernel charges secret memory to the user: the pages this process keeps would leave the
+    // role less of it, so they go back first.
+    #[cfg(target_os = "linux")]
+    run(
+        "a locked page let go serves the next secret of a page or less, wiped",
+        || {
+            let _given_back = secret_protection_core::lockable_bytes();
+            linux::role_ends_well("cache");
+        },
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "under a lock limit of four pages the cache keeps secret memory and no lesser page",
+        || {
+            let _given_back = secret_protection_core::lockable_bytes();
+            linux::role_ends_well("cache-mixed");
+        },
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a lock refused while kept pages fill the limit holds once they go back, none otherwise",
+        || linux::role_ends_well("lock-retry"),
     );
     #[cfg(unix)]
     run(
@@ -238,16 +264,45 @@ fn a_child_of_fork_leaves_the_buffers_of_its_parent_alone() {
     assert_eq!(area.unwrap().as_slice()[0], 73);
 }
 
-/// A secret of a page or less takes the locked page an earlier one let go of, wiped, and typed
-/// values do too; a larger secret and a closed one give their pages back. At most 16 pages wait,
-/// `lockable_bytes` gives them back, and a child of `fork` takes none of its parent's. Where the
-/// system tells whether pages are still there, Linux by their mappings and Windows by their lock,
-/// the check counts them, as a new mapping may take a freed address.
-#[cfg(any(unix, windows))]
+/// Runs [`small_secrets_take_kept_pages`] where it is the process's own check.
+#[cfg(all(any(unix, windows), not(target_os = "linux")))]
 fn a_locked_page_let_go_serves_the_next_small_secret_wiped() {
+    cache_filled(small_secrets_take_kept_pages());
+}
+
+/// Says when the cache took fewer than its 16 pages, which a lock limit that holds fewer causes.
+#[cfg(any(unix, windows))]
+fn cache_filled(counts: Option<(usize, usize)>) {
+    if counts.is_some_and(|(_, taken)| taken < 16) {
+        part_not_checked("a cache filled to its 16 pages, under this lock limit");
+    }
+}
+
+/// A secret of a page or less takes the page an earlier one let go of, wiped, and typed values do
+/// too; a larger secret and a closed one give their pages back. The cache takes a locked page, on
+/// Windows one left out of error reports, and on Linux, once the process has had secret memory, a
+/// page of it alone. At most 16 pages wait, `lockable_bytes` gives them back, and a child of
+/// `fork` takes none of its parent's. Where the system tells whether pages are still there, Linux
+/// by their mappings and Windows by their lock, the check counts them, as a new mapping may take a
+/// freed address. On Linux it runs in a process of its own, whose own secrets tell whether it has
+/// had secret memory. Returns how many of 20 small secrets were locked, and how many of those the
+/// cache took.
+#[cfg(any(unix, windows))]
+fn small_secrets_take_kept_pages() -> Option<(usize, usize)> {
     use secret_protection_core::{ClosedSecret, SecretVec, lockable_bytes};
     use std::collections::HashSet;
     let at = |secret: &Secret| secret.as_bytes().as_ptr().addr();
+    #[cfg(target_os = "linux")]
+    let in_secret_memory = linux::in_secret_memory;
+    #[cfg(not(target_os = "linux"))]
+    let in_secret_memory = |_: usize| false;
+    // Whether the cache takes a secret's page when it is let go, as it decides: `given` says
+    // whether the process has had secret memory.
+    let taken = |secret: &Secret, given: bool| {
+        secret.is_locked()
+            && (!cfg!(windows) || secret.is_out_of_dumps())
+            && (!given || in_secret_memory(at(secret)))
+    };
     // What marks the pages at these addresses, and how many of them are still there.
     #[cfg(target_os = "linux")]
     let marks = |addresses: &[usize]| -> Vec<std::ops::Range<usize>> {
@@ -271,9 +326,10 @@ fn a_locked_page_let_go_serves_the_next_small_secret_wiped() {
     let _given_back = lockable_bytes();
     let mut first = Secret::with_capacity(100);
     first.push(&[7; 100]).unwrap();
-    if !first.is_locked() {
-        println!("    (the system locks no page here: none is kept)");
-        return;
+    let mut given = in_secret_memory(at(&first));
+    if !taken(&first, given) {
+        part_not_checked("a page kept: the cache takes no page of this process's first secret");
+        return None;
     }
     let page = at(&first);
     #[cfg(any(target_os = "linux", windows))]
@@ -297,6 +353,7 @@ fn a_locked_page_let_go_serves_the_next_small_secret_wiped() {
     let mut closed = ClosedSecret::preferring_lock(8);
     closed.push(b"public").unwrap();
     let others = [at(&larger), closed.read(<[u8]>::as_ptr).addr()];
+    given |= others.iter().any(|&address| in_secret_memory(address));
     assert!(!others.contains(&page));
     #[cfg(any(target_os = "linux", windows))]
     let others = marks(&others);
@@ -319,21 +376,38 @@ fn a_locked_page_let_go_serves_the_next_small_secret_wiped() {
         })
         .collect();
     let addresses: HashSet<usize> = many.iter().map(at).collect();
-    // Only a page the cache takes is kept, at most 16: one locked, and on Windows left out of
-    // error reports; a lock limit that holds fewer pages keeps fewer.
-    let locked = many
+    given |= addresses.iter().any(|&address| in_secret_memory(address));
+    // Only a page the cache takes is kept, at most 16; a lock limit that holds fewer pages keeps
+    // fewer, and a locked page the cache does not take is given back.
+    let locked: Vec<usize> = many
         .iter()
-        .filter(|secret| secret.is_locked() && (!cfg!(windows) || secret.is_out_of_dumps()))
-        .count();
-    let expected = locked.min(16);
-    if expected < 16 {
-        crate::support::not_checked("a cache filled to its 16 pages, under this lock limit");
-    }
+        .filter(|secret| secret.is_locked())
+        .map(at)
+        .collect();
+    let takes: Vec<usize> = many
+        .iter()
+        .filter(|secret| taken(secret, given))
+        .map(at)
+        .collect();
+    let expected = takes.len().min(16);
     #[cfg(any(target_os = "linux", windows))]
-    let kept = marks(&addresses.iter().copied().collect::<Vec<_>>());
+    let (kept, passed_over) = (
+        marks(&addresses.iter().copied().collect::<Vec<_>>()),
+        marks(
+            &locked
+                .iter()
+                .copied()
+                .filter(|address| !takes.contains(address))
+                .collect::<Vec<_>>(),
+        ),
+    );
     drop(many);
     #[cfg(any(target_os = "linux", windows))]
-    assert_eq!(left(&kept), expected, "{locked} of 20 were locked");
+    {
+        let counts = format!("{} of 20 locked, {} taken", locked.len(), takes.len());
+        assert_eq!(left(&kept), expected, "{counts}");
+        assert_eq!(left(&passed_over), 0, "{counts}");
+    }
     let next: Vec<Secret> = (0..20).map(|_| Secret::zeroed(8)).collect();
     let reused = next.iter().filter(|secret| addresses.contains(&at(secret)));
     assert!(reused.count() >= expected);
@@ -342,6 +416,19 @@ fn a_locked_page_let_go_serves_the_next_small_secret_wiped() {
     let _given_back = lockable_bytes();
     #[cfg(any(target_os = "linux", windows))]
     assert_eq!(left(&kept), 0);
+    Some((locked.len(), takes.len()))
+}
+
+/// Says that a part of the check now running was not made here: a role says it on its standard
+/// error, which the check that started it reads.
+#[cfg(any(unix, windows))]
+fn part_not_checked(part: &str) {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os(linux::ROLE).is_some() {
+        eprintln!("{}{part}", support::NOT_CHECKED);
+        return;
+    }
+    support::not_checked(part);
 }
 
 /// How a child ended.
@@ -641,15 +728,19 @@ mod linux {
 
     /// The `unwound` role, with no lock allowed: a reading that ends at its input's end counts
     /// nothing among the buffers held unlocked, nor does an unwind that comes later; a reader that
-    /// unwinds, or fails, may have written part of what it read, and counts its buffer once.
+    /// unwinds, or fails, may have written part of what it read, and counts its buffer once. Each
+    /// unwind throws [`Thrown`], so that another panic fails the check. A sanitizer whose `mlock`
+    /// locks nothing cannot run it: it is left out by name there (docs/audits/TARGETS.md).
     pub(super) fn only_the_readers_own_unwind_counts() {
+        /// What the reader and the later unwind throw.
+        struct Thrown;
         struct Unwinding;
         impl std::io::Read for Unwinding {
             fn read(&mut self, room: &mut [u8]) -> std::io::Result<usize> {
                 if let Some(first) = room.first_mut() {
                     *first = 1;
                 }
-                std::panic::resume_unwind(Box::new(()))
+                std::panic::resume_unwind(Box::new(Thrown))
             }
         }
         struct Failing;
@@ -667,18 +758,28 @@ mod linux {
         };
         // SAFETY: setrlimit reads the struct, which lives for the call.
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &none) }, 0);
+        let thrown = |unwound: Result<(), Box<dyn std::any::Any + Send>>| {
+            unwound.is_err_and(|payload| payload.is::<Thrown>())
+        };
         let buffers = || protect::unlocked_counts().buffers;
         let before = buffers();
-        let later = std::panic::catch_unwind(|| {
-            let empty = Secret::read_from(std::io::empty(), 8, &[]).unwrap();
-            assert!(!empty.is_locked() && empty.as_bytes().is_empty());
-            std::panic::resume_unwind(Box::new(()));
-        });
-        assert!(later.is_err());
+        let empty = Secret::read_from(std::io::empty(), 8, &[]).unwrap();
+        assert!(!empty.is_locked() && empty.as_bytes().is_empty());
+        assert_eq!(buffers(), before, "an end of input");
+        let later = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _held = empty;
+            std::panic::resume_unwind(Box::new(Thrown));
+        }));
+        assert!(thrown(later), "the later unwind");
         assert_eq!(buffers(), before, "an end of input and a later unwind");
-        assert!(std::panic::catch_unwind(|| Secret::read_from(Unwinding, 8, &[])).is_err());
+        let unwound = std::panic::catch_unwind(|| Secret::read_from(Unwinding, 8, &[]).map(drop));
+        assert!(thrown(unwound.map(drop)), "the reader's unwind");
         assert_eq!(buffers(), before + 1, "a reader that unwinds");
-        assert!(Secret::read_from(Failing, 8, &[]).is_err());
+        let failed = Secret::read_from(Failing, 8, &[]).map(drop);
+        assert_eq!(
+            failed.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::PermissionDenied)
+        );
         assert_eq!(buffers(), before + 2, "a reader that fails");
     }
 
@@ -1116,6 +1217,145 @@ mod linux {
         }
     }
 
+    /// Whether the byte at `address` lies in secret memory.
+    pub(super) fn in_secret_memory(address: usize) -> bool {
+        mappings().iter().any(|mapping| {
+            mapping.range.contains(&address) && mapping.name.starts_with("/secretmem")
+        })
+    }
+
+    /// The `cache` role: [`super::small_secrets_take_kept_pages`] in a process whose own secrets
+    /// alone tell whether it has had secret memory.
+    pub(super) fn small_secrets_take_kept_pages() {
+        super::cache_filled(super::small_secrets_take_kept_pages());
+    }
+
+    /// The `cache-mixed` role: under a lock limit of four pages, or the hard limit where it is
+    /// lower, which a kernel that charges secret memory apart from locked pages fills with both,
+    /// the cache keeps the pages of secret memory and gives the ordinary locked ones back.
+    #[allow(
+        clippy::useless_conversion,
+        reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ARM"
+    )]
+    pub(super) fn the_cache_keeps_no_lesser_page() {
+        if may_lock_without_limit() {
+            crate::support::skip_role("the process may lock memory without limit (CAP_IPC_LOCK)");
+        }
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes the struct, which lives for the call.
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) };
+        assert_eq!(read, 0);
+        // A process may lower its hard limit, not raise it.
+        let four = u64::try_from(4 * super::page_size()).unwrap();
+        let lowered = u64::from(limit.rlim_max).min(four);
+        limit.rlim_cur = lowered.try_into().unwrap();
+        limit.rlim_max = lowered.try_into().unwrap();
+        // SAFETY: setrlimit reads the struct, which lives for the call.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) }, 0);
+        let counts = super::small_secrets_take_kept_pages();
+        if counts.is_some_and(|(locked, taken)| locked == taken) {
+            eprintln!(
+                "{}a locked page the cache gives back: this kernel gives no secret memory, charges \
+                 it and locked pages to one limit, or other processes of this user hold it",
+                crate::support::NOT_CHECKED
+            );
+        }
+    }
+
+    /// The `lock-retry` role. Its first secret comes after a thread, so it gets no secret memory,
+    /// and every page of a secret counts against the lock limit as any lock does. With the limit
+    /// full of kept pages, a lock the system refuses gives them back and holds on its second
+    /// attempt; with the limit full of live secrets and nothing kept, it is refused; and strict
+    /// work that requires a lock under a limit of nothing does not run.
+    #[allow(
+        clippy::useless_conversion,
+        reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ARM"
+    )]
+    pub(super) fn a_refused_lock_takes_the_room_kept_pages_held() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        if may_lock_without_limit() {
+            crate::support::skip_role("the process may lock memory without limit (CAP_IPC_LOCK)");
+        }
+        let page = super::page_size();
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes the struct, which lives for the call.
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) };
+        assert_eq!(read, 0);
+        let sixteen = u64::try_from(16 * page).unwrap();
+        if u64::from(limit.rlim_max) < sixteen {
+            crate::support::skip_role("the hard lock limit holds fewer than 16 pages");
+        }
+        let set_limit = |bytes: u64| {
+            let limit = libc::rlimit {
+                rlim_cur: bytes.try_into().unwrap(),
+                rlim_max: bytes.try_into().unwrap(),
+            };
+            // SAFETY: setrlimit reads the struct, which lives for the call.
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) }, 0);
+        };
+        // A thread before the first secret: the process takes no secret memory.
+        let (stop, parked) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let _ = parked.recv();
+        });
+        set_limit(sixteen);
+        let small = || {
+            let mut secret = Secret::with_capacity(8);
+            secret.push(b"public").unwrap();
+            secret
+        };
+        let secrets: Vec<Secret> = (0..16).map(|_| small()).collect();
+        assert!(secrets.iter().all(Secret::is_locked));
+        assert!(
+            secrets
+                .iter()
+                .all(|secret| !mapping_of(secret).name.starts_with("/secretmem"))
+        );
+        let ranges: Vec<Range<usize>> = secrets
+            .iter()
+            .map(|secret| mapping_of(secret).range)
+            .collect();
+        let left = || {
+            mappings()
+                .iter()
+                .filter(|mapping| ranges.contains(&mapping.range))
+                .count()
+        };
+        drop(secrets);
+        assert_eq!(left(), 16, "the cache keeps the 16 pages, locked");
+        let area = WorkArea::locked(page).unwrap();
+        assert!(area.is_locked());
+        assert_eq!(left(), 0, "the refused lock gave the kept pages back");
+        drop(area);
+        let live: Vec<Secret> = (0..16).map(|_| small()).collect();
+        assert!(live.iter().all(Secret::is_locked));
+        assert_eq!(WorkArea::locked(page).err(), Some(SecretError::NotLocked));
+        drop(live);
+        set_limit(0);
+        let ran = AtomicBool::new(false);
+        let refused = protect::strict(&[protect::Guarantee::Locked], 64 << 10, || {
+            ran.store(true, Ordering::Release);
+        });
+        assert!(
+            matches!(
+                refused,
+                Err(protect::StrictError::NotGuaranteed(
+                    protect::Guarantee::Locked
+                ))
+            ),
+            "{refused:?}"
+        );
+        assert!(!ran.load(Ordering::Acquire));
+        drop(stop);
+        thread.join().unwrap();
+    }
+
     /// The mapping a secret lies in; its name is `/secretmem` for secret memory.
     fn mapping_of(secret: &Secret) -> Mapping {
         let address = secret.as_bytes().as_ptr() as usize;
@@ -1208,6 +1448,13 @@ mod linux {
         if !secret_memory {
             crate::support::skip_role(
                 "This kernel gives no secret memory: the gate is not checked.",
+            );
+        }
+        // The sample and the last secret lie in secret memory, which the lock limit holds; the
+        // sample's first secret raised the soft limit to the hard one.
+        if super::lock_limit() < u64::try_from(2 * super::page_size()).unwrap() {
+            crate::support::skip_role(
+                "The lock limit holds fewer than two pages: the gate is not checked.",
             );
         }
         let fork = || {
@@ -1422,9 +1669,9 @@ mod linux {
         crate::support::role_ended("child", output.status, &output.stderr);
     }
 
-    /// The `raised` role: with the soft lock limit at nothing and the hard one above a few pages,
+    /// The `raised` role: with the soft lock limit at nothing and the hard one at two pages or more,
     /// the process's first secret raises the soft one to the hard one and is locked, and so is a
-    /// work area after it.
+    /// work area of a page after it.
     #[allow(
         clippy::useless_conversion,
         reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ARM"
@@ -1437,8 +1684,8 @@ mod linux {
         // SAFETY: getrlimit writes the struct, which lives for the call.
         let read = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) };
         assert_eq!(read, 0);
-        if u64::from(limit.rlim_max) < 64 << 10 {
-            crate::support::skip_role("the hard lock limit holds less than 64 KiB");
+        if u64::from(limit.rlim_max) < u64::try_from(2 * super::page_size()).unwrap() {
+            crate::support::skip_role("the hard lock limit holds fewer than two pages");
         }
         let hard = u64::from(limit.rlim_max);
         limit.rlim_cur = 0;
