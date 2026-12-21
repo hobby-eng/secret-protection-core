@@ -27,8 +27,9 @@ impl WritableFolder {
         self.0.path()
     }
 
-    /// Whether only this user can reach it and its label holds: false on a drive that keeps no
-    /// access lists.
+    /// Whether only this user could reach it and its label held when it was made: false on a
+    /// drive that keeps no access lists. The answer does not change later; isolation reads the
+    /// access list and label again before it grants the folder.
     pub fn is_private(&self) -> bool {
         self.0.is_private()
     }

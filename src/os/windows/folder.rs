@@ -727,11 +727,13 @@ mod tests {
         std::fs::remove_dir_all(&path).unwrap();
     }
 
-    /// A folder whose access list someone widened after it was made is no longer granted.
+    /// A folder whose access list someone widened after it was made is no longer granted, while
+    /// `is_private` keeps telling what held at its making.
     #[test]
     fn a_folder_widened_after_its_making_is_not_new() {
         let path = std::env::temp_dir().join(format!("spc-widened-{}", std::process::id()));
         let folder = Folder::create(&path).unwrap();
+        assert!(folder.is_private());
         assert!(folder.still_new());
         let widened = std::process::Command::new("icacls")
             .arg(&path)
@@ -739,6 +741,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(widened.status.success(), "{widened:?}");
+        assert!(folder.is_private());
         assert!(!folder.still_new());
         drop(folder);
         std::fs::remove_dir_all(&path).unwrap();
