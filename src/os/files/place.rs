@@ -60,7 +60,10 @@ pub(crate) struct Left {
     path: PathBuf,
 }
 
-/// Opens `name` in the folder `dir` with `flags`, closed on `exec`; a new file gets mode 0600.
+/// Opens `name` in the folder `dir` with `flags`, closed on `exec`, at a number above standard
+/// error, so that a standard stream the caller closed stays closed and nothing written there goes
+/// into what the save makes; a new file gets mode 0600. A file this call made, with `O_EXCL`,
+/// is removed again where its descriptor cannot be moved.
 fn open_at(dir: libc::c_int, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     let mode: libc::c_uint = 0o600;
     // SAFETY: a C string that lives for the call; the mode is read only with O_CREAT.
@@ -69,7 +72,16 @@ fn open_at(dir: libc::c_int, name: &CStr, flags: libc::c_int) -> io::Result<File
         return Err(io::Error::last_os_error());
     }
     // SAFETY: a descriptor the call just opened, which nothing else owns.
-    Ok(File::from(unsafe { OwnedFd::from_raw_fd(raw) }))
+    let opened = unsafe { OwnedFd::from_raw_fd(raw) };
+    super::super::above_streams(opened)
+        .map(File::from)
+        .inspect_err(|_| {
+            let made = libc::O_CREAT | libc::O_EXCL;
+            if flags & made == made {
+                // SAFETY: a C string that lives for the call; removes the file made above.
+                unsafe { libc::unlinkat(dir, name.as_ptr(), 0) };
+            }
+        })
 }
 
 /// How a name is held to be looked at: on Linux by its place alone, which reads nothing.
@@ -182,8 +194,9 @@ fn clear_errno() {
 /// The names in the folder `folder` but `.` and `..`, read through a copy of its descriptor; an
 /// error where the reading fails before its end, as an incomplete list would mislead.
 fn entries(folder: &File) -> io::Result<Vec<CString>> {
-    // SAFETY: fcntl takes integers; the copy is the stream's below, which closes it.
-    let copy = unsafe { libc::fcntl(folder.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    // SAFETY: fcntl takes integers; the copy, above standard error as every descriptor of a save,
+    // is the stream's below, which closes it.
+    let copy = unsafe { libc::fcntl(folder.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
     if copy < 0 {
         return Err(io::Error::last_os_error());
     }

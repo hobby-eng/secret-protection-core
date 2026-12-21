@@ -131,7 +131,9 @@ pub(crate) fn rename_new(_from: &Path, _to: &Path) -> io::Result<()> {
 
 /// A new file at `path`, for writing, that only this user may open: mode 0600 on Unix, on
 /// Windows an access list that allows this user alone. Refused with `AlreadyExists` where
-/// something is there, a link included.
+/// something is there, a link included. On Unix its descriptor lies above standard error, so
+/// that a standard stream the caller closed stays closed and what is written there, as a
+/// diagnostic, never goes into the file.
 #[cfg(unix)]
 pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -140,6 +142,13 @@ pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
         .create_new(true)
         .mode(0o600)
         .open(path)?;
+    let file = match super::above_streams(file.into()) {
+        Ok(above) => std::fs::File::from(above),
+        Err(error) => {
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
+    };
     match file.metadata() {
         Ok(made) if own_alone(&made, 0o600) && !past_the_mode(&file) => Ok(file),
         made => {
@@ -155,7 +164,8 @@ pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
 pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().mode(0o700).create(path)?;
-    let opened = std::fs::File::open(path);
+    let opened = std::fs::File::open(path)
+        .and_then(|folder| super::above_streams(folder.into()).map(std::fs::File::from));
     let past = match &opened {
         Ok(folder) => past_the_mode(folder),
         Err(_) => true,

@@ -122,6 +122,8 @@ pub(crate) use linux::{attaching_restricted, in_first_user_namespace, one_thread
 pub(crate) use linux::{enter_for_window, enter_granting, evidence, shared_mappings};
 #[cfg(any(unix, windows))]
 pub(crate) use typed::Typed;
+#[cfg(unix)]
+pub(crate) use unix::above_streams;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) use unix::data_and_address_limits;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]

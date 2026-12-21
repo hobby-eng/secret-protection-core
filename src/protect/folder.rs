@@ -176,8 +176,9 @@ fn open_at(directory: RawFd, name: &[u8], flags: libc::c_int) -> io::Result<Owne
     if opened < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: a new descriptor, owned once here.
-    Ok(unsafe { OwnedFd::from_raw_fd(opened) })
+    // SAFETY: a new descriptor, owned once here; it is held above standard error, so that a
+    // standard stream the caller closed stays closed.
+    crate::os::above_streams(unsafe { OwnedFd::from_raw_fd(opened) })
 }
 
 /// The entry `name` in `parent`, not followed if it is a link.

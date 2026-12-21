@@ -1028,7 +1028,7 @@ fn read_input_byte(input: libc::c_int, byte: &mut u8) -> io::Result<bool> {
 /// `end` at a number above standard error, so that a standard stream the caller closed stays
 /// closed and moving one pipe to 0 or 1 in a child cannot overwrite another first: a descriptor
 /// takes the lowest free number, which may be 0, 1 or 2.
-pub(super) fn above_streams(end: OwnedFd) -> io::Result<OwnedFd> {
+pub(crate) fn above_streams(end: OwnedFd) -> io::Result<OwnedFd> {
     if end.as_raw_fd() > 2 {
         return Ok(end);
     }

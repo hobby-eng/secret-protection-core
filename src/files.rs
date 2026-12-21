@@ -156,7 +156,8 @@ fn one_name(name: &OsStr) -> io::Result<&OsStr> {
 
 /// A new file at `path`, for writing, that only this user may open: mode 0600 on Unix, on
 /// Windows an access list that allows this user alone. `AlreadyExists` where something is there,
-/// a link included.
+/// a link included. On Unix its descriptor lies above standard error, so that a standard stream
+/// the caller closed stays closed and nothing written there goes into the file.
 pub fn new_private_file(path: &Path) -> io::Result<File> {
     crate::os::private_file(path)
 }
