@@ -67,5 +67,11 @@ Reports keep the paths of the day they were written: an `AUD-NNN-<date>.md` repo
 | [AUD-059](0.4.1.md#aud-059) | [0.4.1](0.4.1.md) | 2026-12-07 | `0023b7a` | INCOMPLETE | All 4 fixed |
 | [AUD-060](0.5.0.md#aud-060) | [0.5.0](0.5.0.md) | 2026-12-16 | `85881f7` | FAIL | One Medium fixed in `2a53fdc`, its dispatched run passed |
 | [AUD-061](0.5.0.md#aud-061) | [0.5.0](0.5.0.md) | 2026-12-17 | `2a53fdc` | FAIL | One Medium withdrawn |
+| [AUD-062](0.5.0.md#aud-062) | [0.5.0](0.5.0.md) | 2026-12-20 | `3c64399` | STOPPED | No findings |
+| [AUD-063](0.5.0.md#aud-063) | [0.5.0](0.5.0.md) | 2026-12-20 | `3c64399` | FAIL | All 27 fixed and verified |
+| [AUD-064](0.5.0.md#aud-064) | [0.5.0](0.5.0.md) | 2026-12-20 | `3c64399` | FAIL | All 11 fixed and verified |
+| [AUD-065](0.5.0.md#aud-065) | [0.5.0](0.5.0.md) | 2026-12-21 | `3c64399` | FAIL | All 8 fixed and verified |
+| [AUD-066](0.5.0.md#aud-066) | [0.5.0](0.5.0.md) | 2026-12-21 | `f526680` | FAIL | All 5 fixed and verified |
+| [AUD-067](0.5.0.md#aud-067) | [0.5.0](0.5.0.md) | 2026-12-21 | `6a852d5` | FAIL | All 6 fixed and verified |
 
 Each record's register gives finding IDs, fix commits and verification; the 0.1.0 and 0.2.0 records also list corrections to older reports. The [native CI run of 0.1.1](https://github.com/hobby-eng/secret-protection-core/actions/runs/43745920704) covered Linux x86-64, Linux ARM64, macOS and Windows. The [native CI run of 0.2.0](https://github.com/hobby-eng/secret-protection-core/actions/runs/45691047894) covered them at `ccec213`, after the fixes of what the first native runs found: [Native verification of 0.2.0](0.2.0.md#native-verification-of-020). The [native CI run of 0.5.0](https://github.com/hobby-eng/secret-protection-core/actions/runs/50167303177) covered every runner of the matrix at `c22b902`, after the fixes of what the first native runs found: [Native verification of 0.5.0](0.5.0.md#native-verification-of-050).
