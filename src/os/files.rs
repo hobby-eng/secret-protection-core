@@ -180,11 +180,16 @@ pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
 }
 
 /// Whether what was made is this user's, with exactly `mode` for its permissions: a file system
-/// that keeps no Unix modes, as FAT or a share, gives the mount's instead.
+/// that keeps no Unix modes, as FAT or a share, gives the mount's instead. A folder may also have
+/// the set-group-ID bit, which Linux gives every folder made in a folder that has it: it only
+/// gives what is made inside the folder's group, which holds no permission here.
 #[cfg(unix)]
 fn own_alone(made: &std::fs::Metadata, mode: u32) -> bool {
+    /// S_ISGID of sys/stat.h.
+    const SET_GROUP_ID: u32 = 0o2000;
+    let inherited = if made.is_dir() { SET_GROUP_ID } else { 0 };
     // SAFETY: geteuid takes nothing and answers.
-    made.mode() & 0o7777 == mode && made.uid() == unsafe { libc::geteuid() }
+    made.mode() & 0o7777 & !inherited == mode && made.uid() == unsafe { libc::geteuid() }
 }
 
 /// Whether something lets others past the mode: on macOS an access list that allows anything to

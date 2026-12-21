@@ -615,6 +615,37 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// In a folder with the set-group-ID bit, which Linux passes on to every folder made in it, a
+    /// private folder and both saves are made, private, as in the same folder without the bit.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_with_the_set_group_id_bit_takes_private_folders_and_saves() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("set-group-id");
+        for parent_mode in [0o2700, 0o700] {
+            let parent = root.join(format!("{parent_mode:o}"));
+            fs::create_dir(&parent).unwrap();
+            fs::set_permissions(&parent, fs::Permissions::from_mode(parent_mode)).unwrap();
+            let folder = parent.join("folder");
+            new_private_folder(&folder).unwrap();
+            assert_eq!(
+                fs::metadata(&folder).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            publish_new_file(&parent.join("saved"), |file| file.write_all(b"public")).unwrap();
+            publish_new_folder(&parent.join("export"), |staging| {
+                staging.new_folder("inner")?;
+                staging.new_file("a")?.write_all(b"one")
+            })
+            .unwrap();
+            for made in [parent.join("saved"), parent.join("export").join("a")] {
+                let mode = fs::metadata(&made).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600, "{}", made.display());
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     /// A writer names one file or folder at a time: a path, `.`, `..` or an empty name is
     /// refused, and nothing is made for it.
     #[test]

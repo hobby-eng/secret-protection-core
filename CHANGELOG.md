@@ -22,6 +22,7 @@
 - On Linux the checks of tracers, of the thread count and of the shadow stack read the status files as bytes, so a thread name that the kernel cut inside a character no longer leaves them `Unknown`; the mapping census reads a path that is not UTF-8 too, with U+FFFD for its bytes that are not.
 - `available_memory` passes over a control-group file that opens but cannot be read, as one that does not open: a limit whose use cannot be read leaves no room, where the whole hierarchy was dropped.
 - `restart_without_swap` starts the program again only where the file at its path is the one running, by device and inode: not a file put in its place since, nor one that merely ends in ` (deleted)`, the name Linux gives a deleted program.
+- On Linux and Android `new_private_folder`, the saves and `StagedFolder::new_folder` make their folders in a folder with the set-group-ID bit too, which each folder made there takes from it and which grants nothing: they refused such a folder as not private.
 
 ### New features
 
