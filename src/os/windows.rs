@@ -1605,6 +1605,9 @@ impl HeldStack {
         };
         // SAFETY: VirtualLock only changes how Windows keeps the committed pages of this stack.
         let lock = || unsafe { VirtualLock(address.cast(), held.bytes) } != 0;
+        // A test may refuse the lock here, to see the retry on this very code.
+        #[cfg(test)]
+        let lock = || super::kept::stack_locks::lock(lock);
         // Kept pages hold part of the working set, given back for a lock it refused.
         held.locked = super::kept::retried(lock, super::kept::clear);
         if let Some(address) = NonNull::new(address) {

@@ -102,6 +102,52 @@ pub(super) fn retried(mut lock: impl FnMut() -> bool, clear: impl FnOnce() -> bo
     lock() || clear() && lock()
 }
 
+/// In tests, the lock of a protected stack, refused here as a test asks, with every answer it
+/// got: a test sees the retry on the very code that locks a stack.
+#[cfg(test)]
+pub(super) mod stack_locks {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Mutex, PoisonError};
+
+    static WATCHED: AtomicBool = AtomicBool::new(false);
+    static REFUSALS: AtomicUsize = AtomicUsize::new(0);
+    static ANSWERS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
+    /// Watches the next locks of protected stacks, the first `refusals` of them refused here.
+    pub(in crate::os) fn watch(refusals: usize) {
+        ANSWERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        REFUSALS.store(refusals, Ordering::SeqCst);
+        WATCHED.store(true, Ordering::SeqCst);
+    }
+
+    /// The answers the watched locks got, in turn; the watch ends.
+    pub(in crate::os) fn answers() -> Vec<bool> {
+        WATCHED.store(false, Ordering::SeqCst);
+        std::mem::take(&mut *ANSWERS.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// A protected stack's lock: what `system` answers, unless a watch has a refusal left.
+    pub(in crate::os) fn lock(system: impl FnOnce() -> bool) -> bool {
+        if !WATCHED.load(Ordering::SeqCst) {
+            return system();
+        }
+        let refused = REFUSALS
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        let answer = !refused && system();
+        ANSWERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(answer);
+        answer
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{clear, kept, retried};
@@ -154,8 +200,16 @@ mod tests {
     /// process of its own.
     const ALONE: &str = "SECRET_PROTECTION_CORE_KEPT_ALONE";
 
+    /// The line by which that process tells how many pages its cache held.
+    const HELD: &str = "kept pages: ";
+
+    /// The line by which it tells that a stack's retry was seen, with the cache full or empty.
+    const STACK_SEEN: &str = "stack retry seen: ";
+
     /// Kept pages belong to the whole process, so the check with a full cache runs in a process
-    /// of its own, where no other test takes or gives one meanwhile.
+    /// of its own, where no other test takes or gives one meanwhile. Where the lock limit leaves
+    /// room for them, all 16 must have been kept and both stacks' retries seen: fewer pages check
+    /// the retry only in part, none not at all.
     #[test]
     fn a_full_cache_gives_its_pages_back_in_a_process_of_its_own() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -164,6 +218,7 @@ mod tests {
                 "--exact",
                 "--ignored",
                 "--test-threads=1",
+                "--nocapture",
             ])
             .env(ALONE, "1")
             .output()
@@ -174,40 +229,63 @@ mod tests {
             "{said}{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let held: usize = said
+            .lines()
+            .find_map(|line| line.split_once(HELD).map(|(_, held)| held))
+            .and_then(|held| held.parse().ok())
+            .unwrap_or_else(|| panic!("{said}"));
+        let seen = said
+            .lines()
+            .filter(|line| line.contains(STACK_SEEN))
+            .count();
+        if room_for_all() {
+            assert_eq!((held, seen), (super::MOST, 2), "{said}");
+        }
+    }
+
+    /// Whether the lock limit leaves room for a full cache and a stack: a mebibyte at least, or
+    /// no limit on the systems where a lock of this process's is all it takes. iOS cannot tell.
+    fn room_for_all() -> bool {
+        match crate::lockable_bytes() {
+            Some(room) => room >= 1 << 20,
+            None => cfg!(any(target_os = "linux", target_os = "macos", windows)),
+        }
     }
 
     /// With the cache full, a first refusal, made here, gives the kept pages back, and the
-    /// system's own lock that follows holds; with it empty, that refusal is the only attempt.
+    /// system's own lock that follows holds; with it empty, that refusal is the only attempt. The
+    /// same holds for the lock of a protected stack, refused here on the code that locks it. The
+    /// pages go back to the system, as what the process holds locked tells.
     #[test]
     #[ignore = "run in a process of its own by the check above"]
+    #[expect(
+        clippy::print_stdout,
+        reason = "the parent reads what was kept from the output"
+    )]
     fn a_full_cache_gives_its_pages_back_for_a_refused_lock() {
         if std::env::var_os(ALONE).is_none() {
             return;
         }
-        let secrets: Vec<crate::Secret> = (0..16)
-            .map(|_| {
-                let mut secret = crate::Secret::with_capacity(8);
-                secret.push(b"public").unwrap();
-                secret
-            })
-            .collect();
-        let locked = secrets.iter().filter(|secret| secret.is_locked()).count();
-        drop(secrets);
-        let held = kept().map_or(0, |kept| kept.len());
-        assert!(held > 0 || locked == 0, "{locked} locked, none kept");
-        if held == 0 {
-            return;
+        let before = held_locked();
+        let held = filled();
+        println!("{HELD}{held}");
+        // One whole page of a heap buffer: a page of the lock limit, and no more.
+        let page = super::super::page_size();
+        let buffer = vec![0_u8; 2 * page];
+        let offset = buffer.as_ptr().align_offset(page);
+        let one = &buffer[offset..offset + page];
+        assert_eq!((one.as_ptr().addr() % page, one.len()), (0, page));
+        if held > 0 {
+            let tried = Cell::new(0);
+            let lock = || {
+                tried.set(tried.get() + 1);
+                tried.get() > 1 && system_lock(one)
+            };
+            assert!(retried(lock, clear));
+            assert_eq!(tried.get(), 2);
+            assert_eq!(kept_now(), 0);
+            system_unlock(one);
         }
-        let page = vec![0_u8; super::super::page_size()];
-        let tried = Cell::new(0);
-        let lock = || {
-            tried.set(tried.get() + 1);
-            tried.get() > 1 && system_lock(&page)
-        };
-        assert!(retried(lock, clear));
-        assert_eq!(tried.get(), 2);
-        assert_eq!(kept().map_or(usize::MAX, |kept| kept.len()), 0);
-        system_unlock(&page);
         let tried = Cell::new(0);
         let refused = || {
             tried.set(tried.get() + 1);
@@ -215,6 +293,83 @@ mod tests {
         };
         assert!(!retried(refused, clear));
         assert_eq!(tried.get(), 1);
+        let held = filled();
+        stack_refused_once(held, "full");
+        clear();
+        stack_refused_once(0, "empty");
+        assert_eq!(held_locked(), before);
+    }
+
+    /// Fills the cache from empty with the pages of 16 secrets let go: it then holds exactly
+    /// those that `fit` takes, which it tells.
+    fn filled() -> usize {
+        clear();
+        let pages: Vec<super::Pages> = (0..super::MOST).map(|_| super::Pages::new(8)).collect();
+        let fitting = pages.iter().filter(|pages| super::fit(pages)).count();
+        drop(pages);
+        let held = kept_now();
+        assert_eq!(held, fitting);
+        held
+    }
+
+    fn kept_now() -> usize {
+        kept().map_or(usize::MAX, |kept| kept.len())
+    }
+
+    /// A protected stack whose first lock is refused here. With `held` pages kept, they go back
+    /// and the lock is tried once more, whose answer the stack reports; with none, the refusal is
+    /// the only attempt, and the stack counts as unlocked.
+    #[expect(
+        clippy::print_stdout,
+        reason = "the parent reads what was seen from the output"
+    )]
+    fn stack_refused_once(held: usize, cache: &str) {
+        let stacks = crate::unlocked_counts().stacks;
+        super::stack_locks::watch(1);
+        let run = crate::run_on_protected_stack(64 << 10, crate::StackProperties::default(), || {});
+        let answers = super::stack_locks::answers();
+        let run = run.unwrap();
+        // Only a stack the lock limit could not hold alone is not asked to be locked.
+        if answers.is_empty() {
+            return println!("stack retry not seen, cache {cache}: no lock asked");
+        }
+        assert_eq!(answers.len(), if held > 0 { 2 } else { 1 }, "{answers:?}");
+        assert!(!answers[0]);
+        assert_eq!(Some(&run.properties.locked), answers.last());
+        assert_eq!(kept_now(), 0);
+        let unlocked = usize::from(!run.properties.locked);
+        assert_eq!(
+            crate::unlocked_counts().stacks,
+            stacks.wrapping_add(unlocked)
+        );
+        println!("{STACK_SEEN}cache {cache}, answers {answers:?}");
+    }
+
+    /// What the process holds locked, as far as the system tells: `VmLck` on Linux and Android,
+    /// the working set's least size on Windows, which each locked buffer raises by its pages.
+    fn held_locked() -> Option<usize> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let status =
+                String::from_utf8_lossy(&std::fs::read("/proc/self/status").ok()?).into_owned();
+            let line = status
+                .lines()
+                .find_map(|line| line.strip_prefix("VmLck:"))?;
+            line.trim().trim_end_matches("kB").trim().parse().ok()
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::{
+                GetCurrentProcess, GetProcessWorkingSetSize,
+            };
+            let (mut least, mut most) = (0, 0);
+            // SAFETY: the pseudo handle needs no closing; the call writes the two locals.
+            let read =
+                unsafe { GetProcessWorkingSetSize(GetCurrentProcess(), &mut least, &mut most) };
+            (read != 0).then_some(least)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+        None
     }
 
     /// The system's lock of the pages `bytes` lies on.

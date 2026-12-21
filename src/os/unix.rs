@@ -137,6 +137,15 @@ impl Pages {
         // SAFETY: mlock only changes how the kernel keeps the pages of the mapping just made; a
         // refusal, such as beyond RLIMIT_MEMLOCK, leaves them as they are.
         let mlock = || unsafe { libc::mlock(start.as_ptr().cast(), bytes) } == 0;
+        // A test may refuse a stack's lock here, to see the retry on this very code.
+        #[cfg(test)]
+        let mlock = || {
+            if matches!(purpose, Purpose::Stack) {
+                super::kept::stack_locks::lock(mlock)
+            } else {
+                mlock()
+            }
+        };
         // Kept pages hold part of the limit, given back for a lock it refused.
         let locked = lock && super::kept::retried(mlock, super::kept::clear);
         let (out_of_dumps, out_of_children) = advise(start, bytes);
