@@ -97,6 +97,32 @@ pub(super) fn a_program_without_streams_starts_workers() {
     assert!(status.success(), "{status}");
 }
 
+/// A program whose SIGPIPE is at its default, as a C program's is, gets an error from a call whose
+/// worker ends while the request is still being written, rather than being ended by the signal:
+/// the `sigpipe-default` role sets it so, sends a request past the worker's limit and past what
+/// the channel holds, and checks.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn a_worker_that_ends_mid_request_leaves_its_parent_running() {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(ROLE, "sigpipe-default")
+        .status()
+        .unwrap();
+    assert!(status.success(), "{status}");
+}
+
+/// The `sigpipe-default` role.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn sigpipe_default() {
+    // SAFETY: sets this process's disposition of SIGPIPE back to the default; no handler runs.
+    let previous = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    assert_ne!(previous, libc::SIG_ERR);
+    let mut worker = Worker::start(Options::new(), &required()).unwrap();
+    // Past the worker's limit, which ends it after the length, and past any channel's buffer.
+    let request = vec![0_u8; 8 << 20];
+    let ended = worker.call(&request, 16);
+    assert!(ended.is_err(), "a request past the limit was answered");
+}
+
 /// TIOCSTI: of linux/ioctls.h, and of sys/ttycom.h on macOS (`_IOW('t', 114, char)`), which
 /// libc 0.2.191 lacks there.
 #[cfg(target_os = "linux")]

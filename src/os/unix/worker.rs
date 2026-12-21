@@ -74,6 +74,8 @@ impl WorkerProcess {
             variables.push(variable("LLVM_PROFILE_FILE", profile.as_bytes())?);
         }
         let (input, to) = channel()?;
+        #[cfg(target_vendor = "apple")]
+        no_sigpipe(&to)?;
         let (from, output) = channel()?;
         let streams = [input, output];
         // Reserve the waiter before creating a child. It remains responsible for reaping
@@ -158,14 +160,13 @@ impl WorkerProcess {
     /// that polls writable takes PIPE_BUF bytes without waiting, as does a socket with the
     /// system's usual buffer, so the data goes in such pieces.
     pub(crate) fn write_all_until(&mut self, data: &[u8], until: Until<'_>) -> io::Result<()> {
-        use std::io::Write;
-        let to = self.to.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        let to = self.to.as_ref().ok_or(io::ErrorKind::BrokenPipe)?;
         if until.unbounded() {
-            return to.write_all(data);
+            return write_all_quietly(to, data);
         }
         for piece in data.chunks(libc::PIPE_BUF) {
             ready(to.as_raw_fd(), libc::POLLOUT, until)?;
-            to.write_all(piece)?;
+            write_all_quietly(to, piece)?;
         }
         Ok(())
     }
@@ -223,6 +224,46 @@ fn ready(descriptor: libc::c_int, events: libc::c_short, until: Until<'_>) -> io
             }
         }
     }
+}
+
+/// Writes all of `data` to the worker's channel. A worker that has ended makes it fail with
+/// `BrokenPipe` and raise no SIGPIPE here, whatever the program set for it: on Linux the channel
+/// is a socket, sent to with `MSG_NOSIGNAL`; on Apple systems its pipe has `F_SETNOSIGPIPE`.
+fn write_all_quietly(to: &File, mut data: &[u8]) -> io::Result<()> {
+    while !data.is_empty() {
+        #[cfg(target_os = "linux")]
+        // SAFETY: send reads `data.len()` bytes of a slice that lives for the call, through a
+        // descriptor of the channel that `to` owns.
+        let sent = unsafe {
+            libc::send(
+                to.as_raw_fd(),
+                data.as_ptr().cast(),
+                data.len(),
+                libc::MSG_NOSIGNAL,
+            )
+        };
+        #[cfg(target_os = "linux")]
+        let sent = usize::try_from(sent).map_err(|_| io::Error::last_os_error());
+        #[cfg(not(target_os = "linux"))]
+        let sent = std::io::Write::write(&mut &*to, data);
+        match sent {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(sent) => data = data.get(sent..).unwrap_or_default(),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Has a write to `to` that finds no reader fail with `EPIPE` alone, without SIGPIPE.
+#[cfg(target_vendor = "apple")]
+fn no_sigpipe(to: &OwnedFd) -> io::Result<()> {
+    // SAFETY: fcntl with F_SETNOSIGPIPE takes a descriptor this process owns and an integer.
+    if unsafe { libc::fcntl(to.as_raw_fd(), libc::F_SETNOSIGPIPE, 1) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// A one-way channel between the parent and its worker: the end that reads and the end that

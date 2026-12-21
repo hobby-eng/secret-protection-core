@@ -23,6 +23,7 @@
 - `available_memory` passes over a control-group file that opens but cannot be read, as one that does not open: a limit whose use cannot be read leaves no room, where the whole hierarchy was dropped.
 - `restart_without_swap` starts the program again only where the file at its path is the one running, by device and inode: not a file put in its place since, nor one that merely ends in ` (deleted)`, the name Linux gives a deleted program.
 - On Linux and Android `new_private_folder`, the saves and `StagedFolder::new_folder` make their folders in a folder with the set-group-ID bit too, which each folder made there takes from it and which grants nothing: they refused such a folder as not private.
+- A worker on Linux or macOS that ends while its parent writes a request gives the call an error, `BrokenPipe`, where it raised SIGPIPE in the parent and ended a program that keeps that signal's default: the parent writes the channel with `MSG_NOSIGNAL` on Linux and with `F_SETNOSIGPIPE` set on macOS.
 
 ### New features
 

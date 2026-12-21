@@ -385,6 +385,8 @@ fn main() {
         #[cfg(unix)]
         Ok("streamless") => return unix::streamless(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Ok("sigpipe-default") => return unix::sigpipe_default(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("on-a-terminal") => return unix::on_a_terminal(),
         _ => {}
     }
@@ -587,6 +589,11 @@ fn main() {
     run(
         "a program whose standard streams are closed starts both kinds of worker",
         unix::a_program_without_streams_starts_workers,
+    );
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    run(
+        "a parent whose SIGPIPE is at its default gets an error when its worker ends mid-request",
+        unix::a_worker_that_ends_mid_request_leaves_its_parent_running,
     );
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     run(
