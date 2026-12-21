@@ -79,6 +79,17 @@ jobs:
           for target in $targets; do
             cargo clippy --locked --all-targets --all-features --target "$target" -- -D warnings
           done
+      # Each target documents other items, so a link that leads nowhere on one of them fails here.
+      - name: Document the host and every target
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --locked --no-deps --all-features
+          targets=$(sed -n 's/^  "\(.*\)",$/\1/p' rust-toolchain.toml)
+          test -n "$targets"
+          for target in $targets; do
+            cargo doc --locked --no-deps --all-features --target "$target"
+          done
       - name: Run the tests
         run: |
           cargo test --locked --no-fail-fast

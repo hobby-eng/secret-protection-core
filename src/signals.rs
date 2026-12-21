@@ -115,9 +115,9 @@ impl StopHandling {
     /// the process. Ctrl+C reaches the handler only where the process takes it: one
     /// that ignores Ctrl+C, as a process started in a new process group does until it calls
     /// `SetConsoleCtrlHandler(NULL, FALSE)`, gets none, and a console whose input mode lacks
-    /// `ENABLE_PROCESSED_INPUT` reads Ctrl+C as a key, as [`crate::read_hidden_line`], which takes
-    /// it as a cancel, and a [`crate::HiddenInput`] opened with [`crate::CtrlC::Key`], which hands
-    /// it to its caller as U+0003, make it while they read. The install changes neither. On Unix
+    /// `ENABLE_PROCESSED_INPUT` reads Ctrl+C as a key, as `read_hidden_line`, which takes it as a
+    /// cancel, and a `HiddenInput` opened with `CtrlC::Key`, which hands it to its caller as
+    /// U+0003, make it while they read. The install changes neither. On Unix
     /// each handler is read back with its flags, and an error names the first that did not take,
     /// after all were tried; Windows lists no console handlers, so there its call's answer is all
     /// that is confirmed. An install that leaves Ctrl+Z alone ([`Suspend::Unhandled`]) leaves what
@@ -178,7 +178,7 @@ pub fn stop_signal() -> Option<StopSignal> {
     StopSignal::of_index(PENDING.load(Ordering::SeqCst).to_le_bytes()[0])
 }
 
-/// Records a Ctrl+C that a reading took as a key ([`crate::CtrlC::Key`]), as the signal would be.
+/// Records a Ctrl+C that a reading took as a key (`CtrlC::Key`), as the signal would be.
 pub fn record_cancel() {
     record(StopSignal::Interrupt);
 }
