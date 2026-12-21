@@ -50,6 +50,7 @@ fn main() {
         Ok("unwound") => return linux::only_the_readers_own_unwind_counts(),
         Ok("cache") => return linux::small_secrets_take_kept_pages(),
         Ok("cache-mixed") => return linux::the_cache_keeps_no_lesser_page(),
+        Ok("kept-ordinary") => return linux::ordinary_pages_are_kept(),
         Ok("lock-retry") => return linux::a_refused_lock_takes_the_room_kept_pages_held(),
         Ok("raised") => return linux::the_first_lock_raises_the_soft_limit(),
         Ok("no-swap") => return linux::restarted_without_swap(),
@@ -167,7 +168,13 @@ fn main() {
     );
     #[cfg(target_os = "linux")]
     run(
-        "a lock refused while kept pages fill the limit holds once they go back, none otherwise",
+        "under a lock limit of 16 pages a process without secret memory keeps its 16 locked pages",
+        || linux::role_ends_well("kept-ordinary"),
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a lock of a work area or a stack refused while kept pages fill the limit holds once they \
+         go back, none otherwise",
         || linux::role_ends_well("lock-retry"),
     );
     #[cfg(unix)]
@@ -1265,21 +1272,36 @@ mod linux {
         }
     }
 
-    /// The `lock-retry` role. Its first secret comes after a thread, so it gets no secret memory,
-    /// and every page of a secret counts against the lock limit as any lock does. With the limit
-    /// full of kept pages, a lock the system refuses gives them back and holds on its second
+    /// The `kept-ordinary` role: a process whose first secret comes after a thread gets no secret
+    /// memory, and under a lock limit of 16 pages its cache keeps the 16 locked ordinary pages of
+    /// small secrets let go. It needs no refusal of the kernel's, so it runs under a sanitizer too.
+    pub(super) fn ordinary_pages_are_kept() {
+        kept_pages_and_refusals(false);
+    }
+
+    /// The `lock-retry` role: the same, and with the limit full of kept pages, a lock the system
+    /// refuses, a work area's or a protected stack's, gives them back and holds on its second
     /// attempt; with the limit full of live secrets and nothing kept, it is refused; and strict
     /// work that requires a lock under a limit of nothing does not run.
+    pub(super) fn a_refused_lock_takes_the_room_kept_pages_held() {
+        kept_pages_and_refusals(true);
+    }
+
     #[allow(
         clippy::useless_conversion,
         reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ARM"
     )]
-    pub(super) fn a_refused_lock_takes_the_room_kept_pages_held() {
+    fn kept_pages_and_refusals(refusals: bool) {
         use std::sync::atomic::{AtomicBool, Ordering};
         if may_lock_without_limit() {
             crate::support::skip_role("the process may lock memory without limit (CAP_IPC_LOCK)");
         }
         let page = super::page_size();
+        // The least protected stack, a page multiple of the system's least, and the limit that
+        // holds it or 16 pages, whichever is more.
+        let stack = libc::PTHREAD_STACK_MIN.max(4 * page).next_multiple_of(page);
+        let sixteen = u64::try_from(16 * page).unwrap();
+        let most = sixteen.max(u64::try_from(stack).unwrap());
         let mut limit = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -1287,14 +1309,18 @@ mod linux {
         // SAFETY: getrlimit writes the struct, which lives for the call.
         let read = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) };
         assert_eq!(read, 0);
-        let sixteen = u64::try_from(16 * page).unwrap();
-        if u64::from(limit.rlim_max) < sixteen {
-            crate::support::skip_role("the hard lock limit holds fewer than 16 pages");
+        if u64::from(limit.rlim_max) < most {
+            crate::support::skip_role(&format!(
+                "the hard lock limit holds fewer than {} pages",
+                most / u64::try_from(page).unwrap()
+            ));
         }
-        let set_limit = |bytes: u64| {
+        // The hard limit once, then the soft one, which the crate raised once before its first
+        // lock, so that it stays as set.
+        let set_limit = |soft: u64, hard: u64| {
             let limit = libc::rlimit {
-                rlim_cur: bytes.try_into().unwrap(),
-                rlim_max: bytes.try_into().unwrap(),
+                rlim_cur: soft.try_into().unwrap(),
+                rlim_max: hard.try_into().unwrap(),
             };
             // SAFETY: setrlimit reads the struct, which lives for the call.
             assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) }, 0);
@@ -1304,40 +1330,79 @@ mod linux {
         let thread = std::thread::spawn(move || {
             let _ = parked.recv();
         });
-        set_limit(sixteen);
+        set_limit(most, most);
+        // The crate raises the soft limit to the hard one once, here, as before its first lock.
+        let _raised = protect::lockable_bytes();
+        set_limit(sixteen, most);
         let small = || {
             let mut secret = Secret::with_capacity(8);
             secret.push(b"public").unwrap();
             secret
         };
-        let secrets: Vec<Secret> = (0..16).map(|_| small()).collect();
-        assert!(secrets.iter().all(Secret::is_locked));
-        assert!(
+        // Sixteen secrets let go, whose pages the cache keeps.
+        let filled = || {
+            let secrets: Vec<Secret> = (0..16).map(|_| small()).collect();
+            assert!(secrets.iter().all(Secret::is_locked));
+            assert!(
+                secrets
+                    .iter()
+                    .all(|secret| !mapping_of(secret).name.starts_with("/secretmem"))
+            );
             secrets
                 .iter()
-                .all(|secret| !mapping_of(secret).name.starts_with("/secretmem"))
-        );
-        let ranges: Vec<Range<usize>> = secrets
-            .iter()
-            .map(|secret| mapping_of(secret).range)
-            .collect();
-        let left = || {
+                .map(|secret| mapping_of(secret).range)
+                .collect::<Vec<Range<usize>>>()
+        };
+        let left = |ranges: &[Range<usize>]| {
             mappings()
                 .iter()
                 .filter(|mapping| ranges.contains(&mapping.range))
                 .count()
         };
-        drop(secrets);
-        assert_eq!(left(), 16, "the cache keeps the 16 pages, locked");
+        let ranges = filled();
+        assert_eq!(left(&ranges), 16, "the cache keeps the 16 pages, locked");
+        if !refusals {
+            drop(stop);
+            thread.join().unwrap();
+            return;
+        }
         let area = WorkArea::locked(page).unwrap();
         assert!(area.is_locked());
-        assert_eq!(left(), 0, "the refused lock gave the kept pages back");
+        assert_eq!(
+            left(&ranges),
+            0,
+            "the refused lock gave the kept pages back"
+        );
         drop(area);
+        // With the limit at the stack's size or 16 pages, the kept pages leave the stack no room
+        // until they go back.
+        set_limit(most, most);
+        let ranges = filled();
+        assert_eq!(left(&ranges), 16);
+        let locked = protect::StackProperties {
+            locked: true,
+            ..protect::StackProperties::default()
+        };
+        let run = protect::run_on_protected_stack(stack, locked, || {}).unwrap();
+        assert!(run.properties.locked);
+        assert_eq!(
+            left(&ranges),
+            0,
+            "the stack's refused lock gave the kept pages back"
+        );
+        set_limit(sixteen, most);
         let live: Vec<Secret> = (0..16).map(|_| small()).collect();
         assert!(live.iter().all(Secret::is_locked));
         assert_eq!(WorkArea::locked(page).err(), Some(SecretError::NotLocked));
+        let unlocked = protect::unlocked_counts().stacks;
+        let refused = protect::run_on_protected_stack(stack, locked, || {});
+        assert!(
+            matches!(refused, Err(protect::StackError::NotProtected(has)) if !has.locked),
+            "{refused:?}"
+        );
+        assert_eq!(protect::unlocked_counts().stacks, unlocked);
         drop(live);
-        set_limit(0);
+        set_limit(0, 0);
         let ran = AtomicBool::new(false);
         let refused = protect::strict(&[protect::Guarantee::Locked], 64 << 10, || {
             ran.store(true, Ordering::Release);

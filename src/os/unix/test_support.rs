@@ -124,13 +124,13 @@ fn waits_when_asked() {
 /// The variable that runs [`a_limit_too_low_asks_for_no_lock`] in a process of its own.
 const LOW_LIMIT: &str = "SPC_TEST_LOW_LOCK_LIMIT";
 
-/// The lock limit is the whole process's, so the check that lowers it runs alone.
-#[test]
-fn a_limit_too_low_asks_for_no_lock_in_a_process_of_its_own() {
+/// Runs the ignored test `name` of this module alone in a process of its own, as the lock limit
+/// it lowers is the whole process's.
+fn alone(name: &str) {
     let (_, module) = module_path!().split_once("::").unwrap();
     let output = std::process::Command::new(crate::own_program().unwrap())
         .args([
-            &format!("{module}::a_limit_too_low_asks_for_no_lock"),
+            &format!("{module}::{name}"),
             "--exact",
             "--ignored",
             "--test-threads=1",
@@ -146,26 +146,56 @@ fn a_limit_too_low_asks_for_no_lock_in_a_process_of_its_own() {
     );
 }
 
-/// Under a lock limit of nothing, soft and hard, a work area of a page is not locked. Apple's
-/// systems and the BSDs refuse it before any `mlock`, as their limit is read first; Linux and
-/// Android ask the kernel, whose `mlock` refuses.
 #[test]
-#[ignore = "run in a process of its own by the check above"]
-fn a_limit_too_low_asks_for_no_lock() {
-    if std::env::var_os(LOW_LIMIT).is_none() {
-        return;
-    }
+fn a_limit_too_low_asks_for_no_lock_in_a_process_of_its_own() {
+    alone("a_limit_too_low_asks_for_no_lock");
+}
+
+/// Apart from the check above, as it needs the kernel's own refusal, which a sanitizer's `mlock`
+/// does not give.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn the_kernel_refuses_a_work_area_under_a_limit_of_nothing_in_a_process_of_its_own() {
+    alone("the_kernel_refuses_a_work_area_under_a_limit_of_nothing");
+}
+
+/// Sets the lock limit, soft and hard, to nothing.
+fn no_lock_limit() {
     let none = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
     };
     // SAFETY: setrlimit reads the struct, which lives for the call.
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &none) }, 0);
+}
+
+/// Under a lock limit of nothing, soft and hard, a work area of a page asks for no lock on
+/// Apple's systems and the BSDs, which read the limit first, and is not locked there; Linux and
+/// Android ask the kernel, whose `mlock` refuses, as the check below sees.
+#[test]
+#[ignore = "run in a process of its own by the check above"]
+fn a_limit_too_low_asks_for_no_lock() {
+    if std::env::var_os(LOW_LIMIT).is_none() {
+        return;
+    }
+    no_lock_limit();
     let page = super::page_size();
-    assert_eq!(
-        super::lock_asked(page),
-        cfg!(any(target_os = "linux", target_os = "android"))
-    );
-    let area = super::Pages::work_area(page).unwrap();
+    let kernel_asked = cfg!(any(target_os = "linux", target_os = "android"));
+    assert_eq!(super::lock_asked(page), kernel_asked);
+    if !kernel_asked {
+        assert!(!super::Pages::work_area(page).unwrap().locked);
+    }
+}
+
+/// Under a lock limit of nothing the kernel refuses the lock of a work area of a page.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+#[ignore = "run in a process of its own by the check above"]
+fn the_kernel_refuses_a_work_area_under_a_limit_of_nothing() {
+    if std::env::var_os(LOW_LIMIT).is_none() {
+        return;
+    }
+    no_lock_limit();
+    let area = super::Pages::work_area(super::page_size()).unwrap();
     assert!(!area.locked);
 }
