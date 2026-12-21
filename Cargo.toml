@@ -6,6 +6,9 @@ rust-version = "1.100"
 description = "Wipe-on-drop buffers, platform-specific memory protection and isolated worker processes for handling secrets"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/hobby-eng/secret-protection-core"
+# The audit records, their harnesses and evidence stay in the repository: links to them from the
+# packaged guides lead there.
+exclude = ["/docs/audits/"]
 
 [features]
 # Refusals of the system's changes of a buffer's page access, for a program's own tests of what

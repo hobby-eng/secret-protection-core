@@ -12,11 +12,11 @@ For a summary of the crate and its supported targets, see the [library overview]
 
 ## Testing and project records
 
-| Document                                         | What to use it for                                                                      |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| [Test coverage](COVERAGE.md)                     | Read the per-file Linux results or reproduce the measurement for a particular revision. |
-| [Targets and audit notes](audits/TARGETS.md)     | See which targets an audit builds and runs, on which runner, and its fuzzing budgets.   |
-| [Audit reports](audits/README.md)                | Trace a finding to the reviewed source, its fix and the evidence for that fix.          |
-| [Changelog](../CHANGELOG.md)                     | Check which protections and API behavior changed.                                       |
-| [Roadmap](ROADMAP.md)                            | See the planned work.                                                                   |
-| [Third-party notices](../THIRD_PARTY_NOTICES.md) | Look up dependency licenses.                                                            |
+| Document                                                                                                        | What to use it for                                                                      |
+| --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| [Test coverage](COVERAGE.md)                                                                                    | Read the per-file Linux results or reproduce the measurement for a particular revision. |
+| [Targets and audit notes](https://github.com/hobby-eng/secret-protection-core/blob/main/docs/audits/TARGETS.md) | See which targets an audit builds and runs, on which runner, and its fuzzing budgets.   |
+| [Audit reports](https://github.com/hobby-eng/secret-protection-core/blob/main/docs/audits/README.md)            | Trace a finding to the reviewed source, its fix and the evidence for that fix.          |
+| [Changelog](../CHANGELOG.md)                                                                                    | Check which protections and API behavior changed.                                       |
+| [Roadmap](ROADMAP.md)                                                                                           | See the planned work.                                                                   |
+| [Third-party notices](../THIRD_PARTY_NOTICES.md)                                                                | Look up dependency licenses.                                                            |

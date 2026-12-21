@@ -66,7 +66,7 @@ CI runs the tests on Linux x86-64, Linux ARM64, macOS on Apple silicon and on In
 
 ## Security reviews
 
-AI reviewers cross-checked findings about memory protection and worker isolation across multiple revisions, then retested the fixes on the affected platforms. An independent human security audit is still outstanding. [Audit reports and fix history](docs/audits/README.md).
+AI reviewers cross-checked findings about memory protection and worker isolation across multiple revisions, then retested the fixes on the affected platforms. An independent human security audit is still outstanding. [Audit reports and fix history](https://github.com/hobby-eng/secret-protection-core/blob/main/docs/audits/README.md).
 
 ---
 
