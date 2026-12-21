@@ -131,9 +131,9 @@ pub(crate) fn rename_new(_from: &Path, _to: &Path) -> io::Result<()> {
 
 /// A new file at `path`, for writing, that only this user may open: mode 0600 on Unix, on
 /// Windows an access list that allows this user alone. Refused with `AlreadyExists` where
-/// something is there, a link included. On Unix its descriptor lies above standard error, so
-/// that a standard stream the caller closed stays closed and what is written there, as a
-/// diagnostic, never goes into the file.
+/// something is there, a link included. On Unix its descriptor is moved above standard error
+/// right after the open, so that a standard stream the caller closed stays closed and what is
+/// written there later, as a diagnostic, goes nowhere near the file.
 #[cfg(unix)]
 pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;

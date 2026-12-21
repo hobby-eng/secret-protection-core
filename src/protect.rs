@@ -562,10 +562,11 @@ pub struct Isolation {
     pub not_administrator: bool,
     /// The processor guards return addresses, so that a write past a buffer cannot turn a return
     /// into a jump of the attacker's choosing. On Windows on x86-64 the process's shadow stacks
-    /// (CET), as its mitigation policy reads, where the processor has them: a program linked with
-    /// `/CETCOMPAT` (`-C link-arg=/CETCOMPAT` with MSVC's linker) has them from its start, and a
-    /// worker asks for them at its creation, the only time a process can get them; a broken return
-    /// then ends the process in a module so marked, as Windows' own DLLs are. On Windows on ARM64
+    /// (CET), as its mitigation policy reads, on and enforced, not in audit mode: a program linked
+    /// with `/CETCOMPAT` (`-C link-arg=/CETCOMPAT` with MSVC's linker) can have them from its start,
+    /// where the processor has them and the system turns them on, and a worker asks for them at its
+    /// creation, the only time a process can get them; a broken return then ends the process in a
+    /// module so marked, as Windows' own DLLs are. On Windows on ARM64
     /// pointer authentication of return addresses, which Windows 11 turns on for every process on
     /// some machines and for none on others, and which guards only code that signs them, as
     /// Windows' own does and this crate's Rust does not yet (docs/ROADMAP.md); a worker asks for it
