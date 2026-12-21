@@ -112,7 +112,7 @@ mod stack;
 #[cfg(target_os = "linux")]
 pub(crate) use awake::Awake;
 #[cfg(all(fuzzing, target_os = "linux"))]
-pub(crate) use mappings::mapping_header;
+pub(crate) use mappings::{mapping_header, mappings_in};
 #[cfg(all(fuzzing, target_os = "linux"))]
 pub(crate) use stack::check_stack_map;
 pub(crate) use stack::stack_end;

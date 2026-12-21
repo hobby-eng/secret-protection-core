@@ -20,7 +20,7 @@ mod wasm;
 mod windows;
 
 #[cfg(all(fuzzing, target_os = "linux"))]
-pub(crate) use linux::{check_stack_map, mapping_header};
+pub(crate) use linux::{check_stack_map, mapping_header, mappings_in};
 
 /// The reading of a `uid_map`, for its fuzz target.
 #[cfg(all(fuzzing, target_os = "linux"))]

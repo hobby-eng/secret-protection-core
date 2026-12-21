@@ -122,9 +122,16 @@ fn header(line: &str) -> Option<crate::SharedMapping> {
     })
 }
 
+/// A mapping's first line, read as [`shared_mappings`] reads each line of the file.
 #[cfg(all(fuzzing, target_os = "linux"))]
-pub(crate) fn mapping_header(line: &str) -> Option<crate::SharedMapping> {
-    header(line)
+pub(crate) fn mapping_header(line: &[u8]) -> Option<crate::SharedMapping> {
+    header(&String::from_utf8_lossy(line))
+}
+
+/// [`shared_mappings`] from the bytes of an smaps file.
+#[cfg(all(fuzzing, target_os = "linux"))]
+pub(crate) fn mappings_in(bytes: &[u8]) -> Option<Vec<crate::SharedMapping>> {
+    shared_mappings_in(bytes)
 }
 
 #[cfg(test)]
