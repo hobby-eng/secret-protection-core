@@ -480,6 +480,7 @@ pub(super) fn census_role() {
     drop(file);
     std::fs::remove_file(&path).unwrap();
     a_view_made_read_only_is_still_shared();
+    audit_list_rights_count_as_writing();
     censuses_while_a_read_waits_leave_few_threads();
 }
 
@@ -869,4 +870,281 @@ pub(super) fn session_end_role() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// Handles that hold the right to change an object's audit list (`ACCESS_SYSTEM_SECURITY`), with
+/// a right to read to a section, a key, another process, a thread of it and a file, and alone to
+/// the section, the key and the file: the census lists each as writable and stays whole, and the
+/// same objects held with the right to read alone are read-only, a key not listed at all. A
+/// process and a thread held with that right alone cannot be asked whose they are: each is listed
+/// writable and of no known kind, and that census is not whole. Asking for the right needs the
+/// security privilege, which an administrator holds, turned on; where it is not held, the role
+/// says so.
+fn audit_list_rights_count_as_writing() {
+    use secret_protection_core::open_channels;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, FILE_MAP_READ, OpenFileMappingW, PAGE_READWRITE,
+    };
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW,
+    };
+    const ACCESS_SYSTEM_SECURITY: u32 = 0x0100_0000;
+    if !security_privilege_on() {
+        eprintln!(
+            "{}the census of handles that may change an audit list: the security privilege is \
+             not held",
+            crate::support::NOT_CHECKED
+        );
+        return;
+    }
+    let owned = |handle: HANDLE, what: &str| {
+        assert!(
+            !handle.is_null() && handle != INVALID_HANDLE_VALUE,
+            "{what}: {}",
+            std::io::Error::last_os_error()
+        );
+        // SAFETY: a handle just opened, which nothing else owns.
+        unsafe { OwnedHandle::from_raw_handle(handle) }
+    };
+    // The rights to read each kind, and whether a handle with them alone is listed read-only.
+    let name: Vec<u16> = format!("Local\\spc-census-audit-{}", std::process::id())
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    // SAFETY: a new section of one page backed by the paging file, named for the opens below.
+    let section = unsafe {
+        CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            ptr::null(),
+            PAGE_READWRITE,
+            0,
+            4096,
+            name.as_ptr(),
+        )
+    };
+    let _section = owned(section, "the section");
+    // Another process, and one of its threads: the check that started this role, which waits for
+    // it and starts nothing meanwhile.
+    let other = parent_of(std::process::id());
+    let thread = threads_of_process(other)
+        .into_iter()
+        .next()
+        .expect("a thread of the parent process");
+    let path = std::env::current_exe().unwrap();
+    let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let open = |kind: &str, access: u32| -> OwnedHandle {
+        // SAFETY: each call opens an object by its name or number for `access`, inheriting
+        // nothing; a key is a handle too.
+        let handle = unsafe {
+            match kind {
+                "section" => OpenFileMappingW(access, 0, name.as_ptr()),
+                "process" => OpenProcess(access, 0, other),
+                "thread" => OpenThread(access, 0, thread),
+                "file" => CreateFileW(
+                    wide_path.as_ptr(),
+                    access,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    ptr::null_mut(),
+                ),
+                _ => {
+                    let mut key: HKEY = ptr::null_mut();
+                    let opened = RegOpenKeyExW(
+                        HKEY_CURRENT_USER,
+                        windows_sys::core::w!("Software"),
+                        0,
+                        access,
+                        &mut key,
+                    );
+                    if opened == 0 { key } else { ptr::null_mut() }
+                }
+            }
+        };
+        owned(handle, &format!("{kind} for {access:#x}"))
+    };
+    let kinds = [
+        ("section", 0x1 | FILE_MAP_READ),
+        ("key", KEY_QUERY_VALUE),
+        ("process", PROCESS_QUERY_LIMITED_INFORMATION),
+        ("thread", THREAD_QUERY_LIMITED_INFORMATION),
+        ("file", FILE_READ_ATTRIBUTES),
+    ];
+    // The first census: every handle's object can be asked what it is, so it is whole.
+    let mut held = Vec::new();
+    for (kind, read) in kinds {
+        let rights: &[(u32, bool)] = if matches!(kind, "process" | "thread") {
+            &[(read, false), (ACCESS_SYSTEM_SECURITY | read, true)]
+        } else {
+            &[
+                (read, false),
+                (ACCESS_SYSTEM_SECURITY, true),
+                (ACCESS_SYSTEM_SECURITY | read, true),
+            ]
+        };
+        for &(rights, writable) in rights {
+            held.push((kind, rights, writable, open(kind, rights)));
+        }
+    }
+    let listed = |census: &secret_protection_core::OpenChannels, handle: &OwnedHandle| {
+        let number = i32::try_from(handle.as_raw_handle().addr()).unwrap();
+        census
+            .channels
+            .iter()
+            .find(|channel| channel.descriptor == number)
+            .map(|channel| (channel.kind, channel.writable))
+    };
+    let numbers: Vec<String> = held
+        .iter()
+        .map(|(kind, rights, _, handle)| {
+            format!("{} {kind} {rights:#x}", handle.as_raw_handle().addr())
+        })
+        .collect();
+    let census = whole_census(&numbers);
+    for (kind, rights, writable, handle) in &held {
+        let found = listed(&census, handle).map(|(_, writable)| writable);
+        // A key that may not be written is no channel at all.
+        let expected = if *kind == "key" && !writable {
+            None
+        } else {
+            Some(Some(*writable))
+        };
+        assert_eq!(found, expected, "{kind} for {rights:#x}: {census:?}");
+    }
+    // The second: a process and a thread held with the audit right alone, which asks nothing of
+    // them, are of a process the census cannot name; writable, and the census not whole.
+    let bare = [
+        ("process", open("process", ACCESS_SYSTEM_SECURITY)),
+        ("thread", open("thread", ACCESS_SYSTEM_SECURITY)),
+    ];
+    let census = open_channels().unwrap();
+    assert!(!census.complete, "{census:?}");
+    for (kind, handle) in &bare {
+        assert_eq!(
+            listed(&census, handle),
+            Some((secret_protection_core::ChannelKind::Unknown, Some(true))),
+            "{kind} for the audit right alone: {census:?}"
+        );
+    }
+    drop(bare);
+    for (kind, _, _, handle) in held {
+        if kind == "key" {
+            // SAFETY: a key this role opened, closed once; the owner forgets it.
+            unsafe { RegCloseKey(handle.as_raw_handle().cast()) };
+            std::mem::forget(handle);
+        }
+    }
+}
+
+/// A whole census. A handle that another part of the process opens and closes while a census
+/// lists it leaves that census incomplete, so it is taken again, five times at most; failing that,
+/// the check fails with the `held` handles it named, by number, kind and rights.
+fn whole_census(held: &[String]) -> secret_protection_core::OpenChannels {
+    (0..5)
+        .map(|_| {
+            let census = secret_protection_core::open_channels().unwrap();
+            if !census.complete {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            census
+        })
+        .find(|census| census.complete)
+        .unwrap_or_else(|| {
+            panic!(
+                "no whole census in five, this check's handles {held:?}: {:?}",
+                secret_protection_core::open_channels()
+            )
+        })
+}
+
+/// The number of the process that started the process numbered `id`, from a snapshot.
+fn parent_of(id: u32) -> u32 {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    // SAFETY: a snapshot of the system's processes, closed below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    assert_ne!(snapshot, INVALID_HANDLE_VALUE);
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut parent = None;
+    // SAFETY: the snapshot is open and `entry` holds its own size.
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    while more && parent.is_none() {
+        if entry.th32ProcessID == id {
+            parent = Some(entry.th32ParentProcessID);
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    // SAFETY: closes the snapshot made above, once.
+    unsafe { CloseHandle(snapshot) };
+    parent.expect("this process in the snapshot")
+}
+
+/// Turns on the security privilege in this process's token, and whether the token holds it.
+fn security_privilege_on() -> bool {
+    use windows_sys::Win32::Security::{SE_PRIVILEGE_ENABLED, SE_SECURITY_NAME};
+    let mut token = ptr::null_mut();
+    // SAFETY: opens the token of this process to change its privileges; closed below.
+    let opened =
+        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token) };
+    assert_ne!(opened, 0);
+    let mut privileges = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        Privileges: [LUID_AND_ATTRIBUTES {
+            Luid: LUID::default(),
+            Attributes: SE_PRIVILEGE_ENABLED,
+        }],
+    };
+    // SAFETY: the name is NUL-terminated; the call writes the privilege's number.
+    let found = unsafe {
+        LookupPrivilegeValueW(
+            ptr::null(),
+            SE_SECURITY_NAME,
+            &mut privileges.Privileges[0].Luid,
+        )
+    };
+    // SAFETY: the list lives for the call, which is asked for no earlier state.
+    let adjusted = found != 0
+        && unsafe {
+            AdjustTokenPrivileges(token, 0, &privileges, 0, ptr::null_mut(), ptr::null_mut())
+        } != 0;
+    // SAFETY: reads this thread's last error, which AdjustTokenPrivileges set.
+    let error = unsafe { GetLastError() };
+    // SAFETY: closes the token opened above, once.
+    unsafe { CloseHandle(token) };
+    adjusted && error == ERROR_SUCCESS
+}
+
+/// The numbers of the threads of the process numbered `id`, from a snapshot.
+fn threads_of_process(id: u32) -> Vec<u32> {
+    // SAFETY: a snapshot of the system's threads, closed below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    assert_ne!(snapshot, INVALID_HANDLE_VALUE);
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let mut threads = Vec::new();
+    // SAFETY: the snapshot is open and `entry` holds its own size.
+    let mut more = unsafe { Thread32First(snapshot, &mut entry) } != 0;
+    while more {
+        if entry.th32OwnerProcessID == id {
+            threads.push(entry.th32ThreadID);
+        }
+        // SAFETY: as above.
+        more = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
+    }
+    // SAFETY: closes the snapshot made above, once.
+    unsafe { CloseHandle(snapshot) };
+    threads
 }

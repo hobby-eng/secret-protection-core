@@ -121,6 +121,12 @@ const UNITS_AT_A_TIME: usize = 256;
 /// that stack is the protected one, which has every guarantee the work requires, and no copy of
 /// the text goes to the heap. A part never ends between the two halves of a surrogate pair.
 fn write_text(output: HANDLE, text: &str) -> io::Result<()> {
+    in_parts(text, |part| write_wide(output, part))
+}
+
+/// Gives `text` to `write` as UTF-16, [`UNITS_AT_A_TIME`] units at a time, from the wiped buffer
+/// on the caller's stack that [`write_text`] names; the first error ends it.
+fn in_parts(text: &str, mut write: impl FnMut(&[u16]) -> io::Result<()>) -> io::Result<()> {
     let mut units = zeroize::Zeroizing::new([0_u16; UNITS_AT_A_TIME]);
     let mut encoded = text.encode_utf16();
     let mut held = None;
@@ -144,7 +150,7 @@ fn write_text(output: HANDLE, text: &str) -> io::Result<()> {
             held = Some(last);
             filled -= 1;
         }
-        write_wide(output, units.get(..filled).unwrap_or_default())?;
+        write(units.get(..filled).unwrap_or_default())?;
     }
 }
 
@@ -415,41 +421,26 @@ impl HiddenTerminal {
     /// is called are all looked at, whatever the time, so that a key typed already is found by a
     /// first look with no time to wait; those that come after count against the time.
     pub(crate) fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
-        if self.ctrl_c_kept && !cancelled(self.lease) {
+        let lease = self.lease;
+        if self.ctrl_c_kept && !cancelled(lease) {
             return Ok(true);
         }
-        let deadline = Instant::now().checked_add(wait);
-        let mut waiting = records_waiting(self.input.as_raw_handle());
-        loop {
-            if cancelled(self.lease) {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            match self.key_waiting(64)? {
-                Some(true) => return Ok(true),
-                // More input to look at: the time and the mark come first, once the records
-                // waiting at the call are looked at.
-                None => {
-                    waiting = waiting.saturating_sub(64);
-                    if waiting == 0 && deadline.is_some_and(|end| Instant::now() >= end) {
-                        return Ok(false);
-                    }
-                    continue;
+        let input = self.input.as_raw_handle();
+        let waiting = records_waiting(input);
+        looks_within(
+            wait,
+            waiting,
+            || cancelled(lease),
+            |budget| self.key_waiting(budget),
+            |slice| {
+                let milliseconds = u32::try_from(slice.as_millis().max(1)).unwrap_or(100);
+                // SAFETY: waits on the console input handle of this process.
+                match unsafe { WaitForSingleObject(input, milliseconds) } {
+                    WAIT_OBJECT_0 | WAIT_TIMEOUT => Ok(()),
+                    _ => Err(io::Error::last_os_error()),
                 }
-                Some(false) => {}
-            }
-            let left = deadline.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
-            if left.is_zero() {
-                return Ok(false);
-            }
-            // Waits of 100 ms at most, so that a restore by a console handler ends the wait soon.
-            let slice = left.min(Duration::from_millis(100));
-            let milliseconds = u32::try_from(slice.as_millis().max(1)).unwrap_or(100);
-            // SAFETY: waits on the console input handle of this process.
-            match unsafe { WaitForSingleObject(self.input.as_raw_handle(), milliseconds) } {
-                WAIT_OBJECT_0 | WAIT_TIMEOUT => {}
-                _ => return Err(io::Error::last_os_error()),
-            }
-        }
+            },
+        )
     }
 
     /// Whether the first input waiting is a key pressed that types a character, input before it
@@ -694,6 +685,46 @@ fn ctrl_c_waiting(input: HANDLE) -> bool {
         looked_at += read;
     }
     seen
+}
+
+/// The looks of [`HiddenTerminal::key_within`], with the console's calls given: `waiting` records
+/// waited when it was called, `cancelled` tells a console handler's restore, `look` looks at the
+/// records waiting, 64 at most, as `key_waiting` does, and `wait_for_input` waits up to the time
+/// it is given. The records waiting at the call are all looked at, whatever the time; those that
+/// come after count against it.
+fn looks_within(
+    wait: Duration,
+    waiting: u32,
+    mut cancelled: impl FnMut() -> bool,
+    mut look: impl FnMut(usize) -> io::Result<Option<bool>>,
+    mut wait_for_input: impl FnMut(Duration) -> io::Result<()>,
+) -> io::Result<bool> {
+    let deadline = Instant::now().checked_add(wait);
+    let mut waiting = waiting;
+    loop {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        match look(64)? {
+            Some(true) => return Ok(true),
+            // More input to look at: the time and the mark come first, once the records waiting
+            // at the call are looked at.
+            None => {
+                waiting = waiting.saturating_sub(64);
+                if waiting == 0 && deadline.is_some_and(|end| Instant::now() >= end) {
+                    return Ok(false);
+                }
+                continue;
+            }
+            Some(false) => {}
+        }
+        let left = deadline.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
+        if left.is_zero() {
+            return Ok(false);
+        }
+        // Waits of 100 ms at most, so that a restore by a console handler ends the wait soon.
+        wait_for_input(left.min(Duration::from_millis(100)))?;
+    }
 }
 
 /// How many input records wait in the console's queue; none where it does not tell.
@@ -1229,6 +1260,91 @@ fn write_wide(output: HANDLE, wide: &[u16]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A text goes out in parts of 256 UTF-16 units at most, whole and in order, and no part ends
+    /// between the two halves of a surrogate pair, wherever the pair falls; an error of a part
+    /// ends the writing there.
+    #[test]
+    fn a_text_goes_out_in_parts_that_keep_pairs_whole() {
+        for before in [0, 1, 254, 255, 256, 257, 511, 512, 1000] {
+            let text = format!("{}\u{1f511}{}", "a".repeat(before), "\u{1f512}".repeat(300));
+            let mut parts: Vec<Vec<u16>> = Vec::new();
+            in_parts(&text, |part| {
+                parts.push(part.to_vec());
+                Ok(())
+            })
+            .unwrap();
+            assert!(
+                parts
+                    .iter()
+                    .all(|part| !part.is_empty() && part.len() <= UNITS_AT_A_TIME),
+                "{before}"
+            );
+            assert!(
+                parts.iter().all(|part| String::from_utf16(part).is_ok()),
+                "{before}"
+            );
+            assert_eq!(parts.concat(), text.encode_utf16().collect::<Vec<_>>());
+        }
+        let mut calls = 0;
+        let failed = in_parts(&"a".repeat(600), |_| {
+            calls += 1;
+            Err(io::ErrorKind::BrokenPipe.into())
+        });
+        assert_eq!(
+            failed.map_err(|error| error.kind()),
+            Err(io::ErrorKind::BrokenPipe)
+        );
+        assert_eq!(calls, 1);
+    }
+
+    /// A look with no time to wait takes the records waiting when it began, 64 at a time, and no
+    /// more, though 64 others come at every turn: it answers after as many looks as those records
+    /// fill, and finds a key among them.
+    #[test]
+    fn a_look_without_time_ends_however_many_records_come() {
+        use std::cell::Cell;
+        for (waiting, key) in [
+            (0, None),
+            (1, None),
+            (63, None),
+            (64, None),
+            (65, None),
+            (130, None),
+            (2000, None),
+            (65, Some(64)),
+            (130, Some(100)),
+            (2000, Some(1999)),
+        ] {
+            let (looks, taken) = (Cell::new(0_usize), Cell::new(0_usize));
+            let found = looks_within(
+                Duration::ZERO,
+                waiting,
+                || false,
+                |budget| {
+                    looks.set(looks.get() + 1);
+                    let first = taken.get();
+                    taken.set(first + budget);
+                    // The key where it lies among the records; around it a queue that never
+                    // empties, as 64 records come at every turn.
+                    Ok(key
+                        .is_some_and(|at| (first..first + budget).contains(&at))
+                        .then_some(true))
+                },
+                |_| panic!("no time to wait"),
+            )
+            .unwrap();
+            assert_eq!(found, key.is_some(), "{waiting}, {key:?}");
+            let most = usize::try_from(waiting.div_ceil(64).max(1)).unwrap();
+            let expected = key.map_or(most, |at| at / 64 + 1);
+            assert_eq!(looks.get(), expected, "{waiting}, {key:?}");
+        }
+        let cancelled = looks_within(Duration::ZERO, 2000, || true, |_| Ok(None), |_| Ok(()));
+        assert_eq!(
+            cancelled.map_err(|error| error.kind()),
+            Err(io::ErrorKind::Interrupted)
+        );
+    }
 
     /// A pipe is no console screen buffer and gives no size.
     #[test]

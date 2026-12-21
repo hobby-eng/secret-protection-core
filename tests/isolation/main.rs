@@ -112,6 +112,10 @@ fn main() {
         Ok("session-end") => windows::session_end_role(),
         #[cfg(windows)]
         Ok("console-keys") => console::console_keys_role(),
+        #[cfg(windows)]
+        Ok("console-closing") => console::console_closing_role(),
+        #[cfg(windows)]
+        Ok("console-unlockable") => console::console_unlockable_role(),
         #[cfg(unix)]
         Ok("stop-signals") => stopping::stop_signals_role(),
         #[cfg(unix)]
@@ -134,6 +138,8 @@ fn main() {
         Ok("writer") => writer(),
         #[cfg(unix)]
         Ok("unread-writer") => unread_writer(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Ok(role) if streams::ROLES.contains(&role) => streams::closed_streams_role(role),
         #[cfg(unix)]
         Ok("inherited") => inherited::inherited_role(),
         #[cfg(unix)]
@@ -346,6 +352,21 @@ fn roles_of_0_5_0() {
     run(
         "a memory limit past 64 GiB reaches the system whole",
         a_memory_limit_past_64_gib_reaches_the_system_whole,
+    );
+    #[cfg(windows)]
+    run(
+        "a console closing while the private screen writes to it ends the writing soon",
+        console::a_console_closing_during_a_write_ends_it,
+    );
+    #[cfg(windows)]
+    run(
+        "strict work on a stack Windows does not lock writes nothing to a console",
+        console::strict_work_without_a_lock_writes_nothing,
+    );
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    run(
+        "a save with a standard stream closed keeps it closed, its writer's failure and unwind too",
+        || streams::ROLES.into_iter().for_each(role_ends_well),
     );
 }
 
@@ -1295,6 +1316,8 @@ mod linux;
 mod screen;
 #[cfg(unix)]
 mod stopping;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod streams;
 #[cfg(unix)]
 mod terminal;
 

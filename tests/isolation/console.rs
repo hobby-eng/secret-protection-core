@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use std::{mem, ptr};
 
 use secret_protection_core::{
-    CtrlC, HiddenInput, LineEnd, PrivateScreen, SecretLine, StopHandling, StopSignal,
-    TerminalState, on_stop_signal, read_hidden_line, stop_signal, write_secret_to_stderr,
+    CtrlC, Guarantee, HiddenInput, LineEnd, PrivateScreen, SecretLine, StopHandling, StopSignal,
+    StrictError, TerminalState, on_stop_signal, read_hidden_line, stop_signal, strict,
+    write_secret_to_stderr,
 };
 use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
@@ -24,8 +25,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Console::{
     COORD, CTRL_BREAK_EVENT, ClosePseudoConsole, CreatePseudoConsole, ENABLE_ECHO_INPUT,
-    ENABLE_LINE_INPUT, GenerateConsoleCtrlEvent, GetConsoleMode, GetNumberOfConsoleInputEvents,
-    HPCON, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode, SetStdHandle,
+    ENABLE_LINE_INPUT, FlushConsoleInputBuffer, GenerateConsoleCtrlEvent, GetConsoleMode,
+    GetNumberOfConsoleInputEvents, HPCON, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    SetConsoleMode, SetStdHandle,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
@@ -47,6 +49,14 @@ pub(crate) fn hidden_readings_take_the_keys_typed_on_a_console() {
     console.type_after("[state]", "the rest of a paste");
     let (code, shown) = console.end();
     assert_eq!(code, 0, "the role failed; the console showed:\n{shown}");
+    // The two writers' characters beyond the first 65,536 came whole, each after 255 units.
+    for written in ['\u{1f511}', '\u{1f512}'] {
+        assert!(shown.contains(written), "no {written:?} shown:\n{shown}");
+    }
+    assert!(
+        !shown.contains('\u{fffd}'),
+        "a broken character shown:\n{shown}"
+    );
     for typed in ["public", "wordz", "abc", "\u{1f600}"] {
         assert!(
             !shown.contains(typed),
@@ -102,7 +112,59 @@ pub(crate) fn console_keys_role() {
             }
         }
     }
+    // Releases that keep coming while such a look runs: it looks at those waiting when it was
+    // called, so it ends, and finds a character among them.
+    // A look can end within one time slice of the other thread: then no release came while it
+    // ran, and the look is tried again with a new queue, five times at most. A wrong answer fails
+    // at once.
+    for typed in [Some('y'), None] {
+        let mut came = 0;
+        for _ in 0..5 {
+            put_keys(input, 200, typed);
+            let found;
+            (found, came) = with_records_coming(input, || keys.key_within(Duration::ZERO).unwrap());
+            assert_eq!(found, typed.is_some(), "{typed:?}");
+            if let Some(typed) = typed {
+                assert_eq!(keys.next_char().unwrap(), Some(typed));
+            }
+            // SAFETY: the console input handle of this role.
+            assert_ne!(unsafe { FlushConsoleInputBuffer(input) }, 0);
+            if came > 0 {
+                break;
+            }
+        }
+        assert!(
+            came > 0,
+            "no release came while a look ran, in five tries, {typed:?}"
+        );
+    }
     keys.restore().unwrap();
+    assert_eq!(mode(), before);
+    // A Ctrl+C typed before an opening, behind more records than one look takes, is the first key,
+    // and the rest waiting then is dropped.
+    put_keys(input, 70, Some('\u{3}'));
+    put_keys(input, 1, Some('z'));
+    let mut keys = HiddenInput::open(CtrlC::Key).unwrap();
+    assert_eq!(keys.next_char().unwrap(), Some('\u{3}'));
+    assert!(!keys.key_within(Duration::ZERO).unwrap());
+    // Both writers take a text whose 256th UTF-16 unit is the first half of a character beyond the
+    // first 65,536: a part of 256 units ends before that half, and the console shows it whole.
+    keys.write(&format!("{}\u{1f511}", "k".repeat(255)))
+        .unwrap();
+    keys.restore().unwrap();
+    let screen = PrivateScreen::enter().unwrap();
+    screen
+        .write(&format!("{}\u{1f512}", "s".repeat(255)))
+        .unwrap();
+    screen.leave().unwrap();
+    assert_eq!(mode(), before);
+    // In strict work the writers and the look at the keys waiting copy what they hold only into the
+    // work's own locked stack: they work there, the look at an opening included.
+    let number = input.addr();
+    let ran = strict(&[Guarantee::Locked], 256 << 10, move || {
+        writers_and_look(number)
+    });
+    assert!(matches!(ran, Ok(Ok(()))), "{ran:?}");
     assert_eq!(mode(), before);
     // A step that ends with the console switched and keys typed and unread: both go.
     let state = TerminalState::save().unwrap();
@@ -161,8 +223,6 @@ pub(crate) fn console_keys_role() {
     );
 }
 
-/// Makes the console this process is attached to its standard input, output and error, whatever
-/// handles it started with, and returns the input.
 /// Puts `releases` key releases into the console's input, then a press of `typed` where one is
 /// given, as keys typed ahead of a look come.
 fn put_keys(input: HANDLE, releases: usize, typed: Option<char>) {
@@ -193,6 +253,173 @@ fn put_keys(input: HANDLE, releases: usize, typed: Option<char>) {
     assert_eq!(usize::try_from(written).unwrap(), records.len());
 }
 
+/// What `look` gives while another thread puts key releases into the console's input, 64 at a
+/// time, from the moment both are ready until `look` is done, and how many puts went in while it
+/// ran. The putting stops however `look` ends, and a look not done in 10 seconds ends the role.
+fn with_records_coming<T>(input: HANDLE, look: impl FnOnce() -> T) -> (T, usize) {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    /// Stops the putting when dropped, on an unwind too.
+    struct Stop<'a>(&'a AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let done = AtomicBool::new(false);
+    let puts = AtomicUsize::new(0);
+    let ready = std::sync::Barrier::new(2);
+    // A handle is a number of this process's, the same on every thread.
+    let input = input.addr();
+    let (looked, finished) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            if finished.recv_timeout(Duration::from_secs(10))
+                == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            {
+                eprintln!("a look with no time to wait did not end in 10 seconds");
+                std::process::exit(5);
+            }
+        });
+        // A pause between puts, as a person's keys come, so that the console still answers the
+        // look: puts without one held the console for longer than the watchdog's time.
+        let putting = scope.spawn(|| {
+            ready.wait();
+            while !done.load(Ordering::Acquire) {
+                put_keys(ptr::without_provenance_mut(input), 64, None);
+                puts.fetch_add(1, Ordering::AcqRel);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        let stop = Stop(&done);
+        ready.wait();
+        let before = puts.load(Ordering::Acquire);
+        let answer = look();
+        let came = puts.load(Ordering::Acquire) - before;
+        drop(stop);
+        drop(looked);
+        putting.join().unwrap();
+        (answer, came)
+    })
+}
+
+/// Both writers, and the look at the keys waiting at an opening, each once: a Ctrl+C typed
+/// before the opening behind 70 releases on the console input `input` is the first key.
+fn writers_and_look(input: usize) -> std::io::Result<()> {
+    put_keys(ptr::without_provenance_mut(input), 70, Some('\u{3}'));
+    let mut keys = HiddenInput::open(CtrlC::Key)?;
+    let first = keys.next_char()?;
+    if first != Some('\u{3}') {
+        return Err(std::io::Error::other(format!(
+            "the first key was {first:?}"
+        )));
+    }
+    keys.write("[strict keys]")?;
+    keys.restore()?;
+    let screen = PrivateScreen::enter()?;
+    screen.write("[strict screen]")?;
+    screen.leave()
+}
+
+/// A console that closes while the private screen writes to it, as a window closed by its user,
+/// once part of that write shows: the write fails and the role leaves its screen and ends with 0,
+/// or Windows ends the process for the close (`STATUS_CONTROL_C_EXIT`), within 30 seconds either
+/// way; which of the two it was is said.
+pub(crate) fn a_console_closing_during_a_write_ends_it() {
+    let mut console = OnConsole::start("console-closing");
+    // A row of 100, shorter than the console is wide, which its output shows whole.
+    console.type_after(&"c".repeat(100), "");
+    let (code, shown) = console.close_while_running();
+    match code {
+        Some(0) => println!("    (the write failed, and the role left its screen)"),
+        Some(0xC000_013A) => println!("    (Windows ended the role for the console's close)"),
+        _ => panic!("the role ended with {code:x?}; the console showed:\n{shown}"),
+    }
+}
+
+/// The `console-closing` role: writes through the private screen, a mebibyte of units at a time,
+/// until a write fails, then leaves the screen and ends with 0; with 3 once a minute went by.
+pub(crate) fn console_closing_role() {
+    let _input = take_the_console();
+    let screen = PrivateScreen::enter().unwrap();
+    let text = "c".repeat(1 << 20);
+    let until = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < until {
+        if screen.write(&text).is_err() {
+            // The console is gone: the leave can write nothing, and puts back what it holds.
+            let _ = screen.leave();
+            std::process::exit(0);
+        }
+    }
+    std::process::exit(3);
+}
+
+/// Strict work that requires a locked stack where Windows refuses the lock does not run: neither
+/// writer, nor the look at the keys waiting, copies anything.
+pub(crate) fn strict_work_without_a_lock_writes_nothing() {
+    let console = OnConsole::start("console-unlockable");
+    let (code, shown) = console.end();
+    if code == u32::try_from(crate::support::SKIPPED).unwrap() {
+        return crate::support::skip(
+            "this process may not put itself in a job that limits its working set",
+        );
+    }
+    assert_eq!(code, 0, "the role failed; the console showed:\n{shown}");
+}
+
+/// The `console-unlockable` role: in a job whose working set holds a mebibyte at least and 16 at
+/// most, a lock of 8 MiB is refused, and strict work on a stack of that size with it.
+pub(crate) fn console_unlockable_role() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let input = take_the_console().addr();
+    if !in_a_small_working_set() {
+        std::process::exit(crate::support::SKIPPED);
+    }
+    let ran = AtomicBool::new(false);
+    let refused = strict(&[Guarantee::Locked], 8 << 20, || {
+        ran.store(true, Ordering::Release);
+        writers_and_look(input)
+    });
+    assert!(
+        matches!(refused, Err(StrictError::NotGuaranteed(Guarantee::Locked))),
+        "{refused:?}"
+    );
+    assert!(!ran.load(Ordering::Acquire));
+}
+
+/// Puts this process in a new job whose working set stays between 1 and 16 MiB, which the process
+/// cannot move; whether Windows took it.
+fn in_a_small_working_set() -> bool {
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_WORKINGSET,
+        JOBOBJECT_BASIC_LIMIT_INFORMATION, JobObjectBasicLimitInformation, SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: a new job without a name; its handle stays open for the role's life.
+    let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+    if job.is_null() {
+        return false;
+    }
+    let limits = JOBOBJECT_BASIC_LIMIT_INFORMATION {
+        LimitFlags: JOB_OBJECT_LIMIT_WORKINGSET,
+        MinimumWorkingSetSize: 1 << 20,
+        MaximumWorkingSetSize: 16 << 20,
+        ..Default::default()
+    };
+    // SAFETY: the limits live for the call, of the size given; the job is the one just made, and
+    // the process the pseudo handle of this one.
+    unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectBasicLimitInformation,
+            (&raw const limits).cast(),
+            u32::try_from(mem::size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>()).unwrap(),
+        ) != 0
+            && AssignProcessToJobObject(job, GetCurrentProcess()) != 0
+    }
+}
+
+/// Makes the console this process is attached to its standard input, output and error, whatever
+/// handles it started with, and returns the input.
 fn take_the_console() -> HANDLE {
     let open = |name: &str| {
         let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
@@ -286,6 +513,47 @@ impl OnConsole {
 
     fn text(&self) -> String {
         String::from_utf8_lossy(&self.shown.lock().unwrap()).into_owned()
+    }
+
+    /// Closes the console while the role runs, then waits for the role to end and the close to
+    /// be done, 30 seconds at most for both, and returns the role's exit code, `None` where it did
+    /// not end, and what the console showed.
+    fn close_while_running(self) -> (Option<u32>, String) {
+        let until = Instant::now() + Duration::from_secs(30);
+        let console = self.console;
+        let (closed, closing) = std::sync::mpsc::channel();
+        // A close that waits for the console's clients, as on some Windows, waits on its own
+        // thread.
+        std::thread::spawn(move || {
+            // SAFETY: closes the console made in `start`, once; its pipes then end the reader.
+            unsafe { ClosePseudoConsole(console) };
+            let _ = closed.send(());
+        });
+        let left = || until.saturating_duration_since(Instant::now());
+        let process = self.process.as_raw_handle();
+        let milliseconds = u32::try_from(left().as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: waits on the child's handle, which this value holds.
+        let ended = unsafe { WaitForSingleObject(process, milliseconds) } == WAIT_OBJECT_0;
+        let closed_in_time = closing.recv_timeout(left()).is_ok();
+        let code = if ended {
+            let mut code = 0;
+            // SAFETY: writes the exit code of the ended child into `code`.
+            assert_ne!(unsafe { GetExitCodeProcess(process, &mut code) }, 0);
+            Some(code)
+        } else {
+            // SAFETY: ends the child, whose handle this value holds.
+            unsafe { TerminateProcess(process, 1) };
+            None
+        };
+        // Until the close is done the console's output stays open, and the reader with it.
+        assert!(
+            closed_in_time,
+            "the console did not close within 30 seconds; the role ended with {code:x?}"
+        );
+        drop(self.keys);
+        self.reader.join().unwrap();
+        let shown = String::from_utf8_lossy(&self.shown.lock().unwrap()).into_owned();
+        (code, shown)
     }
 
     /// Waits for the role to end, closes the console, and returns the role's exit code and what

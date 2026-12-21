@@ -736,6 +736,10 @@ impl Drop for Turn {
 struct Container {
     sid: PSID,
     made: bool,
+    /// What Windows answered the creation call, for a test: only `S_OK` shows the profile made
+    /// here.
+    #[cfg(test)]
+    answer: HRESULT,
 }
 
 impl Container {
@@ -746,6 +750,15 @@ impl Container {
         tests::profile_called();
         let (create_profile, derive_sid) = app_container_calls()
             .map_err(|error| named("Windows gave no AppContainer calls", error))?;
+        Self::through(name, create_profile, derive_sid)
+    }
+
+    /// [`Container::of`] through the two calls given, Windows' own or a test's.
+    fn through(
+        name: &str,
+        create_profile: CreateContainerProfile,
+        derive_sid: DeriveSid,
+    ) -> io::Result<Self> {
         let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
         let mut sid = ptr::null_mut();
         // SAFETY: the names are NUL-terminated; the call writes the container's SID into `sid`,
@@ -761,7 +774,12 @@ impl Container {
             )
         };
         if profile >= 0 {
-            return Ok(Self { sid, made: true });
+            return Ok(Self {
+                sid,
+                made: true,
+                #[cfg(test)]
+                answer: profile,
+            });
         }
         if profile != PROFILE_EXISTS {
             return Err(io::Error::other(format!(
@@ -772,7 +790,12 @@ impl Container {
         // SAFETY: as above, for the profile that exists.
         let derived = unsafe { derive_sid(name.as_ptr(), &mut sid) };
         if derived >= 0 {
-            Ok(Self { sid, made: false })
+            Ok(Self {
+                sid,
+                made: false,
+                #[cfg(test)]
+                answer: profile,
+            })
         } else {
             Err(io::Error::other(format!(
                 "Windows gave no SID of the worker's AppContainer: {}",
@@ -1327,6 +1350,257 @@ pub(super) mod tests {
         let error = started.err().expect("a late start");
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
         assert_eq!(PROFILE_CALLS.get(), 0);
+    }
+
+    /// A SID of the null authority, allocated as Windows allocates the profile's, for a stand-in
+    /// call to give back.
+    fn some_sid(out: *mut super::PSID) {
+        use windows_sys::Win32::Security::{AllocateAndInitializeSid, SID_IDENTIFIER_AUTHORITY};
+        let authority = SID_IDENTIFIER_AUTHORITY { Value: [0; 6] };
+        // SAFETY: writes a new SID, which the container frees, into `out`.
+        let made = unsafe { AllocateAndInitializeSid(&authority, 1, 0, 0, 0, 0, 0, 0, 0, 0, out) };
+        assert_ne!(made, 0);
+    }
+
+    thread_local! {
+        /// How many times a stand-in derive call was asked.
+        static DERIVED: Cell<u32> = const { Cell::new(0) };
+    }
+
+    unsafe extern "system" fn makes(
+        _: super::PCWSTR,
+        _: super::PCWSTR,
+        _: super::PCWSTR,
+        _: *const super::SID_AND_ATTRIBUTES,
+        _: u32,
+        sid: *mut super::PSID,
+    ) -> super::HRESULT {
+        some_sid(sid);
+        0
+    }
+
+    unsafe extern "system" fn finds(
+        _: super::PCWSTR,
+        _: super::PCWSTR,
+        _: super::PCWSTR,
+        _: *const super::SID_AND_ATTRIBUTES,
+        _: u32,
+        _: *mut super::PSID,
+    ) -> super::HRESULT {
+        super::PROFILE_EXISTS
+    }
+
+    unsafe extern "system" fn refuses(
+        _: super::PCWSTR,
+        _: super::PCWSTR,
+        _: super::PCWSTR,
+        _: *const super::SID_AND_ATTRIBUTES,
+        _: u32,
+        _: *mut super::PSID,
+    ) -> super::HRESULT {
+        // HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED).
+        0x8007_0005_u32.cast_signed()
+    }
+
+    unsafe extern "system" fn derives(_: super::PCWSTR, sid: *mut super::PSID) -> super::HRESULT {
+        DERIVED.set(DERIVED.get() + 1);
+        some_sid(sid);
+        0
+    }
+
+    unsafe extern "system" fn derives_none(
+        _: super::PCWSTR,
+        _: *mut super::PSID,
+    ) -> super::HRESULT {
+        DERIVED.set(DERIVED.get() + 1);
+        // E_FAIL.
+        0x8000_4005_u32.cast_signed()
+    }
+
+    /// A profile the call makes is this start's, and its SID the call's; one that is there, found
+    /// by its name, is not; a refusal of either call is the start's error, which names it.
+    #[test]
+    fn a_container_tells_whether_its_start_made_the_profile() {
+        let name = "secret-protection-core.stand-in";
+        DERIVED.set(0);
+        let made = super::Container::through(name, makes, derives).unwrap();
+        assert!(made.made && !made.sid.is_null() && made.answer == 0);
+        assert_eq!(
+            made.profile(),
+            "its AppContainer profile made by this start"
+        );
+        assert_eq!(DERIVED.get(), 0);
+        let found = super::Container::through(name, finds, derives).unwrap();
+        assert!(!found.made && !found.sid.is_null() && found.answer == super::PROFILE_EXISTS);
+        assert_eq!(found.profile(), "its AppContainer profile there before");
+        assert_eq!(DERIVED.get(), 1);
+        let underived = super::Container::through(name, finds, derives_none).err();
+        assert_eq!(
+            underived.map(|error| error.to_string()),
+            Some("Windows gave no SID of the worker's AppContainer: 0x80004005".to_owned())
+        );
+        let refused = super::Container::through(name, refuses, derives).err();
+        let refused = refused.map(|error| error.to_string()).unwrap_or_default();
+        assert!(
+            refused.starts_with("Windows made no AppContainer profile for the worker: 0x80070005"),
+            "{refused}"
+        );
+        assert_eq!(DERIVED.get(), 2);
+    }
+
+    /// Deletes the AppContainer profile `name` through userenv.dll from System32.
+    fn delete_profile(name: &str) -> std::io::Result<()> {
+        use windows_sys::Win32::System::LibraryLoader::{
+            GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+        };
+        use windows_sys::core::w;
+        type Delete = unsafe extern "system" fn(super::PCWSTR) -> super::HRESULT;
+        // SAFETY: the name ends with a NUL; the module stays loaded.
+        let module = unsafe {
+            LoadLibraryExW(
+                w!("userenv.dll"),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
+        if module.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: the name ends with a NUL; the address is the call of that name.
+        let delete =
+            unsafe { GetProcAddress(module, c"DeleteAppContainerProfile".as_ptr().cast()) }
+                .ok_or_else(std::io::Error::last_os_error)?;
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: DeleteAppContainerProfile takes one NUL-terminated name, as userenv.h declares.
+        let deleted = unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, Delete>(delete)(
+                name.as_ptr(),
+            )
+        };
+        if deleted >= 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(super::hresult_text(deleted)))
+        }
+    }
+
+    /// Runs `delete` where one of the `answers` that Windows gave the creation calls of a test is
+    /// `S_OK`, which alone shows the profile made there; `None` stands for a start that got no
+    /// container. What the deletion gave, where it ran.
+    fn delete_if_made(
+        answers: &[Option<super::HRESULT>],
+        delete: impl FnOnce() -> std::io::Result<()>,
+    ) -> Option<std::io::Result<()>> {
+        answers.contains(&Some(0)).then(delete)
+    }
+
+    /// A profile is deleted once where a creation call of the test got `S_OK`, a start's later
+    /// error included, and never where the profile was there before, the call was refused, or
+    /// Windows answered another success, which does not say the call made it.
+    #[test]
+    fn only_a_profile_made_here_is_deleted() {
+        let refused = Some(0x8007_0005_u32.cast_signed());
+        for (answers, deletions) in [
+            (&[Some(0)][..], 1),
+            // The start that made it failed after, at its pipe or process; others found it.
+            (&[Some(0), Some(super::PROFILE_EXISTS), None][..], 1),
+            (&[Some(super::PROFILE_EXISTS)][..], 0),
+            (&[refused, None][..], 0),
+            // S_FALSE.
+            (&[Some(1)][..], 0),
+        ] {
+            let calls = Cell::new(0);
+            let deleted = delete_if_made(answers, || {
+                calls.set(calls.get() + 1);
+                Ok(())
+            });
+            assert_eq!(calls.get(), deletions, "{answers:?}");
+            assert_eq!(deleted.is_some(), deletions == 1, "{answers:?}");
+        }
+    }
+
+    /// Ends a suspended process this test made, and waits for it, 10 seconds at most.
+    fn end_suspended(process: &std::os::windows::io::OwnedHandle) -> std::io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
+        let process = process.as_raw_handle().cast();
+        // SAFETY: ends the suspended process this test made, through its own handle.
+        if unsafe { TerminateProcess(process, 1) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: waits on that process's handle, which lives for the call.
+        if unsafe { WaitForSingleObject(process, 10_000) } != WAIT_OBJECT_0 {
+            return Err(std::io::Error::other(
+                "the process did not end in 10 seconds",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The first starts of a program, at the same moment, make its AppContainer profile one at a
+    /// time in their turns, as the profile calls for one name, made together, undo each other:
+    /// one call makes it, as Windows answers, the others find it, and each makes its pipe and its
+    /// process in it, a process kept suspended, then ended and waited for. Each start keeps
+    /// Windows' answer to its creation call as soon as it has it, whatever comes after; the
+    /// profile, of a random name no program has, is deleted only as one of those answers shows it
+    /// this test's.
+    #[test]
+    fn the_first_starts_make_their_profile_in_turn() -> std::io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+        const STARTS: usize = 8;
+        let program = std::env::current_exe()?;
+        let path: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
+        let name = format!("secret-protection-core.test-{:032x}", super::random_u128()?);
+        let together = std::sync::Barrier::new(STARTS);
+        let start = || -> (Option<super::HRESULT>, std::io::Result<()>) {
+            together.wait();
+            let turn = match super::Turn::take(&name, None) {
+                Ok(turn) => turn,
+                Err(error) => return (None, Err(error)),
+            };
+            let container = match super::Container::of(&name) {
+                Ok(container) => container,
+                Err(error) => return (None, Err(error)),
+            };
+            let answer = Some(container.answer);
+            let created = super::listen(&container).and_then(|(_pipe, pipe_name)| {
+                let setting = format!("0,0,{pipe_name},0");
+                container.create(&path, &setting, CREATE_SUSPENDED, None)
+            });
+            drop(turn);
+            (
+                answer,
+                created.and_then(|(process, _thread, _id)| end_suspended(&process)),
+            )
+        };
+        let started: Vec<(Option<super::HRESULT>, std::io::Result<()>)> =
+            std::thread::scope(|scope| {
+                let threads: Vec<_> = (0..STARTS).map(|_| scope.spawn(start)).collect();
+                threads
+                    .into_iter()
+                    .map(|thread| {
+                        thread
+                            .join()
+                            .unwrap_or_else(|_| (None, Err(std::io::Error::other("a panic"))))
+                    })
+                    .collect()
+            });
+        let answers: Vec<Option<super::HRESULT>> =
+            started.iter().map(|(answer, _)| *answer).collect();
+        let deleted = delete_if_made(&answers, || delete_profile(&name));
+        assert!(
+            started.iter().all(|(_, ended)| ended.is_ok()),
+            "{started:?}"
+        );
+        let made = answers.iter().filter(|answer| **answer == Some(0)).count();
+        let found = answers
+            .iter()
+            .filter(|answer| **answer == Some(super::PROFILE_EXISTS))
+            .count();
+        assert_eq!((made, found), (1, STARTS - 1), "{answers:x?}");
+        deleted.unwrap_or_else(|| Err(std::io::Error::other("no start made the profile")))
     }
 
     /// The worker's process and first thread hold their restricted lists before the worker runs
