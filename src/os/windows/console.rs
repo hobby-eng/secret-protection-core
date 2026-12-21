@@ -411,21 +411,26 @@ impl HiddenTerminal {
 
     /// Whether a key that types a character waits, or comes within `wait`; other input, such as
     /// a key let go or the window resized, is read and dropped on the way, 64 records at a time
-    /// between looks at the time and at a console handler's restore.
+    /// between looks at the time and at a console handler's restore. The records waiting when it
+    /// is called are all looked at, whatever the time, so that a key typed already is found by a
+    /// first look with no time to wait; those that come after count against the time.
     pub(crate) fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
         if self.ctrl_c_kept && !cancelled(self.lease) {
             return Ok(true);
         }
         let deadline = Instant::now().checked_add(wait);
+        let mut waiting = records_waiting(self.input.as_raw_handle());
         loop {
             if cancelled(self.lease) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             match self.key_waiting(64)? {
                 Some(true) => return Ok(true),
-                // More input to look at: the time and the mark come first.
+                // More input to look at: the time and the mark come first, once the records
+                // waiting at the call are looked at.
                 None => {
-                    if deadline.is_some_and(|end| Instant::now() >= end) {
+                    waiting = waiting.saturating_sub(64);
+                    if waiting == 0 && deadline.is_some_and(|end| Instant::now() >= end) {
                         return Ok(false);
                     }
                     continue;
@@ -650,9 +655,8 @@ fn ctrl_c_waiting(input: HANDLE) -> bool {
     let mut seen = false;
     let mut looked_at = 0_u32;
     while looked_at < RECORDS_LOOKED_AT {
-        let mut count = 0;
-        // SAFETY: writes the number of records waiting into a local.
-        if unsafe { GetNumberOfConsoleInputEvents(input, &mut count) } == 0 || count == 0 {
+        let count = records_waiting(input);
+        if count == 0 {
             break;
         }
         let asked = count
@@ -690,6 +694,14 @@ fn ctrl_c_waiting(input: HANDLE) -> bool {
         looked_at += read;
     }
     seen
+}
+
+/// How many input records wait in the console's queue; none where it does not tell.
+fn records_waiting(input: HANDLE) -> u32 {
+    let mut count = 0;
+    // SAFETY: writes the number of records waiting into a local.
+    let told = unsafe { GetNumberOfConsoleInputEvents(input, &mut count) } != 0;
+    if told { count } else { 0 }
 }
 
 /// An input record whose bytes are wiped when it goes: the next key looked at is a secret's.

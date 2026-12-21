@@ -90,6 +90,18 @@ pub(crate) fn console_keys_role() {
     assert_eq!(next(), '\u{3}');
     assert_eq!(next(), '\r');
     assert!(!keys.key_within(Duration::from_millis(200)).unwrap());
+    // Key releases waiting before a character, as many as one look takes and around it: a look
+    // with no time to wait finds the character all the same, and none where none follows.
+    for releases in [63, 64, 65, 130] {
+        for typed in [Some('x'), None] {
+            put_keys(input, releases, typed);
+            let found = keys.key_within(Duration::ZERO).unwrap();
+            assert_eq!(found, typed.is_some(), "{releases} releases, {typed:?}");
+            if let Some(typed) = typed {
+                assert_eq!(keys.next_char().unwrap(), Some(typed));
+            }
+        }
+    }
     keys.restore().unwrap();
     assert_eq!(mode(), before);
     // A step that ends with the console switched and keys typed and unread: both go.
@@ -151,6 +163,36 @@ pub(crate) fn console_keys_role() {
 
 /// Makes the console this process is attached to its standard input, output and error, whatever
 /// handles it started with, and returns the input.
+/// Puts `releases` key releases into the console's input, then a press of `typed` where one is
+/// given, as keys typed ahead of a look come.
+fn put_keys(input: HANDLE, releases: usize, typed: Option<char>) {
+    use windows_sys::Win32::System::Console::{INPUT_RECORD, KEY_EVENT, WriteConsoleInputW};
+    let key = |down: bool, unit: u16| {
+        // SAFETY: an all-zero INPUT_RECORD is valid; its key event is filled in below.
+        let mut record: INPUT_RECORD = unsafe { mem::zeroed() };
+        record.EventType = u16::try_from(KEY_EVENT).unwrap();
+        record.Event.KeyEvent.bKeyDown = i32::from(down);
+        record.Event.KeyEvent.wRepeatCount = 1;
+        record.Event.KeyEvent.uChar.UnicodeChar = unit;
+        record
+    };
+    let mut records: Vec<INPUT_RECORD> =
+        (0..releases).map(|_| key(false, u16::from(b'r'))).collect();
+    records.extend(typed.map(|typed| key(true, u16::try_from(u32::from(typed)).unwrap())));
+    let mut written = 0;
+    // SAFETY: the console input handle of this role, and records that live for the call.
+    let put = unsafe {
+        WriteConsoleInputW(
+            input,
+            records.as_ptr(),
+            u32::try_from(records.len()).unwrap(),
+            &mut written,
+        )
+    };
+    assert_ne!(put, 0);
+    assert_eq!(usize::try_from(written).unwrap(), records.len());
+}
+
 fn take_the_console() -> HANDLE {
     let open = |name: &str| {
         let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
