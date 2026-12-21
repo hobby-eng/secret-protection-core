@@ -47,6 +47,7 @@ fn main() {
         Ok("late") => return linux::first_secret_among_threads(),
         Ok("gated") => return linux::a_secret_under_a_fork_handlers_lock(),
         Ok("unwritten") => return linux::buffers_let_go_unwritten(),
+        Ok("unwound") => return linux::only_the_readers_own_unwind_counts(),
         Ok("raised") => return linux::the_first_lock_raises_the_soft_limit(),
         Ok("no-swap") => return linux::restarted_without_swap(),
         Ok("memory") => return linux::tells_available_memory(),
@@ -68,6 +69,11 @@ fn main() {
     run(
         "the first lock raises the soft lock limit to the hard one",
         || linux::role_ends_well("raised"),
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a reading counts as unlocked only what its reader may have written",
+        || linux::role_ends_well("unwound"),
     );
     #[cfg(target_os = "linux")]
     run(
@@ -313,14 +319,24 @@ fn a_locked_page_let_go_serves_the_next_small_secret_wiped() {
         })
         .collect();
     let addresses: HashSet<usize> = many.iter().map(at).collect();
+    // Only a page the cache takes is kept, at most 16: one locked, and on Windows left out of
+    // error reports; a lock limit that holds fewer pages keeps fewer.
+    let locked = many
+        .iter()
+        .filter(|secret| secret.is_locked() && (!cfg!(windows) || secret.is_out_of_dumps()))
+        .count();
+    let expected = locked.min(16);
+    if expected < 16 {
+        crate::support::not_checked("a cache filled to its 16 pages, under this lock limit");
+    }
     #[cfg(any(target_os = "linux", windows))]
     let kept = marks(&addresses.iter().copied().collect::<Vec<_>>());
     drop(many);
     #[cfg(any(target_os = "linux", windows))]
-    assert_eq!(left(&kept), 16);
+    assert_eq!(left(&kept), expected, "{locked} of 20 were locked");
     let next: Vec<Secret> = (0..20).map(|_| Secret::zeroed(8)).collect();
     let reused = next.iter().filter(|secret| addresses.contains(&at(secret)));
-    assert!(reused.count() >= 16);
+    assert!(reused.count() >= expected);
     assert!(next.iter().all(|secret| secret.as_bytes() == [0; 8]));
     drop(next);
     let _given_back = lockable_bytes();
@@ -621,6 +637,49 @@ mod linux {
         for (name, grew) in grown {
             assert!(grew < allowed, "{name}: the peak grew by {grew} KiB");
         }
+    }
+
+    /// The `unwound` role, with no lock allowed: a reading that ends at its input's end counts
+    /// nothing among the buffers held unlocked, nor does an unwind that comes later; a reader that
+    /// unwinds, or fails, may have written part of what it read, and counts its buffer once.
+    pub(super) fn only_the_readers_own_unwind_counts() {
+        struct Unwinding;
+        impl std::io::Read for Unwinding {
+            fn read(&mut self, room: &mut [u8]) -> std::io::Result<usize> {
+                if let Some(first) = room.first_mut() {
+                    *first = 1;
+                }
+                std::panic::resume_unwind(Box::new(()))
+            }
+        }
+        struct Failing;
+        impl std::io::Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }
+        }
+        if may_lock_without_limit() {
+            crate::support::skip_role("the process may lock memory without limit (CAP_IPC_LOCK)");
+        }
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: setrlimit reads the struct, which lives for the call.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &none) }, 0);
+        let buffers = || protect::unlocked_counts().buffers;
+        let before = buffers();
+        let later = std::panic::catch_unwind(|| {
+            let empty = Secret::read_from(std::io::empty(), 8, &[]).unwrap();
+            assert!(!empty.is_locked() && empty.as_bytes().is_empty());
+            std::panic::resume_unwind(Box::new(()));
+        });
+        assert!(later.is_err());
+        assert_eq!(buffers(), before, "an end of input and a later unwind");
+        assert!(std::panic::catch_unwind(|| Secret::read_from(Unwinding, 8, &[])).is_err());
+        assert_eq!(buffers(), before + 1, "a reader that unwinds");
+        assert!(Secret::read_from(Failing, 8, &[]).is_err());
+        assert_eq!(buffers(), before + 2, "a reader that fails");
     }
 
     /// More secrets in secret memory than the 256 this crate once kept track of: none of them is

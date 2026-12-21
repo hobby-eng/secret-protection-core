@@ -39,12 +39,14 @@ impl Secret {
             }
             // A reader may dirty its room and then unwind, return an error or report EOF:
             // the room is wiped in every case. A read that brings bytes counts, and so does one
-            // that fails or unwinds, which the drop counts, as it may have written part of what it
-            // read; an end of input does not.
+            // that fails or unwinds out of the reader, which the drop counts, as it may have
+            // written part of what it read; an end of input does not, nor a later unwind.
             held.written = true;
+            held.reading = true;
             let room = &mut held.pages.as_mut_slice()[held.len..held.capacity];
             let room_bytes = room.len();
             let read = reader.read(room);
+            held.reading = false;
             if !matches!(read, Ok(0)) {
                 held.count_if_unlocked(held.is_locked());
             }
@@ -124,7 +126,7 @@ mod tests {
             }
         }
         let mut empty = Secret::read_from(Dirty, 4, &[]).unwrap();
-        assert!(empty.written && !empty.counted);
+        assert!(empty.written && !empty.counted && !empty.reading);
         empty.push(&[]).unwrap();
         assert!(empty.as_mut_bytes().is_empty() && !empty.counted);
         empty.push(b"x").unwrap();

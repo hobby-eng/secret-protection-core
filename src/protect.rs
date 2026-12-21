@@ -152,6 +152,9 @@ pub struct Secret {
     written: bool,
     /// Whether the buffer is counted among those that held a secret unlocked.
     counted: bool,
+    /// Whether a reader of [`Secret::read_from`] holds the room now: a drop meanwhile is its
+    /// unwind, which counts the buffer, as the reader may have written part of what it read.
+    reading: bool,
 }
 
 impl Secret {
@@ -172,6 +175,7 @@ impl Secret {
             len: 0,
             written: false,
             counted: false,
+            reading: false,
         }
     }
 
@@ -314,8 +318,9 @@ impl Secret {
 
 impl Drop for Secret {
     fn drop(&mut self) {
-        // A reader of `read_from` that unwinds may have written part of a secret into its room.
-        if std::thread::panicking() {
+        // A reader of `read_from` that unwinds may have written part of a secret into its room;
+        // an unwind that comes later, for another reason, counts nothing.
+        if self.reading {
             let locked = self.is_locked();
             self.count_if_unlocked(locked);
         }

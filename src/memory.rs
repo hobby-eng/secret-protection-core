@@ -47,8 +47,9 @@ pub(crate) fn count_unlocked(kind: Unlocked) {
 /// locked, each counted once, from its first write: on Windows also a `ClosedSecret` whose closing
 /// took its lock, and on WebAssembly, where nothing is locked, every one written. Lending a mutable
 /// slice that is not empty counts as a write; reading into a buffer counts once a read brings bytes,
-/// fails or unwinds, as such a read may have written part of the secret, and the room it was lent
-/// is wiped at the drop whatever came, an end of input, an error or an unwind. A job reads the counts
+/// fails or unwinds out of the reader, as such a read may have written part of the secret, not at
+/// an end of input nor at an unwind that comes later; the room it was lent is wiped at the drop
+/// whatever came, an end of input, an error or an unwind. A job reads the counts
 /// before and after: the difference includes other threads' buffers and leaves out buffers counted
 /// before. Each field is read alone and wraps after `usize::MAX`; a child of an ordinary Unix fork
 /// starts from its parent's counts.
