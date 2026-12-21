@@ -11,7 +11,7 @@ branch target identification (`-Z branch-protection=pac-ret,bti`). Both flags ar
 today. At each release, check whether they are stable; once they are, build and test this crate
 with them, say in docs/TECHNICAL.md what a program has to set, and have the programs that use it
 build with them. On Windows on x86-64 shadow stacks need no compiler: a program linked with
-`/CETCOMPAT` has them already. On Windows on ARM64 a worker asks for pointer authentication, which
+`/CETCOMPAT` can have them already. On Windows on ARM64 a worker asks for pointer authentication, which
 guards only code that signs return addresses, as Windows' own does, until rustc can sign them there
 too.
 
