@@ -1840,33 +1840,90 @@ pub(super) mod tests {
         );
     }
 
+    /// The variable that has [`waits_when_asked`] wait, for so many seconds.
+    const WAIT_SECONDS: &str = "SPC_TEST_WINDOWS_WAIT_SECONDS";
+
+    /// Waits the seconds [`WAIT_SECONDS`] names, in the process [`Waiting::start`] starts; in the
+    /// test run itself, which does not set it, it ends at once.
+    #[test]
+    fn waits_when_asked() {
+        if let Some(seconds) = std::env::var_os(WAIT_SECONDS) {
+            let seconds: u64 = seconds.to_str().unwrap().parse().unwrap();
+            std::thread::sleep(Duration::from_secs(seconds));
+        }
+    }
+
+    /// This test program run again for [`waits_when_asked`] alone, waiting 30 seconds at most,
+    /// which stands in for a worker that does not answer. The test owns the very process it
+    /// ends, and the drop ends it, if it still runs, and waits for its end, on every way out.
+    struct Waiting(std::os::windows::io::OwnedHandle);
+
+    impl Waiting {
+        fn start() -> std::io::Result<Self> {
+            // The test's name, as the harness lists it: the module's path without the crate's.
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let child = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", &format!("{module}::waits_when_asked")])
+                .args(["--test-threads=1", "--quiet"])
+                .env(WAIT_SECONDS, "30")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()?;
+            Ok(Self(child.into()))
+        }
+
+        /// Its state after a wait of `wait` milliseconds at most: `WAIT_OBJECT_0` once it ended.
+        fn state(&self, wait: u32) -> u32 {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::Threading::WaitForSingleObject;
+            // SAFETY: waits on the handle this guard owns, at most the time given.
+            unsafe { WaitForSingleObject(self.0.as_raw_handle().cast(), wait) }
+        }
+
+        /// Whether it ended with 1, the code the watchdog's end gives, which the role's own end
+        /// after its wait, 0, is not.
+        fn ended_by_the_watchdog(&self) -> bool {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+            let mut code = 0;
+            // SAFETY: reads the exit code of the process this guard owns into the local.
+            let read = unsafe { GetExitCodeProcess(self.0.as_raw_handle().cast(), &mut code) };
+            read != 0 && code == 1
+        }
+    }
+
+    impl Drop for Waiting {
+        fn drop(&mut self) {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::Threading::TerminateProcess;
+            // SAFETY: ends the process this guard started, through the handle it owns; one that
+            // ended already is left as it is.
+            unsafe { TerminateProcess(self.0.as_raw_handle().cast(), 2) };
+            self.state(10_000);
+        }
+    }
+
     /// The clock decides a deadline: work that ends in time leaves the worker running; work that
     /// ends past it fails with `TimedOut` and ends the worker. A waiting process stands in for it.
     #[test]
     fn a_deadline_goes_by_the_clock() -> std::io::Result<()> {
-        use std::time::{Duration, Instant};
         use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
-        use windows_sys::Win32::System::Threading::WaitForSingleObject;
-        let worker: std::os::windows::io::OwnedHandle = std::process::Command::new("cmd")
-            .args(["/c", "ping -n 30 127.0.0.1 > nul"])
-            .spawn()?
-            .into();
-        // SAFETY: waits on a handle this test owns, at most the time given.
-        let state = |wait| unsafe { WaitForSingleObject(worker.as_raw_handle().cast(), wait) };
+        let worker = Waiting::start()?;
         use crate::worker::Until;
         let quick = super::within(
-            &worker,
+            &worker.0,
             Until::new(Some(Instant::now() + Duration::from_secs(10)), None),
             || Ok(7),
         );
         assert_eq!(quick?, 7);
         assert_eq!(
-            state(0),
+            worker.state(0),
             WAIT_TIMEOUT,
             "a worker whose work ended in time was ended"
         );
         let slow = super::within(
-            &worker,
+            &worker.0,
             Until::new(Some(Instant::now() + Duration::from_millis(100)), None),
             || {
                 std::thread::sleep(Duration::from_millis(400));
@@ -1877,7 +1934,12 @@ pub(super) mod tests {
             slow.map_err(|error| error.kind()),
             Err(std::io::ErrorKind::TimedOut)
         );
-        assert_eq!(state(5000), WAIT_OBJECT_0, "the late worker was not ended");
+        assert_eq!(
+            worker.state(5000),
+            WAIT_OBJECT_0,
+            "the late worker was not ended"
+        );
+        assert!(worker.ended_by_the_watchdog());
         Ok(())
     }
 
@@ -1888,20 +1950,13 @@ pub(super) mod tests {
     fn a_cancel_ends_the_worker_and_its_work() -> std::io::Result<()> {
         use crate::worker::Until;
         use std::sync::atomic::{AtomicBool, Ordering};
-        use std::time::{Duration, Instant};
         use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
-        use windows_sys::Win32::System::Threading::WaitForSingleObject;
-        let worker: std::os::windows::io::OwnedHandle = std::process::Command::new("cmd")
-            .args(["/c", "ping -n 30 127.0.0.1 > nul"])
-            .spawn()?
-            .into();
-        // SAFETY: waits on a handle this test owns, at most the time given.
-        let state = |wait| unsafe { WaitForSingleObject(worker.as_raw_handle().cast(), wait) };
+        let worker = Waiting::start()?;
         let flag = AtomicBool::new(false);
-        let quick = super::within(&worker, Until::new(None, Some(&flag)), || Ok(7));
+        let quick = super::within(&worker.0, Until::new(None, Some(&flag)), || Ok(7));
         assert_eq!(quick?, 7);
         assert_eq!(
-            state(0),
+            worker.state(0),
             WAIT_TIMEOUT,
             "work that ended first ended the worker"
         );
@@ -1911,9 +1966,9 @@ pub(super) mod tests {
                 std::thread::sleep(Duration::from_millis(150));
                 flag.store(true, Ordering::SeqCst);
             });
-            super::within(&worker, Until::new(None, Some(&flag)), || {
+            super::within(&worker.0, Until::new(None, Some(&flag)), || {
                 // A pipe read that the end of the worker breaks: here a wait for that end.
-                let ended = state(10_000) == WAIT_OBJECT_0;
+                let ended = worker.state(10_000) == WAIT_OBJECT_0;
                 Ok(ended)
             })
         });
@@ -1924,10 +1979,11 @@ pub(super) mod tests {
             started.elapsed()
         );
         assert_eq!(
-            state(0),
+            worker.state(0),
             WAIT_OBJECT_0,
             "the cancelled worker was not ended"
         );
+        assert!(worker.ended_by_the_watchdog());
         Ok(())
     }
 
@@ -1939,13 +1995,9 @@ pub(super) mod tests {
     fn the_first_of_a_deadline_and_a_cancel_decides() -> std::io::Result<()> {
         use crate::worker::Until;
         use std::sync::atomic::{AtomicBool, Ordering};
-        use std::time::{Duration, Instant};
-        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
         for (deadline_ms, flag_ms, timed_out) in [(100, 250, true), (300, 50, false)] {
-            let worker: std::os::windows::io::OwnedHandle = std::process::Command::new("cmd")
-                .args(["/c", "ping -n 30 127.0.0.1 > nul"])
-                .spawn()?
-                .into();
+            let worker = Waiting::start()?;
             let flag = AtomicBool::new(false);
             let deadline = Some(Instant::now() + Duration::from_millis(deadline_ms));
             let ended = std::thread::scope(|scope| {
@@ -1953,9 +2005,8 @@ pub(super) mod tests {
                     std::thread::sleep(Duration::from_millis(flag_ms));
                     flag.store(true, Ordering::SeqCst);
                 });
-                super::within(&worker, Until::new(deadline, Some(&flag)), || {
-                    // SAFETY: waits on a handle this test owns, at most 10 seconds.
-                    unsafe { WaitForSingleObject(worker.as_raw_handle().cast(), 10_000) };
+                super::within(&worker.0, Until::new(deadline, Some(&flag)), || {
+                    worker.state(10_000);
                     Ok(())
                 })
             });
@@ -1965,6 +2016,8 @@ pub(super) mod tests {
             } else {
                 assert_eq!(error.to_string(), "the call was cancelled");
             }
+            assert_eq!(worker.state(0), WAIT_OBJECT_0);
+            assert!(worker.ended_by_the_watchdog());
         }
         Ok(())
     }
