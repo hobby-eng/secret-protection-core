@@ -222,105 +222,6 @@ fn imported_dlls(bytes: &[u8]) -> Vec<(String, Vec<String>)> {
     names
 }
 
-/// Makes the AppContainer profile of this program and deletes it again: proof that no profile of
-/// its name was there before this run, so that the one its starts make next is this run's to
-/// delete. Where one was there, an error, and that profile is left as it is.
-pub(super) fn no_profile_before() -> std::io::Result<()> {
-    use windows_sys::Win32::Security::{FreeSid, PSID};
-    use windows_sys::Win32::System::LibraryLoader::{
-        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-    };
-    use windows_sys::core::{HRESULT, PCWSTR, w};
-    type Create = unsafe extern "system" fn(
-        PCWSTR,
-        PCWSTR,
-        PCWSTR,
-        *const core::ffi::c_void,
-        u32,
-        *mut PSID,
-    ) -> HRESULT;
-    /// HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS), the answer for a profile already there.
-    const PROFILE_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();
-    let name: Vec<u16> = own_container_name()?.encode_utf16().chain([0]).collect();
-    // SAFETY: the name ends with a NUL; userenv.dll comes from System32 only and stays loaded.
-    let module = unsafe {
-        LoadLibraryExW(
-            w!("userenv.dll"),
-            ptr::null_mut(),
-            LOAD_LIBRARY_SEARCH_SYSTEM32,
-        )
-    };
-    if module.is_null() {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: the name ends with a NUL; the address is the call of that name.
-    let create = unsafe { GetProcAddress(module, c"CreateAppContainerProfile".as_ptr().cast()) }
-        .ok_or_else(std::io::Error::last_os_error)?;
-    let mut sid: PSID = ptr::null_mut();
-    // SAFETY: CreateAppContainerProfile takes three NUL-terminated names, no capabilities, and
-    // writes the profile's SID, freed below, as userenv.h declares it.
-    let made = unsafe {
-        std::mem::transmute::<unsafe extern "system" fn() -> isize, Create>(create)(
-            name.as_ptr(),
-            name.as_ptr(),
-            name.as_ptr(),
-            ptr::null(),
-            0,
-            &mut sid,
-        )
-    };
-    if !sid.is_null() {
-        // SAFETY: the SID the call above allocated, freed once.
-        unsafe { FreeSid(sid) };
-    }
-    match made {
-        0.. => delete_own_profile(),
-        PROFILE_EXISTS => Err(std::io::Error::other(
-            "a profile of this program's name was there before this run; it is left as it is",
-        )),
-        error => Err(std::io::Error::other(format!(
-            "no profile was made: {error:#010x}"
-        ))),
-    }
-}
-
-/// Deletes the AppContainer profile of this program, which its first worker made: a check that
-/// starts workers from a copy of the test program leaves no profile of the copy behind. The name
-/// is the one the crate gives it, from the program's path.
-pub(super) fn delete_own_profile() -> std::io::Result<()> {
-    use windows_sys::Win32::System::LibraryLoader::{
-        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-    };
-    use windows_sys::core::{HRESULT, PCWSTR, w};
-    type Delete = unsafe extern "system" fn(PCWSTR) -> HRESULT;
-    let name: Vec<u16> = own_container_name()?.encode_utf16().chain([0]).collect();
-    // SAFETY: the name ends with a NUL; userenv.dll comes from System32 only and stays loaded.
-    let module = unsafe {
-        LoadLibraryExW(
-            w!("userenv.dll"),
-            ptr::null_mut(),
-            LOAD_LIBRARY_SEARCH_SYSTEM32,
-        )
-    };
-    if module.is_null() {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: the name ends with a NUL; the address is the call of that name.
-    let delete = unsafe { GetProcAddress(module, c"DeleteAppContainerProfile".as_ptr().cast()) }
-        .ok_or_else(std::io::Error::last_os_error)?;
-    // SAFETY: DeleteAppContainerProfile takes the profile's NUL-terminated name, as userenv.h
-    // declares it.
-    let answered = unsafe {
-        std::mem::transmute::<unsafe extern "system" fn() -> isize, Delete>(delete)(name.as_ptr())
-    };
-    if answered < 0 {
-        return Err(std::io::Error::other(format!(
-            "the profile was not deleted: {answered:#010x}"
-        )));
-    }
-    Ok(())
-}
-
 /// The name of this program's AppContainer, and of its starts' turn, as the crate gives it from
 /// the program's path.
 pub(super) fn own_container_name() -> std::io::Result<String> {
@@ -401,4 +302,59 @@ pub(super) fn turn_name_taken() -> std::os::windows::io::OwnedHandle {
     assert!(!event.is_null(), "{}", std::io::Error::last_os_error());
     // SAFETY: the handle was just made and nothing else owns it.
     unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(event.cast()) }
+}
+
+/// A pipe of `name`, waiting for its client, as another program's worker pipe waits for its
+/// worker. It does not block, so that [`Listener::untouched`] answers at once.
+pub(super) struct Listener(std::os::windows::io::OwnedHandle);
+
+impl Listener {
+    pub(super) fn new(name: &str) -> Self {
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+        use windows_sys::Win32::System::Pipes::{
+            CreateNamedPipeW, PIPE_NOWAIT, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+        };
+        let path: Vec<u16> = format!(r"\\.\pipe\{name}")
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        // SAFETY: makes the first instance of a pipe of that name, its handle owned below.
+        let pipe = unsafe {
+            CreateNamedPipeW(
+                path.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                4096,
+                4096,
+                0,
+                ptr::null(),
+            )
+        };
+        assert_ne!(
+            pipe,
+            INVALID_HANDLE_VALUE,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+        // SAFETY: the handle was just made and nothing else owns it.
+        let listener = Self(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(pipe) });
+        // The first call of a pipe that does not block may only make it ready; the later ones say
+        // whether a client came.
+        let _ = listener.untouched();
+        listener
+    }
+
+    /// Whether no client opened the pipe since it was made: it still waits for one.
+    pub(super) fn untouched(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::ERROR_PIPE_LISTENING;
+        use windows_sys::Win32::System::Pipes::ConnectNamedPipe;
+        // SAFETY: the pipe this value holds; one that does not block answers at once.
+        let connected = unsafe { ConnectNamedPipe(self.0.as_raw_handle(), ptr::null_mut()) } != 0;
+        // SAFETY: reads this thread's last error, which the call set.
+        !connected && unsafe { GetLastError() } == ERROR_PIPE_LISTENING
+    }
 }

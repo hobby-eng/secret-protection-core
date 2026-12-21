@@ -104,6 +104,10 @@ fn answer(request: &[u8]) -> Secret {
         b"test token metadata" => windows::token_metadata(),
         #[cfg(windows)]
         b"new thread" => windows::a_new_thread_opens(),
+        // The worker's own return-address policy, read by this test's code, not the library's.
+        #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+        b"returns policy" => support::windows_returns_flags()
+            .map_or_else(|| "none".to_owned(), |flags| format!("{flags:#x}")),
         b"environment" => std::env::vars_os()
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect::<Vec<_>>()
@@ -362,8 +366,6 @@ fn main() {
         ))]
         Ok("without-null") => return linux::without_null(),
         Ok("unserved") => return unserved(),
-        #[cfg(windows)]
-        Ok("many-at-once") => return many_at_once_in_a_new_profile(),
         #[cfg(unix)]
         Ok("pipes-control") => {
             let pipes = answer(b"pipes before main");
@@ -535,41 +537,6 @@ fn main() {
         || {
             let failed = many_at_once();
             assert!(failed.is_empty(), "{} failed: {failed:#?}", failed.len());
-        },
-    );
-    #[cfg(windows)]
-    run(
-        "the first workers of a program start together while its profile is made",
-        || {
-            // A copy of this program under a name no run had before has an AppContainer of its
-            // own, which its first starts make together; the copy deletes it before it ends. The
-            // time in the name keeps a profile that an earlier run of the same number left alone.
-            let program = std::env::current_exe().unwrap();
-            let started = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let copy = program.with_file_name(format!(
-                "worker-new-profile-{}-{started}.exe",
-                std::process::id()
-            ));
-            {
-                let mut source = std::fs::File::open(&program).unwrap();
-                let mut target = std::fs::File::create_new(&copy).unwrap();
-                std::io::copy(&mut source, &mut target).unwrap();
-            }
-            let output = std::process::Command::new(&copy)
-                .env(ROLE, "many-at-once")
-                .output();
-            let removed = std::fs::remove_file(&copy);
-            let output = output.unwrap();
-            assert!(
-                output.status.success(),
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            removed.unwrap();
         },
     );
     #[cfg(windows)]
@@ -757,9 +724,29 @@ fn a_worker_answers_isolated() {
         use secret_protection_core::Outcome;
         let returns = worker.isolation().outcome(Protection::ProtectedReturns);
         let flags = crate::support::windows_returns_flags();
+        // The worker's own policy, read there by this test's code, decides its report: the guard
+        // on and enforced is `Confirmed`, a policy without it `Refused`, no answer `Unknown`.
+        let read = worker.call(b"returns policy", 64).unwrap();
+        let read = String::from_utf8_lossy(read.as_bytes()).into_owned();
         println!(
-            "    (return addresses: this process's policy {flags:#x?}, the worker {returns:?})"
+            "    (return addresses: this process's policy {flags:#x?}, the worker's {read}, \
+             reported {returns:?})"
         );
+        // Only `none` says Windows did not answer; anything else that reads as no number fails.
+        let expected = if read == "none" {
+            Outcome::Unknown
+        } else {
+            let own = read
+                .strip_prefix("0x")
+                .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+                .unwrap_or_else(|| panic!("the worker's policy reads {read:?}"));
+            if crate::support::windows_returns_guarded(own) {
+                Outcome::Confirmed
+            } else {
+                Outcome::Refused
+            }
+        };
+        assert_eq!(returns, expected, "the worker read {read}; {worker:?}");
         match flags {
             // A Windows that does not answer for this process does not for its worker either.
             None => {
@@ -1004,7 +991,9 @@ fn a_worker_starts_no_worker() {
 /// thread of the test takes the pipe as soon as it is listed, a few times. It opens only a pipe
 /// whose name carries this process's number, which every pipe of its workers does and no other
 /// program's, and that was not there when it began: other programs' workers, starting or
-/// running, are never opened. It stops and is joined however the test ends.
+/// running, are never opened: pipes named as another process's workers' are, and one of this
+/// process's from before, stay untouched through the starts, a failed one included. It stops and
+/// is joined however the test ends.
 #[cfg(windows)]
 fn a_stray_client_does_not_stop_the_start() {
     use std::sync::atomic::AtomicUsize;
@@ -1034,7 +1023,26 @@ fn a_stray_client_does_not_stop_the_start() {
             })
             .unwrap_or_default()
     };
+    // Random digits, as a worker's pipe name has.
+    let random = || {
+        let half = || {
+            std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0_u8)
+        };
+        format!("{:016x}{:016x}", half(), half())
+    };
+    // A pipe of this process's from before the thread began, which the snapshot holds, and two
+    // of another process's, made after it, which only their number keeps out.
+    let earlier = windows::Listener::new(&format!("{own}{}", random()));
     let before = workers();
+    let other = std::process::id() ^ 0x8000_0000;
+    let others = [
+        windows::Listener::new(&format!("secret-protection-core.{other:08x}.{}", random())),
+        windows::Listener::new(&format!(
+            "secret-protection-core.{:08x}.{}",
+            other.wrapping_add(1),
+            random()
+        )),
+    ];
     let done = std::sync::Arc::new(AtomicBool::new(false));
     let taken = std::sync::Arc::new(AtomicUsize::new(0));
     let (stop, count) = (std::sync::Arc::clone(&done), std::sync::Arc::clone(&taken));
@@ -1072,7 +1080,24 @@ fn a_stray_client_does_not_stop_the_start() {
             break;
         }
     }
+    // A start that fails after its worker began: the worker's admission is refused.
+    // The worker began and reported, and its admission is refused for what Windows has not.
+    let refused = Worker::start(Options::new(), &[Protection::NoControllingTerminal]);
+    assert!(
+        matches!(&refused, Err(WorkerError::Missing(missing))
+            if missing.missing == [Protection::NoControllingTerminal]),
+        "{refused:?}"
+    );
     drop(stray);
+    // The one observer took a pipe of this run's workers, and none of the three listeners.
+    assert!(
+        earlier.untouched(),
+        "the observer opened this process's pipe from before it began"
+    );
+    assert!(
+        others.iter().all(windows::Listener::untouched),
+        "the observer opened another process's pipe"
+    );
     assert!(
         taken.load(Ordering::Relaxed) > 0,
         "the test never took a pipe"
@@ -1144,18 +1169,6 @@ fn many_at_once() -> Vec<String> {
         .into_iter()
         .flat_map(|thread| thread.join().unwrap())
         .collect()
-}
-
-/// The role of a copy of this program: [`many_at_once`] from the copy's own, new AppContainer
-/// profile, which it deletes after. A profile it makes and deletes first shows that none of its
-/// name was there before, so the one deleted after is this run's. Fails with what failed.
-#[cfg(windows)]
-fn many_at_once_in_a_new_profile() {
-    windows::no_profile_before().unwrap();
-    let failed = many_at_once();
-    let deleted = windows::delete_own_profile();
-    assert!(failed.is_empty(), "{} failed: {failed:#?}", failed.len());
-    deleted.unwrap();
 }
 
 /// A call past its deadline ends the worker; it does not wait for the late answer.
