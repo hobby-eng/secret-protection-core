@@ -141,9 +141,11 @@ jobs:
   # compiled only there, so warnings fail the job. macos-15-intel is the Intel macOS runner this
   # workflow uses; GitHub lists the Intel runners it still offers at
   # https://docs.github.com/en/actions/reference/runners/github-hosted-runners
-  # On Windows both toolchains run the tests: MSVC, whose programs are linked with /CETCOMPAT so
-  # that they run with CET shadow stacks, and GNU, which links with MinGW and leaves them off;
-  # windows-11-arm runs them on ARM64. Clippy runs here for the targets the checks job does not lint, as
+  # On Windows both toolchains run the tests: MSVC on x64, whose programs are linked with
+  # /CETCOMPAT, which lets Windows give them CET shadow stacks from their start where the processor
+  # and the system turn them on, and GNU, which links with MinGW without that mark. A worker asks
+  # for shadow stacks at its creation either way; the worker test prints the policy the test
+  # process and its worker read back, not why it is off. windows-11-arm runs them on ARM64. Clippy runs here for the targets the checks job does not lint, as
   # rust-toolchain.toml lists none of them: Linux ARM64 and Windows with MSVC on both processors.
   native:
     strategy:

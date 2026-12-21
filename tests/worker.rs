@@ -716,9 +716,10 @@ fn a_worker_answers_isolated() {
     }
     let mut worker = result.unwrap();
     assert!(worker.isolation().whole_process, "{worker:?}");
-    // The guard of returns, asked for at the worker's creation, reads back on Windows, confirmed
-    // where the processor has it. The output says what this process's policy read and what the
-    // worker reported, so that a passed check shows which case it was.
+    // The guard of returns, asked for at the worker's creation, is reported on Windows as the
+    // worker's own policy reads back. The output says what this process's policy read, what the
+    // worker's read and what the worker reported, so that a passed check shows which case it
+    // was; neither reading tells why a guard is off.
     #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         use secret_protection_core::Outcome;
@@ -753,8 +754,8 @@ fn a_worker_answers_isolated() {
                 assert_eq!(returns, Outcome::Unknown, "{worker:?}");
                 crate::support::not_checked("a Windows that answers the return-address policy");
             }
-            // The worker asks for what this process was given by Windows or its link, so it has
-            // the guard wherever this process has it, enforced.
+            // Where this process's own policy reads the guard on and enforced, the worker, which
+            // asks for it at its creation, must read it so too.
             Some(flags) if crate::support::windows_returns_guarded(flags) => {
                 assert_eq!(returns, Outcome::Confirmed, "{worker:?}");
             }
@@ -764,7 +765,9 @@ fn a_worker_answers_isolated() {
                     "{worker:?}"
                 );
                 if returns == Outcome::Refused {
-                    crate::support::not_checked("a processor that guards return addresses");
+                    crate::support::not_checked(
+                        "a worker whose policy reads the guard of returns on and enforced",
+                    );
                 }
             }
         }

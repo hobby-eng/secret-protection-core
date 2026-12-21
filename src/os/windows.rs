@@ -737,8 +737,8 @@ fn mitigate(policy: PROCESS_MITIGATION_POLICY, flags: u32, ways_out: u32) -> boo
     holds(policy, flags, ways_out)
 }
 
-/// Whether the processor guards the process's return addresses, by its policy: shadow stacks
-/// (CET) on x86-64, enforced and not only audited, pointer authentication on ARM64. A process gets
+/// Whether the process's policy guards its return addresses: shadow stacks (CET) on x86-64,
+/// enforced and not only audited, pointer authentication on ARM64. A process gets
 /// either only at its creation; `Unknown` where Windows does not answer, as a Windows older than
 /// the policy.
 fn protected_returns() -> Outcome {
@@ -1661,9 +1661,9 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
              on ARM64; they guard modules marked compatible and code that signs return addresses"
         }
         (P::ProtectedReturns, O::Refused) => {
-            "the policy reads back off, or on x86-64 in audit mode, which only logs a broken \
-             return: the program is not linked with /CETCOMPAT, or the process was started \
-             without it, or the processor or Windows lacks it"
+            "the process's policy reads back shadow stacks off, or on in audit mode, which only \
+             logs a broken return, on x86-64, or pointer authentication off on ARM64; the reading \
+             does not tell why"
         }
         (P::ProtectedReturns, O::Unknown) => {
             "Windows did not answer the policy, as a Windows older than the policy does"
@@ -1818,8 +1818,8 @@ mod tests {
     }
 
     /// Shadow stacks count only enforced: audit mode, alone or with strict mode, logs a broken
-    /// return and lets the process go on. The flags CI read: 0x100 for a program not linked with
-    /// /CETCOMPAT, 0x105 for one linked with it.
+    /// return and lets the process go on. Among the flags CI read: 0x100 for both the parent and
+    /// its worker in the MSVC job, 0x100 and 0x105 in the GNU job.
     #[test]
     fn shadow_stacks_count_only_enforced() {
         use super::shadow_stacks;

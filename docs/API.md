@@ -409,7 +409,7 @@ fn main() {
 }
 ```
 
-A program whose code or libraries move return addresses by hand, as some coroutine and unwinding libraries do, can end at a broken return once marked; CI runs every test of this crate linked so.
+A program whose code or libraries move return addresses by hand, as some coroutine and unwinding libraries do, can end at a broken return once marked. CI links the tests of its x64 MSVC job so, and those of its x64 GNU job without the mark; each Windows job prints the policy the test process and its worker read back, which shows the case without telling why a guard is off.
 
 ### Outcomes, scope and errors
 
