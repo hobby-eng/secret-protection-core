@@ -46,7 +46,8 @@ pub struct SharedMapping {
     /// How many bytes it spans.
     pub length: usize,
     /// What the system names it, such as a file's path, `/dev/zero (deleted)` for shared anonymous
-    /// memory, `/SYSV…` or `/memfd:…`; empty when it has no name.
+    /// memory, `/SYSV…` or `/memfd:…`; empty when it has no name. On Linux a byte of the name that
+    /// is not UTF-8 reads as U+FFFD.
     pub name: String,
 }
 

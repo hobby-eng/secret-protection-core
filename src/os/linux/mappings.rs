@@ -60,19 +60,27 @@ fn free_slot(table: &[AtomicUsize], start: usize) {
 
 /// The shared mappings the process can write, from /proc/self/smaps: those with `sh` and `mw`
 /// (may write, after `mprotect` too) among their flags, without this crate's secret memory.
-/// `None` when the list cannot be read whole, as when a mapping comes without its flags.
+/// `None` when the list cannot be read whole, as when a mapping comes without its flags. The file
+/// is read as bytes, a line at a time: a path that is not UTF-8 hides no mapping, and its bytes
+/// that are not read as U+FFFD in the mapping's name.
 pub(crate) fn shared_mappings() -> Option<Vec<crate::SharedMapping>> {
-    let text = std::fs::read_to_string("/proc/self/smaps").ok()?;
+    let bytes = std::fs::read("/proc/self/smaps").ok()?;
+    shared_mappings_in(&bytes)
+}
+
+/// [`shared_mappings`] from the bytes of an smaps file.
+fn shared_mappings_in(bytes: &[u8]) -> Option<Vec<crate::SharedMapping>> {
     let mut found = Vec::new();
     let mut current: Option<crate::SharedMapping> = None;
-    for line in text.split_terminator('\n') {
+    for line in bytes.split(|&byte| byte == b'\n') {
+        let line = String::from_utf8_lossy(line);
         if let Some(flags) = line.strip_prefix("VmFlags:") {
             let mapping = current.take()?;
             let flags: Vec<&str> = flags.split_whitespace().collect();
             if flags.contains(&"sh") && flags.contains(&"mw") && !own(&mapping) {
                 found.push(mapping);
             }
-        } else if let Some(mapping) = header(line)
+        } else if let Some(mapping) = header(&line)
             && current.replace(mapping).is_some()
         {
             return None;
@@ -162,5 +170,20 @@ mod tests {
         assert!(take_slot(&table, start(table.len())));
         free_slot(&table, start(table.len() + 1));
         assert!(!take_slot(&table, start(table.len() + 2)));
+    }
+
+    /// A mapping whose path is not UTF-8 hides neither itself nor the others, and its name keeps
+    /// what reads as text.
+    #[test]
+    fn a_path_that_is_not_utf8_hides_no_mapping() {
+        let smaps =
+            b"10-20 rw-s 0 00:01 7    /tmp/caf\xe9 file\nSize: 4 kB\nVmFlags: rd wr sh mr mw\n\
+                      30-40 rw-s 0 00:01 8    /tmp/b\nVmFlags: rd wr sh mr mw\n\
+                      50-60 r--p 0 00:01 9    /tmp/\xff\nVmFlags: rd mr\n";
+        let found = shared_mappings_in(smaps).unwrap();
+        let names: Vec<&str> = found.iter().map(|mapping| mapping.name.as_str()).collect();
+        assert_eq!(names, ["/tmp/caf\u{fffd} file", "/tmp/b"]);
+        assert_eq!((found[0].start, found[0].length), (0x10, 0x10));
+        assert_eq!(shared_mappings_in(b"10-20 rw-s 0 00:01 7    /\xff\n"), None);
     }
 }

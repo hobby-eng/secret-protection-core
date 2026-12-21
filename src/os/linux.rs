@@ -891,7 +891,7 @@ fn traced() -> Option<bool> {
         let mut any = false;
         let mut read = 0;
         for task in std::fs::read_dir("/proc/self/task").ok()? {
-            let status = match std::fs::read_to_string(task.ok()?.path().join("status")) {
+            let status = match std::fs::read(task.ok()?.path().join("status")) {
                 Ok(status) => status,
                 // A thread that ended since it was listed.
                 Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
@@ -900,10 +900,8 @@ fn traced() -> Option<bool> {
                 Err(_) => return None,
             };
             read += 1;
-            let tracer = status
-                .lines()
-                .find_map(|line| line.strip_prefix("TracerPid:"))?;
-            any |= tracer.trim() != "0";
+            let tracer = status_field(&status, b"TracerPid:")?;
+            any |= tracer.trim_ascii() != b"0";
         }
         if read == before && thread_count()? == before {
             return Some(any);
@@ -957,13 +955,18 @@ pub(crate) fn attaching_restricted() -> bool {
 /// How many threads the process has, as the kernel counts them ("Threads:" of
 /// /proc/self/status): a listing of /proc/self/task can miss one that another ends meanwhile.
 fn thread_count() -> Option<usize> {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()?
-        .lines()
-        .find_map(|line| line.strip_prefix("Threads:"))?
-        .trim()
-        .parse()
-        .ok()
+    let status = std::fs::read("/proc/self/status").ok()?;
+    let count = status_field(&status, b"Threads:")?.trim_ascii();
+    std::str::from_utf8(count).ok()?.parse().ok()
+}
+
+/// The rest of the line of a status file that starts with `name`, read as bytes: the thread's
+/// name on the first line, which the kernel cuts at 15 bytes, may end in part of a character,
+/// and leaves the other lines, all ASCII, as they are.
+fn status_field<'a>(status: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    status
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| line.strip_prefix(name))
 }
 
 /// One isolation of the process at a time: two at once would put the layer and the filter of
@@ -1149,27 +1152,35 @@ mod seccomp {
 mod landlock_layer;
 
 /// Whether the kernel keeps a shadow stack for the calling thread, on x86-64: the first line of
-/// `x86_Thread_features` in its status lists `shstk` where glibc turned it on, for a program built
-/// for it. `Unknown` where the kernel lists no such line, as before Linux 6.6.
+/// `x86_Thread_features` in its status lists `shstk` where the C library turned it on, on Linux
+/// glibc for a program built for it. `Unknown` where the kernel lists no such line, as before
+/// Linux 6.6.
 fn protected_returns() -> Outcome {
     #[cfg(target_arch = "x86_64")]
     {
-        let Ok(status) = std::fs::read_to_string("/proc/thread-self/status") else {
+        let Ok(status) = std::fs::read("/proc/thread-self/status") else {
             return Outcome::Unknown;
         };
-        let features = status
-            .lines()
-            .find_map(|line| line.strip_prefix("x86_Thread_features:"));
-        match features {
-            Some(features) if features.split_whitespace().any(|name| name == "shstk") => {
-                Outcome::Confirmed
-            }
-            Some(_) => Outcome::Refused,
-            None => Outcome::Unknown,
-        }
+        shadow_stack(&status)
     }
     #[cfg(not(target_arch = "x86_64"))]
     Outcome::Unsupported
+}
+
+/// [`protected_returns`] from the bytes of a thread's status.
+#[cfg(any(target_arch = "x86_64", test))]
+fn shadow_stack(status: &[u8]) -> Outcome {
+    match status_field(status, b"x86_Thread_features:") {
+        Some(features)
+            if features
+                .split(u8::is_ascii_whitespace)
+                .any(|name| name == b"shstk") =>
+        {
+            Outcome::Confirmed
+        }
+        Some(_) => Outcome::Refused,
+        None => Outcome::Unknown,
+    }
 }
 
 /// What a call observed for `protection` when it reports `outcome`, in words.
@@ -1180,8 +1191,8 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
             "the thread's x86_Thread_features lists a shadow stack (shstk)"
         }
         (P::ProtectedReturns, O::Refused) => {
-            "the thread's x86_Thread_features lists no shadow stack: glibc turns it on only for a \
-             program built for it"
+            "the thread's x86_Thread_features lists no shadow stack: on Linux glibc turns it on only \
+             for a program built for it"
         }
         (P::ProtectedReturns, O::Unknown) => {
             "the thread's status could not be read, or lists no x86_Thread_features, as before \
@@ -1364,5 +1375,20 @@ mod tests {
         ] {
             assert_eq!(speculation_state(answer), state, "{answer:?}");
         }
+    }
+
+    /// A thread's name cut by the kernel in the middle of a character leaves its status file no
+    /// longer UTF-8; the other fields, all ASCII, are read all the same.
+    #[test]
+    fn a_name_cut_in_a_character_hides_no_field() {
+        let status = b"Name:\tssssssssssssss\xc3\nThreads:\t3\nTracerPid:\t0\n\
+                       x86_Thread_features:\t\nx86_Thread_features_locked:\tshstk\n";
+        assert_eq!(status_field(status, b"Threads:"), Some(&b"\t3"[..]));
+        assert_eq!(status_field(status, b"TracerPid:"), Some(&b"\t0"[..]));
+        assert_eq!(shadow_stack(status), Outcome::Refused);
+        let on = b"Name:\t\xff\nx86_Thread_features:\tshstk wrss\n";
+        assert_eq!(shadow_stack(on), Outcome::Confirmed);
+        assert_eq!(shadow_stack(b"Name:\t\xc3\n"), Outcome::Unknown);
+        assert_eq!(status_field(b"Name:\tx\n", b"Threads:"), None);
     }
 }
