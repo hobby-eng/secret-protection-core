@@ -93,3 +93,154 @@ pub(crate) fn clear() -> bool {
     }
     any
 }
+
+/// Runs `lock`, and once more after `clear` gave back kept pages where the first was refused: a
+/// single attempt where nothing was kept, two at most. Whether a lock held. Pages given back free
+/// the room they held only where the lock counts against the same limit; secret memory that the
+/// kernel charges apart from locked pages frees none of it.
+pub(super) fn retried(mut lock: impl FnMut() -> bool, clear: impl FnOnce() -> bool) -> bool {
+    lock() || clear() && lock()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clear, kept, retried};
+    use std::cell::Cell;
+
+    /// The attempts a lock gets: one where it holds or nothing was kept; where kept pages went
+    /// back after a refusal exactly one more, which holds or is refused again. A lock the limit
+    /// cannot hold, which the caller does not ask for, makes none.
+    #[test]
+    fn a_refused_lock_is_tried_again_once_only_after_kept_pages_went_back() {
+        for (answers, kept_any, held, attempts, clears) in [
+            (&[true][..], true, true, 1, 0),
+            (&[false][..], false, false, 1, 1),
+            (&[false, true][..], true, true, 2, 1),
+            (&[false, false][..], true, false, 2, 1),
+        ] {
+            let tried = Cell::new(0_usize);
+            let cleared = Cell::new(0);
+            let lock = || {
+                let answer = answers.get(tried.get()).copied().unwrap_or(true);
+                tried.set(tried.get() + 1);
+                answer
+            };
+            let clear = || {
+                cleared.set(cleared.get() + 1);
+                kept_any
+            };
+            assert_eq!(retried(lock, clear), held, "{answers:?}");
+            assert_eq!(
+                (tried.get(), cleared.get()),
+                (attempts, clears),
+                "{answers:?}"
+            );
+        }
+        let tried = Cell::new(0);
+        let asked = false;
+        let locked = asked
+            && retried(
+                || {
+                    tried.set(tried.get() + 1);
+                    true
+                },
+                || true,
+            );
+        assert!(!locked);
+        assert_eq!(tried.get(), 0);
+    }
+
+    /// The variable that runs [`a_full_cache_gives_its_pages_back_for_a_refused_lock`] in a
+    /// process of its own.
+    const ALONE: &str = "SECRET_PROTECTION_CORE_KEPT_ALONE";
+
+    /// Kept pages belong to the whole process, so the check with a full cache runs in a process
+    /// of its own, where no other test takes or gives one meanwhile.
+    #[test]
+    fn a_full_cache_gives_its_pages_back_in_a_process_of_its_own() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "os::kept::tests::a_full_cache_gives_its_pages_back_for_a_refused_lock",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// With the cache full, a first refusal, made here, gives the kept pages back, and the
+    /// system's own lock that follows holds; with it empty, that refusal is the only attempt.
+    #[test]
+    #[ignore = "run in a process of its own by the check above"]
+    fn a_full_cache_gives_its_pages_back_for_a_refused_lock() {
+        if std::env::var_os(ALONE).is_none() {
+            return;
+        }
+        let secrets: Vec<crate::Secret> = (0..16)
+            .map(|_| {
+                let mut secret = crate::Secret::with_capacity(8);
+                secret.push(b"public").unwrap();
+                secret
+            })
+            .collect();
+        let locked = secrets.iter().filter(|secret| secret.is_locked()).count();
+        drop(secrets);
+        let held = kept().map_or(0, |kept| kept.len());
+        assert!(held > 0 || locked == 0, "{locked} locked, none kept");
+        if held == 0 {
+            return;
+        }
+        let page = vec![0_u8; super::super::page_size()];
+        let tried = Cell::new(0);
+        let lock = || {
+            tried.set(tried.get() + 1);
+            tried.get() > 1 && system_lock(&page)
+        };
+        assert!(retried(lock, clear));
+        assert_eq!(tried.get(), 2);
+        assert_eq!(kept().map_or(usize::MAX, |kept| kept.len()), 0);
+        system_unlock(&page);
+        let tried = Cell::new(0);
+        let refused = || {
+            tried.set(tried.get() + 1);
+            false
+        };
+        assert!(!retried(refused, clear));
+        assert_eq!(tried.get(), 1);
+    }
+
+    /// The system's lock of the pages `bytes` lies on.
+    fn system_lock(bytes: &[u8]) -> bool {
+        #[cfg(unix)]
+        // SAFETY: mlock only changes how the kernel keeps the pages of a buffer that lives for the
+        // call; the buffer stays this test's.
+        let locked = unsafe { libc::mlock(bytes.as_ptr().cast(), bytes.len()) } == 0;
+        #[cfg(windows)]
+        // SAFETY: as above, with VirtualLock.
+        let locked = unsafe {
+            windows_sys::Win32::System::Memory::VirtualLock(bytes.as_ptr().cast(), bytes.len())
+        } != 0;
+        locked
+    }
+
+    fn system_unlock(bytes: &[u8]) {
+        #[cfg(unix)]
+        // SAFETY: undoes the lock above on the same buffer.
+        unsafe {
+            libc::munlock(bytes.as_ptr().cast(), bytes.len());
+        }
+        #[cfg(windows)]
+        // SAFETY: as above, with VirtualUnlock.
+        unsafe {
+            windows_sys::Win32::System::Memory::VirtualUnlock(bytes.as_ptr().cast(), bytes.len());
+        }
+    }
+}

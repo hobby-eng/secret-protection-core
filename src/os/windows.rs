@@ -144,7 +144,7 @@ impl Pages {
         let lock = || unsafe { VirtualLock(start.as_ptr().cast(), bytes) } != 0;
         // Kept pages hold part of the working set and of the registrations, given back for a
         // refusal.
-        let locked = lock() || super::kept::clear() && lock();
+        let locked = super::kept::retried(lock, super::kept::clear);
         let mut excluded = exclude_from_reports(start, whole, 0);
         if excluded < blocks(whole) && super::kept::clear() {
             excluded = exclude_from_reports(start, whole, excluded);
@@ -1606,7 +1606,7 @@ impl HeldStack {
         // SAFETY: VirtualLock only changes how Windows keeps the committed pages of this stack.
         let lock = || unsafe { VirtualLock(address.cast(), held.bytes) } != 0;
         // Kept pages hold part of the working set, given back for a lock it refused.
-        held.locked = lock() || super::kept::clear() && lock();
+        held.locked = super::kept::retried(lock, super::kept::clear);
         if let Some(address) = NonNull::new(address) {
             held.excluded = exclude_from_reports(address, held.bytes, 0);
         }

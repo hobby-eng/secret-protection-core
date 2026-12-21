@@ -138,7 +138,7 @@ impl Pages {
         // refusal, such as beyond RLIMIT_MEMLOCK, leaves them as they are.
         let mlock = || unsafe { libc::mlock(start.as_ptr().cast(), bytes) } == 0;
         // Kept pages hold part of the limit, given back for a lock it refused.
-        let locked = lock && (mlock() || super::kept::clear() && mlock());
+        let locked = lock && super::kept::retried(mlock, super::kept::clear);
         let (out_of_dumps, out_of_children) = advise(start, bytes);
         Some(Self {
             start,
