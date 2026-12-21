@@ -69,9 +69,10 @@ Reports keep the paths of the day they were written: an `AUD-NNN-<date>.md` repo
 | [AUD-061](0.5.0.md#aud-061) | [0.5.0](0.5.0.md) | 2026-12-17 | `2a53fdc` | FAIL | One Medium withdrawn |
 | [AUD-062](0.5.0.md#aud-062) | [0.5.0](0.5.0.md) | 2026-12-20 | `3c64399` | STOPPED | No findings |
 | [AUD-063](0.5.0.md#aud-063) | [0.5.0](0.5.0.md) | 2026-12-20 | `3c64399` | FAIL | All 27 fixed and verified |
-| [AUD-064](0.5.0.md#aud-064) | [0.5.0](0.5.0.md) | 2026-12-20 | `3c64399` | FAIL | All 11 fixed and verified |
+| [AUD-064](0.5.0.md#aud-064) | [0.5.0](0.5.0.md) | 2026-12-20 | `3c64399` | FAIL | Nine verified. BLD001 and BLD002, reopened by AUD-068, fixed again in `5f9ce5d` |
 | [AUD-065](0.5.0.md#aud-065) | [0.5.0](0.5.0.md) | 2026-12-21 | `3c64399` | FAIL | All 8 fixed and verified |
 | [AUD-066](0.5.0.md#aud-066) | [0.5.0](0.5.0.md) | 2026-12-21 | `f526680` | FAIL | All 5 fixed and verified |
 | [AUD-067](0.5.0.md#aud-067) | [0.5.0](0.5.0.md) | 2026-12-21 | `6a852d5` | FAIL | All 6 fixed and verified |
+| [AUD-068](0.5.0.md#aud-068) | [0.5.0](0.5.0.md) | 2026-12-21 | `a7b2e9f` | FAIL | 3 Medium and 17 Low, and AUD-064-BLD001 and BLD002, which it reopened, fixed in `e2b536d` to `6631db6`; re-audit pending |
 
 Each record's register gives finding IDs, fix commits and verification; the 0.1.0 and 0.2.0 records also list corrections to older reports. The [native CI run of 0.1.1](https://github.com/hobby-eng/secret-protection-core/actions/runs/43745920704) covered Linux x86-64, Linux ARM64, macOS and Windows. The [native CI run of 0.2.0](https://github.com/hobby-eng/secret-protection-core/actions/runs/45691047894) covered them at `ccec213`, after the fixes of what the first native runs found: [Native verification of 0.2.0](0.2.0.md#native-verification-of-020). The [native CI run of 0.5.0](https://github.com/hobby-eng/secret-protection-core/actions/runs/50167303177) covered every runner of the matrix at `c22b902`, after the fixes of what the first native runs found: [Native verification of 0.5.0](0.5.0.md#native-verification-of-050).
