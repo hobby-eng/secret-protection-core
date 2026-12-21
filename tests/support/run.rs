@@ -166,3 +166,33 @@ pub(crate) fn check_memory_reading(isolation: secret_protection_core::Isolation)
     };
     assert_eq!(isolation.outcome(Protection::NoMemoryReading), expected);
 }
+
+/// The flags of this process's return-address policy as Windows answers them, `None` where it
+/// does not: shadow stacks on x86-64, pointer authentication on ARM64.
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(crate) fn windows_returns_flags() -> Option<u32> {
+    #[cfg(target_arch = "aarch64")]
+    use windows_sys::Win32::System::Threading::ProcessUserPointerAuthPolicy as POLICY;
+    #[cfg(target_arch = "x86_64")]
+    use windows_sys::Win32::System::Threading::ProcessUserShadowStackPolicy as POLICY;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessMitigationPolicy};
+    let mut flags = 0_u32;
+    // SAFETY: the call writes four bytes of flags into `flags`, which lives for the call; the
+    // pseudo handle of this process needs no closing.
+    let read = unsafe {
+        GetProcessMitigationPolicy(GetCurrentProcess(), POLICY, (&raw mut flags).cast(), 4)
+    } != 0;
+    read.then_some(flags)
+}
+
+/// Whether those flags guard return addresses, read here apart from the library: on x86-64
+/// shadow stacks on (bit 0) and not in audit mode (bit 1), which only logs a broken return; on
+/// ARM64 pointer authentication on (bit 0).
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(crate) fn windows_returns_guarded(flags: u32) -> bool {
+    if cfg!(target_arch = "x86_64") {
+        flags & 0b11 == 0b01
+    } else {
+        flags & 1 == 1
+    }
+}

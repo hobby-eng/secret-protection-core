@@ -121,10 +121,10 @@ impl Drop for Asker {
 /// GENERIC_WRITE for a file; SECTION_MAP_WRITE for shared memory; KEY_SET_VALUE and
 /// KEY_CREATE_SUB_KEY for a registry key; PROCESS_VM_WRITE, PROCESS_CREATE_THREAD and
 /// PROCESS_DUP_HANDLE for a process; THREAD_SET_CONTEXT for a thread.
-/// For a file also FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC, WRITE_OWNER and
-/// ACCESS_SYSTEM_SECURITY, which change it without its data, and for a folder
-/// FILE_DELETE_CHILD, which removes what it holds. For every other kind WRITE_DAC and
-/// WRITE_OWNER too; for shared memory SECTION_EXTEND_SIZE and DELETE; for a key KEY_CREATE_LINK
+/// For a file also FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES and DELETE, which change it without its
+/// data, and for a folder FILE_DELETE_CHILD, which removes what it holds. For every kind
+/// WRITE_DAC, WRITE_OWNER and ACCESS_SYSTEM_SECURITY, which change its access list, owner or
+/// audit list; for shared memory SECTION_EXTEND_SIZE and DELETE; for a key KEY_CREATE_LINK
 /// and DELETE; for a process PROCESS_CREATE_PROCESS, which starts one in its name,
 /// PROCESS_VM_OPERATION, which maps a section into it, and PROCESS_SET_INFORMATION; for a thread
 /// THREAD_SET_INFORMATION and THREAD_SET_LIMITED_INFORMATION, which set text others read, as its
@@ -143,8 +143,9 @@ const FILE_WRITES: u32 = 0x2
 /// A pipe's: all but FILE_WRITE_ATTRIBUTES, which a pipe's reading end carries and which
 /// changes only how the handle waits.
 const PIPE_WRITES: u32 = FILE_WRITES & !0x100;
-/// WRITE_DAC and WRITE_OWNER, which change any object's access list or owner.
-const SECURITY_WRITES: u32 = 0x4_0000 | 0x8_0000;
+/// WRITE_DAC, WRITE_OWNER and ACCESS_SYSTEM_SECURITY, which change any object's access list,
+/// owner or audit list.
+const SECURITY_WRITES: u32 = 0x4_0000 | 0x8_0000 | 0x100_0000;
 const SECTION_WRITES: u32 = 0x2 | 0x10 | 0x1_0000 | 0x1000_0000 | 0x4000_0000 | SECURITY_WRITES;
 const KEY_WRITES: u32 = 0x2 | 0x4 | 0x20 | 0x1_0000 | 0x1000_0000 | 0x4000_0000 | SECURITY_WRITES;
 const PROCESS_WRITES: u32 = 0x2 | 0x8 | 0x20 | 0x40 | 0x80 | 0x200 | 0x1000_0000 | SECURITY_WRITES;
@@ -732,6 +733,20 @@ mod tests {
             (0x10, SECTION_WRITES),  // SECTION_EXTEND_SIZE
         ] {
             assert!(rights & writing != 0, "{rights:#x}");
+        }
+        // ACCESS_SYSTEM_SECURITY, which sets the audit list, alone and with a right to read,
+        // for every kind; a pipe keeps it too.
+        const ACCESS_SYSTEM_SECURITY: u32 = 0x100_0000;
+        for writing in [
+            FILE_WRITES,
+            PIPE_WRITES,
+            SECTION_WRITES,
+            KEY_WRITES,
+            PROCESS_WRITES,
+            THREAD_WRITES,
+        ] {
+            assert!(ACCESS_SYSTEM_SECURITY & writing != 0, "{writing:#x}");
+            assert!((ACCESS_SYSTEM_SECURITY | 0x1 | SYNCHRONIZE) & writing != 0);
         }
         // PROCESS_QUERY_LIMITED_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION, KEY_READ and
         // SECTION_QUERY | SECTION_MAP_READ, each with SYNCHRONIZE.

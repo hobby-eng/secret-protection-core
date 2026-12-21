@@ -342,7 +342,8 @@ fn late_past(deadline: Option<std::time::Instant>, error: io::Error) -> io::Erro
 fn ended_before_it_ran(process: &OwnedHandle, error: io::Error) -> io::Error {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
-    // SAFETY: the full handle of the worker this call made, which the caller owns.
+    // SAFETY: a handle of the worker this call made, its creation handle or the limited one,
+    // both with the rights to end it and wait for it, which the caller owns.
     let ended = unsafe {
         TerminateProcess(process.as_raw_handle(), 1);
         WaitForSingleObject(process.as_raw_handle(), 2000) == WAIT_OBJECT_0
@@ -417,7 +418,13 @@ fn listen(container: &Container) -> io::Result<(OwnedHandle, String)> {
         CreateNamedPipeW, PIPE_NOWAIT, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
         PIPE_TYPE_BYTE,
     };
-    let name = format!("{PIPE_PREFIX}{:032x}", random_u128()?);
+    // The parent's number first, so that a program that looks at the pipes, as a test of this
+    // crate does, can tell its own before it opens one; then 128 random bits.
+    let name = format!(
+        "{PIPE_PREFIX}{:08x}.{:032x}",
+        std::process::id(),
+        random_u128()?
+    );
     // The user and the container may read and write; the owner's own rights end at reading
     // this list; the low label lets a process of low integrity write.
     let access = format!(
@@ -787,7 +794,8 @@ impl Container {
     /// handle of this process's and without standard streams, with the worker's variable and
     /// [`SYSTEM_VARIABLES`] as its environment. Returns the process and its number. It starts
     /// suspended and runs only once its token's default list is the start-up list, its handle is
-    /// the limited one, and the deadline has not passed; otherwise it is ended, never having run.
+    /// the limited one, the creation handle closed, and the deadline has not passed; otherwise it
+    /// is ended, never having run. The handle of its first thread is closed as it starts.
     fn start(
         &self,
         path: &[u16],
@@ -800,28 +808,37 @@ impl Container {
         }
         // A failure past the deadline is turned late by the caller, its text kept.
         let (process, thread, id) = self.create(path, setting, CREATE_SUSPENDED, deadline)?;
-        let ready = self
-            .give_start_up_list(&process)
-            .and_then(|()| limited_process(&process))
-            .and_then(|limited| {
-                if passed(deadline) {
-                    return Err(late());
-                }
-                // SAFETY: the first thread of the suspended worker, whose handle this call owns.
-                if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(limited)
-            });
-        match ready {
-            Ok(limited) => Ok((limited, id)),
-            Err(error) => Err(ended_before_it_ran(
-                &process,
+        let not_readied = |handle: &OwnedHandle, error: io::Error| {
+            ended_before_it_ran(
+                handle,
                 io::Error::new(
                     error.kind(),
                     format!("the worker, made suspended, was not readied: {error}"),
                 ),
-            )),
+            )
+        };
+        let limited = match self
+            .give_start_up_list(&process)
+            .and_then(|()| limited_process(&process))
+        {
+            Ok(limited) => limited,
+            Err(error) => return Err(not_readied(&process, error)),
+        };
+        // The creation handle, with every right, is closed before the worker runs: from here
+        // on the parent holds only the limited one, which waits for the worker and ends it.
+        drop(process);
+        if passed(deadline) {
+            return Err(not_readied(&limited, late()));
+        }
+        // SAFETY: the first thread of the suspended worker, whose handle this call owns.
+        let resumed = unsafe { ResumeThread(thread.as_raw_handle()) } != u32::MAX;
+        let resume_error = io::Error::last_os_error();
+        // The thread's handle, with every right too, goes as the worker starts.
+        drop(thread);
+        if resumed {
+            Ok((limited, id))
+        } else {
+            Err(not_readied(&limited, resume_error))
         }
     }
 

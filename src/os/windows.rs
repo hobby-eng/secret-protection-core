@@ -737,9 +737,10 @@ fn mitigate(policy: PROCESS_MITIGATION_POLICY, flags: u32, ways_out: u32) -> boo
     holds(policy, flags, ways_out)
 }
 
-/// Whether the processor guards the process's return addresses, by the first flag of its policy:
-/// shadow stacks (CET) on x86-64, pointer authentication on ARM64. A process gets either only at
-/// its creation; `Unknown` where Windows does not answer, as a Windows older than the policy.
+/// Whether the processor guards the process's return addresses, by its policy: shadow stacks
+/// (CET) on x86-64, enforced and not only audited, pointer authentication on ARM64. A process gets
+/// either only at its creation; `Unknown` where Windows does not answer, as a Windows older than
+/// the policy.
 fn protected_returns() -> Outcome {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     {
@@ -753,14 +754,41 @@ fn protected_returns() -> Outcome {
                 size_of::<u32>(),
             )
         } != 0;
-        match (got, read & 1 != 0) {
-            (false, _) => Outcome::Unknown,
-            (true, true) => Outcome::Confirmed,
-            (true, false) => Outcome::Refused,
+        let flags = got.then_some(read);
+        #[cfg(target_arch = "x86_64")]
+        {
+            shadow_stacks(flags)
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            pointer_authentication(flags)
         }
     }
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     Outcome::Unsupported
+}
+
+/// The shadow-stack policy as an outcome: `EnableUserShadowStack` (bit 0) without
+/// `AuditUserShadowStack` (bit 1), with which a broken return is only logged and the process goes
+/// on, strict mode or not.
+#[cfg(any(target_arch = "x86_64", test))]
+fn shadow_stacks(flags: Option<u32>) -> Outcome {
+    match flags {
+        None => Outcome::Unknown,
+        Some(flags) if flags & 0b11 == 0b01 => Outcome::Confirmed,
+        Some(_) => Outcome::Refused,
+    }
+}
+
+/// The pointer-authentication policy as an outcome: `EnablePointerAuthUserIp`, bit 0, its only
+/// flag.
+#[cfg(any(target_arch = "aarch64", test))]
+fn pointer_authentication(flags: Option<u32>) -> Outcome {
+    match flags {
+        None => Outcome::Unknown,
+        Some(flags) if flags & 1 != 0 => Outcome::Confirmed,
+        Some(_) => Outcome::Refused,
+    }
 }
 
 /// Whether a mitigation policy whose structure is one DWORD has every flag of `flags` and none
@@ -1576,7 +1604,9 @@ impl HeldStack {
             0
         };
         // SAFETY: VirtualLock only changes how Windows keeps the committed pages of this stack.
-        held.locked = unsafe { VirtualLock(address.cast(), held.bytes) } != 0;
+        let lock = || unsafe { VirtualLock(address.cast(), held.bytes) } != 0;
+        // Kept pages hold part of the working set, given back for a lock it refused.
+        held.locked = lock() || super::kept::clear() && lock();
         if let Some(address) = NonNull::new(address) {
             held.excluded = exclude_from_reports(address, held.bytes, 0);
         }
@@ -1628,8 +1658,9 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
              on ARM64; they guard modules marked compatible and code that signs return addresses"
         }
         (P::ProtectedReturns, O::Refused) => {
-            "the policy reads back off: on x86-64 the program is not linked with /CETCOMPAT, \
-             or the process was started without it, or the processor or Windows lacks it"
+            "the policy reads back off, or on x86-64 in audit mode, which only logs a broken \
+             return: the program is not linked with /CETCOMPAT, or the process was started \
+             without it, or the processor or Windows lacks it"
         }
         (P::ProtectedReturns, O::Unknown) => {
             "Windows did not answer the policy, as a Windows older than the policy does"
@@ -1781,5 +1812,40 @@ mod tests {
                 Outcome::Unknown
             );
         }
+    }
+
+    /// Shadow stacks count only enforced: audit mode, alone or with strict mode, logs a broken
+    /// return and lets the process go on. The flags CI read: 0x100 for a program not linked with
+    /// /CETCOMPAT, 0x105 for one linked with it.
+    #[test]
+    fn shadow_stacks_count_only_enforced() {
+        use super::shadow_stacks;
+        for (flags, outcome) in [
+            (0x0, Outcome::Refused),
+            (0x1, Outcome::Confirmed),
+            (0x2, Outcome::Refused),
+            (0x3, Outcome::Refused),
+            (0x11, Outcome::Confirmed),
+            (0x13, Outcome::Refused),
+            (0x100, Outcome::Refused),
+            (0x105, Outcome::Confirmed),
+            (0x107, Outcome::Refused),
+            (0xffff_fffd, Outcome::Confirmed),
+            (u32::MAX, Outcome::Refused),
+        ] {
+            assert_eq!(shadow_stacks(Some(flags)), outcome, "{flags:#x}");
+        }
+        assert_eq!(shadow_stacks(None), Outcome::Unknown);
+    }
+
+    /// Pointer authentication has one flag, which has no audit mode.
+    #[test]
+    fn pointer_authentication_reads_its_one_flag() {
+        use super::pointer_authentication;
+        assert_eq!(pointer_authentication(Some(0)), Outcome::Refused);
+        assert_eq!(pointer_authentication(Some(1)), Outcome::Confirmed);
+        assert_eq!(pointer_authentication(Some(0b11)), Outcome::Confirmed);
+        assert_eq!(pointer_authentication(Some(0b10)), Outcome::Refused);
+        assert_eq!(pointer_authentication(None), Outcome::Unknown);
     }
 }

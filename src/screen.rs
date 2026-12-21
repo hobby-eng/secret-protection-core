@@ -205,7 +205,9 @@ impl PrivateScreen {
     }
 
     /// Writes `text` whole to the private screen, on the terminal it was entered on; on Windows
-    /// as UTF-16 in a buffer that is wiped. An error once a handler stopped the screen's writes.
+    /// as UTF-16, a part at a time, through a buffer on the calling thread's stack that is wiped
+    /// after, the protected one in [`crate::strict`] work. An error once a handler stopped the
+    /// screen's writes.
     pub fn write(&self, text: &str) -> io::Result<()> {
         let id = self.id;
         crate::os::screen_text(text, move || takes_writes(id))

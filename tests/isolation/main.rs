@@ -1076,8 +1076,10 @@ pub(crate) fn expect_no_administrator(isolation: Isolation) {
 }
 
 /// `protected_returns` reads what the process started with: on Windows on x86-64 and ARM64 its
-/// policy, the same as the test reads it; on Linux on x86-64 the thread's shadow stack, where the
-/// kernel lists it, and the same as `/proc/thread-self/status` says; elsewhere not offered.
+/// policy, as the test reads it apart from the library, audit mode counting as no guard; on Linux
+/// on x86-64 the thread's shadow stack, where the kernel lists it, as the bytes of
+/// `/proc/thread-self/status` say, whatever the encoding of the thread's name; elsewhere not
+/// offered.
 pub(crate) fn expect_protected_returns(isolation: Isolation) {
     #[allow(unused_imports, reason = "Windows compares with a reading of its own")]
     use secret_protection_core::{Outcome, Protection};
@@ -1086,18 +1088,29 @@ pub(crate) fn expect_protected_returns(isolation: Isolation) {
     // for none on others, and an x86-64 program has shadow stacks only where it is linked with
     // /CETCOMPAT; a Windows older than the policy does not answer.
     #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
-    assert_eq!(outcome, windows_returns_policy(), "{isolation:?}");
+    {
+        let expected = match crate::support::windows_returns_flags() {
+            None => Outcome::Unknown,
+            Some(flags) if crate::support::windows_returns_guarded(flags) => Outcome::Confirmed,
+            Some(_) => Outcome::Refused,
+        };
+        assert_eq!(outcome, expected, "{isolation:?}");
+    }
     #[cfg(all(
         any(target_os = "linux", target_os = "android"),
         target_arch = "x86_64"
     ))]
     {
-        let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+        let status = std::fs::read("/proc/thread-self/status").unwrap();
         let features = status
-            .lines()
-            .find_map(|line| line.strip_prefix("x86_Thread_features:"));
+            .split(|&byte| byte == b'\n')
+            .find_map(|line| line.strip_prefix(b"x86_Thread_features:"));
         let expected = match features {
-            Some(features) if features.split_whitespace().any(|name| name == "shstk") => {
+            Some(features)
+                if features
+                    .split(u8::is_ascii_whitespace)
+                    .any(|name| name == b"shstk") =>
+            {
                 Outcome::Confirmed
             }
             Some(_) => Outcome::Refused,
@@ -1113,28 +1126,6 @@ pub(crate) fn expect_protected_returns(isolation: Isolation) {
         )
     )))]
     assert_eq!(outcome, Outcome::Unsupported, "{isolation:?}");
-}
-
-/// The return-address policy of this process as Windows answers it, read here as the library
-/// reads it: shadow stacks on x86-64, pointer authentication on ARM64.
-#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
-pub(crate) fn windows_returns_policy() -> secret_protection_core::Outcome {
-    #[cfg(target_arch = "aarch64")]
-    use windows_sys::Win32::System::Threading::ProcessUserPointerAuthPolicy as POLICY;
-    #[cfg(target_arch = "x86_64")]
-    use windows_sys::Win32::System::Threading::ProcessUserShadowStackPolicy as POLICY;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessMitigationPolicy};
-    let mut flags = 0_u32;
-    // SAFETY: the call writes four bytes of flags into `flags`, which lives for the call; the
-    // pseudo handle of this process needs no closing.
-    let read = unsafe {
-        GetProcessMitigationPolicy(GetCurrentProcess(), POLICY, (&raw mut flags).cast(), 4)
-    } != 0;
-    match (read, flags & 1 != 0) {
-        (false, _) => secret_protection_core::Outcome::Unknown,
-        (true, true) => secret_protection_core::Outcome::Confirmed,
-        (true, false) => secret_protection_core::Outcome::Refused,
-    }
 }
 
 /// What a process of one thread reports.

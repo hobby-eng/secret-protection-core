@@ -222,6 +222,68 @@ fn imported_dlls(bytes: &[u8]) -> Vec<(String, Vec<String>)> {
     names
 }
 
+/// Makes the AppContainer profile of this program and deletes it again: proof that no profile of
+/// its name was there before this run, so that the one its starts make next is this run's to
+/// delete. Where one was there, an error, and that profile is left as it is.
+pub(super) fn no_profile_before() -> std::io::Result<()> {
+    use windows_sys::Win32::Security::{FreeSid, PSID};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    use windows_sys::core::{HRESULT, PCWSTR, w};
+    type Create = unsafe extern "system" fn(
+        PCWSTR,
+        PCWSTR,
+        PCWSTR,
+        *const core::ffi::c_void,
+        u32,
+        *mut PSID,
+    ) -> HRESULT;
+    /// HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS), the answer for a profile already there.
+    const PROFILE_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();
+    let name: Vec<u16> = own_container_name()?.encode_utf16().chain([0]).collect();
+    // SAFETY: the name ends with a NUL; userenv.dll comes from System32 only and stays loaded.
+    let module = unsafe {
+        LoadLibraryExW(
+            w!("userenv.dll"),
+            ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if module.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the name ends with a NUL; the address is the call of that name.
+    let create = unsafe { GetProcAddress(module, c"CreateAppContainerProfile".as_ptr().cast()) }
+        .ok_or_else(std::io::Error::last_os_error)?;
+    let mut sid: PSID = ptr::null_mut();
+    // SAFETY: CreateAppContainerProfile takes three NUL-terminated names, no capabilities, and
+    // writes the profile's SID, freed below, as userenv.h declares it.
+    let made = unsafe {
+        std::mem::transmute::<unsafe extern "system" fn() -> isize, Create>(create)(
+            name.as_ptr(),
+            name.as_ptr(),
+            name.as_ptr(),
+            ptr::null(),
+            0,
+            &mut sid,
+        )
+    };
+    if !sid.is_null() {
+        // SAFETY: the SID the call above allocated, freed once.
+        unsafe { FreeSid(sid) };
+    }
+    match made {
+        0.. => delete_own_profile(),
+        PROFILE_EXISTS => Err(std::io::Error::other(
+            "a profile of this program's name was there before this run; it is left as it is",
+        )),
+        error => Err(std::io::Error::other(format!(
+            "no profile was made: {error:#010x}"
+        ))),
+    }
+}
+
 /// Deletes the AppContainer profile of this program, which its first worker made: a check that
 /// starts workers from a copy of the test program leaves no profile of the copy behind. The name
 /// is the one the crate gives it, from the program's path.

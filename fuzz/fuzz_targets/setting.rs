@@ -25,14 +25,17 @@ fuzz_target!(|bytes: &[u8]| {
     if let Some((_, _, rest)) = read {
         assert!(rest.is_empty());
     }
-    // The Windows channel, read on any system: the pipe's name and a nonce, each 128 bits in
-    // lowercase hex, and never for a worker on the terminal.
+    // The Windows channel, read on any system: the pipe's name, the parent's number in 8 lowercase
+    // hex digits, a dot and 128 bits, and a nonce of 128 bits, and never for a worker on the
+    // terminal.
     assert!(!fuzzing::windows_channel(true, Some(text)));
     if fuzzing::windows_channel(false, Some(text)) {
         let (name, nonce) = text.split_once(',').unwrap();
-        let hex = |part: &str| {
-            part.len() == 32 && part.bytes().all(|d| matches!(d, b'0'..=b'9' | b'a'..=b'f'))
+        let hex = |part: &str, digits: usize| {
+            part.len() == digits && part.bytes().all(|d| matches!(d, b'0'..=b'9' | b'a'..=b'f'))
         };
-        assert!(hex(name.strip_prefix(fuzzing::PIPE_PREFIX).unwrap()) && hex(nonce));
+        let own = name.strip_prefix(fuzzing::PIPE_PREFIX).unwrap();
+        let (parent, random) = own.split_once('.').unwrap();
+        assert!(hex(parent, 8) && hex(random, 32) && hex(nonce, 32));
     }
 });

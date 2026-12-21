@@ -600,21 +600,25 @@ pub(crate) fn setting(text: &str) -> Option<(u64, bool, &str)> {
 }
 
 /// Whether `rest` of a Windows setting names a worker's pipe and its nonce, as the parent writes
-/// them: never for a worker on the terminal, which Windows does not start. Portable, so that it
-/// is fuzzed on any system.
+/// them: the pipe's name the prefix, the parent's process number in 8 lowercase hex digits, a
+/// dot and 128 bits in 32, the nonce 128 bits in 32; never for a worker on the terminal, which
+/// Windows does not start. Portable, so that it is fuzzed on any system.
 pub(crate) fn windows_channel(terminal: bool, rest: Option<&str>) -> bool {
-    let hex128 = |text: &str| {
-        text.len() == 32
+    let hex = |text: &str, digits: usize| {
+        text.len() == digits
             && text
                 .bytes()
                 .all(|d| d.is_ascii_digit() || (b'a'..=b'f').contains(&d))
     };
+    let pipe = |name: &str| {
+        name.strip_prefix(PIPE_PREFIX)
+            .and_then(|own| own.split_once('.'))
+            .is_some_and(|(parent, random)| hex(parent, 8) && hex(random, 32))
+    };
     !terminal
         && rest
             .and_then(|channel| channel.split_once(','))
-            .is_some_and(|(name, nonce)| {
-                name.strip_prefix(PIPE_PREFIX).is_some_and(hex128) && hex128(nonce)
-            })
+            .is_some_and(|(name, nonce)| pipe(name) && hex(nonce, 32))
 }
 
 /// Handles worker requests of at most `most` bytes with `answer`. Call this at the beginning
@@ -818,6 +822,26 @@ mod tests {
         assert_eq!(unique.len(), texts.len(), "{texts:?}");
     }
 
+    /// A Windows channel, read the same on any system: the pipe's name gives the parent's
+    /// number, a dot and 128 bits, and the nonce follows; never for a worker on the terminal.
+    #[test]
+    fn a_windows_channel_names_the_parent_and_random_bits() {
+        let random = "0123456789abcdef0123456789abcdef";
+        let good = format!("{PIPE_PREFIX}00001f2a.{random},{random}");
+        assert!(windows_channel(false, Some(&good)));
+        assert!(!windows_channel(true, Some(&good)));
+        for bad in [
+            format!("{PIPE_PREFIX}{random},{random}"),
+            format!("{PIPE_PREFIX}1f2a.{random},{random}"),
+            format!("{PIPE_PREFIX}00001f2a.{random}0,{random}"),
+            format!("{PIPE_PREFIX}00001f2a-{random},{random}"),
+            format!("{PIPE_PREFIX}00001f2a.{random}"),
+        ] {
+            assert!(!windows_channel(false, Some(&bad)), "{bad}");
+        }
+        assert!(!windows_channel(false, None));
+    }
+
     /// The worker's setting: options, the terminal, and the name of a pipe where there is one.
     #[test]
     fn a_setting_is_read_as_the_parent_writes_it() {
@@ -825,12 +849,13 @@ mod tests {
         assert_eq!(setting("5,1"), Some((5, true, "")));
         #[cfg(windows)]
         {
-            let pipe = format!("{PIPE_PREFIX}0123456789abcdef0123456789abcdef");
+            let pipe = format!("{PIPE_PREFIX}00001f2a.0123456789abcdef0123456789abcdef");
             let name = format!("{pipe},fedcba9876543210fedcba9876543210");
             assert_eq!(
                 setting(&format!("5,0,{name}")),
                 Some((5, false, name.as_str()))
             );
+            let nonce = ",fedcba9876543210fedcba9876543210";
             for bad in [
                 format!("0,1,{name}"),
                 format!("0,0,{pipe}"),
@@ -838,9 +863,13 @@ mod tests {
                 format!("0,0,{name},extra"),
                 format!("0,0,{name}0"),
                 format!("0,0,{}", name.to_uppercase()),
+                format!("0,0,{PIPE_PREFIX}0123456789abcdef0123456789abcdef{nonce}"),
+                format!("0,0,{PIPE_PREFIX}0001f2a.0123456789abcdef0123456789abcdef{nonce}"),
+                format!("0,0,{PIPE_PREFIX}00001F2A.0123456789abcdef0123456789abcdef{nonce}"),
+                format!("0,0,{PIPE_PREFIX}00001f2a0123456789abcdef0123456789abcdef{nonce}"),
                 "5,1".into(),
             ] {
-                assert!(setting(&bad).is_none());
+                assert!(setting(&bad).is_none(), "{bad}");
             }
         }
         // On Unix nothing follows the two flags, not even a comma.

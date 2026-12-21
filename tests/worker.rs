@@ -471,6 +471,10 @@ fn main() {
         a_call_past_its_deadline_gives_up,
     );
     run(
+        "the timer of the cancel checks ends with its work, a panic included",
+        cancel::the_timer_ends_with_its_work,
+    );
+    run(
         "a cancelled call sends nothing before its request and gives the worker up after",
         cancel::a_cancelled_call_gives_the_worker_up,
     );
@@ -746,25 +750,36 @@ fn a_worker_answers_isolated() {
     let mut worker = result.unwrap();
     assert!(worker.isolation().whole_process, "{worker:?}");
     // The guard of returns, asked for at the worker's creation, reads back on Windows, confirmed
-    // where the processor has it.
+    // where the processor has it. The output says what this process's policy read and what the
+    // worker reported, so that a passed check shows which case it was.
     #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         use secret_protection_core::Outcome;
         let returns = worker.isolation().outcome(Protection::ProtectedReturns);
-        assert!(
-            matches!(
-                returns,
-                Outcome::Confirmed | Outcome::Refused | Outcome::Unknown
-            ),
-            "{worker:?}"
+        let flags = crate::support::windows_returns_flags();
+        println!(
+            "    (return addresses: this process's policy {flags:#x?}, the worker {returns:?})"
         );
-        // The worker asks for what this process may have been given by Windows or its link, so
-        // it has the guard wherever this process has it.
-        if own_returns_policy() {
-            assert_eq!(returns, Outcome::Confirmed, "{worker:?}");
-        }
-        if returns == Outcome::Refused {
-            crate::support::not_checked("a processor that guards return addresses");
+        match flags {
+            // A Windows that does not answer for this process does not for its worker either.
+            None => {
+                assert_eq!(returns, Outcome::Unknown, "{worker:?}");
+                crate::support::not_checked("a Windows that answers the return-address policy");
+            }
+            // The worker asks for what this process was given by Windows or its link, so it has
+            // the guard wherever this process has it, enforced.
+            Some(flags) if crate::support::windows_returns_guarded(flags) => {
+                assert_eq!(returns, Outcome::Confirmed, "{worker:?}");
+            }
+            Some(_) => {
+                assert!(
+                    matches!(returns, Outcome::Confirmed | Outcome::Refused),
+                    "{worker:?}"
+                );
+                if returns == Outcome::Refused {
+                    crate::support::not_checked("a processor that guards return addresses");
+                }
+            }
         }
     }
     assert_eq!(worker.call(b"public", 100).unwrap().as_bytes(), b"cilbup");
@@ -986,9 +1001,10 @@ fn a_worker_starts_no_worker() {
 
 /// A process of the same user may open the worker's pipe before the worker does, as a program
 /// that looks at every pipe would. It is put off, and the worker starts all the same. Here a
-/// thread of the test takes the pipe as soon as it is listed, a few times. It opens only a
-/// worker's pipe that was not there when it began, so as to leave other programs' running workers
-/// alone, and it stops and is joined however the test ends.
+/// thread of the test takes the pipe as soon as it is listed, a few times. It opens only a pipe
+/// whose name carries this process's number, which every pipe of its workers does and no other
+/// program's, and that was not there when it began: other programs' workers, starting or
+/// running, are never opened. It stops and is joined however the test ends.
 #[cfg(windows)]
 fn a_stray_client_does_not_stop_the_start() {
     use std::sync::atomic::AtomicUsize;
@@ -1005,16 +1021,15 @@ fn a_stray_client_does_not_stop_the_start() {
             }
         }
     }
+    // Every pipe of this process's workers carries its number; no other program's does.
+    let own = format!("secret-protection-core.{:08x}.", std::process::id());
     let workers = || -> std::collections::HashSet<std::ffi::OsString> {
         std::fs::read_dir(r"\\.\pipe\")
             .map(|entries| {
                 entries
                     .map_while(Result::ok)
                     .map(|entry| entry.file_name())
-                    .filter(|name| {
-                        name.to_string_lossy()
-                            .starts_with("secret-protection-core.")
-                    })
+                    .filter(|name| name.to_string_lossy().starts_with(&own))
                     .collect()
             })
             .unwrap_or_default()
@@ -1030,17 +1045,13 @@ fn a_stray_client_does_not_stop_the_start() {
                 .unwrap()
                 .map_while(Result::ok)
             {
-                let ours = entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("secret-protection-core.")
+                let ours = entry.file_name().to_string_lossy().starts_with(&own)
                     && !before.contains(&entry.file_name());
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
                 if ours && let Ok(pipe) = std::fs::File::open(entry.path()) {
-                    // Only the pipe of a worker of this process counts, and is held; one of
-                    // another program is let go at once.
+                    // The pipe of a worker of this process, which its server confirms, is held.
                     if served_here(&pipe) {
                         count.fetch_add(1, Ordering::Relaxed);
                         std::thread::sleep(Duration::from_millis(20));
@@ -1136,9 +1147,11 @@ fn many_at_once() -> Vec<String> {
 }
 
 /// The role of a copy of this program: [`many_at_once`] from the copy's own, new AppContainer
-/// profile, which it deletes after. Fails with what failed.
+/// profile, which it deletes after. A profile it makes and deletes first shows that none of its
+/// name was there before, so the one deleted after is this run's. Fails with what failed.
 #[cfg(windows)]
 fn many_at_once_in_a_new_profile() {
+    windows::no_profile_before().unwrap();
     let failed = many_at_once();
     let deleted = windows::delete_own_profile();
     assert!(failed.is_empty(), "{} failed: {failed:#?}", failed.len());
@@ -1316,21 +1329,3 @@ mod unix;
 #[cfg(windows)]
 #[path = "worker/windows.rs"]
 mod windows;
-
-/// Whether Windows guards this process's return addresses, by the policy the library reads:
-/// shadow stacks on x86-64, pointer authentication on ARM64.
-#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
-fn own_returns_policy() -> bool {
-    #[cfg(target_arch = "aarch64")]
-    use windows_sys::Win32::System::Threading::ProcessUserPointerAuthPolicy as POLICY;
-    #[cfg(target_arch = "x86_64")]
-    use windows_sys::Win32::System::Threading::ProcessUserShadowStackPolicy as POLICY;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessMitigationPolicy};
-    let mut flags = 0_u32;
-    // SAFETY: the call writes four bytes of flags into `flags`, which lives for the call; the
-    // pseudo handle of this process needs no closing.
-    let read = unsafe {
-        GetProcessMitigationPolicy(GetCurrentProcess(), POLICY, (&raw mut flags).cast(), 4)
-    } != 0;
-    read && flags & 1 != 0
-}

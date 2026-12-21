@@ -15,8 +15,16 @@ const CANCELLED_WITHIN: Duration = Duration::from_millis(2900);
 
 /// Runs `work` and tells how long it took in ticks of 5 ms that a thread counts meanwhile: a pause
 /// of the whole test, as a thermal guard freezes it, stops the ticks too, so it is not taken for a
-/// slow cancel, and a loaded runner counts a little short.
+/// slow cancel, and a loaded runner counts a little short. A `work` that panics stops the ticks
+/// as well, so that its panic, not a hang, is what the test shows.
 fn unpaused<T>(work: impl FnOnce() -> T) -> (T, Duration) {
+    /// Marks the work done when dropped, after a return or during an unwind.
+    struct Done<'a>(&'a AtomicBool);
+    impl Drop for Done<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
     const TICK: Duration = Duration::from_millis(5);
     let done = AtomicBool::new(false);
     let ticks = AtomicU32::new(0);
@@ -27,9 +35,8 @@ fn unpaused<T>(work: impl FnOnce() -> T) -> (T, Duration) {
                 ticks.fetch_add(1, Ordering::Relaxed);
             }
         });
-        let result = work();
-        done.store(true, Ordering::Release);
-        result
+        let _done = Done(&done);
+        work()
     });
     (result, TICK * ticks.load(Ordering::Relaxed))
 }
@@ -159,4 +166,26 @@ pub(super) fn signalled() {
     assert!(matches!(during, Ok(CallEnd::Cancelled)), "{during:?}");
     assert!(took < CANCELLED_WITHIN, "{took:?}");
     assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
+}
+
+/// The timer of the cancel checks ends with its work: after a return, having counted ticks
+/// while the work ran, and during a panic of the work, which then comes out of it. Watched from
+/// here for 10 seconds, so that a timer that does not end fails the check instead of hanging it.
+pub(super) fn the_timer_ends_with_its_work() {
+    let (sent, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let ((), took) = unpaused(|| std::thread::sleep(Duration::from_millis(200)));
+        let unwound = std::panic::catch_unwind(|| {
+            unpaused::<()>(|| std::panic::resume_unwind(Box::new(7_u8)))
+        });
+        let carried = unwound
+            .err()
+            .and_then(|panic| panic.downcast_ref::<u8>().copied());
+        let _ = sent.send((took, carried));
+    });
+    let (took, carried) = ended
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("the timer did not end with its work"));
+    assert!(took >= Duration::from_millis(5), "{took:?}");
+    assert_eq!(carried, Some(7));
 }

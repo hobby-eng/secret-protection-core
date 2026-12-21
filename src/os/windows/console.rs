@@ -113,12 +113,39 @@ fn turn_by(lock: &Mutex<()>, deadline: Instant) -> Option<MutexGuard<'_, ()>> {
     None
 }
 
-/// `text` as UTF-16 in a buffer that is wiped, whose room is reserved first: no smaller buffer
-/// it outgrew keeps a part of it.
-fn wide(text: &str) -> zeroize::Zeroizing<Vec<u16>> {
-    let mut wide = zeroize::Zeroizing::new(Vec::with_capacity(text.len()));
-    wide.extend(text.encode_utf16());
-    wide
+/// How many UTF-16 units of a text go to the console at a time.
+const UNITS_AT_A_TIME: usize = 256;
+
+/// Writes `text` whole to the console buffer `output` as UTF-16, [`UNITS_AT_A_TIME`] units at a
+/// time, through a buffer on the caller's stack that is wiped after: in [`crate::strict`] work
+/// that stack is the protected one, which has every guarantee the work requires, and no copy of
+/// the text goes to the heap. A part never ends between the two halves of a surrogate pair.
+fn write_text(output: HANDLE, text: &str) -> io::Result<()> {
+    let mut units = zeroize::Zeroizing::new([0_u16; UNITS_AT_A_TIME]);
+    let mut encoded = text.encode_utf16();
+    let mut held = None;
+    loop {
+        let mut filled = 0;
+        for unit in held.take().into_iter().chain(encoded.by_ref()) {
+            if let Some(slot) = units.get_mut(filled) {
+                *slot = unit;
+                filled += 1;
+            }
+            if filled == UNITS_AT_A_TIME {
+                break;
+            }
+        }
+        if filled == 0 {
+            return Ok(());
+        }
+        // A high surrogate at a full part's end waits for its low half, which comes next.
+        let last = units.get(filled - 1).copied().unwrap_or_default();
+        if filled == UNITS_AT_A_TIME && (0xD800..0xDC00).contains(&last) {
+            held = Some(last);
+            filled -= 1;
+        }
+        write_wide(output, units.get(..filled).unwrap_or_default())?;
+    }
 }
 
 /// A console that shows nothing typed on it until [`HiddenTerminal::restore`] or the drop. Its
@@ -303,9 +330,8 @@ impl HiddenTerminal {
         use windows_sys::Win32::Foundation::{
             ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_INVALID_HANDLE,
         };
-        let wide = wide(text);
         while let Some(output) = self.outputs.first() {
-            match write_wide(output.as_raw_handle(), &wide) {
+            match write_text(output.as_raw_handle(), text) {
                 Err(error)
                     if [
                         ERROR_ACCESS_DENIED,
@@ -610,40 +636,60 @@ const CTRL_C: char = '\u{3}';
 /// The most records the opening looks at for a Ctrl+C before it drops them all.
 const RECORDS_LOOKED_AT: u32 = 1 << 16;
 
-/// Whether a key press of Ctrl+C waits among the console's input records: looked at, not taken,
-/// each one, and wiped after, as the others may be a secret typed ahead.
+/// How many input records the opening looks at a time.
+const RECORDS_AT_A_TIME: u32 = 64;
+
+/// Whether a key press of Ctrl+C waits among the console's first [`RECORDS_LOOKED_AT`] input
+/// records. They are looked at [`RECORDS_AT_A_TIME`] at a time in a buffer on the caller's stack,
+/// as [`write_text`] writes, and then taken out, as the opening drops them all after; the buffer
+/// is wiped as it goes, as the other records may be a secret typed ahead. Records taken out only
+/// as they were looked at, as `key_waiting` takes them, so the reading must be the console's
+/// only reader.
 fn ctrl_c_waiting(input: HANDLE) -> bool {
-    let mut count = 0;
-    // SAFETY: writes the number of records waiting into a local.
-    if unsafe { GetNumberOfConsoleInputEvents(input, &mut count) } == 0 || count == 0 {
-        return false;
+    let mut records: [Record; RECORDS_AT_A_TIME as usize] = std::array::from_fn(|_| Record::new());
+    let mut seen = false;
+    let mut looked_at = 0_u32;
+    while looked_at < RECORDS_LOOKED_AT {
+        let mut count = 0;
+        // SAFETY: writes the number of records waiting into a local.
+        if unsafe { GetNumberOfConsoleInputEvents(input, &mut count) } == 0 || count == 0 {
+            break;
+        }
+        let asked = count
+            .min(RECORDS_AT_A_TIME)
+            .min(RECORDS_LOOKED_AT - looked_at);
+        let mut read = 0;
+        // SAFETY: room for `asked` records, at most RECORDS_AT_A_TIME, a `Record` being an
+        // INPUT_RECORD alone, which live for the call.
+        let looked =
+            unsafe { PeekConsoleInputW(input, records.as_mut_ptr().cast(), asked, &mut read) } != 0;
+        if !looked || read == 0 || read > asked {
+            break;
+        }
+        let ctrl_c = records
+            .iter()
+            .take(usize::try_from(read).unwrap_or(0))
+            .fold(false, |seen, record| {
+                // SAFETY: a key event's record holds a key event, read in place; its character,
+                // as UTF-16, is a plain unit.
+                let ctrl_c = u32::from(record.0.EventType) == KEY_EVENT
+                    && unsafe {
+                        let key = &record.0.Event.KeyEvent;
+                        key.bKeyDown != 0 && key.uChar.UnicodeChar == CTRL_C as u16
+                    };
+                seen | ctrl_c
+            });
+        seen |= ctrl_c;
+        let mut taken = 0;
+        // SAFETY: as above: takes out the `read` records just looked at, the first ones still.
+        let took =
+            unsafe { ReadConsoleInputW(input, records.as_mut_ptr().cast(), read, &mut taken) } != 0;
+        if !took || taken != read {
+            break;
+        }
+        looked_at += read;
     }
-    let mut records: Vec<Record> = (0..count.min(RECORDS_LOOKED_AT))
-        .map(|_| Record::new())
-        .collect();
-    let mut read = 0;
-    // SAFETY: room for as many records as asked, a `Record` being an INPUT_RECORD alone, which
-    // live for the call.
-    let looked = unsafe {
-        PeekConsoleInputW(
-            input,
-            records.as_mut_ptr().cast(),
-            u32::try_from(records.len()).unwrap_or(0),
-            &mut read,
-        )
-    } != 0;
-    let read = usize::try_from(read).unwrap_or(0);
-    looked
-        && records.iter().take(read).fold(false, |seen, record| {
-            // SAFETY: a key event's record holds a key event, read in place; its character, as
-            // UTF-16, is a plain unit.
-            let ctrl_c = u32::from(record.0.EventType) == KEY_EVENT
-                && unsafe {
-                    let key = &record.0.Event.KeyEvent;
-                    key.bKeyDown != 0 && key.uChar.UnicodeChar == CTRL_C as u16
-                };
-            seen | ctrl_c
-        })
+    seen
 }
 
 /// An input record whose bytes are wiped when it goes: the next key looked at is a secret's.
@@ -905,9 +951,9 @@ fn write_in_turn(
     Ok(())
 }
 
-/// Writes `text` whole to the session's console buffer, as UTF-16 in a buffer that is wiped.
+/// Writes `text` whole to the session's console buffer, as UTF-16 through a buffer on the
+/// caller's stack that is wiped ([`write_text`]).
 pub(crate) fn screen_text(text: &str, session: impl Fn() -> bool) -> io::Result<()> {
-    let wide = wide(text);
     let _turn = turn_of(&SCREEN_TURN);
     if !session() {
         return Err(io::Error::other("the private screen was left"));
@@ -916,7 +962,7 @@ pub(crate) fn screen_text(text: &str, session: impl Fn() -> bool) -> io::Result<
     if output.is_null() {
         return Err(io::ErrorKind::NotConnected.into());
     }
-    write_wide(output, &wide)
+    write_text(output, text)
 }
 
 /// Puts back the mode of the session `id`'s console buffer, in the turn of the writes, which is
