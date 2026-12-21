@@ -91,7 +91,10 @@ mod tests {
             output.status.success().then(|| text.contains(REASON))
         };
         let Some(before) = listed() else {
-            eprintln!("powercfg /requests could not be read here");
+            eprintln!(
+                "not checked here: the hold in the power requests: powercfg /requests, which \
+                 needs an administrator, could not be read"
+            );
             return;
         };
         assert!(!before);

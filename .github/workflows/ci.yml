@@ -84,6 +84,11 @@ jobs:
           cargo test --locked --no-fail-fast
           cargo test --locked --features fault-injection --doc fault_injection
           cargo test --locked --features nfkd --lib nfkd::
+      # A KeepAwake test that cannot read the system's list of holds passes and says why on
+      # standard error, which the harness shows for a failed test only: shown here, so that the
+      # log tells a hold seen from a check not made.
+      - name: Run the KeepAwake tests with their output shown
+        run: cargo test --locked --lib -- --nocapture awake::tests
       # Only a build that aborts on a panic runs the crate's panic hook for real: the release
       # profile does, and the isolation tests run it on a pseudo-terminal.
       - name: Run a build that aborts on a panic on a terminal
@@ -178,6 +183,8 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Run the tests
         run: cargo test --locked --no-fail-fast ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+      - name: Run the KeepAwake tests with their output shown
+        run: "cargo test --locked --lib ${{ matrix.target && format('--target {0}', matrix.target) || '' }} -- --nocapture awake::tests"
       - name: Run the stack- and register-clearing tests in the release profile
         run: "cargo test --locked --release --lib ${{ matrix.target && format('--target {0}', matrix.target) || '' }} -- --nocapture stack:: os::registers"
       # LLVM warns of what it makes of the code outside the lints, as of an inline assembly's
@@ -393,6 +400,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends gcc-multilib
       - name: Run the tests
         run: cargo test --locked --no-fail-fast --target i686-unknown-linux-gnu
+      - name: Run the KeepAwake tests with their output shown
+        run: "cargo test --locked --target i686-unknown-linux-gnu --lib -- --nocapture awake::tests"
       - name: Run the stack- and register-clearing tests in the release profile
         run: "cargo test --locked --release --target i686-unknown-linux-gnu --lib -- --nocapture stack:: os::registers"
       # LLVM warns of what it makes of the code outside the lints, as of an inline assembly's

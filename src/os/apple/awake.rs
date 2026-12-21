@@ -165,7 +165,7 @@ mod tests {
             output.map(|output| String::from_utf8_lossy(&output.stdout).contains(REASON))
         };
         let Ok(before) = listed() else {
-            eprintln!("pmset could not be run here");
+            eprintln!("not checked here: the hold in the power assertions: pmset could not be run");
             return;
         };
         assert!(!before);

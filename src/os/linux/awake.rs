@@ -149,7 +149,7 @@ mod tests {
     #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
     fn the_hold_is_listed_while_it_lives() {
         if !Path::new(SYSTEMD_INHIBIT).exists() {
-            eprintln!("not checked: no {SYSTEMD_INHIBIT}");
+            eprintln!("not checked here: the hold in logind's list: no {SYSTEMD_INHIBIT}");
             return;
         }
         let reason = format!("secret-protection-core test {}", std::process::id());
@@ -157,7 +157,7 @@ mod tests {
             Ok(hold) => hold,
             Err(refused) => {
                 assert!(refused.to_string().contains("logind"), "{refused}");
-                eprintln!("not checked: {refused}");
+                eprintln!("not checked here: the hold in logind's list: {refused}");
                 return;
             }
         };
