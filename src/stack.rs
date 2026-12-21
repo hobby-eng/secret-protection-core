@@ -158,8 +158,9 @@ steps! {
 /// Runs `work` in a frame of its own, then overwrites [`CLEARED_STACK_BYTES`] of the calling
 /// thread's stack below the caller's frame, where `work` and what it called kept their locals,
 /// also when `work` panics, as the panic is caught and resumed after the clearing, and zeroes the
-/// registers a call may change. Best effort: what `work` captures and returns, heap copies and
-/// other threads' stacks stay as they are. It stays above the stack's end, as [`clear_stack_bytes`] does; more in docs/API.md.
+/// registers a call may change, but AArch64's x18. Best effort: what `work` captures and returns,
+/// heap copies and other threads' stacks stay as they are. It stays above the stack's end, as
+/// [`clear_stack_bytes`] does; more in docs/API.md.
 /// [`with_cleared_stack_steps`] with [`Step4K`], [`CLEARING_CUSHION_BYTES`] and
 /// [`STACK_END_MARGIN_BYTES`].
 #[inline(never)]

@@ -8,9 +8,9 @@
 )]
 
 /// Zeroes the general-purpose, vector, mask and x87 registers that the C calling convention lets
-/// a call change, those the processor has. Those a callee must keep hold its caller's values
-/// again when the work returns, so only a caller's own secret can be there. A no-op on other
-/// architectures and under Miri.
+/// a call change, those the processor has, but AArch64's x18, which stays. Those a callee must
+/// keep hold its caller's values again when the work returns, so only a caller's own secret can
+/// be there. A no-op on other architectures and under Miri.
 #[inline(always)]
 pub(crate) fn clear_registers() {
     #[cfg(all(target_arch = "x86_64", not(miri)))]
@@ -192,10 +192,12 @@ fn x86_extensions() {
 }
 
 /// AArch64: x0 to x17 and every vector register whole, the bits of a scalable one past 128 too,
-/// which a write of its low 128 zeroes; x18 is the platform's on Apple's systems and Windows, and
-/// stays. The low halves of v8 to v15, which a callee keeps, are saved and put back by the
-/// compiler around the instruction, as declared. Where the processor has SVE, its predicate
-/// registers too; the state of SME's streaming mode is left as it is.
+/// which a write of its low 128 zeroes; x18 stays on every system: it is the platform's on Apple's
+/// systems, Windows and Android, and holds a shadow call stack where a program has one, while on
+/// Linux a call may change it, so a value the work left there stays too. The low halves of v8 to
+/// v15, which a callee keeps, are saved and put back by the compiler around the instruction, as
+/// declared. Where the processor has SVE, its predicate registers too; the state of SME's
+/// streaming mode is left as it is.
 #[cfg(all(target_arch = "aarch64", not(miri)))]
 #[inline(always)]
 fn aarch64() {

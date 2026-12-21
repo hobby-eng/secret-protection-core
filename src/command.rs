@@ -83,8 +83,9 @@ pub fn own_program() -> io::Result<PathBuf> {
 /// on through a pidfd, which names the process itself, the handler touching no descriptor; where
 /// the kernel has no `pidfd_open` (before Linux 5.3), or a filter or a security module refuses it
 /// or `pidfd_send_signal`, by the number; any other failure to hold it ends the command, reaped,
-/// and is the error; a signal the kernel refuses later is not sent another way, and
-/// [`CommandEnd::signal_refused`] tells of it. `Unsupported` where SIGCHLD is ignored or
+/// and is the error, and where the system refuses to end it, as for a command that changed its
+/// user, waits for it to end by itself first; a signal the kernel refuses later is not sent another
+/// way, and [`CommandEnd::signal_refused`] tells of it. `Unsupported` where SIGCHLD is ignored or
 /// `SA_NOCLDWAIT` set, so that the system would reap the command by itself; a thread that reaps
 /// any child is the program's to avoid, as wherever the signals go by number it could let that
 /// number pass to another process. An abort on the thread starting the command, before the
@@ -145,7 +146,8 @@ pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd>
 }
 
 /// The relay is disarmed. Only signal a child whose number is still held for us.
-/// An error from waitid (even ECHILD from a policy) need not prevent Child::wait.
+/// An error from waitid (even ECHILD from a policy) need not prevent Child::wait. A kill the
+/// system refuses, as for a child that changed its user, leaves the wait to the child's own end.
 fn collect_failed(child: &mut std::process::Child) {
     if matches!(child.try_wait(), Ok(None)) {
         let _ = child.kill();

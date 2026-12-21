@@ -56,16 +56,14 @@ pub(super) fn take(bytes: usize) -> Option<Pages> {
     None
 }
 
-/// Keeps `pages`, wiped whole, for the next secret, where they are a secret's single page that
-/// [`fit`] takes and there is room; whether it did, and the caller then leaves them mapped.
+/// Keeps `pages`, wiped whole, written or not, for the next secret, where they are a secret's
+/// single page that [`fit`] takes and there is room; whether it did, and the caller then leaves
+/// them mapped. Pages it does not keep it leaves untouched.
 pub(super) fn give(pages: &Pages) -> bool {
     let page = super::page_size();
     if !pages.keep || pages.bytes > page || !fit(pages) {
         return false;
     }
-    // SAFETY: the page is mapped for reading and writing, as `keep` says no protection changed,
-    // and its owner is being dropped.
-    unsafe { super::wipe_unwritten(pages.start.as_ptr(), page) };
     let Some(mut kept) = kept() else {
         return false;
     };
@@ -73,6 +71,9 @@ pub(super) fn give(pages: &Pages) -> bool {
     if len >= MOST || kept.try_reserve_exact(MOST - len).is_err() {
         return false;
     }
+    // SAFETY: the page is mapped for reading and writing, as `keep` says no protection changed,
+    // and its owner is being dropped.
+    unsafe { super::wipe_unwritten(pages.start.as_ptr(), page) };
     // The kept copy owns the pages from now on; the caller's drop leaves them alone.
     kept.push(Pages { ..*pages });
     true
