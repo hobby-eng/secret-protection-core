@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-21)
+
+Version 0.5.0 gives a program with a window the protections it can keep, guards return addresses where the processor can, supports Windows on ARM64, lets a flag or Ctrl+C end a worker's call, and fixes what the audits of this version found. Code that names the type `[Protection; 21]` or passes a `u16` value to `Options::limit_memory` needs a change.
 
 ### Changes in behavior
 
