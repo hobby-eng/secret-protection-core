@@ -118,7 +118,12 @@ pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd>
     let mut child = command.spawn()?;
     // The Unix stop-aware wait precedes Child::wait. No writer is returned to the caller.
     drop(child.stdin.take());
+    #[cfg(not(all(test, unix)))]
     let passed = crate::os::pass_stop_signals_to(Some(child.id()));
+    // A test's relay that fails before it is armed.
+    #[cfg(all(test, unix))]
+    let passed = tests::relay_refused()
+        .map_or_else(|| crate::os::pass_stop_signals_to(Some(child.id())), Err);
     #[cfg(unix)]
     drop(starting);
     if let Err(error) = passed {
@@ -149,10 +154,17 @@ pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd>
 /// An error from waitid (even ECHILD from a policy) need not prevent Child::wait. A kill the
 /// system refuses, as for a child that changed its user, leaves the wait to the child's own end.
 fn collect_failed(child: &mut std::process::Child) {
+    #[cfg(not(all(test, unix)))]
+    let kill = std::process::Child::kill;
+    // A test's kill that the system refuses.
+    #[cfg(all(test, unix))]
+    let kill = tests::kill_as_tested;
     if matches!(child.try_wait(), Ok(None)) {
-        let _ = child.kill();
+        let _ = kill(child);
     }
-    let _ = child.wait();
+    let _waited = child.wait();
+    #[cfg(all(test, unix))]
+    tests::collected(&_waited);
 }
 
 /// The one command the stop signals go to, taken while it runs.
@@ -207,6 +219,143 @@ fn end_of(status: ExitStatus) -> CommandEnd {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// What a relay a test refuses says, which the start must give back as it is.
+    #[cfg(unix)]
+    const RELAY_REFUSED: &str = "no relay for this test";
+
+    #[cfg(unix)]
+    thread_local! {
+        /// The FIFO through which a refused kill lets the command end by itself, while a test
+        /// refuses the relay and the kill on this thread.
+        static GATE: std::cell::RefCell<Option<std::path::PathBuf>> =
+            const { std::cell::RefCell::new(None) };
+        /// How many kills were refused.
+        static KILLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// The exit code the cleanup's wait collected, once it collected one.
+        static COLLECTED: std::cell::Cell<Option<Option<i32>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// The relay's error where a test refuses it, before any relay is armed.
+    #[cfg(unix)]
+    pub(super) fn relay_refused() -> Option<io::Error> {
+        GATE.with_borrow(Option::is_some)
+            .then(|| io::Error::other(RELAY_REFUSED))
+    }
+
+    /// The system's kill, or where a test refuses it, a refusal, as for a command that changed
+    /// its user, which lets the command end by itself through the gate.
+    #[cfg(unix)]
+    pub(super) fn kill_as_tested(child: &mut std::process::Child) -> io::Result<()> {
+        let Some(gate) = GATE.with_borrow(Clone::clone) else {
+            return child.kill();
+        };
+        KILLS.set(KILLS.get() + 1);
+        let _opened = open_gate(&gate);
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+
+    /// Records what the cleanup's wait collected, while a test refuses the kill.
+    #[cfg(unix)]
+    pub(super) fn collected(waited: &io::Result<std::process::ExitStatus>) {
+        if GATE.with_borrow(Option::is_some) {
+            COLLECTED.set(Some(waited.as_ref().ok().and_then(|status| status.code())));
+        }
+    }
+
+    /// Writes the gate once its reader has it open, within 10 seconds; whether it could.
+    #[cfg(unix)]
+    fn open_gate(gate: &std::path::Path) -> bool {
+        use std::os::unix::fs::OpenOptionsExt;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < until {
+            // Without a reader the open fails at once (ENXIO) rather than wait.
+            let opened = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(gate);
+            if let Ok(mut opened) = opened {
+                return std::io::Write::write_all(&mut opened, b"go\n").is_ok();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// The stand-ins of one test on this thread, put back however it ends, and the guard that
+    /// opens the gate after 10 seconds, should the command never end otherwise.
+    #[cfg(unix)]
+    struct StandIns {
+        stop: Option<std::sync::mpsc::Sender<()>>,
+        guard: Option<std::thread::JoinHandle<bool>>,
+    }
+
+    #[cfg(unix)]
+    impl StandIns {
+        fn set(gate: &std::path::Path) -> Self {
+            GATE.set(Some(gate.to_owned()));
+            KILLS.set(0);
+            COLLECTED.set(None);
+            let (stop, stopped) = std::sync::mpsc::channel::<()>();
+            let gate = gate.to_owned();
+            let guard = std::thread::spawn(move || {
+                let late = stopped.recv_timeout(std::time::Duration::from_secs(10))
+                    == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+                late && open_gate(&gate)
+            });
+            Self {
+                stop: Some(stop),
+                guard: Some(guard),
+            }
+        }
+
+        /// Stops the guard: whether it had to open the gate.
+        fn guard_opened(&mut self) -> bool {
+            drop(self.stop.take());
+            self.guard
+                .take()
+                .is_some_and(|guard| guard.join().unwrap_or(true))
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for StandIns {
+        fn drop(&mut self) {
+            let _ = self.guard_opened();
+            GATE.set(None);
+        }
+    }
+
+    /// A start whose relay fails, for a command the system refuses to end: the cleanup tries one
+    /// kill while the command runs, waits for it to end by itself and collects it, and the start
+    /// gives back the relay's own error; the next command takes the signals.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_relay_waits_for_a_command_it_may_not_end() {
+        let _turn = crate::os::relay_turn();
+        let gate = std::env::temp_dir().join(format!("spc-gate-{}", std::process::id()));
+        crate::os::make_fifo(&gate).unwrap();
+        let mut stand_ins = StandIns::set(&gate);
+        let mut command = crate::os::waiting_command(0);
+        command.env(crate::os::WAIT_GATE, &gate);
+        let started = std::time::Instant::now();
+        let ended = run_passing_stop_signals(&mut command)
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+        let took = started.elapsed();
+        let late = stand_ins.guard_opened();
+        let (kills, collected) = (KILLS.get(), COLLECTED.get());
+        drop(stand_ins);
+        let _ = std::fs::remove_file(&gate);
+        assert!(!late, "the command did not end through the gate");
+        assert_eq!(ended, Err(RELAY_REFUSED.to_owned()));
+        assert_eq!(kills, 1);
+        assert_eq!(collected, Some(Some(7)));
+        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+        let next = run_passing_stop_signals(&mut crate::os::waiting_command(0));
+        assert!(next.is_ok_and(|end| end.code() == 0));
+    }
 
     /// While one command takes the stop signals, a second is refused rather than share them.
     #[test]
