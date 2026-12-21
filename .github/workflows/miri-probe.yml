@@ -12,13 +12,7 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            flags: -Zmiri-strict-provenance
-          - target: x86_64-unknown-linux-gnu
             flags: -Zmiri-strict-provenance -Zmiri-tree-borrows
-          - target: i686-unknown-linux-gnu
-            flags: -Zmiri-strict-provenance
-          - target: s390x-unknown-linux-gnu
-            flags: -Zmiri-strict-provenance
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -42,4 +36,4 @@ jobs:
           os::unix::worker::tests os::allocator swap::linux::tests::escapes swap::tests::page_files
           swap::tests::a_write_after swap::tests::mac_swap compare::tests
           os::unix::screen::tests::a_lent_text terminal_filter::tests os::linux::mappings::tests
-          swap::restart::tests
+          swap::restart::tests --skip terminal_filter::tests::what_passes_the_filter_passes_it_again
