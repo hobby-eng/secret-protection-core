@@ -1310,7 +1310,9 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
 mod tests {
     use super::*;
 
-    /// Every answer of PR_GET_SPECULATION_CTRL, by the kernel's spec_ctrl documentation.
+    /// What a call says of the lock of all memory: with a mark, this call's lock or the mark's
+    /// word decides; without one, only this call's own lock is certain, as a lock taken before
+    /// may be another process's.
     #[test]
     fn a_lock_without_a_mark_is_not_taken_for_this_process() {
         // With a mark: this call's lock, or the mark's word, and nothing else.
@@ -1359,6 +1361,7 @@ mod tests {
         }
     }
 
+    /// Every answer of PR_GET_SPECULATION_CTRL, by the kernel's spec_ctrl documentation.
     #[test]
     fn speculation_answers_are_read_as_the_kernel_defines_them() {
         let (prctl, enable, disable, force, noexec) = (1, 2, 4, 8, 16);
