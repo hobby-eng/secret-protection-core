@@ -1547,13 +1547,16 @@ mod linux {
         let start = Instant::now();
         let secret = Secret::with_capacity(16);
         let waited = start.elapsed();
-        assert!(!mapping_of(&secret).name.starts_with("/secretmem"));
-        assert!(waited >= protect::LEAST_FORK_PATIENCE, "{waited:?}");
         LOCKED.store(false, Ordering::Release);
         assert_eq!(forking.join().unwrap(), 0);
+        assert!(waited >= protect::LEAST_FORK_PATIENCE, "{waited:?}");
+        assert!(!mapping_of(&secret).name.starts_with("/secretmem"));
         let held = Duration::from_millis(300);
         let patience = protect::raise_fork_patience(Duration::from_secs(30));
         assert_eq!(patience, Duration::from_secs(30));
+        // Secret memory is charged to the user, so another process of theirs may hold the room
+        // of the second page: whether it was there is asked before the secret and after it.
+        let room_before = room_for_secret_memory();
         let forking = fork();
         let start = Instant::now();
         let unlocking = std::thread::spawn(move || {
@@ -1562,10 +1565,30 @@ mod linux {
         });
         let secret = Secret::with_capacity(16);
         let waited = start.elapsed();
-        assert!(mapping_of(&secret).name.starts_with("/secretmem"));
-        assert!(waited >= held, "{waited:?}");
         unlocking.join().unwrap();
         assert_eq!(forking.join().unwrap(), 0);
+        assert!(waited >= held, "{waited:?}");
+        if !mapping_of(&secret).name.starts_with("/secretmem") {
+            assert!(
+                !(room_before && room_for_secret_memory()),
+                "a secret that waited for the fork took no secret memory, which had room"
+            );
+            eprintln!(
+                "{}a second page of secret memory after the wait: other processes of this user \
+                 hold its room",
+                crate::support::NOT_CHECKED
+            );
+        }
+    }
+
+    /// Whether a new secret now gets a page of secret memory. Its page goes back to the system,
+    /// not to the cache, so that the next secret has to make its own.
+    fn room_for_secret_memory() -> bool {
+        let probe = Secret::with_capacity(16);
+        let room = mapping_of(&probe).name.starts_with("/secretmem");
+        drop(probe);
+        let _given_back = protect::lockable_bytes();
+        room
     }
 
     /// The `forks` role: one thread makes and drops secrets, each of which holds a descriptor of
