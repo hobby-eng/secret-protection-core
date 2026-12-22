@@ -471,6 +471,10 @@ fn main() {
         a_worker_that_lingers_is_killed,
     );
     run(
+        "the end after a failed call gives the answer of its shutdown again, without a wait",
+        the_end_after_a_failed_call_gives_its_answer_again,
+    );
+    run(
         "a call past its deadline fails at once and gives the worker up",
         a_call_past_its_deadline_gives_up,
     );
@@ -1210,6 +1214,83 @@ fn a_call_past_its_deadline_gives_up() {
     assert_eq!(after.kind(), std::io::ErrorKind::BrokenPipe);
 }
 
+/// What keeps a worker of [`lingering`] from ending once its channels close.
+struct Held {
+    /// The worker ends when this closes.
+    #[cfg(unix)]
+    gate: std::fs::File,
+    /// Its process ID.
+    #[cfg(unix)]
+    id: String,
+    /// Whether the parent has a stable handle to end it through.
+    can_force: bool,
+}
+
+impl Held {
+    /// Lets the worker end, and waits until it has where only that ends it.
+    fn let_go(self) {
+        #[cfg(unix)]
+        drop(self.gate);
+        #[cfg(target_os = "macos")]
+        while observed_child(self.id.parse().unwrap()) != ChildState::Collected {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        while std::path::Path::new("/proc").join(&self.id).exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// A worker that does not end by itself when its channels close.
+fn lingering() -> (Worker, Held) {
+    let mut worker = Worker::start(Options::new(), &[]).unwrap();
+    #[cfg(unix)]
+    let (gate, id) = exit_gate(&mut worker);
+    #[cfg(not(unix))]
+    assert_eq!(worker.call(b"linger", 10).unwrap().as_bytes(), b"lingers");
+    let held = Held {
+        #[cfg(target_os = "linux")]
+        can_force: linux_pidfd(&id),
+        #[cfg(not(target_os = "linux"))]
+        can_force: cfg!(windows),
+        #[cfg(unix)]
+        gate,
+        #[cfg(unix)]
+        id,
+    };
+    (worker, held)
+}
+
+/// A failed exchange shuts the worker down, and that is its one shutdown: `end` gives the answer
+/// it found again, `false` too, whether the worker has ended since or still runs, and then without
+/// another wait, for which it is given a long grace.
+fn the_end_after_a_failed_call_gives_its_answer_again() {
+    const LONG: Duration = Duration::from_secs(12);
+    within(Duration::from_secs(40), || {
+        for ended_since in [true, false] {
+            let (mut worker, held) = lingering();
+            assert!(worker.call(b"huge", 10).is_err());
+            assert!(worker.given_up());
+            worker.set_end_grace(LONG);
+            let can_force = held.can_force;
+            let still_held = if ended_since {
+                held.let_go();
+                None
+            } else {
+                Some(held)
+            };
+            let ending = std::time::Instant::now();
+            assert_eq!(worker.end(), can_force, "ended since: {ended_since}");
+            let took = ending.elapsed();
+            assert!(took < LONG / 2, "{took:?}");
+            if let Some(held) = still_held {
+                held.let_go();
+            }
+        }
+    });
+}
+
 /// A lingering worker can be terminated through a stable process handle. On platforms
 /// without one, the parent stops waiting and reports that the worker is still running. Either
 /// way the end waits first for the grace: one under the least is raised to it, and a longer
@@ -1221,29 +1302,18 @@ fn a_worker_that_lingers_is_killed() {
             (Duration::from_millis(200), Worker::LEAST_END_GRACE),
             (Duration::from_millis(1500), Duration::from_millis(1500)),
         ] {
-            let mut worker = Worker::start(Options::new(), &[]).unwrap();
-            #[cfg(unix)]
-            let (_gate, _id) = exit_gate(&mut worker);
-            #[cfg(not(unix))]
-            assert_eq!(worker.call(b"linger", 10).unwrap().as_bytes(), b"lingers");
-            #[cfg(target_os = "linux")]
-            let can_force = linux_pidfd(&_id);
-            #[cfg(not(target_os = "linux"))]
-            let can_force = cfg!(windows);
+            let (mut worker, held) = lingering();
             worker.set_end_grace(asked);
             let ending = std::time::Instant::now();
-            assert_eq!(worker.end(), can_force);
+            assert_eq!(worker.end(), held.can_force);
             let took = ending.elapsed();
             assert!(took + tick >= waited, "{asked:?}: {took:?}");
             #[cfg(target_os = "macos")]
-            {
-                let pid = _id.parse().unwrap();
-                assert_eq!(observed_child(pid), ChildState::Running);
-                drop(_gate);
-                while observed_child(pid) != ChildState::Collected {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
+            assert_eq!(
+                observed_child(held.id.parse().unwrap()),
+                ChildState::Running
+            );
+            held.let_go();
         }
     });
 }

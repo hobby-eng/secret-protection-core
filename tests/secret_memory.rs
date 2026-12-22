@@ -80,20 +80,7 @@ fn main() {
         || linux::role_ends_well("unwound"),
     );
     #[cfg(target_os = "linux")]
-    run(
-        "a program starts again without swap where the user's systemd can, and says why not",
-        linux::a_program_starts_again_without_swap,
-    );
-    #[cfg(target_os = "linux")]
-    run(
-        "the memory available counts the limit of the process's group",
-        linux::available_memory_counts_the_group,
-    );
-    #[cfg(target_os = "linux")]
-    run(
-        "the memory available counts the soft data limit",
-        linux::available_memory_counts_the_data_limit,
-    );
+    swap_and_memory_figures();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     run(
         "the room to lock falls by what a locked work area takes",
@@ -190,6 +177,31 @@ fn main() {
     support::finish();
 }
 
+/// The checks of a start without swap and of what the memory still to be had or locked depends on.
+#[cfg(target_os = "linux")]
+fn swap_and_memory_figures() {
+    run(
+        "a program starts again without swap where the user's systemd can, and says why not",
+        linux::a_program_starts_again_without_swap,
+    );
+    run(
+        "a failed measure of memory is not taken for a system without scopes",
+        linux::a_failed_measure_is_not_taken_for_a_missing_scope,
+    );
+    run(
+        "the lock capability counts in the first user namespace alone",
+        linux::the_lock_capability_counts_in_the_first_user_namespace_alone,
+    );
+    run(
+        "the memory available counts the limit of the process's group",
+        linux::available_memory_counts_the_group,
+    );
+    run(
+        "the memory available counts the soft data limit",
+        linux::available_memory_counts_the_data_limit,
+    );
+}
+
 /// The variable that starts this program again to ask for a secret no system gives.
 #[cfg(unix)]
 const NO_MEMORY: &str = "SECRET_PROTECTION_CORE_TEST_NO_MEMORY";
@@ -281,7 +293,7 @@ fn a_locked_page_let_go_serves_the_next_small_secret_wiped() {
 #[cfg(any(unix, windows))]
 fn cache_filled(counts: Option<(usize, usize)>) {
     if counts.is_some_and(|(_, taken)| taken < 16) {
-        part_not_checked("a cache filled to its 16 pages, under this lock limit");
+        support::not_checked("a cache filled to its 16 pages, under this lock limit");
     }
 }
 
@@ -335,7 +347,7 @@ fn small_secrets_take_kept_pages() -> Option<(usize, usize)> {
     first.push(&[7; 100]).unwrap();
     let mut given = in_secret_memory(at(&first));
     if !taken(&first, given) {
-        part_not_checked("a page kept: the cache takes no page of this process's first secret");
+        support::not_checked("a page kept: the cache takes no page of this process's first secret");
         return None;
     }
     let page = at(&first);
@@ -424,18 +436,6 @@ fn small_secrets_take_kept_pages() -> Option<(usize, usize)> {
     #[cfg(any(target_os = "linux", windows))]
     assert_eq!(left(&kept), 0);
     Some((locked.len(), takes.len()))
-}
-
-/// Says that a part of the check now running was not made here: a role says it on its standard
-/// error, which the check that started it reads.
-#[cfg(any(unix, windows))]
-fn part_not_checked(part: &str) {
-    #[cfg(target_os = "linux")]
-    if std::env::var_os(linux::ROLE).is_some() {
-        eprintln!("{}{part}", support::NOT_CHECKED);
-        return;
-    }
-    support::not_checked(part);
 }
 
 /// How a child ended.
@@ -639,7 +639,7 @@ fn lock_limit() -> u64 {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::ops::Range;
-    use std::process::Command;
+    use std::process::{Command, Output};
     use std::time::{Duration, Instant};
 
     use secret_protection_core::{
@@ -670,14 +670,61 @@ mod linux {
         peak_kib() - before
     }
 
-    /// Whether the process may lock memory without limit (`CAP_IPC_LOCK`, bit 14 of `CapEff`).
-    fn may_lock_without_limit() -> bool {
-        let status = crate::support::proc_text("/proc/self/status").unwrap();
-        let effective = status
-            .lines()
-            .find_map(|line| line.strip_prefix("CapEff:"))
-            .unwrap();
-        u64::from_str_radix(effective.trim(), 16).unwrap() & (1 << 14) != 0
+    /// Whether a thread with this /proc status locks memory without limit, as the kernel decides
+    /// it: `CAP_IPC_LOCK`, bit 14 of its `CapEff`, lifts the limit in the first user namespace
+    /// alone. `None` where what was read does not tell.
+    fn locks_without_limit(status: Option<&str>, first_namespace: Option<bool>) -> Option<bool> {
+        let capable = status
+            .and_then(|status| status.lines().find_map(|line| line.strip_prefix("CapEff:")))
+            .and_then(|effective| u64::from_str_radix(effective.trim(), 16).ok())
+            .map(|effective| effective & (1 << 14) != 0);
+        match (capable, first_namespace) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Ends the role where no limit holds what this thread locks, and, as a reason of its own,
+    /// where /proc does not tell whether one does.
+    fn need_a_lock_limit() {
+        let status = crate::support::proc_text("/proc/thread-self/status").ok();
+        match locks_without_limit(status.as_deref(), crate::support::in_first_user_namespace()) {
+            Some(false) => {}
+            Some(true) => crate::support::skip_role(
+                "the thread may lock memory without limit (CAP_IPC_LOCK in the first user \
+                 namespace)",
+            ),
+            None => crate::support::skip_role(
+                "/proc does not tell whether a limit holds what the thread locks",
+            ),
+        }
+    }
+
+    /// The capability lifts the limit in the first user namespace alone; a thread without it, or
+    /// in another namespace, has a limit whatever else is unknown.
+    pub(super) fn the_lock_capability_counts_in_the_first_user_namespace_alone() {
+        let with = Some("Name:\tx\nCapEff:\t0000000000004000\n");
+        let without = Some("CapPrm:\t0000000000004000\nCapEff:\t0000000000003fff\n");
+        for (status, namespace, expected) in [
+            (with, Some(true), Some(true)),
+            (with, Some(false), Some(false)),
+            (with, None, None),
+            (without, Some(true), Some(false)),
+            (without, Some(false), Some(false)),
+            (without, None, Some(false)),
+            (None, Some(true), None),
+            (None, Some(false), Some(false)),
+            (None, None, None),
+            (Some("CapEff:\tzz\n"), Some(true), None),
+            (Some("Name:\tx\n"), Some(true), None),
+        ] {
+            assert_eq!(
+                locks_without_limit(status, namespace),
+                expected,
+                "{status:?} {namespace:?}"
+            );
+        }
     }
 
     /// The `unwritten` role, under the lock limit it inherits, lowered to 8 MiB where it is
@@ -692,9 +739,7 @@ mod linux {
     )]
     pub(super) fn buffers_let_go_unwritten() {
         const BYTES: usize = 256 << 20;
-        if may_lock_without_limit() {
-            crate::support::skip_role("the process may lock memory without limit (CAP_IPC_LOCK)");
-        }
+        need_a_lock_limit();
         let mut limit = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -756,9 +801,7 @@ mod linux {
                 Err(std::io::ErrorKind::PermissionDenied.into())
             }
         }
-        if may_lock_without_limit() {
-            crate::support::skip_role("the process may lock memory without limit (CAP_IPC_LOCK)");
-        }
+        need_a_lock_limit();
         let none = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -1148,42 +1191,89 @@ mod linux {
             .env(ROLE, "memory-data")
             .output()
             .unwrap();
-        let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        assert!(output.status.success(), "{said}");
-        let figure = (said
+        // The process holds some of the limit already.
+        figure_up_to((128 << 20) - 1, &output).unwrap();
+    }
+
+    /// The figure a measuring role told, more than nothing and no more than `most`; what it wrote
+    /// where it failed or told no such figure.
+    fn figure_up_to(most: u64, output: &Output) -> Result<u64, String> {
+        let said = String::from_utf8_lossy(&output.stderr);
+        said.trim()
             .strip_prefix("Some(")
-            .and_then(|rest| rest.strip_suffix(')')))
-        .and_then(|figure| figure.parse::<u64>().ok());
-        assert!(
-            figure.is_some_and(|figure| figure > 0 && figure < 128 << 20),
-            "{said}"
-        );
+            .and_then(|rest| rest.strip_suffix(')'))
+            .and_then(|figure| figure.parse().ok())
+            .filter(|figure| output.status.success() && (1..=most).contains(figure))
+            .ok_or_else(|| format!("{}: {said}", output.status))
+    }
+
+    /// Why this system makes no scope of the user's, from how a try at one ended with a program
+    /// that only succeeds; `None` where it makes one, so that a role that then fails in a scope
+    /// fails the check. A try that did not start for another reason than no systemd-run fails it
+    /// too.
+    fn no_scope(tried: std::io::Result<Output>) -> Option<String> {
+        match tried {
+            Ok(output) if output.status.success() => None,
+            Ok(output) => Some(format!(
+                "no scope of the user's: {} {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Some("no systemd-run on this system".to_owned())
+            }
+            Err(error) => panic!("systemd-run did not start: {error}"),
+        }
+    }
+
+    /// Only a scope the system does not make leaves the measure out: a role that fails, or tells
+    /// no figure within the limit, fails the check.
+    pub(super) fn a_failed_measure_is_not_taken_for_a_missing_scope() {
+        use std::os::unix::process::ExitStatusExt;
+        let ended = |code: i32, said: &str| Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: Vec::new(),
+            stderr: said.as_bytes().to_vec(),
+        };
+        assert_eq!(no_scope(Ok(ended(0, ""))), None);
+        let denied = no_scope(Ok(ended(1, "Failed to connect to bus\n"))).unwrap();
+        assert!(denied.ends_with("Failed to connect to bus"), "{denied}");
+        let missing = no_scope(Err(std::io::ErrorKind::NotFound.into())).unwrap();
+        assert!(missing.contains("systemd-run"), "{missing}");
+        assert_eq!(figure_up_to(100, &ended(0, "Some(1)\n")), Ok(1));
+        assert_eq!(figure_up_to(100, &ended(0, "Some(100)\n")), Ok(100));
+        for (code, said) in [
+            (101, "Some(50)\n"),
+            (1, "Failed to start the role\n"),
+            (0, "Some(101)\n"),
+            (0, "Some(0)\n"),
+            (0, "None\n"),
+            (0, "Some(x)\n"),
+            (0, ""),
+        ] {
+            let told = figure_up_to(100, &ended(code, said));
+            assert!(told.is_err(), "{code} {said:?}: {told:?}");
+        }
     }
 
     /// In a scope of the user's limited to 256 MiB the figure is no more than that, and more than
     /// nothing.
     pub(super) fn available_memory_counts_the_group() {
         const LIMIT: u64 = 256 << 20;
-        let output = Command::new("/usr/bin/systemd-run")
-            .args(["--user", "--scope", "--quiet", "--collect", "-p"])
-            .arg(format!("MemoryMax={LIMIT}"))
-            .args(["-p", "MemorySwapMax=0", "--"])
-            .arg(std::env::current_exe().unwrap())
-            .env(ROLE, "memory")
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        if !output.status.success() {
-            return crate::support::not_checked(&format!("no scope of the user's: {said}"));
+        let in_scope = |program: &std::path::Path| {
+            Command::new("/usr/bin/systemd-run")
+                .args(["--user", "--scope", "--quiet", "--collect", "-p"])
+                .arg(format!("MemoryMax={LIMIT}"))
+                .args(["-p", "MemorySwapMax=0", "--"])
+                .arg(program)
+                .env(ROLE, "memory")
+                .output()
+        };
+        if let Some(reason) = no_scope(in_scope(std::path::Path::new("/bin/true"))) {
+            return crate::support::skip(&reason);
         }
-        let figure = (said
-            .strip_prefix("Some(")
-            .and_then(|rest| rest.strip_suffix(')')))
-        .and_then(|figure| figure.parse::<u64>().ok());
-        assert!(
-            figure.is_some_and(|figure| figure > 0 && figure <= LIMIT),
-            "{said}"
-        );
+        let output = in_scope(&std::env::current_exe().unwrap()).unwrap();
+        figure_up_to(LIMIT, &output).unwrap();
     }
 
     /// Starts this program again in `role` and expects it to end well within two minutes of the
@@ -1245,9 +1335,7 @@ mod linux {
         reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ARM"
     )]
     pub(super) fn the_cache_keeps_no_lesser_page() {
-        if may_lock_without_limit() {
-            crate::support::skip_role("the process may lock memory without limit (CAP_IPC_LOCK)");
-        }
+        need_a_lock_limit();
         let mut limit = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -1293,9 +1381,7 @@ mod linux {
     )]
     fn kept_pages_and_refusals(refusals: bool) {
         use std::sync::atomic::{AtomicBool, Ordering};
-        if may_lock_without_limit() {
-            crate::support::skip_role("the process may lock memory without limit (CAP_IPC_LOCK)");
-        }
+        need_a_lock_limit();
         let page = super::page_size();
         // The least protected stack, a page multiple of the system's least, and the limit that
         // holds it or 16 pages, whichever is more.
@@ -1512,14 +1598,14 @@ mod linux {
         let secret_memory = mapping_of(&sample).name.starts_with("/secretmem");
         if !secret_memory {
             crate::support::skip_role(
-                "This kernel gives no secret memory: the gate is not checked.",
+                "the first buffer of this attempt got no secret memory: the gate is not checked",
             );
         }
         // The sample and the last secret lie in secret memory, which the lock limit holds; the
         // sample's first secret raised the soft limit to the hard one.
         if super::lock_limit() < u64::try_from(2 * super::page_size()).unwrap() {
             crate::support::skip_role(
-                "The lock limit holds fewer than two pages: the gate is not checked.",
+                "the lock limit holds fewer than two pages: the gate is not checked",
             );
         }
         let fork = || {
@@ -1573,10 +1659,9 @@ mod linux {
                 !(room_before && room_for_secret_memory()),
                 "a secret that waited for the fork took no secret memory, which had room"
             );
-            eprintln!(
-                "{}a second page of secret memory after the wait: other processes of this user \
-                 hold its room",
-                crate::support::NOT_CHECKED
+            crate::support::not_checked(
+                "a second page of secret memory after the wait: this attempt got none, and a \
+                 probe before it or after it found no room either",
             );
         }
     }
@@ -1605,7 +1690,8 @@ mod linux {
         drop(sample);
         if !secret_memory {
             crate::support::skip_role(
-                "This kernel gives no secret memory: the race with fork is not checked.",
+                "the first buffer of this attempt got no secret memory: the race with fork is not \
+                 checked",
             );
         }
         let maker = std::thread::spawn(|| {
@@ -1787,12 +1873,13 @@ mod linux {
     }
 
     /// Exercises a two-page secret at page-aligned limits from the smaller of the test cap
-    /// and the process limit down to zero. Requires a process without CAP_IPC_LOCK.
+    /// and the process limit down to zero, where a limit holds what the thread locks.
     #[allow(
         clippy::useless_conversion,
         reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ARM"
     )]
     pub(super) fn secrets_under_every_lock_limit() {
+        need_a_lock_limit();
         // SAFETY: sysconf takes an integer and touches no memory of this process.
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
         let public = vec![0x5a; page as usize + 1];

@@ -25,9 +25,10 @@ pub fn read_secret_line(capacity: usize) -> io::Result<Option<Secret>> {
     read_secret_line_with(capacity, super::Reading::new())
 }
 
-/// [`read_secret_line`] with the sizes of `reading`: the stack wiped below the reading after it,
-/// and the most of the rest of a line too long dropped before the reading gives up, `capacity` +
-/// that + 2 bytes read at most.
+/// [`read_secret_line`] with the sizes of `reading`: the stack asked to be wiped below the reading
+/// after it, and the most of the rest of a line too long dropped before the reading gives up. It
+/// reads at most `capacity` + that + 2 bytes: the byte that did not fit, and one that tells whether
+/// the line ended at the bound.
 pub fn read_secret_line_with(
     capacity: usize,
     reading: super::Reading,

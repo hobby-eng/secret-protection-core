@@ -34,23 +34,36 @@ pub(crate) fn a_private_screen_writes_to_its_own_session_only() {
 /// The `screen-session` role: a private screen writes to the terminal it was entered on after
 /// standard error goes elsewhere; once a handler stopped it, it writes nothing more and no other
 /// screen is entered until its guard leaves it, which clears it; the next one is a session of its
-/// own on the terminal standard error is then.
+/// own on the terminal standard error is then. `shows_output` meanwhile compares the streams as
+/// they are, whatever terminal the screen is on; and with no terminal on standard error none is
+/// entered.
 pub(crate) fn screen_session_role() {
     let (Some((first_controller, first)), Some((second_controller, second))) =
         (pseudo_terminal(), pseudo_terminal())
     else {
         crate::support::skip_role_off_ci("no pseudo-terminal");
     };
+    // Both streams are the parent's pipes.
+    let nowhere = PrivateScreen::enter()
+        .map(drop)
+        .map_err(|error| error.kind());
+    assert_eq!(nowhere, Err(std::io::ErrorKind::NotFound));
+    assert!(!PrivateScreen::shows_output());
     // SAFETY: dup and dup2 take integers; the descriptors are this process's.
-    let saved_error = unsafe {
-        let saved = libc::dup(2);
+    let [saved_output, saved_error] = [1, 2].map(|stream| unsafe {
+        let saved = libc::dup(stream);
         assert!(saved >= 0);
-        assert_eq!(libc::dup2(first.as_raw_fd(), 2), 2);
+        assert_eq!(libc::dup2(first.as_raw_fd(), stream), stream);
         OwnedFd::from_raw_fd(saved)
-    };
+    });
+    let together = PrivateScreen::shows_output();
     let screen = PrivateScreen::enter().unwrap();
     // SAFETY: as above.
     assert_eq!(unsafe { libc::dup2(second.as_raw_fd(), 2) }, 2);
+    let apart = PrivateScreen::shows_output();
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::dup2(second.as_raw_fd(), 1) }, 1);
+    let together_elsewhere = PrivateScreen::shows_output();
     screen.write("first words").unwrap();
     protect::restore_terminal_on_signal();
     let after = screen
@@ -63,8 +76,12 @@ pub(crate) fn screen_session_role() {
     let still_up = PrivateScreen::is_up();
     next.write("second words").unwrap();
     let left = next.leave().map_err(|error| error.to_string());
-    // SAFETY: dup2 takes integers; standard error comes back for the checks below.
-    unsafe { libc::dup2(saved_error.as_raw_fd(), 2) };
+    // SAFETY: dup2 takes integers; the streams come back for the checks below.
+    unsafe {
+        libc::dup2(saved_output.as_raw_fd(), 1);
+        libc::dup2(saved_error.as_raw_fd(), 2);
+    }
+    assert!(together && !apart && together_elsewhere);
     let first_shown = shown(&first_controller);
     let second_shown = shown(&second_controller);
     assert!(first_shown.contains("first words"), "{first_shown:?}");

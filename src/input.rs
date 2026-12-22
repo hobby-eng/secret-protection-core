@@ -58,12 +58,14 @@ pub enum ControlKeys {
 
 #[cfg(any(unix, windows))]
 impl Reading {
-    /// The least stack a reading that holds a whole line wipes below itself after it: far more
-    /// than such a reading takes.
+    /// The least stack a reading that holds a whole line asks to have wiped below itself after it:
+    /// far more than such a reading takes. The wipe stops [`Reading::stack_margin`] above the
+    /// stack's end, so near it covers less, down to nothing.
     pub const LEAST_CLEARED_STACK_BYTES: usize = 16 << 10;
-    /// The least of what a reading drops at most: of the keys waiting before and after a hidden
-    /// reading on Unix, and of the rest of a line too long for [`read_secret_line`]. A fuzzing
-    /// build takes 64 bytes, so that its short inputs reach the bound.
+    /// The least budget of what a reading drops ([`Reading::dropped`]): of the keys waiting before
+    /// and after a hidden reading on Unix, and of the rest of a line too long for
+    /// [`read_secret_line`]. A fuzzing build takes 64 bytes, so that its short inputs reach the
+    /// bound.
     pub const LEAST_DROPPED_BYTES: usize = piped::DROPPED_BYTES;
 
     /// The least of each size.
@@ -77,9 +79,10 @@ impl Reading {
         }
     }
 
-    /// Wipes `bytes` of the stack below a reading that holds a whole line, after it, rounded up as
-    /// [`crate::clear_stack_bytes`] rounds; less than the least is raised to it. A
-    /// [`HiddenInput`] hands each key over and leaves its stack to the program.
+    /// Asks for a wipe of `bytes` of the stack below a reading that holds a whole line, after it,
+    /// rounded up as [`crate::clear_stack_bytes`] rounds and cut short as it is near the stack's
+    /// end; less than the least is raised to it. A [`HiddenInput`] hands each key over and leaves
+    /// its stack to the program.
     #[must_use]
     pub const fn cleared_stack(mut self, bytes: usize) -> Self {
         self.cleared_stack = if bytes > Self::LEAST_CLEARED_STACK_BYTES {
@@ -105,8 +108,9 @@ impl Reading {
 
     /// Drops at most `bytes`: on Unix of the keys waiting before and after a hidden reading, such
     /// as the rest of a long paste, which a reading refuses past it (Windows drops the console's
-    /// whole input); of the rest of a line too long for [`read_secret_line_with`], which is
-    /// refused past it. Less than the least is raised to it.
+    /// whole input); of the rest of a line too long for [`read_secret_line_with`], after the byte
+    /// that did not fit; one byte more may be read there, to tell a line that ends at the bound
+    /// from one that goes on. Less than the least is raised to it.
     #[must_use]
     pub const fn dropped(mut self, bytes: usize) -> Self {
         self.dropped = if bytes > Self::LEAST_DROPPED_BYTES {

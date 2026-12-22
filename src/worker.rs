@@ -214,13 +214,15 @@ impl Worker {
 
     /// As [`Worker::start`], but the start fails with [`WorkerError::Start`] of kind `TimedOut`
     /// when the worker has not been launched, connected and sent its startup report within
-    /// `deadline`. On Unix nothing is launched once the deadline has passed, and a launch that
-    /// finishes after it is ended by the launcher. On Windows the profile, the pipe and the
-    /// process creation are calls that cannot be cut short: the deadline is read before and after
-    /// them.
-    /// When the deadline passes, the worker is given up: its channels close, and where a stable
-    /// handle exists (Windows, and Linux with a pidfd) it is terminated; elsewhere it ends when it
-    /// next touches its channels. The call returns after that shutdown, which waits up to
+    /// `deadline`: the error does not tell that the worker never ran. On Unix no launch begins once
+    /// the deadline has passed, but one under way may finish after it: the launcher then ends that
+    /// worker where a stable handle exists, else it ends when it finds its channels closed. On
+    /// Windows the profile, the pipe and the process creation are calls that cannot be cut short:
+    /// the deadline is read before and after them, and a worker created past it is ended before it
+    /// runs.
+    /// A worker launched by then is given up: its channels close, and where a stable handle exists
+    /// (Windows, and Linux with a pidfd) it is terminated; elsewhere it ends when it next touches
+    /// its channels. The call returns after that shutdown, which waits up to
     /// [`Worker::LEAST_END_GRACE`], and after a termination as long again (see [`Worker::end`]).
     /// A deadline too far ahead for the clock to hold, such as `Duration::MAX`, waits without one.
     pub fn start_within(
@@ -437,11 +439,14 @@ impl Worker {
         self.grace = grace.max(Self::LEAST_END_GRACE);
     }
 
-    /// Closes the transport and waits up to the end grace for exit, one second unless
-    /// [`Worker::set_end_grace`] raised it. Windows and Linux with a spawn-time pidfd can
-    /// request termination, then wait as long again. On macOS and Linux without a pidfd, a worker
-    /// still running at the deadline yields false. A dedicated Unix waiter collects the worker
-    /// when it exits. On the POSIX fallback let this library own the child's wait status.
+    /// Whether the worker ended, by the one shutdown it gets. After a call that failed, passed its
+    /// deadline or was cancelled ([`Worker::given_up`]) that shutdown is over: `end` returns what
+    /// it found, without another wait, `false` even where the worker has ended since. Otherwise it
+    /// closes the transport and waits up to the end grace for exit, one second unless
+    /// [`Worker::set_end_grace`] raised it. Windows and Linux with a spawn-time pidfd can request
+    /// termination, then wait as long again. On macOS and Linux without a pidfd, a worker still
+    /// running at the deadline yields false. A dedicated Unix waiter collects the worker when it
+    /// exits. On the POSIX fallback let this library own the child's wait status.
     pub fn end(mut self) -> bool {
         self.finish()
     }

@@ -1010,9 +1010,7 @@ pub(super) fn expect_whole_process(isolation: Isolation) {
             !allowed,
             "the system allows the empty network, which enter left out"
         );
-        crate::support::skip(
-            "this system allows no user namespace: the empty network is not checked",
-        );
+        crate::support::not_checked("the empty network: this system allows no user namespace");
     }
 }
 

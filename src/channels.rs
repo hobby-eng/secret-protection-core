@@ -93,12 +93,29 @@ impl OpenChannels {
 /// each thread can have a separate descriptor table, and another thread sharing that table may
 /// open or close an entry meanwhile. Isolation keeps descriptors and mappings made before it
 /// usable, so this shows what is left; [`OpenChannels::only`] requires that nothing else is.
-/// On Windows the handles that reach outside the process, the standard ones as 0, 1 and 2, and
-/// a file's kind `Unknown` where Windows does not tell it in time, where a thread of an earlier
-/// inventory still waits on it, or where 16 such threads are out. Fails where the system can't
-/// list them (`Unsupported` in WebAssembly).
+/// On Windows the handles that reach outside the process, the standard ones as 0, 1 and 2, one
+/// that stands for several of them under each of their numbers, and a file's kind `Unknown` where
+/// Windows does not tell it in time, where a thread of an earlier inventory still waits on it, or
+/// where 16 such threads are out. Fails where the system can't list them (`Unsupported` in
+/// WebAssembly).
 pub fn open_channels() -> io::Result<OpenChannels> {
     crate::os::open_channels()
+}
+
+/// The numbers a Windows handle is listed under: 0, 1 and 2 for each standard stream that
+/// `standard` says it stands for, several where they share it, else its own value. Portable, so
+/// that the tests on Unix check it too.
+#[cfg(any(windows, all(test, unix)))]
+pub(crate) fn numbers_of(handle: usize, standard: &[(usize, i32)]) -> Vec<i32> {
+    let mut numbers: Vec<i32> = standard
+        .iter()
+        .filter(|(value, _)| *value == handle)
+        .map(|(_, number)| *number)
+        .collect();
+    if numbers.is_empty() {
+        numbers.push(i32::try_from(handle).unwrap_or(i32::MAX));
+    }
+    numbers
 }
 
 /// Which of the descriptors a program was started with [`close_inherited`] leaves open.
@@ -186,6 +203,21 @@ pub unsafe fn close_inherited(keep: Keep) -> Result<Vec<i32>, InheritedError> {
 mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
+
+    /// On Windows a handle that stands for several standard streams is listed under the number of
+    /// each; one that stands for none under its own value alone.
+    #[test]
+    fn a_handle_is_listed_under_every_standard_stream_it_stands_for() {
+        const RAW: usize = 0x40;
+        let apart = [(4, 0), (8, 1), (12, 2)];
+        assert_eq!([4, 8, 12].map(|h| numbers_of(h, &apart)), [[0], [1], [2]]);
+        let shared = [(4, 0), (8, 1), (8, 2)];
+        assert_eq!(numbers_of(4, &shared), [0]);
+        assert_eq!(numbers_of(8, &shared), [1, 2]);
+        assert_eq!(numbers_of(8, &[(8, 0), (8, 1), (8, 2)]), [0, 1, 2]);
+        assert_eq!(numbers_of(RAW, &shared), [0x40]);
+        assert_eq!(numbers_of(usize::MAX, &shared), [i32::MAX]);
+    }
 
     #[test]
     fn open_channels_name_sockets_files_and_pipes() {

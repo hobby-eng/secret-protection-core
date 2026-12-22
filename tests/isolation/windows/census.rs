@@ -60,9 +60,85 @@ pub(crate) fn census_role() {
     );
     drop(file);
     std::fs::remove_file(&path).unwrap();
+    a_handle_of_several_streams_has_the_number_of_each();
     a_view_made_read_only_is_still_shared();
     audit_list_rights_count_as_writing();
     censuses_while_a_read_waits_leave_few_threads();
+}
+
+/// A handle that stands for several standard streams is listed under the number of each, of the
+/// same kind and rights, and not under its own value; a handle that stands for none any more is,
+/// and two handles of one object are told apart.
+fn a_handle_of_several_streams_has_the_number_of_each() {
+    use secret_protection_core::OpenChannels;
+    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+    };
+    const SLOTS: [u32; 3] = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+    let set = |handles: [HANDLE; 3]| {
+        for (slot, handle) in SLOTS.into_iter().zip(handles) {
+            // SAFETY: names an open handle of this process as a standard one, and closes none.
+            assert_ne!(unsafe { SetStdHandle(slot, handle) }, 0);
+        }
+    };
+    // SAFETY: asks for the standard handles of this process.
+    let own = SLOTS.map(|slot| unsafe { GetStdHandle(slot) });
+    let [input, output, error] = own;
+    let mut copy = ptr::null_mut();
+    // SAFETY: makes a second handle of standard output's object, closed below; the pseudo handles
+    // of this process need no closing.
+    let copied = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            output,
+            GetCurrentProcess(),
+            &mut copy,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    assert_ne!(copied, 0);
+    for streams in [
+        own,
+        [input, output, output],
+        [output, output, output],
+        [input, output, copy],
+    ] {
+        set(streams);
+        let census = std::panic::catch_unwind(|| whole_census(&[]));
+        // Back before anything here can fail, so that the parent reads the failure from standard
+        // error; what a failed census said went to the streams it found.
+        set(own);
+        let census = census.unwrap_or_else(|_| panic!("no whole census on {streams:?}"));
+        let listed = |census: &OpenChannels, number: i32| {
+            let mut found = census.channels.iter().filter(|c| c.descriptor == number);
+            let first = found.next().map(|channel| (channel.kind, channel.writable));
+            assert!(found.next().is_none(), "{number} twice: {census:?}");
+            first
+        };
+        let numbers = [0, 1, 2].map(|number| listed(&census, number));
+        assert!(numbers.iter().all(Option::is_some), "{census:?}");
+        for (one, handle) in streams.into_iter().enumerate() {
+            for (other, same) in streams.into_iter().enumerate() {
+                assert!(
+                    handle != same || numbers[one] == numbers[other],
+                    "{census:?}"
+                );
+            }
+        }
+        for handle in [input, output, error, copy] {
+            let value = i32::try_from(handle.addr()).unwrap();
+            assert_eq!(
+                listed(&census, value).is_none(),
+                streams.contains(&handle),
+                "{value}: {census:?}"
+            );
+        }
+    }
+    // SAFETY: closes the copy made above, once; no standard stream is it any more.
+    unsafe { CloseHandle(copy) };
 }
 
 /// Censuses taken again and again while reads of pipes wait, each holding every other call on its

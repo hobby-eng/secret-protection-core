@@ -24,8 +24,12 @@ use windows_sys::Win32::System::Threading::{
 };
 
 mod census;
+mod folders;
 
 pub(super) use census::census_role;
+pub(super) use folders::{
+    ROLES as FOLDER_ROLES, folder_role, folders_are_granted_only_as_they_were_made,
+};
 
 /// A program of the same user can open the isolated process neither to read its memory nor
 /// to change its access list, and none of its threads to read or change its context, suspend

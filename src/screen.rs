@@ -198,8 +198,10 @@ impl PrivateScreen {
         STATE.load(Ordering::SeqCst) & !SEALED != 0
     }
 
-    /// Whether standard output is the very terminal of standard error: the same device node on
-    /// Unix, the same console screen buffer on Windows. Where that cannot be told it is false.
+    /// Whether standard output and standard error, as they are at the call, are one terminal: the
+    /// same device node on Unix, the same console screen buffer on Windows. Where that cannot be
+    /// told it is false. It asks nothing about a screen that is up, which keeps the terminal
+    /// standard error was at its entry.
     pub fn shows_output() -> bool {
         crate::os::output_on_screen()
     }

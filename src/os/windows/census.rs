@@ -37,6 +37,7 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetProcessId, GetProcessIdOfThread,
 };
 
+use crate::channels::numbers_of;
 use crate::{Channel, ChannelKind, InheritedError, Keep, OpenChannels, SharedMapping};
 
 /// PROCESSINFOCLASS's ProcessHandleInformation (Windows 8 and later).
@@ -449,24 +450,19 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
     let standard = standard_numbers();
     let mut channels: Vec<Channel> = found
         .into_iter()
-        .map(|(handle, kind, writable)| {
+        .flat_map(|(handle, kind, writable)| {
             let kind = kinds.get(&handle).copied().unwrap_or(kind);
             let writable = match file_rights.get(&handle) {
                 Some(&access) => writes(kind, access),
                 None => writable,
             };
-            let descriptor = standard
-                .iter()
-                .find(|(value, _)| *value == handle)
-                .map_or_else(
-                    || i32::try_from(handle).unwrap_or(i32::MAX),
-                    |(_, number)| *number,
-                );
-            Channel {
-                descriptor,
-                kind,
-                writable: Some(writable),
-            }
+            numbers_of(handle, &standard)
+                .into_iter()
+                .map(move |descriptor| Channel {
+                    descriptor,
+                    kind,
+                    writable: Some(writable),
+                })
         })
         .collect();
     channels.sort_by_key(|channel| channel.descriptor);

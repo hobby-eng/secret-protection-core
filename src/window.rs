@@ -20,9 +20,10 @@ pub enum CaptureExclusion {
     /// which the system's screenshots and recordings and most screen-sharing programs use,
     /// captures all the same. Show no secret in the window on the strength of it.
     Marked,
-    /// The system refused, or the setting did not read back: on Windows a window of another
-    /// process, or none at all; on macOS an object that is neither an `NSWindow` nor an `NSView`
-    /// in one, or a call off the main thread, where AppKit may not be called.
+    /// The system refused, or the setting did not read back: on Windows a child window, as only
+    /// top-level windows take an affinity, or a user32.dll that does not load; on macOS an object
+    /// that is neither an `NSWindow` nor an `NSView` in one, or a call off the main thread, where
+    /// AppKit may not be called.
     Refused,
     /// No such setting on this system.
     Unsupported,

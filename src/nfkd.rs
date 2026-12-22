@@ -14,8 +14,9 @@ use unicode_normalization::char::{canonical_combining_class, decompose_compatibl
 use crate::{Secret, SecretError, with_cleared_stack};
 
 /// The NFKD of one text, as a password or a passphrase is normalized before it is used: counted
-/// first by [`Nfkd::of`], written on request by [`Nfkd::write`]. Spaces and case stay; nothing is
-/// trimmed. `Debug` shows only the length.
+/// first by [`Nfkd::of`], written on request by [`Nfkd::write`]. Nothing is trimmed and no case is
+/// folded, but a compatibility character becomes what it decomposes to: a no-break space (U+00A0)
+/// an ordinary one. `Debug` shows only the length.
 pub struct Nfkd<'a> {
     text: &'a str,
     bytes: usize,
@@ -161,9 +162,10 @@ mod tests {
         assert_eq!(Nfkd::of("\u{fdfa}").bytes(), 33);
     }
 
-    /// Compatibility characters decompose; spaces and case stay.
+    /// Compatibility characters decompose, a no-break space among them; ordinary spaces, at the
+    /// ends too, and case stay.
     #[test]
-    fn compatibility_decomposition_keeps_spaces_and_case() {
+    fn compatibility_decomposition_trims_nothing_and_folds_no_case() {
         assert_eq!(nfkd("  A\u{a0}\u{e9}\u{2460}"), "  A e\u{301}1".as_bytes());
         assert_eq!(nfkd(""), b"");
         assert_eq!(format!("{:?}", Nfkd::of("public")), "Nfkd(6 bytes, hidden)");

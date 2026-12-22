@@ -93,6 +93,10 @@ fn main() {
         Ok("shared-memory") => folders::shared_memory_role(),
         Ok("idle") => idle(),
         #[cfg(any(unix, windows))]
+        Ok(support::PART_LEFT_OUT) => support::part_left_out_role(),
+        #[cfg(any(unix, windows))]
+        Ok(support::FAILING) => support::failing_role(),
+        #[cfg(any(unix, windows))]
         Ok("window") => window::window_role(),
         #[cfg(any(windows, target_os = "macos"))]
         Ok("capture") => capture::capture_role(),
@@ -102,6 +106,10 @@ fn main() {
         Ok("limited-windows") => windows::limited_role(),
         #[cfg(windows)]
         Ok("census") => windows::census_role(),
+        #[cfg(windows)]
+        Ok(role) if windows::FOLDER_ROLES.iter().any(|&(name, _)| name == role) => {
+            windows::folder_role(windows::FOLDER_ROLES.contains(&(role, true)));
+        }
         #[cfg(windows)]
         Ok("inherited-windows") => windows::inherited_windows_role(),
         #[cfg(windows)]
@@ -355,6 +363,11 @@ fn roles_of_0_5_0() {
     );
     #[cfg(windows)]
     run(
+        "a folder is granted as it was made, takes a new file, and not once it holds something",
+        windows::folders_are_granted_only_as_they_were_made,
+    );
+    #[cfg(windows)]
+    run(
         "a console closing while the private screen writes to it ends the writing soon",
         console::a_console_closing_during_a_write_ends_it,
     );
@@ -382,8 +395,27 @@ fn a_memory_limit_past_64_gib_reaches_the_system_whole() {
     support::role_ended(role, output.status, &output.stderr);
 }
 
+/// What the checks below rely on: a part a role leaves out, and its failure, reach its parent.
+#[cfg(any(unix, windows))]
+fn a_role_tells_its_parent() {
+    run(
+        "a role tells the check that started it what it left out, and that it failed",
+        || {
+            let start = |role: &str| {
+                let mut role = child(role);
+                // Closing its standard input ends the idle one.
+                role.stdin = None;
+                role.wait_with_output().unwrap()
+            };
+            support::a_role_tells_what_it_left_out(start, "idle");
+        },
+    );
+}
+
 /// Every check, in a process that plays no role.
 fn checks() {
+    #[cfg(any(unix, windows))]
+    a_role_tells_its_parent();
     roles_of_0_4_0();
     roles_of_0_5_0();
     #[cfg(windows)]
@@ -971,9 +1003,7 @@ fn a_process_of_one_thread_is_isolated_as_a_whole() {
     // Closing its standard input ends the child.
     process.stdin = None;
     let output = process.wait_with_output().unwrap();
-    let errors = String::from_utf8_lossy(&output.stderr);
-    eprint!("{errors}");
-    assert!(output.status.success(), "the isolated process failed");
+    support::role_ended("isolated", output.status, &output.stderr);
     assert_eq!(line, "entered\n");
 }
 

@@ -203,13 +203,57 @@ mod tests {
     /// The line by which that process tells how many pages its cache held.
     const HELD: &str = "kept pages: ";
 
-    /// The line by which it tells that a stack's retry was seen, with the cache full or empty.
-    const STACK_SEEN: &str = "stack retry seen: ";
+    /// The line by which it tells how many pages the cache held as a stack's lock was refused, and
+    /// how often that lock was tried.
+    const STACK_SEEN: &str = "stack lock refused: ";
+
+    /// Whether a process that wrote `said` saw all there is to see: 16 pages kept as a lock is
+    /// refused, a stack's lock refused with 16 kept, tried twice, and one with none, tried once.
+    /// The cache is filled anew for the stack, so that count is its own.
+    fn saw_a_full_and_an_empty_cache(said: &str) -> bool {
+        let told = |mark| {
+            said.lines()
+                .filter_map(move |line| line.split_once(mark))
+                .map(|(_, told)| told.trim())
+        };
+        told(HELD).eq([super::MOST.to_string()])
+            && told(STACK_SEEN).eq([stack_line(super::MOST, 2), stack_line(0, 1)])
+    }
+
+    fn stack_line(held: usize, attempts: usize) -> String {
+        format!("{held} pages kept, attempts {attempts}")
+    }
+
+    /// A second filling that kept fewer pages than the first is no full cache, whatever the first
+    /// held, nor is a stack whose lock was never asked for.
+    #[test]
+    fn a_cache_filled_in_part_is_not_taken_for_a_full_one() {
+        let said = |first: usize, stacks: &[(usize, usize)]| {
+            let mut said = format!("running 1 test\n{HELD}{first}\n");
+            for &(held, attempts) in stacks {
+                said += &format!("{STACK_SEEN}{}\n", stack_line(held, attempts));
+            }
+            said
+        };
+        assert!(saw_a_full_and_an_empty_cache(&said(16, &[(16, 2), (0, 1)])));
+        for (first, stacks) in [
+            (16, &[(15, 2), (0, 1)][..]),
+            (16, &[(1, 2), (0, 1)]),
+            (16, &[(0, 1), (0, 1)]),
+            (15, &[(16, 2), (0, 1)]),
+            (16, &[(0, 1)]),
+            (16, &[(16, 2)]),
+            (16, &[]),
+        ] {
+            let said = said(first, stacks);
+            assert!(!saw_a_full_and_an_empty_cache(&said), "{said}");
+        }
+    }
 
     /// Kept pages belong to the whole process, so the check with a full cache runs in a process
     /// of its own, where no other test takes or gives one meanwhile. Where the lock limit leaves
-    /// room for them, all 16 must have been kept and both stacks' retries seen: fewer pages check
-    /// the retry only in part, none not at all.
+    /// room for them, it must have seen the cache full and empty; elsewhere what it saw is told,
+    /// past `println!`, whose words libtest keeps to itself for a test that passed.
     #[test]
     fn a_full_cache_gives_its_pages_back_in_a_process_of_its_own() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -229,17 +273,24 @@ mod tests {
             "{said}{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let held: usize = said
-            .lines()
-            .find_map(|line| line.split_once(HELD).map(|(_, held)| held))
-            .and_then(|held| held.parse().ok())
-            .unwrap_or_else(|| panic!("{said}"));
-        let seen = said
-            .lines()
-            .filter(|line| line.contains(STACK_SEEN))
-            .count();
-        if room_for_all() {
-            assert_eq!((held, seen), (super::MOST, 2), "{said}");
+        let seen = saw_a_full_and_an_empty_cache(&said);
+        assert!(seen || !room_for_all(), "{said}");
+        if !seen {
+            use std::io::Write;
+            let what: Vec<&str> = [HELD, STACK_SEEN]
+                .into_iter()
+                .flat_map(|mark| {
+                    said.lines()
+                        .filter_map(move |line| line.find(mark).map(|at| &line[at..]))
+                })
+                .collect();
+            let _ = writeln!(
+                std::io::stderr(),
+                "not checked here in full: a lock refused with {} pages kept and one with none; \
+                 this lock limit gave: {}",
+                super::MOST,
+                what.join("; ")
+            );
         }
     }
 
@@ -294,9 +345,9 @@ mod tests {
         assert!(!retried(refused, clear));
         assert_eq!(tried.get(), 1);
         let held = filled();
-        stack_refused_once(held, "full");
+        stack_refused_once(held);
         clear();
-        stack_refused_once(0, "empty");
+        stack_refused_once(0);
         assert_eq!(held_locked(), before);
     }
 
@@ -323,7 +374,7 @@ mod tests {
         clippy::print_stdout,
         reason = "the parent reads what was seen from the output"
     )]
-    fn stack_refused_once(held: usize, cache: &str) {
+    fn stack_refused_once(held: usize) {
         let stacks = crate::unlocked_counts().stacks;
         super::stack_locks::watch(1);
         let run = crate::run_on_protected_stack(64 << 10, crate::StackProperties::default(), || {});
@@ -331,7 +382,7 @@ mod tests {
         let run = run.unwrap();
         // Only a stack the lock limit could not hold alone is not asked to be locked.
         if answers.is_empty() {
-            return println!("stack retry not seen, cache {cache}: no lock asked");
+            return println!("no lock asked for a stack, {held} pages kept");
         }
         assert_eq!(answers.len(), if held > 0 { 2 } else { 1 }, "{answers:?}");
         assert!(!answers[0]);
@@ -342,7 +393,7 @@ mod tests {
             crate::unlocked_counts().stacks,
             stacks.wrapping_add(unlocked)
         );
-        println!("{STACK_SEEN}cache {cache}, answers {answers:?}");
+        println!("{STACK_SEEN}{}", stack_line(held, answers.len()));
     }
 
     /// What the process holds locked, as far as the system tells: `VmLck` on Linux and Android,

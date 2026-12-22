@@ -125,8 +125,9 @@ pub fn lockable_bytes() -> Option<u64> {
     }
 }
 
-/// Whether the effective capabilities in /proc/self/status hold `CAP_IPC_LOCK`, bit 14, which
-/// lets a process lock past its limit; not where they cannot be read.
+/// Whether the effective capabilities in `status`, a thread's /proc status, hold `CAP_IPC_LOCK`,
+/// bit 14, which lets that thread lock past the limit in the first user namespace
+/// ([`first_user_namespace`]); not where they cannot be read.
 #[cfg(any(target_os = "linux", target_os = "android", test))]
 fn locks_without_limit(status: &[u8]) -> bool {
     const CAP_IPC_LOCK: u32 = 14;

@@ -17,8 +17,9 @@ use heap::Typed as Storage;
 /// Secret values of a type in pages of their own, as a [`crate::Secret`]'s bytes: locked, out of
 /// core dumps and child processes where the system allows, between guard pages, never grown. On
 /// drop each value is wiped and dropped in place, then the pages whole if they ever held a value, a
-/// value's panic caught till then. Memory a value owns elsewhere, as a `String`'s, needs a protected owner too. WebAssembly
-/// keeps the values on the heap, wiped on drop. A child of `fork` must leave them alone.
+/// value's panic caught till then. Memory a value owns elsewhere, as a `String`'s, needs a
+/// protected owner too. WebAssembly keeps the values on the heap, unlocked and without guard
+/// pages, wiped on drop. A child of `fork` must leave them alone.
 pub struct SecretVec<T: Zeroize>(Storage<T>);
 
 impl<T: Zeroize> SecretVec<T> {

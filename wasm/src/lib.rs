@@ -1,6 +1,10 @@
 //! The crate's checks on `wasm32-unknown-unknown`, which has no test runner of its own: each
 //! export runs a group of checks and returns how many passed, and `run.mjs` compares the counts.
-#![allow(unsafe_code, reason = "each check is an export with a name of its own")]
+#![allow(
+    unsafe_code,
+    reason = "each check is an export with a name of its own, and `fallbacks` calls the crate's two \
+              unsafe functions, `close_inherited` and `exclude_from_capture`"
+)]
 
 use std::{io::ErrorKind, time::Duration};
 

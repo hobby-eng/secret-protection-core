@@ -189,6 +189,18 @@ impl WorkerProcess {
     }
 }
 
+/// The wait as `poll` takes it, in whole milliseconds: a part of one counts as a whole one, so that
+/// the wait never ends before its time and looks again at once, and a longer wait than `poll` can
+/// hold is cut to its longest, after which [`ready`] looks again. -1, for no wait given, waits
+/// without end, where nothing but the answer ends the wait.
+fn poll_millis(wait: Option<std::time::Duration>) -> libc::c_int {
+    const NANOS_IN_A_MILLI: u128 = std::time::Duration::from_millis(1).as_nanos();
+    wait.map_or(-1, |wait| {
+        libc::c_int::try_from(wait.as_nanos().div_ceil(NANOS_IN_A_MILLI))
+            .unwrap_or(libc::c_int::MAX)
+    })
+}
+
 /// Waits until `descriptor` is ready for `events`, or its other end is closed, failing with
 /// `TimedOut` once the deadline passes and with the cancel's error once a cancel comes, which it
 /// looks for between waits of [`crate::worker::CANCEL_LOOK`] at most, and after a signal that cut
@@ -203,10 +215,7 @@ fn ready(descriptor: libc::c_int, events: libc::c_short, until: Until<'_>) -> io
         if until.cancelled() {
             return Err(crate::worker::cancelled());
         }
-        // -1 waits without end, where nothing but the answer ends the wait.
-        let millis = until.next_look(now).map_or(-1, |wait| {
-            libc::c_int::try_from(wait.as_millis().saturating_add(1)).unwrap_or(libc::c_int::MAX)
-        });
+        let millis = poll_millis(until.next_look(now));
         let mut entry = libc::pollfd {
             fd: descriptor,
             events,
@@ -715,6 +724,34 @@ mod tests {
             kind(settled(broken(), None, late)),
             Err(io::ErrorKind::BrokenPipe)
         );
+    }
+
+    /// `poll` waits as long as it was asked to and no longer: whole milliseconds stay as they are,
+    /// the 20 ms between two looks at a cancel among them, and only a part of one is rounded up.
+    #[test]
+    fn a_wait_is_rounded_up_only_from_a_part_of_a_millisecond() {
+        let part = Duration::from_nanos(1);
+        for (wait, millis) in [
+            (Duration::ZERO, 0),
+            (part, 1),
+            (Duration::from_millis(1), 1),
+            (Duration::from_millis(1) + part, 2),
+            (Duration::from_millis(20) - part, 20),
+            (Duration::from_millis(20), 20),
+            (Duration::from_millis(20) + part, 21),
+            (Duration::from_millis(2_147_483_647), libc::c_int::MAX),
+            (
+                Duration::from_millis(2_147_483_647) + part,
+                libc::c_int::MAX,
+            ),
+            (Duration::MAX, libc::c_int::MAX),
+        ] {
+            assert_eq!(poll_millis(Some(wait)), millis, "{wait:?}");
+        }
+        assert_eq!(poll_millis(None), -1);
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let look = Until::new(None, Some(&flag)).next_look(Instant::now());
+        assert_eq!(poll_millis(look), 20);
     }
 
     /// A cancel that comes once the answer was read whole leaves the answer as it was: the reads

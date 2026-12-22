@@ -102,8 +102,10 @@ struct Refusal;
 /// panic. The first refusal is the answer, whatever the work made of it. Strict work inside strict
 /// work requires both: it runs where it is when the outer work's stack was checked for all it
 /// asks, else on a protected stack of its own that has every guarantee of both, refused before the
-/// work where none has; its refusal is the outer work's too. A thread the work starts is not
-/// strict until it calls this itself, with [`strict_required`].
+/// work where none has. Its [`StrictError::NotGuaranteed`] is the outer work's answer too, whatever
+/// the outer work made of it; its [`StrictError::Stack`], where the system made no such stack, is
+/// told to its caller alone. A thread the work starts is not strict until it calls this itself,
+/// with [`strict_required`].
 pub fn strict<R: Send>(
     required: &[Guarantee],
     stack_bytes: usize,
@@ -536,6 +538,18 @@ mod tests {
                 "{error}"
             ),
         }
+        assert_eq!(strict_refused(), None);
+    }
+
+    /// Inner strict work whose stack the system cannot make tells its caller alone: the outer
+    /// work's answer is what the outer work makes of it.
+    #[test]
+    fn a_stack_the_inner_work_did_not_get_is_told_to_its_caller_alone() {
+        let outer = within(0, || {
+            let inner = strict(&[Guarantee::OutOfDumps], usize::MAX, || ());
+            matches!(inner, Err(StrictError::Stack(_)))
+        });
+        assert!(matches!(outer, Ok(true)), "{outer:?}");
         assert_eq!(strict_refused(), None);
     }
 }

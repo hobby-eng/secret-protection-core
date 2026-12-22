@@ -25,7 +25,7 @@ pub(crate) unsafe fn exclude_from_capture(window: NonNull<c_void>) -> CaptureExc
         (WDA_EXCLUDEFROMCAPTURE, CaptureExclusion::Excluded),
         (WDA_MONITOR, CaptureExclusion::Blackened),
     ] {
-        // SAFETY: the caller vouches for the window; Windows refuses one of another process.
+        // SAFETY: the caller vouches for a window of this process that lives for the call.
         let set = unsafe { (user32.set_display_affinity)(window, affinity) } != 0;
         if set && affinity_of(user32, window) == Some(affinity) {
             return answer;
@@ -37,7 +37,7 @@ pub(crate) unsafe fn exclude_from_capture(window: NonNull<c_void>) -> CaptureExc
 /// The display affinity of `window`, as Windows reads it.
 fn affinity_of(user32: &User32, window: HWND) -> Option<u32> {
     let mut affinity = 0;
-    // SAFETY: the call writes one DWORD; a window that is no longer there fails it.
+    // SAFETY: the call writes one DWORD; the window is the caller's, as above.
     let read = unsafe { (user32.get_display_affinity)(window, &mut affinity) } != 0;
     read.then_some(affinity)
 }

@@ -135,11 +135,12 @@ pub fn swap_forbidden() -> bool {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoSwap {
-    /// The process's group lets it use no swap, as [`swap_forbidden`] reads it: as the program
-    /// was started, or as it was started again.
+    /// The process's group lets it use no swap, as [`swap_forbidden`] reads it, whether the program
+    /// was started so or started again.
     Forbidden,
-    /// Started again in a scope asked to allow no swap, whose limit does not read back, as under
-    /// cgroup v1 or where the kernel does not count swap.
+    /// The variable `marker` is there already, and no limit reads back: mostly the program started
+    /// again in a scope whose limit did not take, as under cgroup v1 or where the kernel does not
+    /// count swap, but a variable the program inherited reads the same. It is not started again.
     NotTaken,
     /// The user's systemd made no scope that allows no swap: no user manager, as over SSH without
     /// lingering, in a container or WSL, or no `/usr/bin/systemd-run` or `/bin/echo`; or no first

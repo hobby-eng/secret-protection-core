@@ -4,7 +4,7 @@
 
 use std::process::ExitStatus;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// The exit status of a role that cannot make its check on this system.
 pub(crate) const SKIPPED: i32 = 77;
@@ -27,6 +27,10 @@ static MARK: Mutex<Option<Mark>> = Mutex::new(None);
 /// How many checks failed so far; [`finish`] fails the program when any did.
 static FAILED: AtomicUsize = AtomicUsize::new(0);
 
+/// Whether this process runs checks, as [`run`] does, and so prints what is marked; a role leaves
+/// that to the process that started it.
+static RUNS_CHECKS: AtomicBool = AtomicBool::new(false);
+
 /// The process that runs the checks.
 #[cfg(unix)]
 static RUNNER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -36,6 +40,7 @@ static RUNNER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 /// locked memory have to be left out under it. A failed check does not stop the next ones, as
 /// in the standard harness: [`finish`] fails the program at the end.
 pub(crate) fn run(name: &str, check: fn()) {
+    RUNS_CHECKS.store(true, Ordering::Relaxed);
     #[cfg(unix)]
     RUNNER.get_or_init(std::process::id);
     let arguments: Vec<String> = std::env::args().collect();
@@ -81,14 +86,40 @@ pub(crate) fn finish() {
     assert_eq!(failed, 0, "{failed} checks failed: see FAILED above");
 }
 
-/// Marks the check now running as one this system cannot make, for `reason`.
+/// Marks the check now running as one this system cannot make, for `reason`. A role ends itself
+/// with [`skip_role`] instead: a mark it made would end with it.
 pub(crate) fn skip(reason: &str) {
+    assert!(
+        RUNS_CHECKS.load(Ordering::Relaxed),
+        "a role skips with skip_role: {reason}"
+    );
     *MARK.lock().unwrap() = Some(Mark::Whole(reason.to_owned()));
 }
 
-/// Marks the check now running as made but for `part`, which this system cannot check.
+/// Marks the check now running as made but for `part`, which this system cannot check. A role
+/// says it on its standard error, which the check that started it reads ([`role_ended`]).
+#[allow(
+    clippy::print_stderr,
+    reason = "a role's part goes to its parent on standard error"
+)]
 pub(crate) fn not_checked(part: &str) {
-    *MARK.lock().unwrap() = Some(Mark::Part(part.to_owned()));
+    if !RUNS_CHECKS.load(Ordering::Relaxed) {
+        return eprintln!("{NOT_CHECKED}{part}");
+    }
+    mark_part(part);
+}
+
+/// Adds `part` to what the check now running left out, once however many of its roles say so; one
+/// marked as not made at all stays so.
+fn mark_part(part: &str) {
+    let mut mark = MARK.lock().unwrap();
+    *mark = Some(match mark.take() {
+        None => Mark::Part(part.to_owned()),
+        Some(Mark::Part(before)) if !before.contains(part) => {
+            Mark::Part(format!("{before}; {part}"))
+        }
+        Some(marked) => marked,
+    });
 }
 
 /// Ends a role that cannot make its check on this system: its parent reports the check skipped.
@@ -111,7 +142,7 @@ pub(crate) fn skip_role_off_ci(reason: &str) -> ! {
 /// The prefix of a line on standard error by which a role says that a part was not checked.
 pub(crate) const NOT_CHECKED: &str = "not checked here: ";
 
-/// Reads how a role ended: whether it could make its check at all, and any part it could not,
+/// Reads how a role ended: whether it could make its check at all, and every part it could not,
 /// which the check now running is marked with. Asserts that it did not fail.
 pub(crate) fn role_ended(role: &str, status: ExitStatus, stderr: &[u8]) {
     let said = String::from_utf8_lossy(stderr);
@@ -119,9 +150,47 @@ pub(crate) fn role_ended(role: &str, status: ExitStatus, stderr: &[u8]) {
         return skip(said.trim());
     }
     assert!(status.success(), "{role}: {status} {said}");
-    if let Some(part) = said.lines().find_map(|line| line.strip_prefix(NOT_CHECKED)) {
-        *MARK.lock().unwrap() = Some(Mark::Part(part.to_owned()));
+    for part in said
+        .lines()
+        .filter_map(|line| line.strip_prefix(NOT_CHECKED))
+    {
+        mark_part(part);
     }
+}
+
+/// The role that leaves parts of its check out, and the one that fails: with
+/// [`a_role_tells_what_it_left_out`].
+pub(crate) const PART_LEFT_OUT: &str = "part-left-out";
+pub(crate) const FAILING: &str = "failing";
+/// What the first of them leaves out, the first part twice.
+const PARTS: [&str; 3] = ["a part not here", "another part", "a part not here"];
+
+/// The [`PART_LEFT_OUT`] role.
+pub(crate) fn part_left_out_role() {
+    PARTS.into_iter().for_each(not_checked);
+}
+
+/// The [`FAILING`] role.
+pub(crate) fn failing_role() {
+    panic!("a role that fails, as asked");
+}
+
+/// What a role leaves out, by the same call as a check of the runner's own, and a failure of it
+/// reach the check that started it, through a process of its own; a role that did all says
+/// nothing. `start` runs a role to its end, `whole` is one that leaves nothing out.
+pub(crate) fn a_role_tells_what_it_left_out(start: fn(&str) -> std::process::Output, whole: &str) {
+    let read = |role: &str| {
+        let output = start(role);
+        role_ended(role, output.status, &output.stderr);
+        MARK.lock().unwrap().take()
+    };
+    assert!(read(whole).is_none(), "a role that did all");
+    assert!(
+        matches!(read(PART_LEFT_OUT), Some(Mark::Part(parts)) if parts == PARTS[..2].join("; ")),
+        "a role that left two parts out"
+    );
+    let failing = std::panic::catch_unwind(|| read(FAILING).is_some());
+    assert!(failing.is_err(), "a role that failed");
 }
 
 /// A file of /proc as text. A name in it, a mapped file's path or a command's, need not be UTF-8
@@ -157,10 +226,14 @@ pub(crate) fn hardened() -> bool {
 #[cfg(target_os = "linux")]
 pub(crate) fn first_user_namespace() -> bool {
     static FIRST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FIRST.get_or_init(|| {
-        std::fs::read_link("/proc/self/ns/user")
-            .is_ok_and(|link| link.as_os_str() == "user:[4026531837]")
-    })
+    *FIRST.get_or_init(|| in_first_user_namespace() == Some(true))
+}
+
+/// Whether the process is in the first user namespace now; `None` where /proc does not tell.
+#[cfg(target_os = "linux")]
+pub(crate) fn in_first_user_namespace() -> Option<bool> {
+    let link = std::fs::read_link("/proc/self/ns/user").ok()?;
+    Some(link.as_os_str() == "user:[4026531837]")
 }
 
 #[cfg(target_os = "linux")]

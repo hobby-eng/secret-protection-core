@@ -655,13 +655,47 @@ mod macos {
     }
 
     /// Whether the sandbox refuses to bind or connect a UDP socket on the loopback address, which
-    /// sends nothing; a refusal for another reason does not count.
+    /// sends nothing.
     fn network_refused() -> bool {
-        let refused = |error: io::Error| error.raw_os_error() == Some(libc::EPERM);
-        match UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)) {
-            Err(error) => refused(error),
+        refuses(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)), |socket| {
             // The discard port: nothing would answer even with a network.
-            Ok(socket) => socket.connect((Ipv4Addr::LOCALHOST, 9)).is_err_and(refused),
+            socket.connect((Ipv4Addr::LOCALHOST, 9))
+        })
+    }
+
+    /// Whether the `bound` socket's bind or, once it was bound, its `connect` met the sandbox's
+    /// refusal, `EPERM`. Not met by a success, nor by a failure for another reason, such as a system
+    /// out of sockets, after which no connection is even tried.
+    fn refuses<S>(bound: io::Result<S>, connect: impl FnOnce(S) -> io::Result<()>) -> bool {
+        let refused = |error: io::Error| error.raw_os_error() == Some(libc::EPERM);
+        match bound {
+            Err(error) => refused(error),
+            Ok(socket) => connect(socket).is_err_and(refused),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Only `EPERM` counts, from the bind or the connection; a socket never bound is never
+        /// connected, and what the report then says claims neither call went through.
+        #[test]
+        fn only_the_sandbox_s_refusal_of_a_socket_counts() {
+            let failed = |code: libc::c_int| Err(io::Error::from_raw_os_error(code));
+            assert!(refuses(Ok(()), |()| failed(libc::EPERM)));
+            assert!(!refuses(Ok(()), |()| failed(libc::ENETUNREACH)));
+            assert!(!refuses(Ok(()), |()| Ok(())));
+            for (code, counts) in [(libc::EPERM, true), (libc::EMFILE, false)] {
+                let bound: io::Result<()> = failed(code);
+                let answer = refuses(bound, |()| unreachable!("connected without a socket"));
+                assert_eq!(answer, counts, "{code}");
+            }
+            let said = super::super::evidence(crate::Protection::NoNewSockets, Outcome::Refused);
+            assert!(
+                said.is_some_and(|said| !said.contains("connected")),
+                "{said:?}"
+            );
         }
     }
 }
@@ -843,7 +877,7 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
              UDP socket"
         }
         (P::NoNewSockets, O::Refused) => {
-            "a UDP socket on the loopback address was bound and connected"
+            "the check with a UDP socket on the loopback address met no refusal by a sandbox (EPERM)"
         }
         (P::NoNewSockets, O::Unknown) => {
             "a UDP socket's bind or connection was refused, but this crate's sandbox profile is \

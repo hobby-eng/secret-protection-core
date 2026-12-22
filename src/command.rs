@@ -20,7 +20,8 @@ pub struct CommandEnd {
 
 impl CommandEnd {
     /// The exit code, as a shell reports it: 128 and the signal's number for a command a signal
-    /// ended without its handler; on Windows the process's own code, an `NTSTATUS` for a crash.
+    /// ended without its handler; on Windows the process's own code, for a crash an `NTSTATUS`,
+    /// which is negative, as a code the program chose can be too.
     pub const fn code(self) -> i32 {
         self.code
     }
@@ -31,7 +32,8 @@ impl CommandEnd {
     }
 
     /// Whether the system ended it, so that it cleaned up nothing and its terminal is as it left
-    /// it: a signal on Unix, a crash's negative status on Windows.
+    /// it: a signal on Unix. On Windows any negative code, as a crash gives; a program that ends
+    /// itself with a negative code reads the same.
     pub const fn killed(self) -> bool {
         self.signal.is_some() || (cfg!(windows) && self.code < 0)
     }
@@ -60,9 +62,10 @@ impl CommandEnd {
     }
 }
 
-/// This program's executable. On Linux and Android the kernel's link to the running one, which
-/// starts even once a newer build replaced its file, as when it is rebuilt while a menu is open;
-/// elsewhere [`std::env::current_exe`].
+/// This program's executable. On Linux and Android the kernel's link to the running one,
+/// `/proc/self/exe`, which starts even once a newer build replaced its file, as when it is rebuilt
+/// while a menu is open; where that link cannot be reached, and on other systems,
+/// [`std::env::current_exe`], whose file may have been replaced.
 pub fn own_program() -> io::Result<PathBuf> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {

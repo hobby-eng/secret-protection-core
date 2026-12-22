@@ -11,7 +11,8 @@ secret-protection-core = { path = ".." }
 [lib]
 crate-type = ["cdylib"]
 
-# The exports need `#[unsafe(no_mangle)]`, which lib.rs allows with its reason; no unsafe block.
+# The exports need `#[unsafe(no_mangle)]`, and two checks call an unsafe function of the crate:
+# lib.rs allows both, with its reasons.
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "deny"
