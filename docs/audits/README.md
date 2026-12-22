@@ -73,11 +73,12 @@ Reports keep the paths of the day they were written: an `AUD-NNN-<date>.md` repo
 | [AUD-065](0.5.0.md#aud-065) | [0.5.0](0.5.0.md) | 2026-12-21 | `3c64399` | FAIL | All 8 fixed and verified |
 | [AUD-066](0.5.0.md#aud-066) | [0.5.0](0.5.0.md) | 2026-12-21 | `f526680` | FAIL | All 5 fixed and verified |
 | [AUD-067](0.5.0.md#aud-067) | [0.5.0](0.5.0.md) | 2026-12-21 | `6a852d5` | FAIL | All 6 fixed and verified |
-| [AUD-068](0.5.0.md#aud-068) | [0.5.0](0.5.0.md) | 2026-12-21 | `a7b2e9f` | FAIL | 19 of 20 verified by AUD-070. DOC003 fixed again in `9732286`; re-audit pending |
+| [AUD-068](0.5.0.md#aud-068) | [0.5.0](0.5.0.md) | 2026-12-21 | `a7b2e9f` | FAIL | All 20 verified; DOC003 by AUD-074 |
 | [AUD-069](0.5.0.md#aud-069) | [0.5.0](0.5.0.md) | 2026-12-21 | `e312eef` | FAIL | All 7 fixed and verified |
 | [AUD-070](0.5.0.md#aud-070) | [0.5.0](0.5.0.md) | 2026-12-21 | `fb0bbd8` | FAIL | All 9 fixed and verified |
 | [AUD-071](0.5.0.md#aud-071) | [0.5.0](0.5.0.md) | 2026-12-21 | `b825a69` | FAIL | All 4 fixed and verified |
-| [AUD-072](0.5.0.md#aud-072) | [0.5.0](0.5.0.md) | 2026-12-22 | `c4b1ab9` | FAIL | All 13 fixed in `9732286`; re-audit pending |
-| [AUD-073](0.5.0.md#aud-073) | [0.5.0](0.5.0.md) | 2026-12-22 | `c4b1ab9` | FAIL | All 18 fixed in `9732286`; re-audit pending |
+| [AUD-072](0.5.0.md#aud-072) | [0.5.0](0.5.0.md) | 2026-12-22 | `c4b1ab9` | FAIL | All 13 verified by AUD-074 |
+| [AUD-073](0.5.0.md#aud-073) | [0.5.0](0.5.0.md) | 2026-12-22 | `c4b1ab9` | FAIL | All 18 verified by AUD-074 |
+| [AUD-074](0.5.0.md#aud-074) | [0.5.0](0.5.0.md) | 2026-12-22 | `da1b18f` | FAIL | 15 verified in `3e129d5`; DOC010 comes with the changelog of the release |
 
 Each record's register gives finding IDs, fix commits and verification; the 0.1.0 and 0.2.0 records also list corrections to older reports. The [native CI run of 0.1.1](https://github.com/hobby-eng/secret-protection-core/actions/runs/43745920704) covered Linux x86-64, Linux ARM64, macOS and Windows. The [native CI run of 0.2.0](https://github.com/hobby-eng/secret-protection-core/actions/runs/45691047894) covered them at `ccec213`, after the fixes of what the first native runs found: [Native verification of 0.2.0](0.2.0.md#native-verification-of-020). The [native CI run of 0.5.0](https://github.com/hobby-eng/secret-protection-core/actions/runs/50167303177) covered every runner of the matrix at `c22b902`, after the fixes of what the first native runs found: [Native verification of 0.5.0](0.5.0.md#native-verification-of-050).
