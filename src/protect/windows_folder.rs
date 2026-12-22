@@ -4,11 +4,16 @@
 use std::io;
 use std::path::Path;
 
+use crate::files::{PublishError, StagedFolder};
+
 /// A folder that [`WritableFolder::create`] made new, this user's alone and labelled low
 /// integrity, and held open, so that an isolated program, lowered to low integrity, can make
 /// files beneath it. Isolation grants it only while its path still leads to it, it is empty and
 /// its access list and low label read back as made.
-pub struct WritableFolder(crate::os::Folder);
+pub struct WritableFolder {
+    folder: crate::os::Folder,
+    filled: bool,
+}
 
 impl WritableFolder {
     /// Makes the folder at `path`, which must not exist yet, on a local drive and outside the
@@ -19,19 +24,22 @@ impl WritableFolder {
     /// lies on a local drive and outside the Startup folders, where Windows keeps them and where
     /// the registry puts them; refused too where the registry names one it cannot give.
     pub fn create(path: impl AsRef<Path>) -> io::Result<Self> {
-        crate::os::Folder::create(path.as_ref()).map(Self)
+        Ok(Self {
+            folder: crate::os::Folder::create(path.as_ref())?,
+            filled: false,
+        })
     }
 
     /// The path it was made at.
     pub fn path(&self) -> &Path {
-        self.0.path()
+        self.folder.path()
     }
 
     /// Whether only this user could reach it and its label held when it was made: false on a
     /// drive that keeps no access lists. The answer does not change later; isolation reads the
     /// access list and label again before it grants the folder.
     pub fn is_private(&self) -> bool {
-        self.0.is_private()
+        self.folder.is_private()
     }
 
     /// Whether its path still leads to the folder held, it is empty and, where it was made
@@ -39,18 +47,57 @@ impl WritableFolder {
     /// folder before it grants it: ask it of each where [`super::Protection::FolderWrites`] is not
     /// confirmed, to tell which. An answer of this moment.
     pub fn still_new(&self) -> bool {
-        self.0.still_new()
+        self.folder.still_new()
+    }
+
+    /// Has `write` fill the folder, before the isolation that grants it or after, for a program
+    /// that can make nothing beside it any more, as [`crate::publish_new_folder`] would. The writer
+    /// makes files and folders through a [`StagedFolder`], each new and private, or on a volume
+    /// that keeps no access lists as the volume makes them, at the names they keep: they are seen
+    /// there, half written, until this returns. The writer flushes what must be on the disk.
+    ///
+    /// After a failure, a stop signal that came meanwhile (`Stopped`) and a panic of `write` too,
+    /// what the writer made this way is removed again, the last first, each only while its name
+    /// still leads to it; what anyone put into the folder otherwise stays, and the folder can be
+    /// filled once more. `LeftCopy` where something of it stays: a removal failed, something else
+    /// lies at its name, or a folder it made holds what is not its own. The folder is held
+    /// meanwhile so that no one can move or remove it; where its path does not lead to it at the
+    /// start, `Replaced`. Filled once, it is `Taken`. [`crate::remove_left`] does not know of it.
+    pub fn fill<T>(
+        &mut self,
+        write: impl FnOnce(&StagedFolder) -> io::Result<T>,
+    ) -> Result<T, PublishError> {
+        if self.filled {
+            return Err(PublishError::Taken(self.path().to_owned()));
+        }
+        let Some(within) = self.folder.within()? else {
+            return Err(PublishError::Replaced(self.path().to_owned()));
+        };
+        let filled = crate::files::fill(within, self.path(), || true, write)?;
+        self.filled = true;
+        Ok(filled)
+    }
+
+    /// Removes the folder where no [`WritableFolder::fill`] succeeded, it is empty and its path
+    /// still leads to it, through no link at its name; an error where it was not removed, as
+    /// `NotFound` where nothing is at its path. A filled one stays, and that is no error. An
+    /// isolation that granted it lets it go. Dropped, the folder stays.
+    pub fn remove(self) -> io::Result<()> {
+        if self.filled {
+            return Ok(());
+        }
+        self.folder.remove()
     }
 }
 
 impl std::os::windows::io::AsHandle for WritableFolder {
     fn as_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
-        self.0.handle().as_handle()
+        self.folder.handle().as_handle()
     }
 }
 
 impl std::fmt::Debug for WritableFolder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+        self.folder.fmt(f)
     }
 }

@@ -13,7 +13,8 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use secret_protection_core::{
-    PathPlace, PublishError, SaveOptions, Saved, WritableFolder, path_place, publish_new_file,
+    PathPlace, PublishError, SaveOptions, Saved, StagedFolder, WritableFolder, path_place,
+    publish_new_file,
 };
 
 const WORDS: &[u8] = b"public words";
@@ -185,4 +186,30 @@ fn the_volume_is_told() {
     let folder = WritableFolder::create(scratch.0.join("granted")).unwrap();
     assert!(!folder.is_private());
     assert!(folder.still_new());
+    folder.remove().unwrap();
+    assert_eq!(scratch.names(), [""; 0]);
+}
+
+/// A folder made for writing there is filled, once a first writing that failed took away what it
+/// had made, by the names alone where the volume changes a file's number.
+#[test]
+#[ignore = "needs a volume without access rights"]
+fn a_granted_folder_is_filled_after_a_failure() {
+    let scratch = Scratch::new("filled");
+    let mut folder = WritableFolder::create(scratch.0.join("granted")).unwrap();
+    let write = |folder: &StagedFolder| {
+        folder.new_file("words")?.write_all(WORDS)?;
+        folder.new_file("empty")?;
+        let inner = folder.new_folder("inner")?;
+        inner.new_file("words")?.write_all(WORDS)
+    };
+    let failed = folder.fill(|folder| {
+        write(folder)?;
+        Err::<(), _>(std::io::Error::other("the disk is full"))
+    });
+    assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+    assert!(folder.still_new());
+    folder.fill(write).unwrap();
+    let inner = scratch.0.join("granted").join("inner").join("words");
+    assert_eq!(fs::read(inner).unwrap(), WORDS);
 }

@@ -8,8 +8,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use secret_protection_core::{
-    Isolation, Options, PublishError, SaveOptions, WritableFolder, open_channels, publish_new_file,
-    publish_new_folder,
+    Isolation, Options, PublishError, SaveOptions, StagedFolder, WritableFolder, open_channels,
+    publish_new_file, publish_new_folder,
 };
 
 use super::{ROLE, run, support};
@@ -36,6 +36,18 @@ pub(crate) fn checks() {
             role_leaves("reserved-file", |place| {
                 assert_eq!(fs::read(place.join("words")).unwrap(), b"public words");
                 assert_eq!(fs::read(place.join("again")).unwrap(), b"public words");
+            });
+        },
+    );
+    run(
+        "a granted folder is filled after isolation, which refuses to remove an empty one",
+        || {
+            role_leaves("filled-folder", |place| {
+                let filled = place.join("filled");
+                assert_eq!(fs::read(filled.join("words")).unwrap(), b"public words");
+                assert_eq!(fs::read(filled.join("sub/more")).unwrap(), b"more words");
+                assert_eq!(fs::read_dir(&filled).unwrap().count(), 2);
+                assert_eq!(fs::read_dir(place.join("empty")).unwrap().count(), 0);
             });
         },
     );
@@ -72,10 +84,17 @@ fn role_leaves(role: &str, left: impl FnOnce(&Path)) {
 }
 
 /// The roles [`role`] plays.
-pub(crate) const ROLES: [&str; 4] = ["folders", "reserved-file", "shared-memory", "stale-folder"];
+pub(crate) const ROLES: [&str; 5] = [
+    "filled-folder",
+    "folders",
+    "reserved-file",
+    "shared-memory",
+    "stale-folder",
+];
 
 pub(crate) fn role(name: &str) {
     match name {
+        "filled-folder" => filled_folder_role(),
         "folders" => folders_role(),
         "reserved-file" => reserved_file_role(),
         "shared-memory" => shared_memory_role(),
@@ -109,6 +128,35 @@ fn reserved_file_role() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// The `filled-folder` role: a granted folder takes a whole folder's files after isolation, once a
+/// first writing failed halfway and left nothing, and an empty one stays, as its removal is a
+/// change of the folder above it.
+fn filled_folder_role() {
+    let place = place();
+    let mut folder = WritableFolder::create(place.join("filled")).unwrap();
+    let empty = WritableFolder::create(place.join("empty")).unwrap();
+    let isolation = Isolation::enter_with_folders(Options::new(), &[&folder, &empty]);
+    #[cfg(target_os = "linux")]
+    if !landlock() {
+        support::skip_role("the kernel has no Landlock");
+    }
+    assert!(isolation.folder_writes, "{isolation:?}");
+    let write = |folder: &StagedFolder| {
+        folder.new_file("words")?.write_all(b"public words")?;
+        let sub = folder.new_folder("sub")?;
+        sub.new_file("more")?.write_all(b"more words")
+    };
+    let failed = folder.fill(|folder| {
+        write(folder)?;
+        Err::<(), _>(io::Error::other("the disk is full"))
+    });
+    assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+    folder.fill(write).unwrap();
+    folder.remove().unwrap();
+    refused(empty.remove(), "the removal of a granted folder");
 }
 
 fn place() -> PathBuf {

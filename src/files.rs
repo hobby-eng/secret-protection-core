@@ -11,10 +11,17 @@ use std::sync::Mutex;
 
 use crate::os::{Allowed, Given, Left, Place, ReservationLeft, Staged, Within};
 
+#[cfg_attr(
+    not(any(unix, windows)),
+    allow(dead_code, reason = "no folder is granted, so none is filled")
+)]
+mod filling;
 mod located;
 mod options;
 mod reserved;
 
+#[cfg(any(unix, windows))]
+pub(crate) use filling::fill;
 pub use located::{PathPlace, path_place};
 pub use options::{SaveOptions, Saved};
 pub use reserved::ReservedFile;
@@ -34,7 +41,9 @@ pub enum PublishError {
     /// removed: it lies in the private folder at `staging`, which [`remove_left`] tries again, or
     /// at `staging` itself where it was staged beside the name
     /// ([`SaveOptions::stage_beside`]), written into a [`ReservedFile`] or saved, empty, by
-    /// [`SaveOptions::try_folder`].
+    /// [`SaveOptions::try_folder`]. Of a `WritableFolder` that was being filled, `staging` is the
+    /// folder, in which something of what the writer made stays, or something else lies at a name
+    /// it gave.
     LeftCopy {
         /// Where the copy lies.
         staging: PathBuf,
@@ -127,30 +136,46 @@ fn forget(path: &Path) {
         .retain(|noted| noted.path() != path);
 }
 
-/// The folder a save stages, which [`publish_new_folder`]'s writer fills: each file and folder it
-/// makes is made new and private in this folder. On Unix through the folder itself, held open,
-/// never through a path that another process could point elsewhere; on Windows in the path
-/// Windows gives the folder held, which with the folders above it no one may move meanwhile, and
-/// whose access list allows this user alone.
-pub struct StagedFolder(Within);
+/// The folder that the writer of [`publish_new_folder`] or of a `WritableFolder`'s `fill` fills:
+/// each file and folder it makes is made new and private in this folder. On Unix through the
+/// folder itself, held open, never through a path that another process could point elsewhere; on
+/// Windows in the path Windows gives the folder held, which with the folders above it no one may
+/// move meanwhile, and whose access list allows this user alone.
+pub struct StagedFolder {
+    within: Within,
+    /// Where what is made lies at the name it keeps, so that a failure takes that away alone;
+    /// `None` in a folder staged, which goes whole.
+    record: Option<filling::Record>,
+}
 
 impl StagedFolder {
     /// A new file named `name` in the folder, open for writing, that only this user may open, as
     /// [`new_private_file`] makes one. `name` is one name, not a path, and on Windows
     /// one that [`publish_new_file`] takes: `InvalidInput` otherwise.
     pub fn new_file(&self, name: impl AsRef<OsStr>) -> io::Result<File> {
-        self.0.new_file(one_name(name.as_ref())?)
+        let name = one_name(name.as_ref())?;
+        let (file, made) = self.within.new_file(name)?;
+        if let Some(record) = &self.record {
+            record.add(name, made, false);
+        }
+        Ok(file)
     }
 
     /// A new folder named `name` in the folder, that only this user may open, held in turn; `name`
     /// as for [`StagedFolder::new_file`].
     pub fn new_folder(&self, name: impl AsRef<OsStr>) -> io::Result<Self> {
-        self.0.new_folder(one_name(name.as_ref())?).map(Self)
+        let name = one_name(name.as_ref())?;
+        let (within, made) = self.within.new_folder(name)?;
+        let record = self.record.as_ref().map(|record| {
+            record.add(name, made, true);
+            record.beneath(name)
+        });
+        Ok(Self { within, record })
     }
 
     /// Where the folder lies, for messages: the writer makes what it makes through the folder.
     pub fn path(&self) -> &Path {
-        self.0.path()
+        self.within.path()
     }
 }
 
@@ -309,9 +334,12 @@ fn save_folder<T>(
     let staged = staged_folder(&place, &name)?;
     let guard = Unwinding(&place, &staged);
     // The writer fills the folder held, which it lets go of before the folder is named.
-    let written = place
-        .within(&staged)
-        .and_then(|within| write(&StagedFolder(within)));
+    let written = place.within(&staged).and_then(|within| {
+        write(&StagedFolder {
+            within,
+            record: None,
+        })
+    });
     std::mem::forget(guard);
     let given = written
         .map_err(PublishError::Io)

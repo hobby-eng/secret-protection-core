@@ -13,7 +13,7 @@
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,10 @@ use super::{
 
 /// What an object was made as: its device and inode.
 pub(crate) type Identity = (u64, u128);
+
+/// What the writer of a [`Within`] made: `None` on an open volume, where nothing tells it but its
+/// name.
+pub(crate) type MadeAs = Option<Identity>;
 
 /// The folder a save goes into, held open from the save's start to its end.
 pub(crate) struct Place {
@@ -366,6 +370,35 @@ fn remove_container(dir: libc::c_int, container: &Container) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether the volume of `folder` keeps owners and modes, as a new empty file in it shows, which
+/// only this call knows and holds: it has this user and its mode only there. It is removed again.
+fn keeps_rights(folder: &File) -> io::Result<bool> {
+    let dir = folder.as_raw_fd();
+    let (file, name) = loop {
+        let name = c_name(&crate::files::staged_name())?;
+        match open_at(dir, &name, NEW_FILE) {
+            Ok(file) => break (file, name),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    };
+    // SAFETY: a descriptor this call holds and a mode, set against a umask that took one of the
+    // owner's bits; a volume without modes refuses it or passes it over.
+    unsafe { libc::fchmod(file.as_raw_fd(), asked_mode(0o600)) };
+    let found = file.metadata();
+    #[cfg(target_os = "macos")]
+    let ignored = super::super::owners_ignored(file.as_raw_fd());
+    #[cfg(not(target_os = "macos"))]
+    let ignored = false;
+    // SAFETY: a C string that lives for the call; removes the file made above by its name, which
+    // the call made up.
+    let removed = unsafe { libc::unlinkat(dir, name.as_ptr(), 0) } == 0;
+    if !removed {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(own_alone(&found?, 0o600) && !ignored)
+}
+
 /// `EXDEV` from a link or rename between two folders of one file system: a policy refuses the
 /// move, as a Landlock layer of ABI 1 (Linux 5.13 to 5.18) does even beneath a granted folder.
 /// `Unsupported`, as the save cannot name what it made from its private folder there.
@@ -431,7 +464,7 @@ impl Place {
             reserve: allowed.reserved_name,
             beside: allowed.beside,
         };
-        place.open = allowed.open_volume && !place.keeps_rights()?;
+        place.open = allowed.open_volume && !keeps_rights(&place.folder)?;
         if place.beside && !place.open {
             let found = place.folder.metadata()?;
             if !own_alone(&found, 0o700) || past_the_mode(&place.folder) {
@@ -443,34 +476,6 @@ impl Place {
             }
         }
         Ok((place, name.to_owned()))
-    }
-
-    /// Whether the volume keeps owners and modes, as a new empty file shows, which only this call
-    /// knows and holds: it has this user and its mode only there. It is removed again.
-    fn keeps_rights(&self) -> io::Result<bool> {
-        let (file, name) = loop {
-            let name = c_name(&crate::files::staged_name())?;
-            match open_at(self.dir(), &name, NEW_FILE) {
-                Ok(file) => break (file, name),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
-        };
-        // SAFETY: a descriptor this call holds and a mode, set against a umask that took one of
-        // the owner's bits; a volume without modes refuses it or passes it over.
-        unsafe { libc::fchmod(file.as_raw_fd(), asked_mode(0o600)) };
-        let found = file.metadata();
-        #[cfg(target_os = "macos")]
-        let ignored = super::super::owners_ignored(file.as_raw_fd());
-        #[cfg(not(target_os = "macos"))]
-        let ignored = false;
-        // SAFETY: a C string that lives for the call; removes the file made above by its name,
-        // which the call made up.
-        let removed = unsafe { libc::unlinkat(self.dir(), name.as_ptr(), 0) } == 0;
-        if !removed {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(own_alone(&found?, 0o600) && !ignored)
     }
 
     /// The folder's path, resolved.
@@ -753,24 +758,63 @@ fn link_new(from_dir: libc::c_int, from: &CStr, to_dir: libc::c_int, to: &CStr) 
 }
 
 impl Within {
+    /// The folder `folder`, which was there before and lies at `path`, held to be filled: on a
+    /// volume that keeps no access rights as an open one, as the folder was made there all the
+    /// same.
+    pub(crate) fn granted(folder: BorrowedFd<'_>, path: &Path) -> io::Result<Self> {
+        let folder = File::from(folder.try_clone_to_owned()?);
+        let open = !keeps_rights(&folder)?;
+        Ok(Self {
+            folder,
+            path: path.to_owned(),
+            open,
+        })
+    }
+
     /// The folder's path, for messages.
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
     /// A new private file named `name` in the folder, open for writing.
-    pub(crate) fn new_file(&self, name: &OsStr) -> io::Result<File> {
-        new_file_at(self.folder.as_raw_fd(), &c_name(name)?, self.open).map(|(file, _)| file)
+    pub(crate) fn new_file(&self, name: &OsStr) -> io::Result<(File, MadeAs)> {
+        new_file_at(self.folder.as_raw_fd(), &c_name(name)?, self.open)
     }
 
     /// A new private folder named `name` in the folder, held open.
-    pub(crate) fn new_folder(&self, name: &OsStr) -> io::Result<Self> {
-        let (folder, _) = new_folder_at(self.folder.as_raw_fd(), &c_name(name)?, self.open)?;
-        Ok(Self {
-            folder,
-            path: self.path.join(name),
-            open: self.open,
-        })
+    pub(crate) fn new_folder(&self, name: &OsStr) -> io::Result<(Self, MadeAs)> {
+        let (folder, made) = new_folder_at(self.folder.as_raw_fd(), &c_name(name)?, self.open)?;
+        let path = self.path.join(name);
+        let open = self.open;
+        Ok((Self { folder, path, open }, made))
+    }
+
+    /// Removes what a writer made at `name`, a path from this folder, where that still leads to
+    /// it: a file, or a `folder` that is empty by now. Each folder on the way is opened in the one
+    /// before it, no link followed. What is gone counts as removed.
+    pub(crate) fn take_away(&self, name: &Path, made: MadeAs, folder: bool) -> io::Result<()> {
+        gone(self.remove_beneath(name, made, folder))
+    }
+
+    fn remove_beneath(&self, name: &Path, made: MadeAs, folder: bool) -> io::Result<()> {
+        let mut on_the_way = Vec::new();
+        for part in name.iter() {
+            on_the_way.push(c_name(part)?);
+        }
+        let last = on_the_way.pop().ok_or(io::ErrorKind::InvalidInput)?;
+        let mut holder = None;
+        for part in on_the_way {
+            let dir = holder.as_ref().unwrap_or(&self.folder).as_raw_fd();
+            holder = Some(open_at(dir, &part, LOOK | libc::O_DIRECTORY)?);
+        }
+        let dir = holder.as_ref().unwrap_or(&self.folder).as_raw_fd();
+        still(dir, &last, made)?;
+        let flags = if folder { libc::AT_REMOVEDIR } else { 0 };
+        // SAFETY: a C string that lives for the call; a file, or a folder only where it is empty.
+        if unsafe { libc::unlinkat(dir, last.as_ptr(), flags) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 }
 

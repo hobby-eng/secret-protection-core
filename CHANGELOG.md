@@ -6,6 +6,7 @@
 
 - **Saving to a USB stick.** [`SaveOptions`](docs/API.md#where-a-plain-save-is-refused) lets a program save to FAT32 and exFAT drives, which a plain save refuses because they keep no access rights. `Saved::is_private` tells you whether the file is the user's alone.
 - **Saving after isolation.** `SaveOptions::reserve_file` makes the file before the program isolates itself, and `ReservedFile::fill` writes it later. `SaveOptions::try_folder` checks in advance whether a save in a folder would work.
+- **Filling a granted folder.** `WritableFolder::fill` writes a whole set of files into a folder after isolation and takes them away again if the writing fails. `WritableFolder::remove` removes a folder that was not used. [Folders for writing](docs/API.md#grant-folders-for-writing)
 - **Exit without a broken terminal.** Call [`restore_terminal_before_exit`](docs/API.md#before-an-exit) before `std::process::exit`. It turns the echo back on and closes a private screen, even if another thread was using them.
 - **Echo off for a command.** [`HiddenEcho`](docs/API.md#the-terminal-around-a-command) hides what is typed while another program runs, until that program hides it itself.
 - **Colours on Windows.** [`ControlSequences`](docs/API.md#control-sequences) turns on colours and cursor moves in a Windows console and puts the console back afterwards.

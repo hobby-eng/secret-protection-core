@@ -25,6 +25,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Component;
 use std::path::{Path, PathBuf};
 
+use crate::files::{PublishError, StagedFolder};
+use crate::os::Within;
+
 /// How a folder is held: on Linux a handle that reads nothing, which Landlock takes.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const HOLD: libc::c_int = libc::O_PATH;
@@ -40,6 +43,7 @@ pub struct WritableFolder {
     /// Device and inode, as made.
     identity: (u64, u64),
     private: bool,
+    filled: bool,
 }
 
 impl WritableFolder {
@@ -115,6 +119,7 @@ impl WritableFolder {
             path: path.to_owned(),
             identity: made,
             private,
+            filled: false,
         })
     }
 
@@ -136,9 +141,59 @@ impl WritableFolder {
     /// each folder before it grants it: ask it of each where [`super::Protection::FolderWrites`]
     /// was refused, to tell which. An answer of this moment.
     pub fn still_new(&self) -> bool {
-        std::fs::symlink_metadata(&self.path)
-            .is_ok_and(|now| (now.dev(), now.ino()) == self.identity)
-            && empty(self.descriptor.as_raw_fd()).unwrap_or(false)
+        self.at_its_path().unwrap_or(false) && empty(self.descriptor.as_raw_fd()).unwrap_or(false)
+    }
+
+    /// Whether its path leads to the folder held now, a link at it not followed.
+    fn at_its_path(&self) -> io::Result<bool> {
+        let now = std::fs::symlink_metadata(&self.path)?;
+        Ok((now.dev(), now.ino()) == self.identity)
+    }
+
+    /// Has `write` fill the folder, before the isolation that grants it or after, for a program
+    /// that can make nothing beside it any more, as [`crate::publish_new_folder`] would. The writer
+    /// makes files and folders through a [`StagedFolder`], each new and private, or on a volume
+    /// that keeps no access rights as the volume makes them, at the names they keep: they are seen
+    /// there, half written, until this returns. The writer flushes what must be on the disk.
+    ///
+    /// After a failure, a stop signal that came meanwhile (`Stopped`) and a panic of `write` too,
+    /// what the writer made this way is removed again, the last first, each only while its name
+    /// still leads to it, which on a volume without access rights the name alone tells; what anyone
+    /// put into the folder otherwise stays, and the folder can be filled once more. `LeftCopy`
+    /// where something of it stays: a removal failed, something else lies at its name, or a folder
+    /// it made holds what is not its own. The path is looked at before and after: where it no
+    /// longer leads to the folder, `Replaced`, and nothing of what the writer made stays. Filled
+    /// once, it is `Taken`. [`crate::remove_left`] does not know of it.
+    pub fn fill<T>(
+        &mut self,
+        write: impl FnOnce(&StagedFolder) -> io::Result<T>,
+    ) -> Result<T, PublishError> {
+        if self.filled {
+            return Err(PublishError::Taken(self.path.clone()));
+        }
+        let still_there = || self.at_its_path().unwrap_or(false);
+        if !still_there() {
+            return Err(PublishError::Replaced(self.path.clone()));
+        }
+        let within = Within::granted(self.descriptor.as_fd(), &self.path)?;
+        let filled = crate::files::fill(within, &self.path, still_there, write)?;
+        self.filled = true;
+        Ok(filled)
+    }
+
+    /// Removes the folder where no [`WritableFolder::fill`] succeeded, it is empty and its path
+    /// still leads to it, through no link at its name; an error where it was not removed, as
+    /// `NotFound` where nothing is at its path. A filled one stays, and that is no error. An
+    /// isolation that granted it refuses its removal, and it stays, empty. Dropped, the folder
+    /// stays.
+    pub fn remove(self) -> io::Result<()> {
+        if self.filled {
+            return Ok(());
+        }
+        if !self.at_its_path()? {
+            return Err(io::Error::other("the path leads to another folder"));
+        }
+        std::fs::remove_dir(&self.path)
     }
 }
 

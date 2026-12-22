@@ -244,7 +244,7 @@ fn not_private() -> io::Error {
 
 #[cfg(windows)]
 pub(crate) use super::windows::{
-    Left, Place, Staged, Within, private_file, private_folder, remove_reserved, still_at,
+    Left, MadeAs, Place, Staged, Within, private_file, private_folder, remove_reserved, still_at,
 };
 
 #[cfg(not(any(unix, windows)))]
@@ -277,7 +277,7 @@ pub(crate) enum Given {
 #[cfg(unix)]
 mod place;
 #[cfg(unix)]
-pub(crate) use place::{Left, Place, Staged, Within, remove_reserved, still_at};
+pub(crate) use place::{Left, MadeAs, Place, Staged, Within, remove_reserved, still_at};
 #[cfg(all(unix, test))]
 pub(crate) use place::{MOUNT, Mount};
 
@@ -316,6 +316,10 @@ pub(crate) enum Staged {}
 
 #[cfg(not(any(unix, windows)))]
 pub(crate) enum Within {}
+
+#[cfg(not(any(unix, windows)))]
+#[derive(Clone, Copy)]
+pub(crate) struct MadeAs;
 
 #[cfg(not(any(unix, windows)))]
 pub(crate) enum Left {}
@@ -402,11 +406,15 @@ impl Within {
         match *self {}
     }
 
-    pub(crate) fn new_file(&self, _name: &std::ffi::OsStr) -> io::Result<std::fs::File> {
+    pub(crate) fn new_file(&self, _name: &std::ffi::OsStr) -> io::Result<(std::fs::File, MadeAs)> {
         match *self {}
     }
 
-    pub(crate) fn new_folder(&self, _name: &std::ffi::OsStr) -> io::Result<Self> {
+    pub(crate) fn new_folder(&self, _name: &std::ffi::OsStr) -> io::Result<(Self, MadeAs)> {
+        match *self {}
+    }
+
+    pub(crate) fn take_away(&self, _name: &Path, _made: MadeAs, _folder: bool) -> io::Result<()> {
         match *self {}
     }
 }

@@ -61,6 +61,9 @@ pub(crate) struct Within {
     open: bool,
 }
 
+/// What the writer of a [`Within`] made.
+pub(crate) type MadeAs = Identity;
+
 /// What a save staged, for a cleanup after the save itself has ended: its private folder, held by
 /// a copy of its handle, which keeps it in place, and the name and identity of what lies in it.
 pub(crate) struct Left {
@@ -151,6 +154,33 @@ fn mark_deleted(handle: &impl AsRawHandle) -> io::Result<()> {
     Ok(())
 }
 
+/// Removes what `handle`, opened with DELETE, holds: its name goes once that handle is closed,
+/// whoever else has it open, so that the folder it lies in can go next; as [`mark_deleted`] where
+/// the volume or an older Windows cannot do that. A folder goes only where it is empty.
+pub(super) fn delete(handle: &OwnedHandle) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        FILE_DISPOSITION_INFO_EX, FileDispositionInfoEx,
+    };
+    let gone = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    };
+    // SAFETY: a live handle opened with DELETE, and a FILE_DISPOSITION_INFO_EX that lives for the
+    // call.
+    let deleted = unsafe {
+        SetFileInformationByHandle(
+            handle.as_raw_handle(),
+            FileDispositionInfoEx,
+            (&raw const gone).cast(),
+            size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    };
+    if deleted == 0 {
+        return mark_deleted(handle);
+    }
+    Ok(())
+}
+
 /// Removes what the folder at `path` holds, by name: beneath a folder held, whose entries only
 /// this user may change.
 fn empty_out(path: &Path) -> io::Result<()> {
@@ -197,11 +227,7 @@ impl Place {
         // Listing takes part in sharing, as reading attributes alone does not.
         let access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES;
         let folder = open_held(&wide_path(&absolute)?, access, 0)?;
-        // Every later name is made in the path Windows gives the handle, through links and
-        // junctions, not in one an alias leads to.
-        let path = final_path(&folder)
-            .map(|units| PathBuf::from(OsString::from_wide(&units)))
-            .ok_or_else(|| io::Error::other("Windows gives the folder held no path"))?;
+        let path = path_of_held(&folder)?;
         let open = allowed.open_volume && !keeps_access_lists(&folder)?;
         Ok((
             Self {
@@ -491,6 +517,24 @@ fn identity_at(path: &Path) -> io::Result<Identity> {
     identity_of(held.as_handle())
 }
 
+/// Removes the file or empty folder at `path` where that is `made`, through the handle that tells
+/// so: `NotFound` where nothing is there.
+pub(super) fn remove_made(path: &Path, made: Identity) -> io::Result<()> {
+    let held = open_folder(&wide_path(path)?, DELETE | FILE_READ_ATTRIBUTES)?;
+    if identity_of(held.as_handle())? != made {
+        return Err(moved());
+    }
+    delete(&held)
+}
+
+/// The path Windows gives the folder held, in which every later name is made, not in one a link, a
+/// junction or an alias leads to.
+fn path_of_held(folder: &OwnedHandle) -> io::Result<PathBuf> {
+    final_path(folder)
+        .map(|units| PathBuf::from(OsString::from_wide(&units)))
+        .ok_or_else(|| io::Error::other("Windows gives the folder held no path"))
+}
+
 /// `name` where Windows takes it as a name in the folder: not one it gives to a device, with no
 /// `:`, which names a stream of a file, and with no dot or space at its end. An ordinary path
 /// loses those, while the `\\?\` path a save works in keeps them, so what was saved would not be
@@ -513,26 +557,75 @@ fn moved() -> io::Error {
 }
 
 impl Within {
+    /// The folder at `path`, which was there before, held in place to be filled; `None` where the
+    /// path no longer leads to `identity`. On a volume that keeps no access lists it is an open
+    /// one, as the folder was made there all the same.
+    pub(super) fn granted(path: &Path, identity: Identity) -> io::Result<Option<Self>> {
+        let access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES;
+        let folder = match open_held(&wide_path(path)?, access, FILE_FLAG_OPEN_REPARSE_POINT) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            folder => folder?,
+        };
+        if identity_of(folder.as_handle())? != identity {
+            return Ok(None);
+        }
+        let path = path_of_held(&folder)?;
+        let open = !keeps_access_lists(&folder)?;
+        Ok(Some(Self {
+            _folder: folder,
+            path,
+            open,
+        }))
+    }
+
     /// The folder's path, for messages.
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
     /// A new private file named `name` in the folder, open for writing.
-    pub(crate) fn new_file(&self, name: &OsStr) -> io::Result<std::fs::File> {
-        create_private_file(&self.path.join(plain(name)?), 0, self.open)
+    pub(crate) fn new_file(&self, name: &OsStr) -> io::Result<(std::fs::File, MadeAs)> {
+        let path = self.path.join(plain(name)?);
+        let file = create_private_file(&path, 0, self.open)?;
+        match identity_of(file.as_handle()) {
+            Ok(made) => Ok((file, made)),
+            Err(error) => {
+                drop(file);
+                let _ = std::fs::remove_file(&path);
+                Err(error)
+            }
+        }
     }
 
     /// A new private folder named `name` in the folder, held as made: a folder, this user's
     /// alone, never one put at its name meanwhile.
-    pub(crate) fn new_folder(&self, name: &OsStr) -> io::Result<Self> {
+    pub(crate) fn new_folder(&self, name: &OsStr) -> io::Result<(Self, MadeAs)> {
         let path = self.path.join(plain(name)?);
         let held = new_held_folder(&path, FILE_LIST_DIRECTORY, self.open)?;
-        Ok(Self {
+        let made = match identity_of(held.as_handle()) {
+            Ok(made) => made,
+            Err(error) => {
+                drop(held);
+                let _ = std::fs::remove_dir(&path);
+                return Err(error);
+            }
+        };
+        let within = Self {
             _folder: held,
             path,
             open: self.open,
-        })
+        };
+        Ok((within, made))
+    }
+
+    /// Removes what a writer made at `name`, a path from this folder, where that still leads to
+    /// it: a file, or a folder that is empty by now, through the handle that was checked. What is
+    /// gone counts as removed.
+    pub(crate) fn take_away(&self, name: &Path, made: MadeAs, _folder: bool) -> io::Result<()> {
+        match remove_made(&self.path.join(name), made) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        }
     }
 }
 

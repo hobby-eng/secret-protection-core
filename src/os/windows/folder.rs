@@ -158,6 +158,16 @@ impl Folder {
             && std::fs::read_dir(&self.path).is_ok_and(|mut entries| entries.next().is_none())
     }
 
+    /// The folder, held in place to be filled; `None` where its path no longer leads to it.
+    pub(crate) fn within(&self) -> io::Result<Option<super::place::Within>> {
+        super::place::Within::granted(&self.path, self.identity)
+    }
+
+    /// Removes the folder where it is empty, only while its path still leads to it.
+    pub(crate) fn remove(&self) -> io::Result<()> {
+        super::place::remove_made(&self.path, self.identity)
+    }
+
     /// The handle it is held by.
     pub(crate) fn handle(&self) -> &OwnedHandle {
         &self.handle

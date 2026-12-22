@@ -97,7 +97,7 @@ pub(crate) use console::{
 };
 pub(crate) use folder::{Folder, path_place, private_file, private_folder, wide_path};
 pub(crate) use memory::memory_figures;
-pub(crate) use place::{Left, Place, Staged, Within, remove_reserved, still_at};
+pub(crate) use place::{Left, MadeAs, Place, Staged, Within, remove_reserved, still_at};
 pub(crate) use signals::{handle_stop_signals, on_stop_signal, pass_stop_signals_to};
 pub(crate) use swap::{hibernation_possible, swap_state};
 pub(crate) use worker::{
