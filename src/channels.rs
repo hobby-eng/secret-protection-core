@@ -73,6 +73,9 @@ impl OpenChannels {
     /// only, of one moment and, on Linux, of the calling thread's table: check an expected
     /// descriptor by its purpose, and trust the peer of every endpoint kept, as a Unix socket can
     /// still receive a descriptor after the check.
+    ///
+    /// Windows shares some memory with each process by itself, which this refuses: take an
+    /// inventory first in `main`, and leave the mappings it lists out of the later one.
     pub fn only(&self, expected: &[i32]) -> Result<(), Self> {
         let unexpected = Self {
             channels: (self.channels.iter())

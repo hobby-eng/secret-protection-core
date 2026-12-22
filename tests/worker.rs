@@ -1026,7 +1026,8 @@ fn unknown(open: &secret_protection_core::OpenChannels) -> String {
 /// What this process holds of a worker is in the inventory under the numbers the worker tells, of
 /// a kind that is told, and nothing else is new there: [`OpenChannels::only`] passes with those
 /// numbers and what was open before the start, before a call and while one waits for the worker's
-/// answer, where Windows answers no question about its pipe. Without them it names them all.
+/// answer, where Windows answers no question about its pipe. Without them it names them all. The
+/// memory Windows shares with the process by itself is there before the first worker and left out.
 fn the_channels_to_a_worker_are_told() {
     #[cfg(windows)]
     windows::without_inherited_handles("channels");
@@ -1044,16 +1045,26 @@ fn channels_told() {
         let kept = unsafe { close_inherited(Keep::Nothing) };
         assert_eq!(kept, Ok(Vec::new()));
     }
+    let at_start = open_channels().unwrap().shared_mappings;
+    assert!(
+        cfg!(any(windows, coverage)) || at_start.is_empty(),
+        "{at_start:?}"
+    );
+    let look = || {
+        let mut open = open_channels().unwrap();
+        (open.shared_mappings).retain(|mapping| !at_start.contains(mapping));
+        open
+    };
     // The first start opens what this process keeps for the next ones too.
     assert!(Worker::start(Options::new(), &[]).unwrap().end());
-    let before: Vec<i32> = (open_channels().unwrap().channels.iter())
+    let before: Vec<i32> = (look().channels.iter())
         .map(|channel| channel.descriptor)
         .collect();
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
     let numbers = worker.channels();
     assert!(numbers.is_sorted(), "{numbers:?}");
     let told = || {
-        let open = open_channels().unwrap();
+        let open = look();
         let kinds: Vec<ChannelKind> = (open.channels.iter())
             .filter(|channel| numbers.contains(&channel.descriptor))
             .map(|channel| channel.kind)
@@ -1070,7 +1081,7 @@ fn channels_told() {
         let expected = [&before[..], &numbers[..]].concat();
         assert!(
             open.clone().only(&expected).is_ok(),
-            "{open:?} {}",
+            "{open:?} {}, shared at the start {at_start:?}",
             unknown(&open)
         );
     };
@@ -1089,7 +1100,7 @@ fn channels_told() {
     assert!(worker.given_up());
     assert_eq!(worker.channels().len(), numbers.len() - 2);
     drop(worker);
-    let after = open_channels().unwrap();
+    let after = look();
     assert!(after.clone().only(&before).is_ok(), "{after:?}");
 }
 

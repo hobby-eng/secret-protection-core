@@ -329,29 +329,8 @@ mod macos {
 
     /// Whether a debugger traces this process, as `kern.proc.pid` reports it.
     fn traced() -> Option<bool> {
-        /// The size of `struct kinfo_proc` (sys/sysctl.h) on a 64-bit system, and the offset of
-        /// `kp_proc.p_flag` in it (sys/proc.h), after a 16-byte union and two pointers.
-        const KINFO_PROC_BYTES: usize = 648;
-        const FLAG: usize = 32;
-        let pid = libc::c_int::try_from(std::process::id()).ok()?;
-        let mut name = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
-        let mut info = [0u8; KINFO_PROC_BYTES];
-        let mut size = info.len();
-        // SAFETY: sysctl reads the four parts of the name and writes at most `size` bytes into
-        // `info` and their number into `size`, all of which live for the call.
-        let read = unsafe {
-            libc::sysctl(
-                name.as_mut_ptr(),
-                4,
-                info.as_mut_ptr().cast(),
-                &mut size,
-                ptr::null_mut(),
-                0,
-            )
-        } == 0;
-        let flags =
-            i32::from_ne_bytes([info[FLAG], info[FLAG + 1], info[FLAG + 2], info[FLAG + 3]]);
-        (read && size == KINFO_PROC_BYTES).then_some(flags & TRACED != 0)
+        let pid = libc::pid_t::try_from(std::process::id()).ok()?;
+        super::process_record(pid).map(|record| record.flags & TRACED != 0)
     }
 
     /// Whether this crate's profile went in, in this process or one it was forked from: the
@@ -700,6 +679,53 @@ mod macos {
     }
 }
 
+/// What `kern.proc.pid` tells of a process: `p_flag` and `p_stat` of its `kp_proc`.
+struct ProcessRecord {
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "tracing is looked at on macOS alone")
+    )]
+    flags: i32,
+    state: u8,
+}
+
+/// The record of the process `pid`; `None` where the system does not tell it.
+fn process_record(pid: libc::pid_t) -> Option<ProcessRecord> {
+    /// The size of `struct kinfo_proc` (sys/sysctl.h) on a 64-bit system, and the offsets in it of
+    /// `p_flag`, `p_stat` and `p_pid` of its `kp_proc` (sys/proc.h), after a 16-byte union and two
+    /// pointers.
+    const BYTES: usize = 648;
+    const FLAG: usize = 32;
+    const STATE: usize = 36;
+    const PID: usize = 40;
+    let mut name = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+    let mut info = [0u8; BYTES];
+    let mut size = info.len();
+    // SAFETY: sysctl reads the four parts of the name and writes at most `size` bytes into `info`
+    // and their number into `size`, all of which live for the call.
+    let read = unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            4,
+            info.as_mut_ptr().cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0;
+    let word = |at: usize| i32::from_ne_bytes([info[at], info[at + 1], info[at + 2], info[at + 3]]);
+    (read && size == BYTES && word(PID) == pid).then_some(ProcessRecord {
+        flags: word(FLAG),
+        state: info[STATE],
+    })
+}
+
+/// Whether the system has marked the process `pid` as stopped (`SSTOP`), which it does before it
+/// holds its threads; `None` where it does not tell.
+pub(super) fn marked_stopped(pid: libc::pid_t) -> Option<bool> {
+    process_record(pid).map(|record| u32::from(record.state) == libc::SSTOP)
+}
+
 #[cfg(target_os = "macos")]
 mod awake;
 #[cfg(target_os = "macos")]
@@ -770,6 +796,8 @@ pub(crate) fn swap_state() -> Result<crate::SwapState, crate::SwapError> {
 
 /// Whether macOS writes memory to its sleep image ([`crate::hibernation_possible`]): the mode it is
 /// set to is other than 0, or where it has no such setting, the kernel's own, `kern.hibernatemode`.
+/// A kernel without that one is built without hibernation, as the one of a virtual Mac on Apple
+/// silicon: both come from one source file of xnu, `IOHibernateIO.cpp`.
 #[cfg(target_os = "macos")]
 pub(crate) fn hibernation_possible() -> Result<bool, crate::SwapError> {
     if let Some(mode) = hibernation::mode_set()? {
@@ -790,6 +818,9 @@ pub(crate) fn hibernation_possible() -> Result<bool, crate::SwapError> {
     } == 0;
     if read && size == size_of::<libc::c_uint>() {
         Ok(mode != 0)
+    } else if !read && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+        // An isolation that keeps the setting closed answers EPERM.
+        Ok(false)
     } else {
         Err(crate::SwapError::Unreadable)
     }

@@ -390,7 +390,7 @@ struct Suspension {
 }
 
 impl Suspension {
-    /// [`on_signal`] takes it; whether that reads back.
+    /// [`on_signal`] takes it; whether that reads back, with no stop from before left under way.
     fn take(&mut self) -> bool {
         let Some(now) = action_of(libc::SIGTSTP) else {
             return false;
@@ -398,7 +398,7 @@ impl Suspension {
         if now.sa_sigaction != handler() {
             self.before = Some(now);
         }
-        install(libc::SIGTSTP, handler(), self.flags)
+        install(libc::SIGTSTP, handler(), self.flags) && stops_are_over()
     }
 
     /// It does again what it did before it was taken, unless the program has set something else
@@ -414,6 +414,40 @@ impl Suspension {
                 libc::sigaction(libc::SIGTSTP, &raw const before, std::ptr::null_mut()) == 0
             }
     }
+}
+
+/// Waits out a stop the system decided on before SIGTSTP was taken; whether none is left.
+///
+/// macOS chooses what a signal does and marks the process as stopped first, and holds its threads
+/// only then (`psignal_internal` of xnu): meanwhile a thread could switch the terminal, and the
+/// shell would find it so. The mark goes once the process is continued.
+#[cfg(target_vendor = "apple")]
+fn stops_are_over() -> bool {
+    /// How often to look, 1 ms apart: counted, as time passes for a stopped process too.
+    const LOOKS: usize = 5000;
+    // The system chooses under a lock that this call takes, which changes no mask: each signal has
+    // marked the process by now or finds the handler.
+    // SAFETY: a zeroed set is valid, sigemptyset empties it and sigprocmask reads it.
+    unsafe {
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut none);
+        libc::sigprocmask(libc::SIG_BLOCK, &raw const none, std::ptr::null_mut());
+    }
+    // SAFETY: getpid takes nothing and only answers.
+    let own = unsafe { libc::getpid() };
+    (0..LOOKS).any(|look| {
+        if look > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // Where the system does not tell, there is nothing to wait for.
+        crate::os::apple::marked_stopped(own) != Some(true)
+    })
+}
+
+/// Elsewhere the thread that takes a signal out stops before it runs any more of the program.
+#[cfg(not(target_vendor = "apple"))]
+const fn stops_are_over() -> bool {
+    true
 }
 
 /// The turn: an install's, that of a stop of the job, which sets the action aside and puts it
@@ -750,6 +784,36 @@ pub(super) fn closed_on_exec_pipe() -> io::Result<(std::os::fd::OwnedFd, std::os
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The mark that a stop is under way is read right: on a command that is stopped, not once it
+    /// is continued, and never on this process, which runs.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_stopped_process_is_marked() {
+        use crate::os::apple::marked_stopped;
+        assert!(stops_are_over());
+        assert_eq!(
+            marked_stopped(libc::pid_t::try_from(std::process::id()).unwrap()),
+            Some(false)
+        );
+        let mut command = crate::os::unix::waiting_command(30).spawn().unwrap();
+        let id = libc::pid_t::try_from(command.id()).unwrap();
+        for (signal, stopped) in [(libc::SIGSTOP, true), (libc::SIGCONT, false)] {
+            // SAFETY: sends a signal to the command, which is not reaped yet.
+            assert_eq!(unsafe { libc::kill(id, signal) }, 0);
+            let start = std::time::Instant::now();
+            while marked_stopped(id) != Some(stopped) {
+                assert!(
+                    start.elapsed().as_secs() < 10,
+                    "{signal}: {:?}",
+                    marked_stopped(id)
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        command.kill().unwrap();
+        command.wait().unwrap();
+    }
 
     /// An abort on the thread starting a command, before the signals go to it, hangs the command
     /// up by its number at once, rather than wait out the second for a start that cannot go on
