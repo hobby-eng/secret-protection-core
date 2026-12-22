@@ -7,7 +7,7 @@
 //! libc falls back to ones the filter can check.
 
 /// The numbers of Linux 7.0's arch/x86/entry/syscalls/syscall_64.tbl, written out because
-/// libc 0.2.191 lacks some of them.
+/// the `libc` crate lacks some of them.
 #[cfg(target_arch = "x86_64")]
 mod calls {
     /// AUDIT_ARCH_X86_64 of linux/audit.h.
@@ -76,7 +76,7 @@ mod calls {
 }
 
 /// The numbers of Linux 7.0's scripts/syscall.tbl as AArch64 has them, written out because
-/// libc 0.2.191 lacks some of them. AArch64 has no open, creat, rename, unlink, rmdir, mkdir,
+/// the `libc` crate lacks some of them. AArch64 has no open, creat, rename, unlink, rmdir, mkdir,
 /// mknod, link, symlink, chmod, chown, lchown, utime, utimes or futimesat.
 #[cfg(target_arch = "aarch64")]
 mod calls {
@@ -178,9 +178,9 @@ const NO_REPLACE: u32 = 1;
 
 /// A `prctl` option that no kernel has: without this crate's filter the kernel answers EINVAL,
 /// and another filter answers as it does; this crate's filter answers [`MARK`] with its options.
-/// "S02M" names the rules of the 0.2 line, which 0.3 keeps: the filter of 0.1, which a program
-/// may hold too through another dependency, answers "SPC1" and lacks rules of this one, so its
-/// mark never counts as this filter's.
+/// "S02M" names the rules of the 0.2 line, which every version since keeps: the filter of 0.1,
+/// which a program may hold too through another dependency, answers "SPC1" and lacks rules of this
+/// one, so its mark never counts as this filter's.
 const MARK_OPTION: u32 = 0x5330_324d;
 /// The error numbers of that answer, beyond every one a kernel gives (MAX_ERRNO is 4095): this
 /// base with the filter's bits in its low eight bits, the sign that a thread holds this

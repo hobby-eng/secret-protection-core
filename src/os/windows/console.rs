@@ -27,8 +27,9 @@ use windows_sys::Win32::System::Console::{
     CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
     ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
     FlushConsoleInputBuffer, GetConsoleMode, GetNumberOfConsoleInputEvents, GetStdHandle,
-    INPUT_RECORD, KEY_EVENT, PeekConsoleInputW, ReadConsoleInputW, ReadConsoleW, STD_ERROR_HANDLE,
-    STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode, WriteConsoleW,
+    INPUT_RECORD, KEY_EVENT, KEY_EVENT_RECORD, PeekConsoleInputW, ReadConsoleInputW, ReadConsoleW,
+    STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode,
+    WriteConsoleW,
 };
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
@@ -443,8 +444,8 @@ impl HiddenTerminal {
         )
     }
 
-    /// Whether the first input waiting is a key pressed that types a character, input before it
-    /// that types none read and dropped: `Some(false)` with nothing waiting, `None` with `budget`
+    /// Whether the first input waiting is a key that types a character, input before it that
+    /// types none read and dropped: `Some(false)` with nothing waiting, `None` with `budget`
     /// records dropped and more to look at. A record is taken out only in its turn, so that no
     /// handler's flush comes between the look and the read, which would then wait; another reader
     /// of the console's input, outside this process's turns, can still empty the queue between
@@ -467,13 +468,8 @@ impl HiddenTerminal {
                 return Ok(Some(false));
             }
             if u32::from(record.0.EventType) == KEY_EVENT {
-                // SAFETY: a key event's record holds a key event, read in place rather than copied;
-                // the character of a key event, as UTF-16, is a plain unit.
-                let typed = unsafe {
-                    let key = &record.0.Event.KeyEvent;
-                    key.bKeyDown != 0 && key.uChar.UnicodeChar != 0
-                };
-                if typed {
+                // SAFETY: a key event's record holds a key event, read in place rather than copied.
+                if types_a_character(unsafe { &record.0.Event.KeyEvent }) {
                     return Ok(Some(true));
                 }
             }
@@ -685,6 +681,17 @@ fn ctrl_c_waiting(input: HANDLE) -> bool {
         looked_at += read;
     }
     seen
+}
+
+/// The Alt key, `VK_MENU` of winuser.h.
+const VK_MENU: u16 = 0x12;
+
+/// Whether a key event types a character: a key pressed that has one, or the release of Alt,
+/// which brings the character whose code was typed on the numeric keypad while Alt was held.
+fn types_a_character(key: &KEY_EVENT_RECORD) -> bool {
+    // SAFETY: the character of a key event, as UTF-16, is a plain unit, compared where it lies.
+    let has_one = unsafe { key.uChar.UnicodeChar != 0 };
+    has_one && (key.bKeyDown != 0 || key.wVirtualKeyCode == VK_MENU)
 }
 
 /// The looks of [`HiddenTerminal::key_within`], with the console's calls given: `waiting` records
@@ -1260,6 +1267,27 @@ fn write_wide(output: HANDLE, wide: &[u16]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A press that has a character types it, and so does the release of Alt after a code typed
+    /// on the numeric keypad; other releases and keys without a character type none.
+    #[test]
+    fn a_key_types_when_pressed_or_when_alt_brings_its_character() {
+        const VK_R: u16 = 0x52;
+        for (down, code, unit, types) in [
+            (true, VK_R, u16::from(b'r'), true),
+            (false, VK_R, u16::from(b'r'), false),
+            (true, VK_MENU, 0, false),
+            (false, VK_MENU, 0, false),
+            (false, VK_MENU, 0xe9, true),
+        ] {
+            // SAFETY: an all-zero key event is valid; what matters is filled in below.
+            let mut key: KEY_EVENT_RECORD = unsafe { std::mem::zeroed() };
+            key.bKeyDown = i32::from(down);
+            key.wVirtualKeyCode = code;
+            key.uChar.UnicodeChar = unit;
+            assert_eq!(types_a_character(&key), types, "{down} {code:#x} {unit:#x}");
+        }
+    }
 
     /// A text goes out in parts of 256 UTF-16 units at most, whole and in order, and no part ends
     /// between the two halves of a surrogate pair, wherever the pair falls; an error of a part

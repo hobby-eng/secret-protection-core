@@ -1938,6 +1938,11 @@ mod linux {
         use secret_protection_core::{
             StackError, StackProperties, run_on_protected_stack, unlocked_counts,
         };
+        // SAFETY: geteuid takes nothing and only asks.
+        if unsafe { libc::geteuid() } == 0 {
+            crate::support::not_checked("a stack without a thread: root may pass the limit");
+            return;
+        }
         // One process or thread for this user, who has that many already.
         let limit = libc::rlimit {
             rlim_cur: 1,

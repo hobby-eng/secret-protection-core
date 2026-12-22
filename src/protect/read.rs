@@ -16,7 +16,8 @@ impl Secret {
     /// system gives no pages for is `OutOfMemory`, and one whose pages lack a guarantee in
     /// `required` is refused before a byte goes in, as `Other` carrying
     /// [`super::SecretError::NotGuaranteed`]. `Interrupted` reads again; the reader's other errors
-    /// come as they are. What was read is wiped on every error.
+    /// come as they are, and a reader that counts more bytes than it was given room for is
+    /// `InvalidData`. What was read is wiped on every error.
     pub fn read_from(
         mut reader: impl io::Read,
         most: usize,

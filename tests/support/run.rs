@@ -115,7 +115,8 @@ fn mark_part(part: &str) {
     let mut mark = MARK.lock().unwrap();
     *mark = Some(match mark.take() {
         None => Mark::Part(part.to_owned()),
-        Some(Mark::Part(before)) if !before.contains(part) => {
+        // Whole parts are compared: one may be the beginning of another.
+        Some(Mark::Part(before)) if !format!("; {before}; ").contains(&format!("; {part}; ")) => {
             Mark::Part(format!("{before}; {part}"))
         }
         Some(marked) => marked,

@@ -37,7 +37,8 @@ impl std::error::Error for SwapError {}
 
 /// The swap areas that may write the memory of the process to a disk unencrypted; empty when
 /// there is none or all is safe. On Linux and Android their paths in /proc/swaps, safe on
-/// dm-crypt, also below LVM or RAID, zram without a backing device, or a swap file on such a
+/// dm-crypt as cryptsetup sets it up, LUKS2 on a drive that encrypts by itself included, on LVM,
+/// RAID or dm-integrity built on it, on zram without a backing device, or as a swap file on such a
 /// device; read it before isolation, which may refuse /proc and /sys. On macOS the prefix of the
 /// swap files where the system reports its swap unencrypted (`vm.swapusage`), as it is encrypted
 /// on every Mac since OS X 10.7. On Windows the page files where the setting that encrypts them
@@ -1071,6 +1072,20 @@ mod linux {
         Some(resolved.file_name()?.to_string_lossy().into_owned())
     }
 
+    /// The kinds of device cryptsetup makes that encrypt, as it writes them after `CRYPT-` at the
+    /// start of a device-mapper UUID. It names its dm-integrity and dm-verity devices the same way
+    /// (`INTEGRITY`, `SUBDEV`, `VERITY`), and those encrypt nothing.
+    const ENCRYPTING: [&str; 7] = [
+        "BITLK", "FVAULT2", "LOOPAES", "LUKS1", "LUKS2", "PLAIN", "TCRYPT",
+    ];
+
+    /// Whether a device-mapper UUID is that of a device cryptsetup made to encrypt.
+    fn encrypts(uuid: &str) -> bool {
+        uuid.strip_prefix("CRYPT-")
+            .and_then(|rest| rest.split_once('-'))
+            .is_some_and(|(kind, _)| ENCRYPTING.contains(&kind))
+    }
+
     /// Whether a block device is encrypted: dm-crypt, zram without a backing device, or built only
     /// on such devices.
     fn encrypted(root: &Path, name: &str, depth: usize) -> bool {
@@ -1088,7 +1103,7 @@ mod linux {
             };
         }
         let device = root.join("sys/class/block").join(name);
-        if fs::read_to_string(device.join("dm/uuid")).is_ok_and(|uuid| uuid.starts_with("CRYPT-")) {
+        if fs::read_to_string(device.join("dm/uuid")).is_ok_and(|uuid| encrypts(&uuid)) {
             return true;
         }
         let Ok(entries) = fs::read_dir(device.join("slaves")) else {
@@ -1200,7 +1215,24 @@ mod linux {
             let risky = unencrypted_by(&root.0, number).unwrap();
             let plain = [PathBuf::from("/dev/sda2"), PathBuf::from("/tmp/dm-0")];
             assert_eq!(risky, [&plain[..], &[PathBuf::from("/swap file")]].concat());
-            root.write("sys/class/block/sdz9/dm/uuid", "CRYPT-PLAIN-0456-home\n");
+            // cryptsetup's name of a device that encrypts nothing makes no area safe, nor does one
+            // of a kind not known here; what such a device is built on may.
+            let uuid = "sys/class/block/sdz9/dm/uuid";
+            for kind in ["INTEGRITY", "VERITY", "SUBDEV", "TEMP", "LUKS"] {
+                root.write(uuid, &format!("CRYPT-{kind}-home\n"));
+                let risky = unencrypted_by(&root.0, number).unwrap();
+                assert!(risky.contains(&PathBuf::from("/swap file")), "{kind}");
+            }
+            for kind in ENCRYPTING {
+                root.write(uuid, &format!("CRYPT-{kind}-0456-home\n"));
+                assert_eq!(unencrypted_by(&root.0, number).unwrap(), plain, "{kind}");
+            }
+            // LUKS2 on a self-encrypting drive, where the name does not tell whether dm-crypt
+            // encrypts too.
+            root.write(uuid, "CRYPT-LUKS2-OPAL-0456-home\n");
+            assert_eq!(unencrypted_by(&root.0, number).unwrap(), plain);
+            root.write(uuid, "CRYPT-INTEGRITY-home\n");
+            root.write("sys/class/block/sdz9/slaves/dm-0", "");
             assert_eq!(unencrypted_by(&root.0, number).unwrap(), plain);
             // A node that is no block device, as a plain file here, is not known to be safe.
             root.write("dev/dm-0", "");

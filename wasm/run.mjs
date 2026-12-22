@@ -109,6 +109,11 @@ if (clean !== clearings.length) {
 // A clearing as deep as the stack goes with the least margin, at every offset of its frames from
 // the floor, for every step: it starts a step and 4 KiB more deep, in 16 bytes. Nothing lies below
 // the stack's start, so a frame past it traps; a trap is counted and the instance made again.
+// Steps of 3 KiB clear nothing, which leaves the zeros of the frames themselves to measure.
+const frames = (levels) => leftovers(() => exports.clear_below(3, levels)).zeros;
+if (frames(2) - frames(1) !== 16 || frames(100) - frames(1) !== 99 * 16) {
+  throw new Error("a level of the floor walk is not 16 bytes deep");
+}
 let current = instance;
 let walked = 0;
 let failed = 0;

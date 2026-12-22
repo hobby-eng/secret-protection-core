@@ -134,7 +134,8 @@ pub extern "C" fn clear_below(kib: u32, levels: u32) -> u32 {
     if levels == 0 {
         return clear_in_steps(kib, u32::MAX, least_margin());
     }
-    let pad = [0_u8; 16];
+    // With the pointer `black_box` stores this makes a frame of 16 bytes, which `run.mjs` checks.
+    let pad = [0_u8; 8];
     std::hint::black_box(&pad);
     let cleared = clear_below(kib, levels - 1);
     std::hint::black_box(&pad);

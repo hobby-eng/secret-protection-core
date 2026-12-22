@@ -33,8 +33,18 @@ pub(crate) fn secret_lines_come_from_standard_input_one_at_a_time() {
     crate::support::role_ended("secret-line", output.status, &output.stderr);
 }
 
+/// The roles that read secret lines from their standard input.
+pub(crate) fn secret_line_roles(role: &str) {
+    match role {
+        "secret-line" => secret_line_role(),
+        "secret-line-isolated" => secret_line_isolated_role(),
+        "secret-line-none" => secret_line_none_role(),
+        _ => panic!("unknown role {role}"),
+    }
+}
+
 /// The `secret-line` role: each line in turn, nothing read past it, then the end.
-pub(crate) fn secret_line_role() {
+fn secret_line_role() {
     let line = |capacity| {
         let line = protect::read_secret_line(capacity).unwrap();
         line.map(|line| line.as_str().unwrap().to_owned())
@@ -60,6 +70,52 @@ pub(crate) fn secret_line_role() {
     assert_eq!(line(64).as_deref(), Some("after"));
     assert_eq!(line(64).as_deref(), Some("last"));
     assert_eq!(line(64), None);
+}
+
+/// Starts the `secret-line-isolated` role with two lines on a socket, as Node gives its children,
+/// and in a file, and the `secret-line-none` role on `/dev/null`. macOS tells that each is no
+/// terminal by an error of its own.
+pub(crate) fn secret_lines_come_from_a_socket_and_a_file() {
+    let ends_well = |role: &str, input: Stdio| {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .env(crate::ROLE, role)
+            .stdin(input)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        crate::support::role_ended(role, output.status, &output.stderr);
+    };
+    let lines = b"before\nafter\n";
+    let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    ours.write_all(lines).unwrap();
+    drop(ours);
+    ends_well("secret-line-isolated", OwnedFd::from(theirs).into());
+
+    let path = std::env::temp_dir().join(format!("spc-secret-line-{}", std::process::id()));
+    std::fs::write(&path, lines).unwrap();
+    let file = std::fs::File::open(&path);
+    std::fs::remove_file(&path).unwrap();
+    ends_well("secret-line-isolated", file.unwrap().into());
+
+    ends_well("secret-line-none", Stdio::null());
+}
+
+/// The `secret-line-isolated` role: a line, a line once the process is isolated, then the end.
+fn secret_line_isolated_role() {
+    let is = |expected: Option<&str>| {
+        let line = protect::read_secret_line(64).unwrap();
+        assert_eq!(line.as_ref().map(|line| line.as_str().unwrap()), expected);
+    };
+    is(Some("before"));
+    let _isolation = protect::Isolation::enter();
+    is(Some("after"));
+    is(None);
+}
+
+/// The `secret-line-none` role: an input that has ended before its first byte.
+fn secret_line_none_role() {
+    assert!(protect::read_secret_line(64).unwrap().is_none());
 }
 
 /// Starts the `terminal-signal` role and expects it to end well.

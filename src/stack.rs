@@ -35,7 +35,8 @@ pub enum StackError {
     /// WebAssembly gives a thread no stack of the program's choosing.
     Unsupported,
     /// The size asked for cannot be rounded up to whole pages. A size the system cannot reserve,
-    /// such as one past `isize::MAX`, gives `System` with `OutOfMemory`.
+    /// such as one past `isize::MAX`, gives `System`: `OutOfMemory` on Unix, the system's own error
+    /// on Windows.
     Size,
     /// The stack lacks a required property; these are the ones it has.
     NotProtected(StackProperties),

@@ -26,8 +26,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Console::{
     COORD, CTRL_BREAK_EVENT, ClosePseudoConsole, CreatePseudoConsole, ENABLE_ECHO_INPUT,
     ENABLE_LINE_INPUT, FlushConsoleInputBuffer, GenerateConsoleCtrlEvent, GetConsoleMode,
-    GetNumberOfConsoleInputEvents, HPCON, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-    SetConsoleMode, SetStdHandle,
+    GetNumberOfConsoleInputEvents, HPCON, INPUT_RECORD, KEY_EVENT, STD_ERROR_HANDLE,
+    STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode, SetStdHandle, WriteConsoleInputW,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
@@ -37,6 +37,9 @@ use windows_sys::Win32::System::Threading::{
     STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
     WaitForSingleObject,
 };
+
+/// The Alt key, `VK_MENU` of winuser.h.
+const VK_MENU: u16 = 0x12;
 
 /// The keys of the `console-keys` role, each set typed once its prompt shows: a line with a
 /// letter taken back, an arrow and a character beyond the first 65,536; a line that Ctrl+C
@@ -112,6 +115,10 @@ pub(crate) fn console_keys_role() {
             }
         }
     }
+    // Alt's release brings the character whose code was typed on the numeric keypad meanwhile.
+    put_records(input, &[key_record(false, VK_MENU, 0xe9)]);
+    assert!(keys.key_within(Duration::ZERO).unwrap());
+    assert_eq!(keys.next_char().unwrap(), Some('\u{e9}'));
     // Releases that keep coming while such a look runs: it looks at those waiting when it was
     // called, so it ends, and finds a character among them.
     // A look can end within one time slice of the other thread: then no release came while it
@@ -226,19 +233,28 @@ pub(crate) fn console_keys_role() {
 /// Puts `releases` key releases into the console's input, then a press of `typed` where one is
 /// given, as keys typed ahead of a look come.
 fn put_keys(input: HANDLE, releases: usize, typed: Option<char>) {
-    use windows_sys::Win32::System::Console::{INPUT_RECORD, KEY_EVENT, WriteConsoleInputW};
-    let key = |down: bool, unit: u16| {
-        // SAFETY: an all-zero INPUT_RECORD is valid; its key event is filled in below.
-        let mut record: INPUT_RECORD = unsafe { mem::zeroed() };
-        record.EventType = u16::try_from(KEY_EVENT).unwrap();
-        record.Event.KeyEvent.bKeyDown = i32::from(down);
-        record.Event.KeyEvent.wRepeatCount = 1;
-        record.Event.KeyEvent.uChar.UnicodeChar = unit;
-        record
-    };
-    let mut records: Vec<INPUT_RECORD> =
-        (0..releases).map(|_| key(false, u16::from(b'r'))).collect();
-    records.extend(typed.map(|typed| key(true, u16::try_from(u32::from(typed)).unwrap())));
+    let mut records: Vec<INPUT_RECORD> = (0..releases)
+        .map(|_| key_record(false, 0, u16::from(b'r')))
+        .collect();
+    records
+        .extend(typed.map(|typed| key_record(true, 0, u16::try_from(u32::from(typed)).unwrap())));
+    put_records(input, &records);
+}
+
+/// A key event as a console records it: pressed or let go, its virtual key and its character.
+fn key_record(down: bool, virtual_key: u16, unit: u16) -> INPUT_RECORD {
+    // SAFETY: an all-zero INPUT_RECORD is valid; its key event is filled in below.
+    let mut record: INPUT_RECORD = unsafe { mem::zeroed() };
+    record.EventType = u16::try_from(KEY_EVENT).unwrap();
+    record.Event.KeyEvent.bKeyDown = i32::from(down);
+    record.Event.KeyEvent.wRepeatCount = 1;
+    record.Event.KeyEvent.wVirtualKeyCode = virtual_key;
+    record.Event.KeyEvent.uChar.UnicodeChar = unit;
+    record
+}
+
+/// Puts `records` into the console's input, all of them.
+fn put_records(input: HANDLE, records: &[INPUT_RECORD]) {
     let mut written = 0;
     // SAFETY: the console input handle of this role, and records that live for the call.
     let put = unsafe {

@@ -139,10 +139,11 @@ fn admit_or_end(pages: &Pages) {
 
 /// A buffer for a secret in pages of its own: locked, out of core dumps and child processes where
 /// the system allows, between guard pages (a heap buffer in WebAssembly), wiped on drop once
-/// written to or lent for writing, never grown. A locked page or less is then kept, wiped, for the
-/// next buffer. A failed lock doesn't fail the call: check [`Secret::is_locked`] or use
-/// [`Secret::locked`]. A child of `fork` must leave its parent's buffers alone. What each system
-/// does, and what an abort or a `fork` leaves: docs/TECHNICAL.md.
+/// written to or lent for writing, never grown. A locked page or less may then be kept, wiped
+/// whole, for the next one (docs/API.md, "Choose a buffer"). A failed lock doesn't fail the call:
+/// check [`Secret::is_locked`] or use [`Secret::locked`]. A child of `fork` must leave its
+/// parent's buffers alone. What each system does, and what an abort or a `fork` leaves:
+/// docs/TECHNICAL.md.
 pub struct Secret {
     pages: Pages,
     capacity: usize,
@@ -597,10 +598,10 @@ impl Isolation {
     /// As [`Isolation::enter_with`], and lets the program make files and folders beneath
     /// `folders`, on Linux and macOS there alone ([`Protection::FolderWrites`]). Each folder must
     /// still be the new, empty one [`WritableFolder::create`] made, on Windows with its access list
-    /// and low label as made, read again here, and on Linux and macOS this must be the process's
-    /// first isolation, as a later layer only narrows what an earlier one allows; docs/API.md lists
-    /// the calls Linux lets through. On Windows the low integrity level writes where the folders'
-    /// low label allows it, and in other low-labelled places too.
+    /// and low label as made, read again here. On Linux this must be the calling thread's first
+    /// isolation and on macOS the process's, as a later layer only narrows what an earlier one
+    /// allows; docs/API.md lists the calls Linux lets through. On Windows the low integrity level
+    /// writes where the folders' low label allows it, and in other low-labelled places too.
     #[cfg(any(unix, windows))]
     pub fn enter_with_folders(options: Options, folders: &[&WritableFolder]) -> Self {
         crate::os::enter_granting(options, folders)

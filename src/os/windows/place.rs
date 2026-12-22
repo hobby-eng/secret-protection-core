@@ -442,16 +442,20 @@ fn identity_at(path: &Path) -> io::Result<Identity> {
     identity_of(held.as_handle())
 }
 
-/// `name` where Windows takes it as a name in the folder: not one it gives to a device, and with
-/// no `:`, which names a stream of a file.
+/// `name` where Windows takes it as a name in the folder: not one it gives to a device, with no
+/// `:`, which names a stream of a file, and with no dot or space at its end. An ordinary path
+/// loses those, while the `\\?\` path a save works in keeps them, so what was saved would not be
+/// found at the path given, nor opened by other programs.
 fn plain(name: &OsStr) -> io::Result<&OsStr> {
-    if device_name(name) || name.as_encoded_bytes().contains(&b':') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a name Windows gives to a device or a stream",
-        ));
-    }
-    Ok(name)
+    let bytes = name.as_encoded_bytes();
+    let refused = if device_name(name) || bytes.contains(&b':') {
+        "a name Windows gives to a device or a stream"
+    } else if matches!(bytes.last(), Some(b'.' | b' ')) {
+        "a name that ends with a dot or a space, which Windows drops from a path"
+    } else {
+        return Ok(name);
+    };
+    Err(io::Error::new(io::ErrorKind::InvalidInput, refused))
 }
 
 /// The refusal of a name that no longer leads to what was made.

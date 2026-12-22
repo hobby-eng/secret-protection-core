@@ -1005,15 +1005,33 @@ pub(crate) fn input_bytes() -> io::Result<impl FnMut(&mut u8) -> io::Result<bool
     }
     // SAFETY: the descriptor just made, which nothing else holds.
     let copy = unsafe { OwnedFd::from_raw_fd(copy) };
+    refuse_a_terminal(copy.as_raw_fd())?;
+    Ok(move |byte: &mut u8| read_input_byte(copy.as_raw_fd(), byte))
+}
+
+/// An error where `descriptor` is a terminal or may be one. Only a character device can be: a
+/// file, a pipe or a socket is told by `fstat` alone, as macOS answers `isatty` on a socket with
+/// `EOPNOTSUPP`, and its sandbox may refuse the question. A device that is no terminal answers
+/// `ENOTTY` or `EINVAL`, and on macOS `ENODEV`, as `/dev/null` does.
+fn refuse_a_terminal(descriptor: libc::c_int) -> io::Result<()> {
+    // SAFETY: an all-zero `stat` is valid, and fstat writes it for the descriptor or fails.
+    let mut status: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: as above; fstat touches nothing else.
+    if unsafe { libc::fstat(descriptor, &mut status) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if status.st_mode & libc::S_IFMT != libc::S_IFCHR {
+        return Ok(());
+    }
     // SAFETY: isatty takes an integer.
-    if unsafe { libc::isatty(copy.as_raw_fd()) } == 1 {
+    if unsafe { libc::isatty(descriptor) } == 1 {
         return Err(crate::os::input_is_a_terminal());
     }
     let error = io::Error::last_os_error();
-    if !matches!(error.raw_os_error(), Some(libc::ENOTTY | libc::EINVAL)) {
-        return Err(error);
+    match error.raw_os_error() {
+        Some(libc::ENOTTY | libc::EINVAL | libc::ENODEV) => Ok(()),
+        _ => Err(error),
     }
-    Ok(move |byte: &mut u8| read_input_byte(copy.as_raw_fd(), byte))
 }
 
 /// Reads one byte of `input` into `byte`; `false` at the end of the input. Again when a signal cut

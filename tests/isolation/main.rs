@@ -151,7 +151,7 @@ fn main() {
         #[cfg(unix)]
         Ok("inherited") => inherited::inherited_role(),
         #[cfg(unix)]
-        Ok("secret-line") => terminal::secret_line_role(),
+        Ok(role) if role.starts_with("secret-line") => terminal::secret_line_roles(role),
         #[cfg(unix)]
         Ok("terminal-signal") => terminal::terminal_signal_role(),
         #[cfg(unix)]
@@ -572,6 +572,11 @@ fn started_and_terminal_checks() {
     run(
         "secret lines come from standard input one at a time, nothing read past them",
         terminal::secret_lines_come_from_standard_input_one_at_a_time,
+    );
+    #[cfg(unix)]
+    run(
+        "secret lines come from a socket and a file, isolated too, and none from /dev/null",
+        terminal::secret_lines_come_from_a_socket_and_a_file,
     );
     #[cfg(unix)]
     run(

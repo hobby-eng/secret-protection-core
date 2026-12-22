@@ -114,12 +114,14 @@ pub struct StagedFolder(Within);
 
 impl StagedFolder {
     /// A new file named `name` in the folder, open for writing, that only this user may open, as
-    /// [`new_private_file`] makes one. `name` is one name, not a path: `InvalidInput` otherwise.
+    /// [`new_private_file`] makes one. `name` is one name, not a path, and on Windows
+    /// one that [`publish_new_file`] takes: `InvalidInput` otherwise.
     pub fn new_file(&self, name: impl AsRef<OsStr>) -> io::Result<File> {
         self.0.new_file(one_name(name.as_ref())?)
     }
 
-    /// A new folder named `name` in the folder, that only this user may open, held in turn.
+    /// A new folder named `name` in the folder, that only this user may open, held in turn; `name`
+    /// as for [`StagedFolder::new_file`].
     pub fn new_folder(&self, name: impl AsRef<OsStr>) -> io::Result<Self> {
         self.0.new_folder(one_name(name.as_ref())?).map(Self)
     }
@@ -156,7 +158,8 @@ fn one_name(name: &OsStr) -> io::Result<&OsStr> {
 
 /// A new file at `path`, for writing, that only this user may open: mode 0600 on Unix, on
 /// Windows an access list that allows this user alone. `AlreadyExists` where something is there,
-/// a link included. On Unix its descriptor is moved above standard error as soon as it is open,
+/// a link included. On Windows a path that holds a device's name or a `:` is `InvalidInput`, before
+/// anything is made. On Unix its descriptor is moved above standard error as soon as it is open,
 /// and the file returned holds it there, so that a standard stream the caller closed stays closed
 /// and nothing written there after goes into the file. Until the move it can hold a closed
 /// stream's number: a program that closed one and writes to it from another thread meanwhile
@@ -185,11 +188,12 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 /// through it, never a path looked up again; on Windows, where it is held so that no one may move
 /// it, each step takes the path Windows gives the folder held. As only the user may change the
 /// private folder, the name selects what the save made. `path` ends with the file's name: one
-/// that ends as a folder's path may, with a separator, `.` or `..`, is refused (`InvalidInput`).
-/// On Windows the save
-/// holds the file, shared with no one, until its private folder is marked for removal. Where a
-/// policy refuses every move between folders, as a Landlock layer of ABI 1 (Linux 5.13 to 5.18)
-/// does even beneath a granted folder, the save is refused (`Unsupported`), nothing published.
+/// that ends as a folder's path may, with a separator, `.` or `..`, is refused (`InvalidInput`),
+/// as is on Windows a name of a device, one with a `:`, and one that ends with a dot or a space,
+/// which Windows drops from a path. On Windows the save holds the file, shared with no one, until
+/// its private folder is marked for removal. Where a policy refuses every move between folders, as
+/// a Landlock layer of ABI 1 (Linux 5.13 to 5.18) does even beneath a granted folder, the save is
+/// refused (`Unsupported`), nothing published.
 /// [`PublishError`] tells what each answer leaves at the name; the docs (Save files) tell each
 /// step.
 pub fn publish_new_file(
@@ -247,8 +251,9 @@ fn file_shaped(path: &Path) -> io::Result<()> {
 /// `write` fills a [`StagedFolder`] staged in a private folder of the save beside it, made new and
 /// private, on Unix through the folder itself and on Windows in the path Windows gives the folder
 /// held; the staged folder then takes the name in one step that replaces nothing, or the save is
-/// refused. Its folders are held as [`publish_new_file`] says, and on Windows the folder named
-/// until its private folder is marked for removal. On Windows, which renames no folder while a
+/// refused, as is on Windows a name [`publish_new_file`] refuses. Its folders are held as
+/// [`publish_new_file`] says, and on Windows the folder that took the name stays held until the
+/// private folder is marked for removal. On Windows, which renames no folder while a
 /// file in it is open, `T` holds no file or [`StagedFolder`] the writer made: the save then
 /// publishes nothing (`Io`), and lets `T` go before it removes what was staged.
 pub fn publish_new_folder<T>(
@@ -655,7 +660,8 @@ mod tests {
         publish_new_folder(&target, |staging| {
             #[cfg(windows)]
             let names = [
-                "a/b", "..", ".", "", "/x", "a\0b", "CON", "nul.txt", "a:b", "a\\b",
+                "a/b", "..", ".", "", "/x", "a\0b", "CON", "nul.txt", "a:b", "a\\b", "a.", "a ",
+                "a.. ",
             ];
             #[cfg(not(windows))]
             let names = ["a/b", "..", ".", "", "/x", "a\0b"];
@@ -672,6 +678,28 @@ mod tests {
         })
         .unwrap();
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A name that ends with a dot or a space is refused and nothing is made: Windows drops both
+    /// from an ordinary path, so what was saved would not be found at the path given.
+    #[cfg(windows)]
+    #[test]
+    fn a_name_windows_would_shorten_is_refused() {
+        let folder = scratch("shortened");
+        for name in ["backup.", "backup ", "backup.txt. "] {
+            let path = folder.join(name);
+            let file = publish_new_file(&path, |written| written.write_all(b"x"));
+            let made = publish_new_folder(&path, |_| Ok(()));
+            for refused in [file, made] {
+                assert!(
+                    matches!(&refused, Err(PublishError::Io(error))
+                        if error.kind() == io::ErrorKind::InvalidInput),
+                    "{name:?}: {refused:?}"
+                );
+            }
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -831,8 +859,10 @@ mod tests {
         assert_eq!((left, again.len()), (vec![place.path_of(&more)], 0));
         assert!(stray.exists() && !place.path_of(&more).join("saved").exists());
         drop(more);
+        // Root may change a folder whatever its mode, so there the refusal cannot be made.
+        // The folder this test made has the user it runs as.
         #[cfg(unix)]
-        {
+        if std::os::unix::fs::MetadataExt::uid(&fs::metadata(&folder).unwrap()) != 0 {
             use std::os::unix::fs::PermissionsExt;
             let locked = folder.join("locked");
             fs::create_dir(&locked).unwrap();

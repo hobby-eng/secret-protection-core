@@ -14,12 +14,12 @@ use windows_sys::Win32::Security::{PSID, SID_AND_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_WRITE_DATA};
 use windows_sys::core::{HRESULT, PCWSTR};
 
+use super::Descriptor;
+use crate::worker::{PIPE_PREFIX, Until};
+
 /// What a worker may do with its pipe: read it and write to it, and no more, such as making a
 /// further instance of it.
 const CLIENT_ACCESS: u32 = FILE_GENERIC_READ | FILE_WRITE_DATA;
-/// The name of every worker's pipe, before its 32 random hexadecimal digits.
-use super::Descriptor;
-use crate::worker::{PIPE_PREFIX, Until};
 /// The pipe's buffers, each way.
 const PIPE_BUFFER: u32 = 64 << 10;
 /// How long a worker keeps trying its pipe while another process holds it.

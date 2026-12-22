@@ -14,6 +14,8 @@ use crate::protect::{Isolation, Missing, Options, Protection, Secret};
 /// whether it works on the terminal.
 pub(crate) const WORKER: &str = "SECRET_PROTECTION_CORE_WORKER";
 
+/// The name of every worker's pipe on Windows, before its parent's process number in 8
+/// hexadecimal digits, a dot and 32 random ones.
 pub(crate) const PIPE_PREFIX: &str = r"\\.\pipe\secret-protection-core.";
 
 /// The first size of the worker's request buffer, at most the limit: one page, which the smallest
