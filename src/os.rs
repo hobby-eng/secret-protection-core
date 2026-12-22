@@ -129,6 +129,8 @@ pub(crate) use typed::Typed;
 pub(crate) use unix::above_streams;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) use unix::data_and_address_limits;
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) use unix::give_up_terminal;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub(crate) use unix::lock_limit;
 #[cfg(all(test, unix))]
@@ -138,11 +140,12 @@ pub(crate) use unix::{
 };
 #[cfg(unix)]
 pub(crate) use unix::{
-    HiddenTerminal, SavedTerminal, WorkerProcess, close_inherited, core_dumps_off,
-    error_on_terminal, handlers_done, input_bytes, keeping_errno, leave_terminal, open_channels,
-    output_on_screen, restore_input_finally, restore_input_on_signal, run_on_stack, screen_abort,
-    screen_close, screen_mode_back, screen_open, screen_prepare, screen_text, screen_write,
-    starts_clean, terminal_size, worker_streams, write_secret,
+    HiddenTerminal, QuietTerminal, SavedTerminal, WorkerProcess, close_inherited, core_dumps_off,
+    detach_from_terminal, error_on_terminal, handlers_done, input_bytes, keeping_errno,
+    leads_session, leave_terminal, open_channels, output_on_screen, restore_input_finally,
+    restore_input_on_signal, run_on_stack, screen_abort, screen_close, screen_mode_back,
+    screen_open, screen_prepare, screen_text, screen_write, starts_clean, terminal_size,
+    worker_streams, write_secret,
 };
 #[cfg(unix)]
 pub(crate) use unix::{
@@ -159,16 +162,17 @@ pub(crate) use unsupported::{
 pub(crate) use windows::{Awake, exclude_from_capture};
 #[cfg(windows)]
 pub(crate) use windows::{
-    Folder, close_inherited, enter_for_window, enter_granting, handle_stop_signals, on_stop_signal,
-    pass_stop_signals_to, path_place,
+    ConsoleModes, HiddenTerminal, QuietTerminal, SavedTerminal, WorkerProcess,
+    console_acts_on_sequences, detach_from_terminal, enter, evidence, handlers_done, input_bytes,
+    keeping_errno, leave_terminal, open_channels, output_on_screen, restore_input_finally,
+    restore_input_on_signal, run_on_stack, screen_close, screen_mode_back, screen_open,
+    screen_prepare, screen_text, screen_write, sequences_back, starts_clean, terminal_size,
+    worker_streams, write_secret,
 };
 #[cfg(windows)]
 pub(crate) use windows::{
-    HiddenTerminal, SavedTerminal, WorkerProcess, console_acts_on_sequences, enter, evidence,
-    handlers_done, input_bytes, keeping_errno, leave_terminal, open_channels, output_on_screen,
-    restore_input_finally, restore_input_on_signal, run_on_stack, screen_close, screen_mode_back,
-    screen_open, screen_prepare, screen_text, screen_write, starts_clean, terminal_size,
-    worker_streams, write_secret,
+    Folder, close_inherited, enter_for_window, enter_granting, handle_stop_signals, on_stop_signal,
+    pass_stop_signals_to, path_place,
 };
 
 /// Lets the panics `caught` while values were wiped or dropped go: the first goes on unwinding;

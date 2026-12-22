@@ -18,7 +18,7 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
     if options.leave_terminal {
         found.set(
             Protection::NoControllingTerminal,
-            super::unix::give_up_terminal(),
+            super::unix::terminal_given_up(),
             true,
         );
     } else {

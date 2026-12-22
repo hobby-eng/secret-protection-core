@@ -279,7 +279,7 @@ impl Early {
         Self {
             terminal: options
                 .leave_terminal
-                .then(super::unix::give_up_terminal)
+                .then(super::unix::terminal_given_up)
                 .unwrap_or(Outcome::NotRequested),
             memory: options.memory_limit().is_some_and(super::unix::limit_data),
         }

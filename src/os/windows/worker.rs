@@ -1200,6 +1200,16 @@ pub(crate) fn leave_terminal() -> bool {
     true
 }
 
+/// Has the program `command` starts have no console ([`crate::detach_from_terminal`]), so that
+/// Ctrl+C at this one's does not reach it and it reads none of its keys.
+pub(crate) fn detach_from_terminal(
+    command: &mut std::process::Command,
+) -> &mut std::process::Command {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
+    command.creation_flags(DETACHED_PROCESS)
+}
+
 /// The worker's pipe, its input and its output in one. Dropping it closes the pipe: the parent
 /// sees the end at once, however long the worker lives on.
 pub(crate) struct WorkerStreams(File);

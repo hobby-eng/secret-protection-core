@@ -6,6 +6,11 @@
 
 - **Saving to a USB stick.** [`SaveOptions`](docs/API.md#where-a-plain-save-is-refused) lets a program save to FAT32 and exFAT drives, which a plain save refuses because they keep no access rights. `Saved::is_private` tells you whether the file is the user's alone.
 - **Saving after isolation.** `SaveOptions::reserve_file` makes the file before the program isolates itself, and `ReservedFile::fill` writes it later. `SaveOptions::try_folder` checks in advance whether a save in a folder would work.
+- **Exit without a broken terminal.** Call [`restore_terminal_before_exit`](docs/API.md#before-an-exit) before `std::process::exit`. It turns the echo back on and closes a private screen, even if another thread was using them.
+- **Echo off for a command.** [`HiddenEcho`](docs/API.md#the-terminal-around-a-command) hides what is typed while another program runs, until that program hides it itself.
+- **Colours on Windows.** [`ControlSequences`](docs/API.md#control-sequences) turns on colours and cursor moves in a Windows console and puts the console back afterwards.
+- **The controlling terminal.** [`give_up_terminal`](docs/API.md#the-controlling-terminal) gives it up before the program's first question, `leads_session` tells in advance whether that can work, and `detach_from_terminal` starts a program such as a browser without it.
+- **Second Ctrl+C.** `repeated_stop_signal` reports it. `StopHandling::unblock_signals` makes Ctrl+C work even if the program that started yours had turned it off.
 
 ### Changed
 
@@ -13,6 +18,7 @@
 
 ### Fixed
 
+- **Echo after Ctrl+C.** On Unix, a Ctrl+C at the very moment a hidden reading switched the terminal could leave the echo off after the program had ended.
 - **Folders on Windows.** `WritableFolder::create` and saves now work on virtual disks that Windows gives no volume name. `WritableFolder::create` also works when the Startup folder has been moved to a network share, and refuses a path through a link it cannot follow.
 - **Private screen after an abort.** On Unix, a program that installs `StopHandling` now leaves its [private screen](docs/API.md#the-private-screen) when it aborts without a panic, for example after a failed memory allocation or a stack overflow. In 0.5.0 the screen stayed up and the secret on it stayed visible.
 

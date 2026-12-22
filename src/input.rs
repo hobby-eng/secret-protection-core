@@ -25,7 +25,7 @@ pub(crate) use piped::{DROPPED_BYTES, line_of};
 #[cfg(any(unix, windows))]
 pub use piped::{read_secret_line, read_secret_line_with};
 #[cfg(any(unix, windows))]
-pub use state::TerminalState;
+pub use state::{HiddenEcho, TerminalState};
 
 /// The sizes a reading of a secret works with: the stack it wipes below itself after it, the
 /// margin that wiping leaves above the stack's end, and the most bytes it drops; and what a
@@ -365,7 +365,7 @@ pub fn read_hidden_line_with(
     crate::screen::restore_on_abort();
     if crate::screen::sealed() {
         line.clear();
-        return Err(crate::screen::ending_input());
+        return Err(crate::screen::ending());
     }
     // One reading at a time: a second would take the first's hidden settings for the ones to
     // restore.

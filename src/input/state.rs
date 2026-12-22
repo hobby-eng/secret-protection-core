@@ -1,5 +1,6 @@
 //! [`TerminalState`]: the settings of the terminal kept around a step that may end with them
-//! switched, such as a command a program starts from its menu.
+//! switched, such as a command a program starts from its menu, and [`HiddenEcho`]: the same with
+//! the echo off meanwhile.
 
 use std::io;
 
@@ -28,6 +29,44 @@ impl TerminalState {
     /// also `ResourceBusy` while a private screen of this process is up, until it is left.
     pub fn restore(&self) -> io::Result<()> {
         self.0.restore()
+    }
+}
+
+/// The terminal with what is typed not shown, for the time a command runs: until the command
+/// hides the echo itself, as for a password, the terminal would show the keys, and the first of
+/// them may be the password's. The settings are kept as [`TerminalState`] keeps them and come
+/// back, whatever the command left, with [`HiddenEcho::restore`] or the drop, what was typed and
+/// not read dropped. Ctrl+C and the terminal's own line editing go on meanwhile, and every hidden
+/// reading of this process is refused. Install [`crate::StopHandling`], or a handler of the
+/// program's own, first: a Ctrl+C that ends the program by itself leaves the echo off on Unix.
+///
+/// A stop signal's handler and [`crate::restore_terminal_on_signal`] leave the echo off, as the
+/// command may be at a hidden reading of its own. It comes back without a drop where a build that
+/// aborts on a panic panics, after an abort, once [`crate::StopHandling`] is installed and the
+/// command it hangs up has ended or a second has passed, and with
+/// [`crate::restore_terminal_before_exit`]. On Windows a console shows keys only as a program reads
+/// them, so nothing is switched: the modes are kept and put back alone, by the restore or the drop.
+pub struct HiddenEcho(crate::os::QuietTerminal);
+
+impl HiddenEcho {
+    /// Turns the echo off and reads it back. `NotFound` where no stream is a terminal, as
+    /// [`TerminalState::save`]; `ResourceBusy` while a hidden reading or another hidden echo of
+    /// this process has it.
+    pub fn hide() -> io::Result<Self> {
+        crate::screen::restore_on_abort();
+        crate::os::QuietTerminal::hide().map(Self)
+    }
+
+    /// Drops the input waiting unread, puts the settings back and reads them back; on Windows
+    /// `ResourceBusy`, and nothing put back, while a private screen of this process is up.
+    pub fn restore(mut self) -> io::Result<()> {
+        self.0.restore()
+    }
+}
+
+impl std::fmt::Debug for HiddenEcho {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HiddenEcho")
     }
 }
 

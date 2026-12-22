@@ -2,7 +2,7 @@
 //! back and cleans up before it goes, and passed on to a command it waits for.
 
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// A signal that ends the program, or the Windows console event that stands for one.
 #[non_exhaustive]
@@ -74,14 +74,17 @@ pub enum Suspend {
 pub struct StopHandling {
     suspend: Suspend,
     restart_calls: bool,
+    unblock: bool,
 }
 
 impl StopHandling {
-    /// Ctrl+Z as a request, and a call that waits cut short by a signal.
+    /// Ctrl+Z as a request, a call that waits cut short by a signal, and signals that the program
+    /// was started with blocked left so.
     pub const fn new() -> Self {
         Self {
             suspend: Suspend::Request,
             restart_calls: false,
+            unblock: false,
         }
     }
 
@@ -95,6 +98,18 @@ impl StopHandling {
     /// that acts on the signal in [`on_stop_signal`] rather than where it waits. Unix only.
     pub const fn restart_calls(mut self) -> Self {
         self.restart_calls = true;
+        self
+    }
+
+    /// Lets the signals reach their handlers where the program that started this one left them
+    /// off. On Unix the calling thread's mask, which the threads it starts later take over, no
+    /// longer blocks the signals handled, SIGABRT included, and an install where one still reads
+    /// back as blocked is an error; a signal that waited is handled at once. On Windows the
+    /// process takes Ctrl+C again (`SetConsoleCtrlHandler(NULL, FALSE)`), which one started in a
+    /// new process group ignores; its call's answer is all that is confirmed. Call the install on
+    /// the main thread before others start.
+    pub const fn unblock_signals(mut self) -> Self {
+        self.unblock = true;
         self
     }
 
@@ -114,46 +129,81 @@ impl StopHandling {
     /// console's handler and the window's thread may run the work at once. The install is an error
     /// where the handler or the window could not be made, after both were tried, and the window's
     /// error stands for the rest of the process. Ctrl+C reaches the handler only where the process
-    /// takes it: one that ignores Ctrl+C, as a process started in a new process group does until it
-    /// calls `SetConsoleCtrlHandler(NULL, FALSE)`, gets none, and a console whose input mode lacks
+    /// takes it: one that ignores Ctrl+C, as a process started in a new process group does, gets
+    /// none without [`StopHandling::unblock_signals`], and a console whose input mode lacks
     /// `ENABLE_PROCESSED_INPUT` reads Ctrl+C as a key, as `read_hidden_line`, which takes it as a
     /// cancel, and a `HiddenInput` opened with `CtrlC::Key`, which hands it to its caller as
-    /// U+0003, make it while they read. The install changes neither. On Unix each handler is read
+    /// U+0003, make it while they read. On Unix a signal the calling thread blocks reaches no
+    /// handler there without that setting either. Each handler is read
     /// back with its flags, and an error names the first that did not take, after all were tried;
     /// Windows lists no console handlers, so there its call's answer is all that is confirmed. An
     /// install that leaves Ctrl+Z alone ([`Suspend::Unhandled`]) leaves what an earlier one set for
     /// it.
     pub fn install(self) -> io::Result<()> {
         #[cfg(any(unix, windows))]
-        return crate::os::handle_stop_signals(self.suspend, self.restart_calls);
+        return crate::os::handle_stop_signals(self.suspend, self.restart_calls, self.unblock);
         #[cfg(not(any(unix, windows)))]
         Err(io::ErrorKind::Unsupported.into())
     }
 }
 
-/// The first ending signal received, as [`StopSignal::index`], in the low byte, and the first
-/// signal of the system, which no cancel forgotten takes away, in the high byte; 0 for none. One
-/// word, so that a reader sees it before a change or after, never between.
-static PENDING: AtomicU16 = AtomicU16::new(0);
+/// The ending signals received ([`Pending`]) in one word, so that a reader sees them before a
+/// change or after, never between.
+static PENDING: AtomicU32 = AtomicU32::new(0);
 /// Whether Ctrl+Z asked the program to stop and it has not yet.
 static SUSPEND: AtomicBool = AtomicBool::new(false);
 /// Whether the program says its cleanup is done, for a Windows console that is closing.
 static CLEANED: AtomicBool = AtomicBool::new(false);
 
-/// Records `signal` unless one came before, and a signal of the system apart too, unless one of
-/// those came before: atomics only, for a handler.
+/// The signals received, each as [`StopSignal::index`], 0 for none: the first two, and the first
+/// two of the system, which no cancel forgotten takes away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Pending {
+    any: [u8; 2],
+    system: [u8; 2],
+}
+
+impl Pending {
+    const fn of(word: u32) -> Self {
+        let [first, second, system, again] = word.to_le_bytes();
+        Self {
+            any: [first, second],
+            system: [system, again],
+        }
+    }
+
+    const fn word(self) -> u32 {
+        let ([first, second], [system, again]) = (self.any, self.system);
+        u32::from_le_bytes([first, second, system, again])
+    }
+
+    /// With `signal`, which came after them.
+    fn and(mut self, signal: StopSignal) -> Self {
+        let keep = |places: &mut [u8; 2]| {
+            if let Some(free) = places.iter_mut().find(|place| **place == 0) {
+                *free = signal.index();
+            }
+        };
+        keep(&mut self.any);
+        if !signal.is_cancel() {
+            keep(&mut self.system);
+        }
+        self
+    }
+
+    /// Without the cancels: the signals of the system alone.
+    const fn without_cancels(self) -> Self {
+        Self {
+            any: self.system,
+            ..self
+        }
+    }
+}
+
+/// Records `signal` after those that came before: atomics only, for a handler.
 pub(crate) fn record(signal: StopSignal) {
-    let index = u16::from(signal.index());
-    let system = !signal.is_cancel();
-    let _ = PENDING.try_update(Ordering::SeqCst, Ordering::SeqCst, |state| {
-        let mut next = state;
-        if next & 0xff == 0 {
-            next |= index;
-        }
-        if system && next >> 8 == 0 {
-            next |= index << 8;
-        }
-        (next != state).then_some(next)
+    PENDING.update(Ordering::SeqCst, Ordering::SeqCst, |word| {
+        Pending::of(word).and(signal).word()
     });
 }
 
@@ -176,7 +226,15 @@ pub(crate) fn cleaned() -> bool {
 /// The first ending signal received since the handlers were installed; after a cancel forgotten,
 /// the first signal of the system, also one that came after the cancel. `None` for none.
 pub fn stop_signal() -> Option<StopSignal> {
-    StopSignal::of_index(PENDING.load(Ordering::SeqCst).to_le_bytes()[0])
+    StopSignal::of_index(Pending::of(PENDING.load(Ordering::SeqCst)).any[0])
+}
+
+/// The signal that came next after [`stop_signal`], also the same one again: for a program whose
+/// first Ctrl+C asks it to finish what it is at and whose second ends the wait
+/// ([`crate::Worker::call_cancellable_by_repeat`]). A closing terminal may send SIGHUP twice by
+/// itself, once from the system and once from the shell. `None` for none.
+pub fn repeated_stop_signal() -> Option<StopSignal> {
+    StopSignal::of_index(Pending::of(PENDING.load(Ordering::SeqCst)).any[1])
 }
 
 /// Records a Ctrl+C that a reading took as a key (`CtrlC::Key`), as the signal would be.
@@ -185,15 +243,12 @@ pub fn record_cancel() {
 }
 
 /// Forgets a Ctrl+C or Ctrl+\ that was meant for a step that has ended, such as a command of a
-/// menu: it cancels nothing after. A signal of the system stays, one that came while the cancel
-/// was recorded too.
+/// menu, and one that repeated it or a signal of the system: it cancels nothing after. The
+/// signals of the system stay, those that came while a cancel was recorded too.
 pub fn forget_cancel() {
-    let _ = PENDING.try_update(Ordering::SeqCst, Ordering::SeqCst, |state| {
-        let [pending, system] = state.to_le_bytes();
-        // The cancel gives way to the first signal of the system, or to none, in one step.
-        StopSignal::of_index(pending)
-            .is_some_and(StopSignal::is_cancel)
-            .then(|| u16::from_le_bytes([system, system]))
+    // The cancels give way to the signals of the system, or to none, in one step.
+    PENDING.update(Ordering::SeqCst, Ordering::SeqCst, |word| {
+        Pending::of(word).without_cancels().word()
     });
 }
 
@@ -262,5 +317,57 @@ mod tests {
             assert_eq!(StopSignal::of_index(signal.index()), Some(signal));
         }
         assert_eq!(StopSignal::of_index(0), None);
+    }
+
+    /// The first signal and the next are kept, whichever they are, and a third changes nothing;
+    /// without the cancels the signals of the system stay in their order.
+    #[test]
+    fn the_first_two_signals_are_kept_and_a_cancel_can_go() {
+        use StopSignal::{Hangup, Interrupt, Quit, Terminate};
+        let after = |signals: &[StopSignal]| {
+            (signals.iter()).fold(Pending::default(), |state, &signal| {
+                assert_eq!(Pending::of(state.word()), state);
+                state.and(signal)
+            })
+        };
+        let both = |state: Pending| state.any.map(StopSignal::of_index);
+        let cases: [(&[StopSignal], [_; 2], [_; 2]); 8] = [
+            (&[], [None, None], [None, None]),
+            (&[Interrupt], [Some(Interrupt), None], [None, None]),
+            (
+                &[Interrupt, Interrupt, Quit],
+                [Some(Interrupt), Some(Interrupt)],
+                [None, None],
+            ),
+            (
+                &[Interrupt, Terminate],
+                [Some(Interrupt), Some(Terminate)],
+                [Some(Terminate), None],
+            ),
+            (
+                &[Interrupt, Quit, Terminate, Interrupt, Hangup, Terminate],
+                [Some(Interrupt), Some(Quit)],
+                [Some(Terminate), Some(Hangup)],
+            ),
+            (
+                &[Terminate, Interrupt],
+                [Some(Terminate), Some(Interrupt)],
+                [Some(Terminate), None],
+            ),
+            (
+                &[Hangup, Hangup],
+                [Some(Hangup), Some(Hangup)],
+                [Some(Hangup), Some(Hangup)],
+            ),
+            (&[Quit], [Some(Quit), None], [None, None]),
+        ];
+        for (signals, kept, forgotten) in cases {
+            let state = after(signals);
+            assert_eq!(both(state), kept, "{signals:?}");
+            assert_eq!(both(state.without_cancels()), forgotten, "{signals:?}");
+        }
+        // A signal after a cancel forgotten is the first again.
+        let next = after(&[Interrupt, Interrupt]).without_cancels().and(Quit);
+        assert_eq!(both(next), [Some(Quit), None]);
     }
 }

@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use std::{mem, ptr};
 
 use secret_protection_core::{
-    CtrlC, Guarantee, HiddenInput, LineEnd, PrivateScreen, SecretLine, StopHandling, StopSignal,
-    StrictError, TerminalState, on_stop_signal, read_hidden_line, stop_signal, strict,
+    ControlSequences, CtrlC, Guarantee, HiddenEcho, HiddenInput, LineEnd, PrivateScreen,
+    SecretLine, StopHandling, StopSignal, StrictError, TerminalState, on_stop_signal,
+    read_hidden_line, repeated_stop_signal, restore_terminal_before_exit, stop_signal, strict,
     write_secret_to_stderr,
 };
 use windows_sys::Win32::Foundation::{
@@ -24,10 +25,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Console::{
-    COORD, CTRL_BREAK_EVENT, ClosePseudoConsole, CreatePseudoConsole, ENABLE_ECHO_INPUT,
-    ENABLE_LINE_INPUT, FlushConsoleInputBuffer, GenerateConsoleCtrlEvent, GetConsoleMode,
+    COORD, CTRL_BREAK_EVENT, CTRL_C_EVENT, ClosePseudoConsole, CreatePseudoConsole,
+    ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+    FlushConsoleInputBuffer, GenerateConsoleCtrlEvent, GetConsoleMode,
     GetNumberOfConsoleInputEvents, HPCON, INPUT_RECORD, KEY_EVENT, STD_ERROR_HANDLE,
-    STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode, SetStdHandle, WriteConsoleInputW,
+    STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode, SetStdHandle,
+    WriteConsoleInputW,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
@@ -226,6 +229,24 @@ pub(crate) fn console_keys_role() {
     let handed = received.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!(
         (handed, stop_signal()),
+        (StopSignal::Interrupt, Some(StopSignal::Interrupt))
+    );
+    // A process that ignores Ctrl+C, as one started in a new group, takes it again where asked.
+    let ctrl_c = || {
+        // SAFETY: as above, Ctrl+C.
+        assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) }, 0);
+    };
+    // SAFETY: no handler: the call only has the process ignore Ctrl+C.
+    assert_ne!(unsafe { SetConsoleCtrlHandler(None, 1) }, 0);
+    ctrl_c();
+    let ignored = received.recv_timeout(Duration::from_secs(1));
+    assert_eq!(ignored, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+    assert_eq!(repeated_stop_signal(), None);
+    StopHandling::new().unblock_signals().install().unwrap();
+    ctrl_c();
+    let handed = received.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        (handed, repeated_stop_signal()),
         (StopSignal::Interrupt, Some(StopSignal::Interrupt))
     );
 }
@@ -434,27 +455,102 @@ fn in_a_small_working_set() -> bool {
     }
 }
 
+/// The console's modes come back after each way this crate switches them.
+pub(crate) fn the_modes_of_a_console_come_back() {
+    let (code, shown) = OnConsole::start("console-modes").end();
+    assert_eq!(code, 0, "the role failed; the console showed:\n{shown}");
+}
+
+/// The `console-modes` role, with standard output and standard error opened apart, as two openings
+/// of the console's one screen buffer.
+pub(crate) fn console_modes_role() {
+    let input = take_the_console();
+    let output = open_console("CONOUT$");
+    // SAFETY: the handle is this process's and stays open for its life.
+    assert_ne!(unsafe { SetStdHandle(STD_ERROR_HANDLE, output) }, 0);
+    let mode = |handle: HANDLE| {
+        let mut mode = 0;
+        // SAFETY: writes the mode of a console handle of this role into `mode`.
+        assert_ne!(unsafe { GetConsoleMode(handle, &mut mode) }, 0);
+        mode
+    };
+    let set = |handle: HANDLE, mode: u32| {
+        // SAFETY: a console handle of this role, and a mode.
+        assert_ne!(unsafe { SetConsoleMode(handle, mode) }, 0);
+    };
+    set(output, mode(output) & !ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    let (keys, plain) = (mode(input), mode(output));
+    let acts = || mode(output) & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0;
+    let enabled = || {
+        let sequences = ControlSequences::enable().unwrap();
+        assert!(sequences.on_stdout() && sequences.on_stderr() && acts());
+        sequences
+    };
+    let sequences = enabled();
+    let second = ControlSequences::enable().map(drop).unwrap_err();
+    assert_eq!(second.kind(), std::io::ErrorKind::ResourceBusy);
+    sequences.restore().unwrap();
+    assert_eq!(mode(output), plain);
+    // Let go under a private screen, they stay on until the screen, which needs them, is left.
+    let sequences = enabled();
+    let screen = PrivateScreen::enter().unwrap();
+    drop(sequences);
+    assert!(acts());
+    screen.leave().unwrap();
+    assert_eq!(mode(output), plain);
+    // Asked for under one, they stay on after it.
+    let screen = PrivateScreen::enter().unwrap();
+    let sequences = enabled();
+    screen.leave().unwrap();
+    assert!(acts());
+    drop(sequences);
+    assert_eq!(mode(output), plain);
+    // What a command left switched comes back at the end of a hidden echo.
+    let echo = HiddenEcho::hide().unwrap();
+    assert!(HiddenInput::open(CtrlC::Key).is_err());
+    set(input, keys & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT));
+    echo.restore().unwrap();
+    assert_eq!(mode(input), keys);
+    // Before an exit everything comes back, whoever holds it, and nothing switches again.
+    let (sequences, reading) = (enabled(), HiddenInput::open(CtrlC::Key).unwrap());
+    let screen = PrivateScreen::enter().unwrap();
+    assert_ne!(mode(input), keys);
+    std::thread::spawn(restore_terminal_before_exit)
+        .join()
+        .unwrap()
+        .unwrap();
+    assert_eq!((mode(input), mode(output)), (keys, plain));
+    drop((sequences, reading, screen));
+    assert!(ControlSequences::enable().is_err());
+    assert!(HiddenEcho::hide().is_err());
+    assert!(HiddenInput::open(CtrlC::Key).is_err());
+    assert!(PrivateScreen::enter().is_err());
+    assert_eq!((mode(input), mode(output)), (keys, plain));
+}
+
+/// The console of this process, opened by its name.
+fn open_console(name: &str) -> HANDLE {
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: opens the console of this process by its name, which lives for the call.
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            ptr::null(),
+            OPEN_EXISTING,
+            0,
+            ptr::null_mut(),
+        )
+    };
+    assert_ne!(handle, INVALID_HANDLE_VALUE, "no console {name:?}");
+    handle
+}
+
 /// Makes the console this process is attached to its standard input, output and error, whatever
 /// handles it started with, and returns the input.
 fn take_the_console() -> HANDLE {
-    let open = |name: &str| {
-        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
-        // SAFETY: opens the console of this process by its name, which lives for the call.
-        let handle = unsafe {
-            CreateFileW(
-                name.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                ptr::null(),
-                OPEN_EXISTING,
-                0,
-                ptr::null_mut(),
-            )
-        };
-        assert_ne!(handle, INVALID_HANDLE_VALUE, "no console {name:?}");
-        handle
-    };
-    let (input, output) = (open("CONIN$"), open("CONOUT$"));
+    let (input, output) = (open_console("CONIN$"), open_console("CONOUT$"));
     // SAFETY: the handles are this process's and stay open for its life.
     unsafe {
         assert_ne!(SetStdHandle(STD_INPUT_HANDLE, input), 0);

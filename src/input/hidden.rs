@@ -62,7 +62,7 @@ impl HiddenInput {
     pub fn open_with(ctrl_c: CtrlC, reading: crate::Reading) -> io::Result<Self> {
         crate::screen::restore_on_abort();
         if crate::screen::sealed() {
-            return Err(crate::screen::ending_input());
+            return Err(crate::screen::ending());
         }
         crate::os::HiddenTerminal::open(ctrl_c, reading.dropped_bytes())
             .map(|terminal| Self(terminal, std::marker::PhantomData))

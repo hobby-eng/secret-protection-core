@@ -90,17 +90,19 @@ pub(crate) use awake::Awake;
 pub(crate) use capture::exclude_from_capture;
 pub(crate) use census::{close_inherited, open_channels};
 pub(crate) use console::{
-    HiddenTerminal, SavedTerminal, console_acts_on_sequences, handlers_done, input_bytes,
-    keeping_errno, output_on_screen, restore_input_finally,
+    ConsoleModes, HiddenTerminal, QuietTerminal, SavedTerminal, console_acts_on_sequences,
+    handlers_done, input_bytes, keeping_errno, output_on_screen, restore_input_finally,
     restore_on_signal as restore_input_on_signal, screen_close, screen_mode_back, screen_open,
-    screen_prepare, screen_text, screen_write, terminal_size,
+    screen_prepare, screen_text, screen_write, sequences_back, terminal_size,
 };
 pub(crate) use folder::{Folder, path_place, private_file, private_folder, wide_path};
 pub(crate) use memory::memory_figures;
 pub(crate) use place::{Left, Place, Staged, Within, remove_reserved, still_at};
 pub(crate) use signals::{handle_stop_signals, on_stop_signal, pass_stop_signals_to};
 pub(crate) use swap::unencrypted_swap;
-pub(crate) use worker::{WorkerProcess, leave_terminal, starts_clean, worker_streams};
+pub(crate) use worker::{
+    WorkerProcess, detach_from_terminal, leave_terminal, starts_clean, worker_streams,
+};
 
 use super::{Access, Pages, Region};
 use crate::protect::{Findings, Isolation, Options, Secret};

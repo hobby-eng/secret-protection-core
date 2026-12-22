@@ -42,7 +42,7 @@ pub(crate) use signals::{
     passing_refused, stop_job, wait_unreaped,
 };
 pub(crate) use terminal::{
-    HiddenTerminal, SavedTerminal, handlers_done, restore_input_finally,
+    HiddenTerminal, QuietTerminal, SavedTerminal, handlers_done, restore_input_finally,
     restore_on_signal as restore_input_on_signal, terminal_size,
 };
 #[cfg(all(test, target_os = "linux"))]
@@ -922,31 +922,68 @@ pub(super) fn limit_data(bytes: u64) -> bool {
     read().is_some_and(|after| after.rlim_cur <= bytes && after.rlim_max <= bytes)
 }
 
-/// Gives up the controlling terminal (TIOCNOTTY) and reads back that `/dev/tty` no longer opens
-/// ([`crate::Options::leave_terminal`]): `Refused` for a session leader, which keeps it untouched,
-/// as on Linux the call would hang the terminal up for the whole session, and where the call
-/// fails; `Unknown` where the IDs or `/dev/tty` cannot be checked.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(super) fn give_up_terminal() -> crate::Outcome {
-    use crate::Outcome;
-    let terminal = match open_terminal() {
-        Ok(Some(terminal)) => terminal,
-        Ok(None) => return Outcome::Confirmed,
-        Err(()) => return Outcome::Unknown,
-    };
+/// Whether the process leads its session; `None` where the IDs cannot be read.
+pub(crate) fn leads_session() -> Option<bool> {
     // SAFETY: getsid and getpid take nothing but the process number 0, which names this process.
     let (session, pid) = unsafe { (libc::getsid(0), libc::getpid()) };
-    if session <= 0 || pid <= 0 {
-        return Outcome::Unknown;
+    (session > 0 && pid > 0).then_some(session == pid)
+}
+
+/// Has the program `command` starts lead a session of its own before it runs, which has no
+/// controlling terminal.
+pub(crate) fn detach_from_terminal(
+    command: &mut std::process::Command,
+) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt;
+    let lead = || {
+        // SAFETY: setsid takes nothing and touches no memory.
+        if unsafe { libc::setsid() } < 0 {
+            let error = io::Error::last_os_error();
+            // A second call on one command: the first has made the child its session's leader.
+            // SAFETY: getsid and getpid take nothing but 0, which names this process.
+            if unsafe { libc::getsid(0) != libc::getpid() } {
+                return Err(error);
+            }
+        }
+        Ok(())
+    };
+    // SAFETY: between fork and exec the closure calls setsid, getsid and getpid alone, which a
+    // child of a process of several threads may, and reads errno.
+    unsafe { command.pre_exec(lead) }
+}
+
+/// Gives up the controlling terminal (TIOCNOTTY) and reads back that `/dev/tty` no longer opens
+/// ([`crate::give_up_terminal`]). A session leader keeps it untouched, as on Linux the call would
+/// hang the terminal up for the whole session.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn give_up_terminal() -> Result<(), crate::TerminalKept> {
+    use crate::TerminalKept;
+    let terminal = match open_terminal() {
+        Ok(Some(terminal)) => terminal,
+        Ok(None) => return Ok(()),
+        Err(()) => return Err(TerminalKept::Unknown),
+    };
+    if leads_session().ok_or(TerminalKept::Unknown)? {
+        return Err(TerminalKept::SessionLeader);
     }
-    let leader = session == pid;
     // SAFETY: TIOCNOTTY takes no argument and acts on the process, not on memory.
-    let left = !leader && unsafe { libc::ioctl(terminal.as_raw_fd(), libc::TIOCNOTTY) } == 0;
+    let left = unsafe { libc::ioctl(terminal.as_raw_fd(), libc::TIOCNOTTY) } == 0;
     drop(terminal);
     match (left, open_terminal()) {
-        (true, Ok(None)) => Outcome::Confirmed,
-        (_, Err(())) => Outcome::Unknown,
-        _ => Outcome::Refused,
+        (true, Ok(None)) => Ok(()),
+        (_, Err(())) => Err(TerminalKept::Unknown),
+        _ => Err(TerminalKept::Refused),
+    }
+}
+
+/// [`give_up_terminal`] for the isolation's report ([`crate::Options::leave_terminal`]), which
+/// calls a session leader's terminal `Refused`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn terminal_given_up() -> crate::Outcome {
+    match give_up_terminal() {
+        Ok(()) => crate::Outcome::Confirmed,
+        Err(crate::TerminalKept::Unknown) => crate::Outcome::Unknown,
+        Err(_) => crate::Outcome::Refused,
     }
 }
 

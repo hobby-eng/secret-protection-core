@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use secret_protection_core::{
     StopHandling, StopSignal, Suspend, forget_cancel, on_stop_signal, own_program, record_cancel,
-    run_passing_stop_signals, stop_signal, suspend_requested,
+    repeated_stop_signal, run_passing_stop_signals, stop_signal, suspend_requested,
 };
 
 fn raise(signal: libc::c_int) {
@@ -17,7 +17,7 @@ fn raise(signal: libc::c_int) {
     assert_eq!(unsafe { libc::raise(signal) }, 0);
 }
 
-pub(crate) fn stop_signals_role() {
+fn stop_signals_role() {
     StopHandling::new().install().unwrap();
     let (sender, received) = mpsc::channel();
     let sender = Mutex::new(sender);
@@ -49,6 +49,17 @@ pub(crate) fn stop_signals_role() {
     assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
     assert_eq!(next(), StopSignal::Interrupt);
     forget_cancel();
+    // A second Ctrl+C repeats the first, and both are forgotten together.
+    raise(libc::SIGINT);
+    assert_eq!(repeated_stop_signal(), None);
+    raise(libc::SIGINT);
+    assert_eq!(repeated_stop_signal(), Some(StopSignal::Interrupt));
+    assert_eq!(
+        (next(), next()),
+        (StopSignal::Interrupt, StopSignal::Interrupt)
+    );
+    forget_cancel();
+    assert_eq!((stop_signal(), repeated_stop_signal()), (None, None));
     // SIGTERM after a cancel: the cancel is the first, and once it is forgotten SIGTERM stays.
     record_cancel();
     raise(libc::SIGTERM);
@@ -82,6 +93,15 @@ pub(crate) fn stop_signals_role() {
     assert!(!end.signal_refused());
     #[cfg(any(target_os = "linux", target_os = "android"))]
     a_refused_signal_is_told_for_its_command_alone();
+}
+
+/// The role of these tests named `role`.
+pub(crate) fn role(role: &str) {
+    match role {
+        "stop-signals" => stop_signals_role(),
+        "stop-waiter" => stop_waiter_role(),
+        _ => stop_blocked_role(),
+    }
 }
 
 /// SIGTERM, still recorded, goes to each command at its start, and the end of a command waits for
@@ -176,8 +196,64 @@ fn a_child_of_fork_wakes_nothing_of_its_parent(received: &mpsc::Receiver<StopSig
     );
 }
 
+/// The signals blocked as a launcher may leave them: an install leaves the mask as it is and
+/// says so to nobody, and one asked to unblock them lets a signal that waited through at once.
+fn stop_blocked_role() {
+    let handled = [
+        libc::SIGINT,
+        libc::SIGQUIT,
+        libc::SIGTERM,
+        libc::SIGHUP,
+        libc::SIGTSTP,
+        libc::SIGABRT,
+    ];
+    // SAFETY: an all-zero set is valid; sigemptyset and sigaddset fill it, and pthread_sigmask
+    // reads it, all living for the calls.
+    unsafe {
+        let mut blocked: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut blocked);
+        for signal in handled.into_iter().chain([libc::SIGUSR1]) {
+            libc::sigaddset(&raw mut blocked, signal);
+        }
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_BLOCK, &raw const blocked, std::ptr::null_mut()),
+            0
+        );
+    }
+    let blocked = |signal| {
+        // SAFETY: as above, the mask in force written into the set and nothing changed.
+        unsafe {
+            let mut mask: libc::sigset_t = std::mem::zeroed();
+            assert_eq!(
+                libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &raw mut mask),
+                0
+            );
+            libc::sigismember(&raw const mask, signal) == 1
+        }
+    };
+    raise(libc::SIGTERM);
+    StopHandling::new().install().unwrap();
+    assert!(handled.into_iter().all(blocked));
+    assert_eq!(stop_signal(), None);
+    // Ctrl+Z left alone stays blocked too.
+    StopHandling::new()
+        .suspend(Suspend::Unhandled)
+        .unblock_signals()
+        .install()
+        .unwrap();
+    assert_eq!(stop_signal(), Some(StopSignal::Terminate));
+    assert_eq!(
+        handled.map(blocked),
+        [false, false, false, false, true, false]
+    );
+    StopHandling::new().unblock_signals().install().unwrap();
+    assert!(!handled.into_iter().any(blocked));
+    // What is not handled here is the program's own.
+    assert!(blocked(libc::SIGUSR1));
+}
+
 /// Waits for a signal that ends it.
-pub(crate) fn stop_waiter_role() {
+fn stop_waiter_role() {
     std::thread::sleep(Duration::from_secs(30));
     std::process::exit(1);
 }

@@ -210,9 +210,9 @@ extern "C" fn on_signal(number: libc::c_int) {
 }
 
 /// SIGABRT, which an abort raises: no drop runs after it. The terminal goes back, the private
-/// screen is left, within a second, the command is hung up and given a second to end, then the
-/// signal is raised again, which ends the process by its default once the handler returns, the
-/// handler being reset as it ran.
+/// screen is left, within a second, the command is hung up and given a second to end, an echo
+/// hidden for it comes back, then the signal is raised again, which ends the process by its default
+/// once the handler returns, the handler being reset as it ran.
 extern "C" fn on_abort(number: libc::c_int) {
     crate::screen::leave_on_abort();
     // A child of `fork` leaves its parent's command alone. A command another thread is starting
@@ -234,6 +234,9 @@ extern "C" fn on_abort(number: libc::c_int) {
     if ours && (pass_on(libc::SIGHUP) || (starting_here && hang_up_by_number())) {
         wait_for_command_briefly(COMMAND_END_STEPS - steps);
     }
+    // The echo hidden for the command comes back last: at its end the command put back the
+    // settings it had found, the echo off.
+    super::terminal::restore_input_finally();
     // SAFETY: raise takes a signal number; blocked while its handler runs, it waits for it.
     unsafe { libc::raise(number) };
 }
@@ -373,8 +376,13 @@ fn handler() -> libc::sighandler_t {
 /// stop of the job, which sets it aside and puts it back. Never taken in a handler.
 static SUSPENSION: Mutex<()> = Mutex::new(());
 
-/// Installs every handler, and answers the first that did not read back as set.
-pub(crate) fn handle_stop_signals(suspend: Suspend, restart_calls: bool) -> io::Result<()> {
+/// Installs every handler, then unblocks the signals handled for this thread where `unblock` asks,
+/// and answers the first that did not read back as set, or as let through.
+pub(crate) fn handle_stop_signals(
+    suspend: Suspend,
+    restart_calls: bool,
+    unblock: bool,
+) -> io::Result<()> {
     // A stop of the job meanwhile would put back what SIGTSTP did before this install.
     let _turn = SUSPENSION.lock().unwrap_or_else(PoisonError::into_inner);
     let flags = if restart_calls { libc::SA_RESTART } else { 0 };
@@ -393,18 +401,45 @@ pub(crate) fn handle_stop_signals(suspend: Suspend, restart_calls: bool) -> io::
     }
     // Every one is tried, whether or not an earlier one was refused.
     let refused: Vec<&str> = signals
-        .into_iter()
-        .filter(|&(signal, _)| !install(signal, handler(), flags))
-        .map(|(_, name)| name)
+        .iter()
+        .filter(|&&(signal, _)| !install(signal, handler(), flags))
+        .map(|&(_, name)| name)
         .collect();
     let aborting = install(libc::SIGABRT, on_abort, flags | libc::SA_RESETHAND);
-    match (refused.first(), aborting) {
-        (Some(name), _) => Err(io::Error::other(format!(
+    signals.push((libc::SIGABRT, "SIGABRT"));
+    // After the handlers, so that a signal that waited finds its own.
+    let blocked = unblock.then(|| still_blocked(&signals)).flatten();
+    match (refused.first(), aborting, blocked) {
+        (Some(name), ..) => Err(io::Error::other(format!(
             "the handler of {name} did not take"
         ))),
-        (None, false) => Err(io::Error::other("the handler of SIGABRT did not take")),
-        (None, true) => Ok(()),
+        (None, false, _) => Err(io::Error::other("the handler of SIGABRT did not take")),
+        (None, true, Some(name)) => Err(io::Error::other(format!("{name} is still blocked"))),
+        (None, true, None) => Ok(()),
     }
+}
+
+/// Unblocks `signals` for this thread, whose mask the threads it starts take over: the first that
+/// still reads back as blocked, or the first of all where the mask cannot be read.
+fn still_blocked(signals: &[(libc::c_int, &'static str)]) -> Option<&'static str> {
+    // SAFETY: all-zero sets are valid; sigemptyset and sigaddset fill one, and pthread_sigmask
+    // reads it and writes the mask in force into the other, both living for the calls.
+    let mask = unsafe {
+        let mut open: libc::sigset_t = std::mem::zeroed();
+        let mut mask: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut open);
+        for &(signal, _) in signals {
+            libc::sigaddset(&raw mut open, signal);
+        }
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const open, std::ptr::null_mut());
+        let read = libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &raw mut mask);
+        (read == 0).then_some(mask)
+    };
+    // SAFETY: sigismember reads a set filled above.
+    let blocked = |signal| mask.is_none_or(|mask| unsafe { libc::sigismember(&mask, signal) } != 0);
+    (signals.iter())
+        .find(|&&(signal, _)| blocked(signal))
+        .map(|&(_, name)| name)
 }
 
 /// Stops the process group as SIGTSTP's default would, so that a shell sees its job stopped, and

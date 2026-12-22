@@ -24,6 +24,7 @@ mod os;
 mod protect;
 #[cfg(any(unix, windows))]
 mod screen;
+mod session;
 mod signals;
 mod stack;
 mod swap;
@@ -46,7 +47,7 @@ pub use files::{
 };
 #[cfg(any(unix, windows))]
 pub use input::{
-    ControlKeys, CtrlC, HiddenInput, LineEnd, Reading, TerminalState, read_hidden_line,
+    ControlKeys, CtrlC, HiddenEcho, HiddenInput, LineEnd, Reading, TerminalState, read_hidden_line,
     read_hidden_line_with, read_secret_line, read_secret_line_with,
 };
 pub use input::{Keystroke, KeystrokeBytes, SecretLine};
@@ -65,11 +66,15 @@ pub use protect::{
 pub use protect::{write_secret, write_secret_to_stderr};
 #[cfg(any(unix, windows))]
 pub use screen::{
-    PrivateScreen, restore_terminal_on_signal, terminal_acts_on_sequences, terminal_size,
+    ControlSequences, PrivateScreen, restore_terminal_before_exit, restore_terminal_on_signal,
+    terminal_acts_on_sequences, terminal_size,
 };
+#[cfg(any(unix, windows))]
+pub use session::detach_from_terminal;
+pub use session::{TerminalKept, give_up_terminal, leads_session};
 pub use signals::{
     StopHandling, StopSignal, Suspend, cleanup_done, forget_cancel, on_stop_signal, record_cancel,
-    stop_signal, suspend_now, suspend_requested,
+    repeated_stop_signal, stop_signal, suspend_now, suspend_requested,
 };
 pub use stack::{
     CLEARED_STACK_BYTES, CLEARING_CUSHION_BYTES, STACK_END_MARGIN_BYTES, StackError,

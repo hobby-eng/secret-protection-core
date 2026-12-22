@@ -103,13 +103,13 @@ fn main() {
         #[cfg(windows)]
         Ok("console-keys") => console::console_keys_role(),
         #[cfg(windows)]
+        Ok("console-modes") => console::console_modes_role(),
+        #[cfg(windows)]
         Ok("console-closing") => console::console_closing_role(),
         #[cfg(windows)]
         Ok("console-unlockable") => console::console_unlockable_role(),
         #[cfg(unix)]
-        Ok("stop-signals") => stopping::stop_signals_role(),
-        #[cfg(unix)]
-        Ok("stop-waiter") => stopping::stop_waiter_role(),
+        Ok(role @ ("stop-signals" | "stop-waiter" | "stop-blocked")) => stopping::role(role),
         #[cfg(target_os = "linux")]
         Ok("traced") => linux::traced_role(false),
         #[cfg(target_os = "linux")]
@@ -162,6 +162,8 @@ fn main() {
         Ok("screen-controlling") => screen::screen_controlling_role(),
         #[cfg(unix)]
         Ok(role) if role.starts_with(aborting::ROLES) => aborting::screen_abort_role(role),
+        #[cfg(unix)]
+        Ok(role) if role.starts_with(aborting::EXITS) => aborting::screen_exit_role(role),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("terminal-leader") => leaving::terminal_leader_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -307,6 +309,14 @@ fn roles_of_0_4_0() {
             support::role_ended("stop-signals", output.status, &output.stderr);
         },
     );
+    #[cfg(unix)]
+    run(
+        "signals a launcher left blocked are let through where asked",
+        || {
+            let output = child("stop-blocked").wait_with_output().unwrap();
+            support::role_ended("stop-blocked", output.status, &output.stderr);
+        },
+    );
     #[cfg(windows)]
     run("the census of a process of one thread is whole", || {
         let output = child("census").wait_with_output().unwrap();
@@ -349,6 +359,11 @@ fn roles_of_0_5_0() {
     run(
         "a folder is granted as it was made, takes a new file, and not once it holds something",
         windows::folders_are_granted_only_as_they_were_made,
+    );
+    #[cfg(windows)]
+    run(
+        "the console's modes come back after control sequences, a hidden echo and an exit",
+        console::the_modes_of_a_console_come_back,
     );
     #[cfg(windows)]
     run(
@@ -626,6 +641,11 @@ fn started_and_terminal_checks() {
     run(
         "an abort that is no panic leaves the private screen before the process ends",
         aborting::an_abort_leaves_the_private_screen,
+    );
+    #[cfg(unix)]
+    run(
+        "an exit from one thread puts the terminal back while others use it",
+        aborting::an_exit_puts_the_terminal_back,
     );
     #[cfg(target_os = "linux")]
     run(

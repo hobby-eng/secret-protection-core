@@ -81,9 +81,9 @@ pub(crate) fn sealed() -> bool {
     STATE.load(Ordering::SeqCst) & SEALED != 0
 }
 
-/// The refusal of a hidden reading once the screen is sealed.
-pub(crate) fn ending_input() -> io::Error {
-    io::Error::other("the process is ending: no hidden reading opens")
+/// The refusal of whatever would switch the terminal once the screen is sealed.
+pub(crate) fn ending() -> io::Error {
+    io::Error::other("the process is ending: the terminal stays as it is")
 }
 
 /// Moves the session `id` from `from`, any phase where `None`, on to `phase`, where it is still
@@ -142,7 +142,6 @@ impl PrivateScreen {
                 "the terminal is dumb: it has no alternate screen to switch to",
             ));
         }
-        let ending = || io::Error::other("the process is ending: no private screen is entered");
         // Never 0, below the seal once shifted, and never again: refused once they run out, as
         // a 32-bit system's do after about 2^29 screens.
         let Ok(id) = NEXT.try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
@@ -345,7 +344,8 @@ pub fn terminal_size() -> Option<(u16, u16)> {
 /// Whether the terminal on standard error carries out control sequences, such as colours, cursor
 /// moves and a private screen's switch: on Unix a terminal whose `TERM` is set and not `dumb`; on
 /// Windows a console that reads back as carrying them out once asked to, which it then keeps
-/// doing. A program that cannot redraw a typed line without them can show it otherwise.
+/// doing, after the program has ended too: [`ControlSequences`], asked instead of this, puts the
+/// mode back. A program that cannot redraw a typed line without them can show it otherwise.
 pub fn terminal_acts_on_sequences() -> bool {
     #[cfg(unix)]
     let acts = acts_on(
@@ -365,9 +365,10 @@ fn acts_on(terminal: bool, term: Option<&std::ffi::OsStr>) -> bool {
 
 /// Puts back the terminal that a [`crate::HiddenInput`] or [`crate::read_hidden_line`] switched,
 /// and stops a private screen's writes. On Unix, from a signal handler: atomics and the terminal's
-/// settings only, no lock, no allocation, no wait. On Windows, from a console control handler: it
-/// waits up to 50 ms for the console's turn and leaves the mode as it is past that. It writes
-/// nothing to the screen; only the process that entered or switched acts (docs/API.md).
+/// settings only, no lock, no allocation, and a wait of 100 ms at most where another thread is at
+/// a call that switches the terminal. On Windows, from a console control handler: it waits up to
+/// 50 ms for the console's turn and leaves the mode as it is past that. It writes nothing to the
+/// screen; only the process that entered or switched acts (docs/API.md).
 pub fn restore_terminal_on_signal() {
     crate::os::keeping_errno(|| {
         // The screen's writes stop first, so that none goes out over the terminal put back.
@@ -379,6 +380,115 @@ pub fn restore_terminal_on_signal() {
         }
         crate::os::restore_input_on_signal();
     });
+}
+
+/// Puts back everything this crate switched on the terminal, for a thread that ends the process
+/// next, as with [`std::process::exit`], while others may be at a reading or a private screen: no
+/// drop of theirs runs then. From this call on no hidden reading, hidden echo or private screen
+/// opens (they answer an error), and none switches the terminal again. It puts back the settings a
+/// [`crate::HiddenInput`], [`crate::read_hidden_line`] or [`crate::HiddenEcho`] switched and the
+/// console modes of [`ControlSequences`], and leaves a private screen that is up, within a second
+/// in all, whichever thread calls it, one that panicked in the middle of a reading too. A command
+/// that still runs keeps the terminal and may switch it after: end it first. An error where the
+/// screen's clearing, the settings or a mode did not take, as from a thread that has a descriptor
+/// table of its own (Linux's `CLONE_FILES`), where the terminal's number names another file. Not
+/// for a signal handler: [`restore_terminal_on_signal`].
+pub fn restore_terminal_before_exit() -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let left = abort_cleanup(deadline);
+    let back = finish_cleanup(deadline);
+    left.and(if back {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "the terminal did not take its settings back",
+        ))
+    })
+}
+
+/// What is left once the private screen is gone: the settings of a claim still held, a hidden
+/// echo's too, and on Windows the modes of [`ControlSequences`]; whether all read back.
+fn finish_cleanup(deadline: Instant) -> bool {
+    crate::os::handlers_done(deadline);
+    let back = crate::os::restore_input_finally();
+    #[cfg(windows)]
+    let back = crate::os::sequences_back(Some(deadline)) && back;
+    back
+}
+
+/// Control sequences, such as colours and cursor moves, carried out by the terminals on standard
+/// output and standard error while this lives. A Windows console does so only once asked: it is
+/// asked, the answer read back, and the mode it had put back by [`ControlSequences::restore`], the
+/// drop, [`restore_terminal_before_exit`], or the panic hook of a build that aborts; an abort
+/// without a panic leaves the mode, as Windows runs no handler for it. On Unix nothing is switched:
+/// a terminal whose `TERM` is set and not `dumb` carries them out.
+pub struct ControlSequences {
+    #[cfg(unix)]
+    acts: [bool; 2],
+    #[cfg(windows)]
+    modes: crate::os::ConsoleModes,
+}
+
+impl ControlSequences {
+    /// Asks both streams; one that is a file or a pipe, or a console too old, does not carry them
+    /// out ([`ControlSequences::on_stdout`], [`ControlSequences::on_stderr`]). `ResourceBusy` on
+    /// Windows while another value of this process lives.
+    pub fn enable() -> io::Result<Self> {
+        restore_on_abort();
+        #[cfg(unix)]
+        {
+            use std::io::IsTerminal;
+            let term = std::env::var_os("TERM");
+            let acts = |terminal| acts_on(terminal, term.as_deref());
+            Ok(Self {
+                acts: [
+                    acts(io::stdout().is_terminal()),
+                    acts(io::stderr().is_terminal()),
+                ],
+            })
+        }
+        #[cfg(windows)]
+        {
+            crate::os::ConsoleModes::ask().map(|modes| Self { modes })
+        }
+    }
+
+    /// Whether standard output's terminal carries them out.
+    pub const fn on_stdout(&self) -> bool {
+        #[cfg(unix)]
+        return self.acts[0];
+        #[cfg(windows)]
+        self.modes.stdout
+    }
+
+    /// Whether standard error's terminal carries them out.
+    pub const fn on_stderr(&self) -> bool {
+        #[cfg(unix)]
+        return self.acts[1];
+        #[cfg(windows)]
+        self.modes.stderr
+    }
+
+    /// Puts the modes back and reads them back; a private screen still up puts its console's back
+    /// when it is left.
+    pub fn restore(self) -> io::Result<()> {
+        #[cfg(unix)]
+        return Ok(());
+        #[cfg(windows)]
+        {
+            let mut modes = self.modes;
+            modes.restore()
+        }
+    }
+}
+
+impl std::fmt::Debug for ControlSequences {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControlSequences")
+            .field("on_stdout", &self.on_stdout())
+            .field("on_stderr", &self.on_stderr())
+            .finish()
+    }
 }
 
 /// In a build that aborts on a panic, where no drop runs, a panic hook put ahead of the program's
@@ -399,8 +509,7 @@ pub(crate) fn restore_on_abort() {
             previous(info);
             // Once a handler at work is done, the settings once more, for a reading that switched
             // while the program's own hook ran: a best effort.
-            crate::os::handlers_done(Instant::now() + Duration::from_millis(500));
-            crate::os::restore_input_finally();
+            finish_cleanup(Instant::now() + Duration::from_millis(500));
         }));
     });
 }

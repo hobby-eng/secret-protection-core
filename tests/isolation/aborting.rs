@@ -1,5 +1,6 @@
 //! An abort that is no panic, in a program that takes the stop signals, while a private screen is
-//! up: the handler of SIGABRT leaves the screen before the process ends.
+//! up: the handler of SIGABRT leaves the screen before the process ends. And an exit from one
+//! thread while others use the terminal, which `restore_terminal_before_exit` puts back.
 #![allow(
     unsafe_code,
     reason = "tcflow, fork, waitpid and _exit are foreign functions"
@@ -7,15 +8,19 @@
 
 use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
 
-use secret_protection_core::{CtrlC, HiddenInput, PrivateScreen, StopHandling};
+use secret_protection_core::{
+    CtrlC, HiddenEcho, HiddenInput, PrivateScreen, SecretLine, StopHandling, read_hidden_line,
+    restore_terminal_before_exit,
+};
 
 use crate::terminal::{pseudo_terminal, settings, shown};
 
 /// What the name of each role starts with; a case follows.
 pub(crate) const ROLES: &str = "screen-abort-";
+pub(crate) const EXITS: &str = "screen-exit-";
 
 /// How a screen is left, whole.
 const LEAVE: &str = "\x1b[2J\x1b[H\x1b[?1049l";
@@ -35,42 +40,10 @@ pub(crate) fn an_abort_leaves_the_private_screen() {
         cases.extend(["stopped", "isolated"]);
     }
     for case in cases {
-        let Some((controller, terminal)) = pseudo_terminal() else {
+        let Some((status, seen)) = ended_on_a_terminal(&format!("{ROLES}{case}")) else {
             return crate::support::skip("no pseudo-terminal");
         };
-        let original = settings(terminal.as_raw_fd());
-        let start = Instant::now();
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .env(crate::ROLE, format!("{ROLES}{case}"))
-            .env("TERM", "xterm")
-            .stdin(terminal.try_clone().unwrap())
-            .stdout(terminal.try_clone().unwrap())
-            .stderr(terminal.try_clone().unwrap())
-            .spawn()
-            .unwrap();
-        // Read meanwhile, so that a full terminal holds up no write.
-        let mut seen = String::new();
-        let status = loop {
-            seen.push_str(&shown(&controller));
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if start.elapsed() > Duration::from_secs(20) {
-                child.kill().unwrap();
-                break child.wait().unwrap();
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        };
-        let after = settings(terminal.as_raw_fd());
-        // SAFETY: tcflow takes integers; output goes on for the controller to read.
-        unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOON) };
-        seen.push_str(&shown(&controller));
         assert_eq!(status.signal(), Some(libc::SIGABRT), "{case} {seen:?}");
-        assert_eq!(
-            (after.c_lflag, after.c_iflag),
-            (original.c_lflag, original.c_iflag),
-            "{case}"
-        );
         assert!(seen.contains("abort words"), "{case} {seen:?}");
         let left = seen.matches("\x1b[?1049l").count();
         if case == "stopped" {
@@ -82,6 +55,124 @@ pub(crate) fn an_abort_leaves_the_private_screen() {
         }
         assert_eq!(seen.contains("parent words"), case == "forked", "{seen:?}");
     }
+}
+
+/// Runs `role` on a terminal of its own until it ends, checks that the terminal's modes are back
+/// as they were, and gives how it ended and what the terminal was sent; `None` without a terminal.
+fn ended_on_a_terminal(role: &str) -> Option<(ExitStatus, String)> {
+    let (controller, terminal) = pseudo_terminal()?;
+    let original = settings(terminal.as_raw_fd());
+    let start = Instant::now();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .env(crate::ROLE, role)
+        .env("TERM", "xterm")
+        .stdin(terminal.try_clone().unwrap())
+        .stdout(terminal.try_clone().unwrap())
+        .stderr(terminal.try_clone().unwrap())
+        .spawn()
+        .unwrap();
+    // Read meanwhile, so that a full terminal holds up no write.
+    let mut seen = String::new();
+    let status = loop {
+        seen.push_str(&shown(&controller));
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            child.kill().unwrap();
+            break child.wait().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let after = settings(terminal.as_raw_fd());
+    // SAFETY: tcflow takes integers; output goes on for the controller to read.
+    unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOON) };
+    seen.push_str(&shown(&controller));
+    assert_eq!(
+        (after.c_lflag, after.c_iflag),
+        (original.c_lflag, original.c_iflag),
+        "{role} {seen:?}"
+    );
+    Some((status, seen))
+}
+
+/// A thread ends the process with `std::process::exit` after `restore_terminal_before_exit`, while
+/// others are at a reading, a private screen or a hidden echo, whose drops never run: the
+/// terminal's modes are back, a screen that was up is left once, with nothing written after, and
+/// nothing switches the terminal again in between.
+pub(crate) fn an_exit_puts_the_terminal_back() {
+    let mut cases = vec!["reading", "echo", "left"];
+    // Each run meets the other thread at another point of its write, leave or reading.
+    cases.extend(
+        ["writing", "leaving", "opening"]
+            .iter()
+            .flat_map(|case| [*case; 10]),
+    );
+    for case in cases {
+        let Some((status, seen)) = ended_on_a_terminal(&format!("{EXITS}{case}")) else {
+            return crate::support::skip("no pseudo-terminal");
+        };
+        assert_eq!(status.code(), Some(7), "{case} {seen:?}");
+        let screens = usize::from(!matches!(case, "echo" | "opening"));
+        assert_eq!(
+            seen.matches("\x1b[?1049l").count(),
+            screens,
+            "{case} {seen:?}"
+        );
+        assert_eq!(seen.ends_with(LEAVE), screens == 1, "{case} {seen:?}");
+    }
+}
+
+/// The roles that exit: the case, on other threads than the one that ends the process.
+pub(crate) fn screen_exit_role(role: &str) {
+    let up = || {
+        let screen = PrivateScreen::enter().unwrap();
+        screen.write("exit words").unwrap();
+        screen
+    };
+    let (ready, started) = std::sync::mpsc::channel();
+    let case = role.strip_prefix(EXITS).unwrap().to_owned();
+    std::thread::spawn(move || match case.as_str() {
+        "echo" => {
+            let _echo = HiddenEcho::hide().unwrap();
+            ready.send(()).unwrap();
+            std::thread::park();
+        }
+        "opening" => {
+            ready.send(()).unwrap();
+            // Until the exit refuses the next one.
+            while HiddenInput::open(CtrlC::Key).is_ok() {}
+        }
+        "writing" => {
+            let screen = up();
+            ready.send(()).unwrap();
+            while screen.write("waiting words ").is_ok() {}
+        }
+        "left" | "leaving" => {
+            let screen = up();
+            if case == "leaving" {
+                ready.send(()).unwrap();
+            }
+            screen.leave().unwrap();
+            let _ = ready.send(());
+        }
+        _ => {
+            let _screen = up();
+            ready.send(()).unwrap();
+            let mut line = SecretLine::with_capacity(16);
+            // No one types: the reading waits, or the exit's restore ends it.
+            let _ = read_hidden_line("", &mut line);
+            std::thread::park();
+        }
+    });
+    started.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    restore_terminal_before_exit().unwrap();
+    // Closed from here on: nothing switches the terminal for a drop that never comes.
+    assert!(HiddenInput::open(CtrlC::Key).is_err());
+    assert!(HiddenEcho::hide().is_err());
+    assert!(PrivateScreen::enter().is_err());
+    std::process::exit(7);
 }
 
 /// The roles: a hidden reading open and a private screen up, then the case, then an abort.

@@ -64,17 +64,28 @@ fn wait_for_cleanup(until: Instant, cleaned: impl Fn() -> bool) {
 }
 
 /// Installs the console handler, and the hidden window that takes the end of the session, each
-/// tried whatever became of the other; an error names the first that did not take. Ctrl+Z is no
-/// signal on Windows, and calls are not cut short.
-pub(crate) fn handle_stop_signals(_suspend: Suspend, _restart_calls: bool) -> io::Result<()> {
+/// tried whatever became of the other, and where `unblock` asks lets the process take Ctrl+C again,
+/// which one started in a new process group ignores; an error names the first that did not take.
+/// Ctrl+Z is no signal on Windows, and calls are not cut short.
+pub(crate) fn handle_stop_signals(
+    _suspend: Suspend,
+    _restart_calls: bool,
+    unblock: bool,
+) -> io::Result<()> {
     // SAFETY: the handler is a function of this crate that lives for the whole run.
     let console = if unsafe { SetConsoleCtrlHandler(Some(on_event), 1) } == 0 {
         Err(io::Error::last_os_error())
     } else {
         Ok(())
     };
+    // SAFETY: no handler: the call only sets whether the process takes Ctrl+C.
+    let taking = if unblock && unsafe { SetConsoleCtrlHandler(None, 0) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    };
     let session = super::session::watch_session_end();
-    console.and(session)
+    console.and(taking).and(session)
 }
 
 /// The handler runs `work` itself, on the thread Windows gives it, and the hidden window on its
