@@ -232,7 +232,13 @@ jobs:
             hdiutil attach -mountpoint "$RUNNER_TEMP/open" "$RUNNER_TEMP/open.dmg"
             SECRET_PROTECTION_CORE_OPEN_VOLUME="$RUNNER_TEMP/open" \
               cargo test --locked --test open_volume -- --ignored --nocapture
-            hdiutil detach "$RUNNER_TEMP/open"
+            # The system's own services may still look at a volume just written to.
+            tries=0
+            until hdiutil detach "$RUNNER_TEMP/open"; do
+              tries=$((tries + 1))
+              [ "$tries" -lt 10 ]
+              sleep 3
+            done
             rm "$RUNNER_TEMP/open.dmg"
           done
       - name: Save on FAT32 and exFAT volumes (Windows)

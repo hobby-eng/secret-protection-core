@@ -21,10 +21,11 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{ACL, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
-    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, OPEN_EXISTING, QueryDosDeviceW,
-    READ_CONTROL, RemoveDirectoryW, VOLUME_NAME_DOS, VOLUME_NAME_NT, WRITE_OWNER,
+    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, GetDriveTypeW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+    GetVolumeInformationByHandleW, OPEN_EXISTING, QueryDosDeviceW, READ_CONTROL, RemoveDirectoryW,
+    VOLUME_NAME_DOS, VOLUME_NAME_NT, WRITE_OWNER,
 };
 use windows_sys::Win32::System::WindowsProgramming::{
     DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE,
@@ -446,18 +447,23 @@ pub(super) fn identity_of(
 
 /// The serial number of the volume and the index on it of what `handle` holds.
 fn index_of(handle: std::os::windows::io::BorrowedHandle<'_>) -> io::Result<Identity> {
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-    };
+    let information = information_of(handle)?;
+    let index =
+        u128::from(information.nFileIndexHigh) << 32 | u128::from(information.nFileIndexLow);
+    Ok((u64::from(information.dwVolumeSerialNumber), index))
+}
+
+/// The attributes, the volume and the index of what `handle` holds, which every file system tells.
+pub(super) fn information_of(
+    handle: std::os::windows::io::BorrowedHandle<'_>,
+) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is valid; the call fills it.
     let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a live handle and a struct that lives for the call.
     if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &raw mut information) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let index =
-        u128::from(information.nFileIndexHigh) << 32 | u128::from(information.nFileIndexLow);
-    Ok((u64::from(information.dwVolumeSerialNumber), index))
+    Ok(information)
 }
 
 /// Whether the volume of `handle` keeps access lists and labels: NTFS and ReFS do; FAT and exFAT

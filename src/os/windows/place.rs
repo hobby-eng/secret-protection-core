@@ -25,7 +25,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use super::folder::{
     Identity, create_folder, create_private_file, device_name, final_path, identity_of,
-    keeps_access_lists, not_private, open_folder,
+    information_of, keeps_access_lists, not_private, open_folder,
 };
 use super::wide_path;
 
@@ -73,27 +73,13 @@ pub(crate) struct Left {
     identity: Identity,
 }
 
-/// Whether what `handle` holds is a folder, and no link or junction.
+/// Whether what `handle` holds is a folder, and no link or junction: asked in a way that FAT32
+/// answers too, which knows no `FileAttributeTagInfo`.
 pub(super) fn is_folder(handle: &OwnedHandle) -> io::Result<bool> {
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-        FileAttributeTagInfo, GetFileInformationByHandleEx,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     };
-    // SAFETY: an all-zero FILE_ATTRIBUTE_TAG_INFO is valid; the call fills it.
-    let mut information: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
-    // SAFETY: a live handle and a struct of the size given, which lives for the call.
-    let read = unsafe {
-        GetFileInformationByHandleEx(
-            handle.as_raw_handle(),
-            FileAttributeTagInfo,
-            (&raw mut information).cast(),
-            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
-        )
-    };
-    if read == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let attributes = information.FileAttributes;
+    let attributes = information_of(handle.as_handle())?.dwFileAttributes;
     Ok(
         attributes & FILE_ATTRIBUTE_DIRECTORY != 0
             && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
