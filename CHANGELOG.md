@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- **Late Ctrl+Z.** On Unix, a Ctrl+Z that came just before a `HiddenInput` began to wait for a key was noticed only at the next key. It now ends the wait.
 - **Echo after Ctrl+C.** On Unix, a Ctrl+C at the very moment a hidden reading switched the terminal could leave the echo off after the program had ended.
 - **Arguments in the journal.** On Linux, `restart_without_swap` let systemd write the program's whole command line to the user's journal. It no longer does.
 - **Folders on Windows.** `WritableFolder::create` always failed on FAT32 drives and now works there. It and saves now work on virtual disks that Windows gives no volume name. It also works when the Startup folder has been moved to a network share, and refuses a path through a link it cannot follow.

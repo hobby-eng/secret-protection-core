@@ -184,7 +184,8 @@ fn steps() {
     stops();
     // A reading, given back by its drop and by its restore; what it refuses meanwhile leaves
     // SIGTSTP taken.
-    let input = HiddenInput::open(CtrlC::Key).unwrap();
+    let mut input = HiddenInput::open(CtrlC::Key).unwrap();
+    end_waits(&mut input);
     asks();
     assert!(HiddenInput::open(CtrlC::Key).is_err());
     assert!(HiddenEcho::hide().is_err());
@@ -237,6 +238,42 @@ fn steps() {
     assert_ne!(action(), libc::SIG_DFL);
     drop(input);
     assert_eq!(action(), libc::SIG_DFL);
+}
+
+/// Each request ends one wait for a key, and the next reads one that this role's parent types: a
+/// request that came before the wait, one that another thread took and one that the waiting thread
+/// took.
+fn end_waits(input: &mut HiddenInput) {
+    let interrupted = std::io::ErrorKind::Interrupted;
+    let long = Duration::from_secs(20);
+    asks();
+    let ended = input.key_within(long).map_err(|error| error.kind());
+    assert_eq!(ended, Err(interrupted));
+    assert!(input.key_within(long).unwrap());
+    asks();
+    let ended = input.next_char().map_err(|error| error.kind());
+    assert_eq!(ended, Err(interrupted));
+    assert!(input.next_char().unwrap().is_some());
+    // SAFETY: names the calling thread.
+    let waiting = unsafe { libc::pthread_self() };
+    for on_the_waiting_thread in [false, true] {
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                if on_the_waiting_thread {
+                    // SAFETY: the thread waits for this one, so it is there.
+                    assert_eq!(unsafe { libc::pthread_kill(waiting, libc::SIGTSTP) }, 0);
+                } else {
+                    raise();
+                }
+            });
+            while input.next_char().map_err(|error| error.kind()) != Err(interrupted) {
+                assert!(start.elapsed() < long, "{on_the_waiting_thread}");
+            }
+        });
+        assert!(input.next_char().unwrap().is_some());
+    }
 }
 
 /// SIGTSTP is taken while a line is read: another thread looks, until it has seen it.

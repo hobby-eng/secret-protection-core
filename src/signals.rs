@@ -2,6 +2,8 @@
 //! back and cleans up before it goes, and passed on to a command it waits for.
 
 use std::io;
+#[cfg(unix)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// A signal that ends the program, or the Windows console event that stands for one.
@@ -162,6 +164,9 @@ impl StopHandling {
 static PENDING: AtomicU32 = AtomicU32::new(0);
 /// Whether Ctrl+Z asked the program to stop and it has not yet.
 static SUSPEND: AtomicBool = AtomicBool::new(false);
+/// How often Ctrl+Z asked, so that a wait for a key tells a request it ended for from a new one.
+#[cfg(unix)]
+static SUSPENDS: AtomicUsize = AtomicUsize::new(0);
 /// Whether the program says its cleanup is done, for a Windows console that is closing.
 static CLEANED: AtomicBool = AtomicBool::new(false);
 
@@ -219,7 +224,20 @@ pub(crate) fn record(signal: StopSignal) {
 
 #[cfg(unix)]
 pub(crate) fn request_suspend() {
+    SUSPENDS.fetch_add(1, Ordering::SeqCst);
     SUSPEND.store(true, Ordering::SeqCst);
+}
+
+/// Whether Ctrl+Z asks the program to stop and `told`, the count of the request that a wait ended
+/// for last, is not this one, which it then becomes: each request ends one wait, whenever it came,
+/// and a program that takes no notice of it reads on.
+#[cfg(unix)]
+pub(crate) fn untold_suspend(told: &mut Option<usize>) -> bool {
+    if !suspend_requested() {
+        return false;
+    }
+    let asked = Some(SUSPENDS.load(Ordering::SeqCst));
+    std::mem::replace(told, asked) != asked
 }
 
 /// Forgets a Ctrl+Z that a command waited for took for itself.

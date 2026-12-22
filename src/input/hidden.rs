@@ -71,7 +71,9 @@ impl HiddenInput {
     /// The next character typed, `None` at the end of the input: Enter as `'\r'` or `'\n'`, an
     /// arrow or a function key as its escape sequence, a character at a time, through a buffer
     /// that is wiped. Invalid UTF-8 is an error. On Unix a signal handled on this thread
-    /// while waiting for the first byte gives `Interrupted` even with `SA_RESTART` set.
+    /// while waiting for the first byte gives `Interrupted` even with `SA_RESTART` set, and so does
+    /// a request to stop ([`crate::suspend_requested`]) that came just before or on another
+    /// thread, once for each.
     /// On Windows Ctrl+Break can interrupt the wait for the first UTF-16 unit.
     /// After that the read finishes the character unless a handler restores the terminal,
     /// which interrupts every reading as [`CtrlC::Signal`] describes.
@@ -82,8 +84,8 @@ impl HiddenInput {
     /// Whether a key waits, or comes within `wait`, without reading it: what tells the Escape key
     /// from the start of an escape sequence, whose bytes come at once. A key typed before the call
     /// is found with no time to wait too: on Windows every input record waiting at the call is
-    /// looked at first. A signal on Unix, and a restore by a signal handler, end the wait with
-    /// `Interrupted`.
+    /// looked at first. A signal or a request to stop on Unix, as for [`HiddenInput::next_char`],
+    /// and a restore by a signal handler end the wait with `Interrupted`.
     pub fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
         self.0.key_within(wait)
     }

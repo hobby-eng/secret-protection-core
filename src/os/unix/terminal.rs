@@ -87,6 +87,8 @@ pub(crate) struct HiddenTerminal {
     lease: Option<usize>,
     /// The process that switched it: a child of `fork` that drops a copy leaves the terminal alone.
     switched_by: u32,
+    /// The request to stop that a wait for a key ended for last ([`crate::signals`]).
+    suspend_told: Option<usize>,
     /// Its own copies of the descriptors it uses, closed once the restore and any handler at work
     /// on it are done.
     copies: Vec<std::os::fd::OwnedFd>,
@@ -236,6 +238,7 @@ impl HiddenTerminal {
             restored: false,
             lease: HANDLER.claim(input, &original, node, false),
             switched_by: std::process::id(),
+            suspend_told: None,
             copies: Vec::new(),
         };
         // Looked at once the claim is up, which a panic hook that seals later finds and puts back.
@@ -319,7 +322,8 @@ impl HiddenTerminal {
 
     /// The next character typed, or `None` at the end of the input. Its bytes come one at a time
     /// into a buffer that is wiped when the character is whole. A signal that cuts the wait for a
-    /// character short is `Interrupted` where `interruptible`; within a character the read goes on.
+    /// character short is `Interrupted` where `interruptible`, and so is a request to stop that came
+    /// before the wait or on another thread, once; within a character the read goes on.
     /// Once a signal handler has put the settings back, every reading is `Interrupted`. A handler
     /// of this thread runs only while the reading waits, never between a look at its mark and a read.
     pub(crate) fn next_char(&mut self, interruptible: bool) -> io::Result<Option<char>> {
@@ -330,16 +334,21 @@ impl HiddenTerminal {
             return Ok(Some(char::from(CTRL_C)));
         }
         let mut first = true;
+        let told = &mut self.suspend_told;
         crate::input::utf8_char(|byte| {
             loop {
                 let blocked = SignalsBlocked::new()?;
-                if cancelled() {
+                // The handler of Ctrl+Z only records it: one that ran before the signals were
+                // blocked, or on another thread, cuts no wait of this one short.
+                let asked = first && interruptible && crate::signals::untold_suspend(told);
+                if asked || cancelled() {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
                 // Waits of 100 ms, so that a handler on another thread ends the reading soon.
                 match wait_readable(input, Some(Duration::from_millis(100)), Some(&blocked))? {
                     Waited::Key => {}
                     Waited::Signal if cancelled() || (first && interruptible) => {
+                        crate::signals::untold_suspend(told);
                         return Err(io::ErrorKind::Interrupted.into());
                     }
                     Waited::Signal | Waited::Time => continue,
@@ -367,8 +376,8 @@ impl HiddenTerminal {
     }
 
     /// Whether a key waits, or comes within `wait`, in waits of 100 ms. A signal cuts the wait
-    /// short as `Interrupted`; after a restore by a signal handler it ends `Interrupted` too, at
-    /// once on the handler's thread, else within 100 ms.
+    /// short as `Interrupted`; after a restore by a signal handler, and for a request to stop, it
+    /// ends `Interrupted` too, at once on the handler's thread, else within 100 ms.
     pub(crate) fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
         if self.ctrl_c_kept && !self.cancelled_by_signal() {
             return Ok(true);
@@ -376,7 +385,8 @@ impl HiddenTerminal {
         let deadline = Instant::now().checked_add(wait);
         loop {
             let blocked = SignalsBlocked::new()?;
-            if self.cancelled_by_signal() {
+            let asked = crate::signals::untold_suspend(&mut self.suspend_told);
+            if asked || self.cancelled_by_signal() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             let left = deadline.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
@@ -388,7 +398,10 @@ impl HiddenTerminal {
             drop(blocked);
             match waited {
                 _ if self.cancelled_by_signal() => return Err(io::ErrorKind::Interrupted.into()),
-                Waited::Signal => return Err(io::ErrorKind::Interrupted.into()),
+                Waited::Signal => {
+                    crate::signals::untold_suspend(&mut self.suspend_told);
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
                 Waited::Time if deadline.is_none_or(|end| Instant::now() < end) => {}
                 Waited::Time => return Ok(false),
                 Waited::Key => return Ok(true),
@@ -2080,7 +2093,8 @@ mod tests {
 
     /// A restore from another thread, whatever step the reading is at, leaves the terminal as it
     /// was found once it returns, as that thread may end the process next: while a reading ends,
-    /// and while one opens, where it came after the claim.
+    /// and while one opens, where it came after the claim. Half of the restores of an opening
+    /// count from the claim, which a thread that wakes late would else always come before.
     #[test]
     fn a_restore_on_another_thread_never_returns_to_a_hidden_terminal() -> io::Result<()> {
         let _one = one_reading();
@@ -2094,9 +2108,17 @@ mod tests {
         let opening = begun.elapsed();
         alone.restore()?;
         let ending = begun.elapsed() - opening;
-        let restored = |start: &std::sync::Barrier, wait: Duration| {
+        let restored = |start: &std::sync::Barrier, wait: Duration, from_claim: bool| {
             let mark = HANDLER.cancelled.load(Ordering::SeqCst);
+            let claims = HANDLER.generation.load(Ordering::SeqCst);
             start.wait();
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while from_claim
+                && HANDLER.generation.load(Ordering::SeqCst) != claims.wrapping_add(2)
+                && Instant::now() < deadline
+            {
+                std::hint::spin_loop();
+            }
             let begun = Instant::now();
             while begun.elapsed() < wait {
                 std::hint::spin_loop();
@@ -2111,7 +2133,7 @@ mod tests {
             let mut hidden = holding_the_slot(descriptor)?;
             let start = std::sync::Barrier::new(2);
             std::thread::scope(|scope| {
-                let other = scope.spawn(|| restored(&start, point(ending)));
+                let other = scope.spawn(|| restored(&start, point(ending), false));
                 start.wait();
                 let ended = hidden.restore();
                 assert!(other.join().unwrap().0, "round {round}: hidden at the end");
@@ -2119,7 +2141,7 @@ mod tests {
             })?;
             let start = std::sync::Barrier::new(2);
             std::thread::scope(|scope| {
-                let other = scope.spawn(|| restored(&start, point(opening)));
+                let other = scope.spawn(|| restored(&start, point(opening), round >= 200));
                 start.wait();
                 let opened = HiddenTerminal::on(descriptor, None, CtrlC::Signal);
                 let (shown, claimed) = other.join().unwrap();
