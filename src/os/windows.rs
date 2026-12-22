@@ -95,9 +95,9 @@ pub(crate) use console::{
     restore_on_signal as restore_input_on_signal, screen_close, screen_mode_back, screen_open,
     screen_prepare, screen_text, screen_write, terminal_size,
 };
-pub(crate) use folder::{Folder, private_file, private_folder, wide_path};
+pub(crate) use folder::{Folder, path_place, private_file, private_folder, wide_path};
 pub(crate) use memory::memory_figures;
-pub(crate) use place::{Left, Place, Staged, Within};
+pub(crate) use place::{Left, Place, Staged, Within, remove_reserved, still_at};
 pub(crate) use signals::{handle_stop_signals, on_stop_signal, pass_stop_signals_to};
 pub(crate) use swap::unencrypted_swap;
 pub(crate) use worker::{WorkerProcess, leave_terminal, starts_clean, worker_streams};
@@ -351,17 +351,14 @@ pub(crate) fn enter(options: Options) -> Isolation {
 
 /// As [`enter`], granting `folders`: low integrity writes where their low label allows it, so
 /// the grant holds where the process is low and each folder is still the new, empty, labelled one
-/// made, its access list and label read again. Other low-labelled places stay writable too.
+/// made, its access list and label read again; a volume that keeps no access lists has none to
+/// hold. Other low-labelled places stay writable too.
 pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder]) -> Isolation {
     let granted = match folders {
         [] => Outcome::NotRequested,
-        _ if folders
-            .iter()
-            .all(|folder| folder.is_private() && folder.still_new()) =>
-        {
-            Outcome::Confirmed
-        }
-        _ => Outcome::Refused,
+        _ if !folders.iter().all(|folder| folder.still_new()) => Outcome::Refused,
+        _ if !folders.iter().all(|folder| folder.is_private()) => Outcome::Unsupported,
+        _ => Outcome::Confirmed,
     };
     let Ok(report) = enter_with_census(options, granted, |phase| {
         Ok::<_, std::convert::Infallible>(own_census(phase))
@@ -563,11 +560,7 @@ fn enter_with_census<E>(
         outcome => outcome,
     };
     found.set(Protection::LowIntegrity, integrity, true);
-    let folder_writes = match (granted, integrity) {
-        (Outcome::NotRequested, _) => Outcome::NotRequested,
-        (Outcome::Confirmed, Outcome::Confirmed) => Outcome::Confirmed,
-        _ => Outcome::Refused,
-    };
+    let folder_writes = folder_writes(granted, integrity);
     found.set(Protection::FolderWrites, folder_writes, true);
     found.option(
         Protection::DynamicCodeRefused,
@@ -586,6 +579,16 @@ fn enter_with_census<E>(
         true,
     );
     Ok(found.finish())
+}
+
+/// What became of the folders: refused where one is not the folder made or the process is not
+/// low, else what is known of both.
+const fn folder_writes(folders: Outcome, integrity: Outcome) -> Outcome {
+    match (folders, integrity) {
+        (Outcome::Confirmed, known) => known,
+        (Outcome::Unsupported, Outcome::Refused) => Outcome::Refused,
+        (folders, _) => folders,
+    }
 }
 
 /// Asks Windows Error Reporting to leave the heap out of the reports of this process, and returns
@@ -1752,6 +1755,10 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         (P::FolderWrites, O::Refused) => {
             "the process is not low, or a folder was replaced, written to or left unlabelled"
         }
+        (P::FolderWrites, O::Unsupported) => {
+            "a folder lies on a volume that keeps no access lists, such as FAT32 or exFAT"
+        }
+        (P::FolderWrites, O::Unknown) => "the integrity of a thread's token could not be read",
         (P::MemoryLimited, O::Refused) => {
             "the job, its limit or the process's place in it did not read back"
         }
@@ -1787,8 +1794,31 @@ pub(crate) fn stack_end(here: usize, _step: usize) -> Option<super::StackEnd> {
 
 #[cfg(test)]
 mod tests {
-    use super::administrator_outcome;
+    use super::{administrator_outcome, folder_writes};
     use crate::Outcome;
+
+    /// The folders are confirmed only where each is the one made and the process is low; one that
+    /// is another folder or a process not low refuses, a volume without access lists is told
+    /// apart from both, and an integrity that could not be read leaves them unknown.
+    #[test]
+    fn folder_writes_tells_the_folder_from_the_volume_and_the_integrity() {
+        use Outcome::{Confirmed, NotRequested, Refused, Unknown, Unsupported};
+        for (folders, integrity, outcome) in [
+            (Confirmed, Confirmed, Confirmed),
+            (Confirmed, Refused, Refused),
+            (Confirmed, Unknown, Unknown),
+            (Unsupported, Confirmed, Unsupported),
+            (Unsupported, Unknown, Unsupported),
+            (Unsupported, Refused, Refused),
+            (Refused, Confirmed, Refused),
+            (Refused, Unknown, Refused),
+            (NotRequested, Refused, NotRequested),
+            (NotRequested, Confirmed, NotRequested),
+        ] {
+            let told = folder_writes(folders, integrity);
+            assert_eq!(told, outcome, "{folders:?} {integrity:?}");
+        }
+    }
 
     /// Either reading that shows an administrator refuses, whatever the other; both read and
     /// neither showing one confirms; a reading missing, with nothing shown, leaves it unknown.

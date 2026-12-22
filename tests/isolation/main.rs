@@ -72,25 +72,7 @@ fn main() {
             ),
             target_os = "macos"
         ))]
-        Ok("folders") => folders::folders_role(),
-        #[cfg(any(
-            all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64"),
-                target_endian = "little"
-            ),
-            target_os = "macos"
-        ))]
-        Ok("stale-folder") => folders::stale_folder_role(),
-        #[cfg(any(
-            all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64"),
-                target_endian = "little"
-            ),
-            target_os = "macos"
-        ))]
-        Ok("shared-memory") => folders::shared_memory_role(),
+        Ok(role) if folders::ROLES.contains(&role) => folders::role(role),
         Ok("idle") => idle(),
         #[cfg(any(unix, windows))]
         Ok(support::PART_LEFT_OUT) => support::part_left_out_role(),

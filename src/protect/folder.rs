@@ -132,9 +132,10 @@ impl WritableFolder {
         self.private
     }
 
-    /// Whether its path still leads to the folder held, and it is empty: what isolation checks
-    /// before it grants it, as the program writes by the path and the grant follows the folder.
-    pub(crate) fn still_new(&self) -> bool {
+    /// Whether its path still leads to the folder held and it is empty, as isolation requires of
+    /// each folder before it grants it: ask it of each where [`super::Protection::FolderWrites`]
+    /// was refused, to tell which. An answer of this moment.
+    pub fn still_new(&self) -> bool {
         std::fs::symlink_metadata(&self.path)
             .is_ok_and(|now| (now.dev(), now.ino()) == self.identity)
             && empty(self.descriptor.as_raw_fd()).unwrap_or(false)

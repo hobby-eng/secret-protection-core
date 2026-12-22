@@ -1,0 +1,161 @@
+//! Saves on a real volume that keeps no access rights, such as FAT32 or exFAT, whose folder the
+//! variable `SECRET_PROTECTION_CORE_OPEN_VOLUME` names: run with `--ignored` once one is mounted,
+//! as the workflow does on Linux, macOS and Windows. The unit tests stand in for such a volume;
+//! this one meets what a real one answers.
+#![cfg(any(unix, windows))]
+#![allow(
+    clippy::print_stdout,
+    reason = "the run's log tells which options the real volume needed"
+)]
+
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+use secret_protection_core::{
+    PathPlace, PublishError, SaveOptions, Saved, WritableFolder, path_place, publish_new_file,
+};
+
+const WORDS: &[u8] = b"public words";
+
+/// A new folder on the volume, removed with what it holds when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let volume = std::env::var_os("SECRET_PROTECTION_CORE_OPEN_VOLUME")
+            .expect("SECRET_PROTECTION_CORE_OPEN_VOLUME names a folder on the volume");
+        let folder = Path::new(&volume).join(format!("{name}-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        Self(folder)
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(&self.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            // macOS keeps attributes beside a file there, in one of its own.
+            .filter(|name| !name.starts_with("._"))
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn save(options: SaveOptions, path: &Path) -> Result<Saved, PublishError> {
+    options.publish_file(path, |file| file.write_all(WORDS))
+}
+
+/// The options that save on this volume: `reserve_name` only where a try without it answers that
+/// the volume has no way to refuse a taken name.
+fn options_that_save(scratch: &Scratch) -> SaveOptions {
+    let open = SaveOptions::new().allow_open_volume();
+    let options = match open.try_folder(&scratch.0) {
+        Ok(saved) => {
+            println!("the volume refuses a taken name by itself");
+            assert!(!saved.is_private());
+            open
+        }
+        Err(PublishError::Io(error)) if error.kind() == ErrorKind::Unsupported => {
+            println!("the volume needs a name reserved");
+            assert!(save(open, &scratch.0.join("probe")).is_err());
+            let options = open.reserve_name();
+            assert!(!options.try_folder(&scratch.0).unwrap().is_private());
+            options
+        }
+        Err(error) => panic!("{error}"),
+    };
+    assert_eq!(scratch.names(), [""; 0]);
+    options
+}
+
+#[test]
+#[ignore = "needs a volume without access rights"]
+fn a_plain_save_is_refused_and_leaves_nothing() {
+    let scratch = Scratch::new("plain");
+    let path = scratch.0.join("words.txt");
+    let refused = publish_new_file(&path, |file| file.write_all(WORDS));
+    assert!(
+        matches!(&refused, Err(PublishError::Io(error)) if error.kind() == ErrorKind::PermissionDenied),
+        "{refused:?}"
+    );
+    assert!(SaveOptions::new().try_folder(&scratch.0).is_err());
+    assert!(SaveOptions::new().reserve_file(&path).is_err());
+    assert_eq!(scratch.names(), [""; 0]);
+}
+
+#[test]
+#[ignore = "needs a volume without access rights"]
+fn a_save_that_allows_the_volume_is_whole_and_replaces_nothing() {
+    let scratch = Scratch::new("allowed");
+    let options = options_that_save(&scratch);
+    for (name, options) in [("a.txt", options), ("b.txt", options.stage_beside())] {
+        let path = scratch.0.join(name);
+        assert!(!save(options, &path).unwrap().is_private());
+        assert_eq!(fs::read(&path).unwrap(), WORDS);
+        let again = options.publish_file(&path, |file| file.write_all(b"other words"));
+        assert!(matches!(again, Err(PublishError::Taken(_))), "{again:?}");
+        assert_eq!(fs::read(&path).unwrap(), WORDS);
+        let folder = scratch.0.join(format!("{name}.d"));
+        let fill = |options: SaveOptions| {
+            options.publish_folder(&folder, |staged| {
+                staged.new_file("inner.txt")?.write_all(WORDS)
+            })
+        };
+        assert!(!fill(options).unwrap().1.is_private());
+        assert_eq!(fs::read(folder.join("inner.txt")).unwrap(), WORDS);
+        let again = fill(options);
+        assert!(matches!(again, Err(PublishError::Taken(_))), "{again:?}");
+        let failed = options.publish_file(&scratch.0.join("failed.txt"), |file| {
+            file.write_all(WORDS)?;
+            Err(ErrorKind::Other.into())
+        });
+        assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+    }
+    assert_eq!(scratch.names(), ["a.txt", "a.txt.d", "b.txt", "b.txt.d"]);
+}
+
+#[test]
+#[ignore = "needs a volume without access rights"]
+fn a_reserved_file_is_filled_or_removed() {
+    let scratch = Scratch::new("reserved");
+    let open = SaveOptions::new().allow_open_volume();
+    let path = scratch.0.join("words.txt");
+    let mut reserved = open.reserve_file(&path).unwrap();
+    assert!(!reserved.is_private());
+    assert!(open.reserve_file(&path).is_err());
+    reserved.fill(|file| file.write_all(WORDS)).unwrap();
+    drop(reserved);
+    assert_eq!(fs::read(&path).unwrap(), WORDS);
+    open.reserve_file(&scratch.0.join("left.txt"))
+        .unwrap()
+        .remove()
+        .unwrap();
+    drop(open.reserve_file(&scratch.0.join("dropped.txt")).unwrap());
+    let made = open.make_folders(&scratch.0.join("one/two")).unwrap();
+    assert_eq!(made, [scratch.0.join("one"), scratch.0.join("one/two")]);
+    assert_eq!(scratch.names(), ["one", "words.txt"]);
+}
+
+/// The volume is a local drive with a letter on Windows, and a folder granted for writing there
+/// says that it is not this user's alone.
+#[test]
+#[ignore = "needs a volume without access rights"]
+fn the_volume_is_told() {
+    let scratch = Scratch::new("told");
+    let place = path_place(scratch.0.join("new.txt"));
+    if cfg!(windows) {
+        assert_eq!(place, PathPlace::LocalDrive);
+    } else {
+        assert_eq!(place, PathPlace::Unsupported);
+    }
+    let folder = WritableFolder::create(scratch.0.join("granted")).unwrap();
+    assert!(!folder.is_private());
+    assert!(folder.still_new());
+}

@@ -9,7 +9,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::os::{Given, Left, Place, Staged, Within};
+use crate::os::{Allowed, Given, Left, Place, ReservationLeft, Staged, Within};
+
+mod located;
+mod options;
+mod reserved;
+
+pub use located::{PathPlace, path_place};
+pub use options::{SaveOptions, Saved};
+pub use reserved::ReservedFile;
 
 /// Why a save published nothing, or what it left behind.
 #[non_exhaustive]
@@ -23,7 +31,10 @@ pub enum PublishError {
     /// The system refused, or the writing failed; nothing was published.
     Io(io::Error),
     /// The save failed, and its staged copy, which may hold what was written, could not be
-    /// removed: it lies in the private folder at `staging`, which [`remove_left`] tries again.
+    /// removed: it lies in the private folder at `staging`, which [`remove_left`] tries again, or
+    /// at `staging` itself where it was staged beside the name
+    /// ([`SaveOptions::stage_beside`]), written into a [`ReservedFile`] or saved, empty, by
+    /// [`SaveOptions::try_folder`].
     LeftCopy {
         /// Where the copy lies.
         staging: PathBuf,
@@ -46,8 +57,16 @@ pub enum PublishError {
     LeftStagingLink {
         /// What was saved.
         saved: PathBuf,
-        /// The private folder it was staged in.
+        /// The private folder it was staged in, or its second name beside the first.
         staging: PathBuf,
+    },
+    /// The save failed after it took its name with an empty file or folder
+    /// ([`SaveOptions::reserve_name`]), which could not be removed and stays at `reserved`, empty.
+    LeftReservation {
+        /// The name, with the empty file or folder.
+        reserved: PathBuf,
+        /// Why the save failed.
+        cause: Box<PublishError>,
     },
 }
 
@@ -71,6 +90,9 @@ impl std::fmt::Display for PublishError {
                 saved.display(),
                 staging.display()
             ),
+            Self::LeftReservation { reserved, cause } => {
+                write!(f, "{cause}; an empty one stays at {}", reserved.display())
+            }
         }
     }
 }
@@ -193,18 +215,28 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 /// which Windows drops from a path. On Windows the save holds the file, shared with no one, until
 /// its private folder is marked for removal. Where a policy refuses every move between folders, as
 /// a Landlock layer of ABI 1 (Linux 5.13 to 5.18) does even beneath a granted folder, the save is
-/// refused (`Unsupported`), nothing published.
+/// refused (`Unsupported`), nothing published; so it is on a volume that keeps no access rights
+/// (`PermissionDenied`). [`SaveOptions`] is for a program that saves there all the same.
 /// [`PublishError`] tells what each answer leaves at the name; the docs (Save files) tell each
 /// step.
 pub fn publish_new_file(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> Result<(), PublishError> {
+    SaveOptions::new().publish_file(path, write).map(|_| ())
+}
+
+/// [`publish_new_file`] with what its caller allows.
+fn save_file(
+    path: &Path,
+    allowed: Allowed,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> Result<Saved, PublishError> {
     file_shaped(path)?;
     if fs::symlink_metadata(path).is_ok() {
         return Err(PublishError::Taken(path.to_owned()));
     }
-    let (place, name) = Place::of(path)?;
+    let (place, name) = Place::of(path, allowed)?;
     let (file, staged) = staged_file(&place, &name)?;
     // A panic of `write` closes the file and then unwinds past the cleanup below: the guard
     // removes the copy then.
@@ -225,7 +257,7 @@ pub fn publish_new_file(
         Ok(given) => {
             let done = finished(&place, &staged, given, path);
             close(file);
-            done
+            done.map(|()| Saved::in_place(&place))
         }
     }
 }
@@ -260,10 +292,20 @@ pub fn publish_new_folder<T>(
     target: &Path,
     write: impl FnOnce(&StagedFolder) -> io::Result<T>,
 ) -> Result<T, PublishError> {
+    let saved = SaveOptions::new().publish_folder(target, write);
+    saved.map(|(value, _)| value)
+}
+
+/// [`publish_new_folder`] with what its caller allows.
+fn save_folder<T>(
+    target: &Path,
+    allowed: Allowed,
+    write: impl FnOnce(&StagedFolder) -> io::Result<T>,
+) -> Result<(T, Saved), PublishError> {
     if fs::symlink_metadata(target).is_ok() {
         return Err(PublishError::Taken(target.to_owned()));
     }
-    let (place, name) = Place::of(target)?;
+    let (place, name) = Place::of(target, allowed)?;
     let staged = staged_folder(&place, &name)?;
     let guard = Unwinding(&place, &staged);
     // The writer fills the folder held, which it lets go of before the folder is named.
@@ -282,7 +324,9 @@ pub fn publish_new_folder<T>(
         });
     match given {
         Err(failure) => Err(after_failure(&place, &staged, failure)),
-        Ok((value, given)) => finished(&place, &staged, given, target).map(|()| value),
+        Ok((value, given)) => {
+            finished(&place, &staged, given, target).map(|()| (value, Saved::in_place(&place)))
+        }
     }
 }
 
@@ -365,10 +409,15 @@ fn stopped() -> Result<(), PublishError> {
 }
 
 fn taken_or(error: io::Error, path: &Path) -> PublishError {
-    if error.kind() == io::ErrorKind::AlreadyExists {
-        PublishError::Taken(path.to_owned())
-    } else {
-        PublishError::Io(error)
+    match error.downcast::<ReservationLeft>() {
+        Ok(left) => PublishError::LeftReservation {
+            reserved: path.to_owned(),
+            cause: Box::new(PublishError::Io(left.0)),
+        },
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            PublishError::Taken(path.to_owned())
+        }
+        Err(error) => PublishError::Io(error),
     }
 }
 
@@ -405,7 +454,7 @@ fn remove_staged(place: &Place, staged: &Staged) -> io::Result<()> {
 /// The name of a save's private folder in the place: `.staging-` and 16 random hexadecimal
 /// digits, of one length whatever the name the save gives, so that a name as long as the file
 /// system takes is saved too.
-fn staged_name() -> OsString {
+pub(crate) fn staged_name() -> OsString {
     let mut hasher = std::hash::RandomState::new().build_hasher();
     hasher.write_u32(std::process::id());
     OsString::from(format!(".staging-{:016x}", hasher.finish()))
@@ -807,7 +856,7 @@ mod tests {
     #[test]
     fn a_name_that_leads_elsewhere_is_replaced() {
         let folder = scratch("swapped");
-        let (place, name) = Place::of(&folder.join("export")).unwrap();
+        let (place, name) = Place::of(&folder.join("export"), Allowed::default()).unwrap();
         let staged = place
             .new_folder(OsStr::new(".export.staged"), &name)
             .unwrap();
@@ -832,7 +881,7 @@ mod tests {
     #[test]
     fn a_deferred_cleanup_removes_only_what_was_staged() {
         let folder = scratch("deferred");
-        let (place, name) = Place::of(&folder.join("saved")).unwrap();
+        let (place, name) = Place::of(&folder.join("saved"), Allowed::default()).unwrap();
         let (file, ours) = place.new_file(OsStr::new(".ours"), &name).unwrap();
         drop(file);
         let (file, theirs) = place.new_file(OsStr::new(".theirs"), &name).unwrap();
@@ -866,7 +915,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let locked = folder.join("locked");
             fs::create_dir(&locked).unwrap();
-            let (inner, inner_name) = Place::of(&locked.join("saved")).unwrap();
+            let (inner, inner_name) = Place::of(&locked.join("saved"), Allowed::default()).unwrap();
             let copy = inner.new_folder(OsStr::new(".copy"), &inner_name).unwrap();
             // Something in it, which the cleanup removes through the folder too.
             drop(
@@ -905,7 +954,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(linked.success());
-        let (place, name) = Place::of(&alias.join("export")).unwrap();
+        let (place, name) = Place::of(&alias.join("export"), Allowed::default()).unwrap();
         let staged = place
             .new_folder(OsStr::new(".export.staged"), &name)
             .unwrap();
@@ -925,7 +974,7 @@ mod tests {
     #[test]
     fn a_staged_folder_and_its_place_are_held() {
         let folder = scratch("held");
-        let (place, name) = Place::of(&folder.join("export")).unwrap();
+        let (place, name) = Place::of(&folder.join("export"), Allowed::default()).unwrap();
         // Held by itself, before anything is open beneath it.
         assert!(fs::rename(&folder, folder.with_extension("moved")).is_err());
         let staged = place

@@ -36,6 +36,8 @@ pub(crate) struct Place {
     /// Held, never read: holding it keeps the folder in place.
     _folder: OwnedHandle,
     path: PathBuf,
+    /// The volume keeps no access lists, and the caller allows that.
+    open: bool,
 }
 
 /// What a save staged: a private folder of the save's own in the place, held open with the right
@@ -56,6 +58,7 @@ pub(crate) struct Within {
     /// Held, never read: holding it keeps the folder's identity checked.
     _folder: OwnedHandle,
     path: PathBuf,
+    open: bool,
 }
 
 /// What a save staged, for a cleanup after the save itself has ended: its private folder, held by
@@ -95,14 +98,14 @@ pub(super) fn is_folder(handle: &OwnedHandle) -> io::Result<bool> {
 }
 
 /// A new private folder at `wide`, held open with `access`, without the right to move or remove
-/// it shared: taken only where it is a folder, this user's alone; else removed again and
-/// refused.
-fn new_held_folder(path: &Path, access: u32) -> io::Result<OwnedHandle> {
+/// it shared: taken only where it is a folder, this user's alone, but on an `open` volume; else
+/// removed again and refused.
+fn new_held_folder(path: &Path, access: u32, open: bool) -> io::Result<OwnedHandle> {
     let wide = wide_path(path)?;
     create_folder(&wide)?;
     let held =
         open_held(&wide, access | READ_CONTROL, FILE_FLAG_OPEN_REPARSE_POINT).and_then(|held| {
-            if is_made(&held, path)? {
+            if is_made(&held, path, open)? {
                 Ok(held)
             } else {
                 Err(not_private())
@@ -117,17 +120,18 @@ fn new_held_folder(path: &Path, access: u32) -> io::Result<OwnedHandle> {
 
 /// Whether the folder `handle` holds, opened with READ_CONTROL at `path`, is as one this crate just
 /// made: a folder and no link, on a volume that keeps access lists, this user's alone, also for
-/// what is made in it, and empty.
-pub(super) fn is_made(handle: &OwnedHandle, path: &Path) -> io::Result<bool> {
+/// what is made in it, or on an `open` volume, which keeps none, and empty.
+pub(super) fn is_made(handle: &OwnedHandle, path: &Path, open: bool) -> io::Result<bool> {
+    let keeps = keeps_access_lists(handle)?;
     Ok(is_folder(handle)?
-        && keeps_access_lists(handle)?
-        && folder_user_alone(handle.as_raw_handle())?
+        && keeps != open
+        && (open || folder_user_alone(handle.as_raw_handle())?)
         && std::fs::read_dir(path)?.next().is_none())
 }
 
 /// Marks what `handle`, opened with DELETE, holds for deletion: it goes once its last handle is
 /// closed.
-fn mark_deleted(handle: &OwnedHandle) -> io::Result<()> {
+fn mark_deleted(handle: &impl AsRawHandle) -> io::Result<()> {
     let gone = FILE_DISPOSITION_INFO {
         DeleteFile: u8::from(true),
     };
@@ -161,9 +165,25 @@ fn empty_out(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether the path of a file reserved leads to it still: its handle shares no right to move or
+/// remove it, nor a folder above it, so it does.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Unix looks the name up, which can fail"
+)]
+pub(crate) const fn still_at(_file: &std::fs::File, _path: &Path) -> io::Result<bool> {
+    Ok(true)
+}
+
+/// Removes the file reserved as `file` through its handle, gone once that is closed.
+pub(crate) fn remove_reserved(file: &std::fs::File, _path: &Path) -> io::Result<()> {
+    mark_deleted(file)
+}
+
 impl Place {
-    /// Holds the folder of `target`, and gives the name that `target` takes in it.
-    pub(crate) fn of(target: &Path) -> io::Result<(Self, OsString)> {
+    /// Holds the folder of `target`, and gives the name that `target` takes in it; `allowed` says
+    /// whether a volume that keeps no access lists will do.
+    pub(crate) fn of(target: &Path, allowed: crate::os::Allowed) -> io::Result<(Self, OsString)> {
         let name = target
             .file_name()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
@@ -182,13 +202,36 @@ impl Place {
         let path = final_path(&folder)
             .map(|units| PathBuf::from(OsString::from_wide(&units)))
             .ok_or_else(|| io::Error::other("Windows gives the folder held no path"))?;
+        let open = allowed.open_volume && !keeps_access_lists(&folder)?;
         Ok((
             Self {
                 _folder: folder,
                 path,
+                open,
             },
             name.to_owned(),
         ))
+    }
+
+    /// The folder's path, as Windows gives it.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Whether what is made here is this user's alone: not on a volume without access lists.
+    pub(crate) const fn is_private(&self) -> bool {
+        !self.open
+    }
+
+    /// A new file named `name` in the place itself, private where the volume keeps that, which its
+    /// handle may remove.
+    pub(crate) fn make_file(&self, name: &OsStr) -> io::Result<std::fs::File> {
+        create_private_file(&self.path.join(name), DELETE, self.open)
+    }
+
+    /// A new folder named `name` in the place itself, private where the volume keeps that.
+    pub(crate) fn make_folder(&self, name: &OsStr) -> io::Result<()> {
+        new_held_folder(&self.path.join(name), FILE_LIST_DIRECTORY, self.open).map(|_| ())
     }
 
     /// The path of the private folder a save staged in, for messages.
@@ -199,7 +242,11 @@ impl Place {
     /// A new private folder of the save named `container` in the place, held with the right to
     /// remove it.
     fn new_container(&self, container: &OsStr) -> io::Result<OwnedHandle> {
-        new_held_folder(&self.path.join(container), DELETE | FILE_LIST_DIRECTORY)
+        new_held_folder(
+            &self.path.join(container),
+            DELETE | FILE_LIST_DIRECTORY,
+            self.open,
+        )
     }
 
     /// A new private file named `name` in a new private folder of the save named `container`,
@@ -211,7 +258,7 @@ impl Place {
     ) -> io::Result<(std::fs::File, Staged)> {
         let held = self.new_container(container)?;
         let path = self.path.join(container).join(name);
-        let made = create_private_file(&path, DELETE).and_then(|file| {
+        let made = create_private_file(&path, DELETE, self.open).and_then(|file| {
             let identity = identity_of(file.as_handle())?;
             Ok((file, identity))
         });
@@ -241,6 +288,7 @@ impl Place {
         let made = new_held_folder(
             &self.path.join(container).join(name),
             DELETE | FILE_LIST_DIRECTORY,
+            self.open,
         )
         .and_then(|held| {
             let identity = identity_of(held.as_handle())?;
@@ -294,6 +342,7 @@ impl Place {
         Ok(Within {
             _folder: folder,
             path,
+            open: self.open,
         })
     }
 
@@ -471,17 +520,18 @@ impl Within {
 
     /// A new private file named `name` in the folder, open for writing.
     pub(crate) fn new_file(&self, name: &OsStr) -> io::Result<std::fs::File> {
-        create_private_file(&self.path.join(plain(name)?), 0)
+        create_private_file(&self.path.join(plain(name)?), 0, self.open)
     }
 
     /// A new private folder named `name` in the folder, held as made: a folder, this user's
     /// alone, never one put at its name meanwhile.
     pub(crate) fn new_folder(&self, name: &OsStr) -> io::Result<Self> {
         let path = self.path.join(plain(name)?);
-        let held = new_held_folder(&path, FILE_LIST_DIRECTORY)?;
+        let held = new_held_folder(&path, FILE_LIST_DIRECTORY, self.open)?;
         Ok(Self {
             _folder: held,
             path,
+            open: self.open,
         })
     }
 }

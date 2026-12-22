@@ -17,6 +17,35 @@ use std::{
     os::unix::fs::MetadataExt,
 };
 
+/// What a save may do without, or does otherwise, where its caller asks for it
+/// ([`crate::SaveOptions`]).
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "Windows needs no other way to give a name")
+)]
+pub(crate) struct Allowed {
+    /// A volume that keeps no access rights.
+    pub(crate) open_volume: bool,
+    /// A name taken by an empty file or folder first, where the file system can refuse a taken
+    /// name in no other way.
+    pub(crate) reserved_name: bool,
+    /// What is staged lies beside the name rather than in a private folder of the save.
+    pub(crate) beside: bool,
+}
+
+/// The failure of a save that took its name with an empty file or folder, which stays there.
+#[derive(Debug)]
+pub(crate) struct ReservationLeft(pub(crate) io::Error);
+
+impl std::fmt::Display for ReservationLeft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for ReservationLeft {}
+
 #[cfg(unix)]
 fn c_path(path: &Path) -> io::Result<CString> {
     c_name(path.as_os_str())
@@ -214,7 +243,9 @@ fn not_private() -> io::Error {
 }
 
 #[cfg(windows)]
-pub(crate) use super::windows::{Left, Place, Staged, Within, private_file, private_folder};
+pub(crate) use super::windows::{
+    Left, Place, Staged, Within, private_file, private_folder, remove_reserved, still_at,
+};
 
 #[cfg(not(any(unix, windows)))]
 pub(crate) fn private_file(_path: &Path) -> io::Result<std::fs::File> {
@@ -246,7 +277,9 @@ pub(crate) enum Given {
 #[cfg(unix)]
 mod place;
 #[cfg(unix)]
-pub(crate) use place::{Left, Place, Staged, Within};
+pub(crate) use place::{Left, Place, Staged, Within, remove_reserved, still_at};
+#[cfg(all(unix, test))]
+pub(crate) use place::{MOUNT, Mount};
 
 /// Whether a link failed because the file system has no hard links, such as FAT and exFAT, or a
 /// sandbox refuses them, as macOS's isolation does.
@@ -269,6 +302,16 @@ fn no_hard_links(error: &io::Error) -> bool {
 pub(crate) enum Place {}
 
 #[cfg(not(any(unix, windows)))]
+pub(crate) fn still_at(_file: &std::fs::File, _path: &Path) -> io::Result<bool> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn remove_reserved(_file: &std::fs::File, _path: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) enum Staged {}
 
 #[cfg(not(any(unix, windows)))]
@@ -279,8 +322,24 @@ pub(crate) enum Left {}
 
 #[cfg(not(any(unix, windows)))]
 impl Place {
-    pub(crate) fn of(_target: &Path) -> io::Result<(Self, std::ffi::OsString)> {
+    pub(crate) fn of(_target: &Path, _allowed: Allowed) -> io::Result<(Self, std::ffi::OsString)> {
         Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        match *self {}
+    }
+
+    pub(crate) const fn is_private(&self) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn make_file(&self, _name: &std::ffi::OsStr) -> io::Result<std::fs::File> {
+        match *self {}
+    }
+
+    pub(crate) fn make_folder(&self, _name: &std::ffi::OsStr) -> io::Result<()> {
+        match *self {}
     }
 
     pub(crate) fn path_of(&self, _staged: &Staged) -> std::path::PathBuf {

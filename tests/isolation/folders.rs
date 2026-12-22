@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use secret_protection_core::{
-    Isolation, Options, PublishError, WritableFolder, open_channels, publish_new_file,
+    Isolation, Options, PublishError, SaveOptions, WritableFolder, open_channels, publish_new_file,
     publish_new_folder,
 };
 
@@ -30,6 +30,15 @@ pub(crate) fn checks() {
         "shared memory made before isolation is named until it is gone",
         || role_ends_well("shared-memory"),
     );
+    run(
+        "a file reserved before isolation is filled after it",
+        || {
+            role_leaves("reserved-file", |place| {
+                assert_eq!(fs::read(place.join("words")).unwrap(), b"public words");
+                assert_eq!(fs::read(place.join("again")).unwrap(), b"public words");
+            });
+        },
+    );
     #[cfg(target_os = "linux")]
     run(
         "folders granted with one thread stay open, and all_threads then reaches every thread",
@@ -44,6 +53,11 @@ pub(crate) fn checks() {
 
 /// Runs `role` in a child of its own, in a new folder of the test that is removed after it.
 fn role_ends_well(role: &str) {
+    role_leaves(role, |_| {});
+}
+
+/// As [`role_ends_well`], with a look at what the role left in the folder.
+fn role_leaves(role: &str, left: impl FnOnce(&Path)) {
     let place = std::env::temp_dir().join(format!("spc-folders-{}-{role}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&place).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -52,8 +66,49 @@ fn role_ends_well(role: &str) {
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
-    fs::remove_dir_all(&place).unwrap();
     support::role_ended(role, output.status, &output.stderr);
+    left(&place);
+    fs::remove_dir_all(&place).unwrap();
+}
+
+/// The roles [`role`] plays.
+pub(crate) const ROLES: [&str; 4] = ["folders", "reserved-file", "shared-memory", "stale-folder"];
+
+pub(crate) fn role(name: &str) {
+    match name {
+        "folders" => folders_role(),
+        "reserved-file" => reserved_file_role(),
+        "shared-memory" => shared_memory_role(),
+        "stale-folder" => stale_folder_role(),
+        _ => panic!("no role {name}"),
+    }
+}
+
+/// The `reserved-file` role: a process that may make and change no file any more fills the ones it
+/// made before, one of them after a first writing that failed halfway.
+fn reserved_file_role() {
+    let place = place();
+    let reserve = |name: &str| SaveOptions::new().reserve_file(&place.join(name)).unwrap();
+    let (mut words, mut again) = (reserve("words"), reserve("again"));
+    let isolation = Isolation::enter();
+    #[cfg(target_os = "linux")]
+    if !landlock() {
+        support::skip_role("the kernel has no Landlock");
+    }
+    assert!(isolation.no_file_changes, "{isolation:?}");
+    refused(new_file(&place.join("new")), "a new file");
+    let saved = words.fill(|file| file.write_all(b"public words")).unwrap();
+    assert!(saved.is_private());
+    let failed = again.fill(|file| {
+        file.write_all(b"half of other words")?;
+        Err(io::Error::other("the disk is full"))
+    });
+    match failed {
+        Err(PublishError::Io(_)) => {
+            again.fill(|file| file.write_all(b"public words")).unwrap();
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 fn place() -> PathBuf {
@@ -74,7 +129,7 @@ fn refused<T: std::fmt::Debug>(result: io::Result<T>, what: &str) {
 }
 
 /// The `folders` role.
-pub(crate) fn folders_role() {
+fn folders_role() {
     use std::io::Write;
     let place = place();
     let granted = WritableFolder::create(place.join("granted")).unwrap();
@@ -340,7 +395,7 @@ fn linux_forms(inside: &Path) {
 
 /// The `stale-folder` role: a file put into the folder before isolation keeps it from being
 /// granted, and the filter then stays closed for it as everywhere.
-pub(crate) fn stale_folder_role() {
+fn stale_folder_role() {
     let granted = WritableFolder::create(place().join("granted")).unwrap();
     fs::write(granted.path().join("put-in"), b"before").unwrap();
     let isolation = Isolation::enter_with_folders(Options::new(), &[&granted]);
@@ -353,7 +408,7 @@ pub(crate) fn stale_folder_role() {
 
 /// The `shared-memory` role: a shared mapping made before isolation is named by the check, this
 /// crate's own secret memory is not, and once the mapping is gone the check passes.
-pub(crate) fn shared_memory_role() {
+fn shared_memory_role() {
     // What was open when the role started, as a parent may leave more than the streams open.
     let inherited: Vec<i32> = (open_channels().unwrap().channels.iter())
         .map(|channel| channel.descriptor)

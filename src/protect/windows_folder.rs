@@ -34,9 +34,11 @@ impl WritableFolder {
         self.0.is_private()
     }
 
-    /// Whether its path still leads to the folder held, it is empty, and its access list and low
-    /// label read back as made.
-    pub(crate) fn still_new(&self) -> bool {
+    /// Whether its path still leads to the folder held, it is empty and, where it was made
+    /// private, its access list and low label read back as made, as isolation requires of each
+    /// folder before it grants it: ask it of each where [`super::Protection::FolderWrites`] is not
+    /// confirmed, to tell which. An answer of this moment.
+    pub fn still_new(&self) -> bool {
         self.0.still_new()
     }
 }

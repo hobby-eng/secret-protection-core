@@ -1,0 +1,301 @@
+//! [`ReservedFile`]: a file made at its name before an isolation, and filled once it holds.
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use super::{PublishError, Saved, file_shaped, stopped};
+use crate::os::{Allowed, Place, remove_reserved, still_at};
+
+/// A new file at a name chosen before the program isolates itself, empty and held open, to be
+/// filled when no file may be made any more ([`crate::SaveOptions::reserve_file`]). Unlike a
+/// published file it is seen at its name, empty or half written, until [`ReservedFile::fill`]
+/// returns.
+///
+/// One that no `fill` succeeded for is removed when it is dropped, or by [`ReservedFile::remove`],
+/// which says whether it went: an isolation that lets the program change no folder refuses that on
+/// Unix, and the file stays, empty. On Unix its descriptor stays open over the isolation, and a
+/// strict check is given it as the program's own (`std::os::fd::AsRawFd`).
+pub struct ReservedFile {
+    file: File,
+    /// As given, for messages.
+    path: PathBuf,
+    /// Where it lies, through the folder's real path: a later change of directory has no say.
+    real: PathBuf,
+    saved: Saved,
+    filled: bool,
+}
+
+impl ReservedFile {
+    pub(super) fn make(path: &Path, allowed: Allowed) -> io::Result<Self> {
+        file_shaped(path)?;
+        let (place, name): (Place, OsString) = Place::of(
+            path,
+            Allowed {
+                open_volume: allowed.open_volume,
+                ..Allowed::default()
+            },
+        )?;
+        Ok(Self {
+            file: place.make_file(&name)?,
+            path: path.to_owned(),
+            real: place.path().join(name),
+            saved: Saved::in_place(&place),
+            filled: false,
+        })
+    }
+
+    /// The path it was made at.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Whether only this user may open it, as [`Saved::is_private`] says.
+    pub const fn is_private(&self) -> bool {
+        self.saved.is_private()
+    }
+
+    /// Has `write` fill the file, empty, and flushes it to the disk. The name is looked at before
+    /// and after: where it no longer leads to the file, as when another program removed or replaced
+    /// it, `Replaced`, and nothing of what was written stays in the file. After any failure, a
+    /// stop signal that came meanwhile (`Stopped`) and a panic of `write` too, the file is empty
+    /// again and can be filled once more; `LeftCopy` where it could not be emptied. Filled once,
+    /// it is `Taken`.
+    pub fn fill(
+        &mut self,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> Result<Saved, PublishError> {
+        if self.filled {
+            return Err(PublishError::Taken(self.path.clone()));
+        }
+        self.named()?;
+        let emptying = Emptying(self);
+        let written = emptying.0.write(write);
+        match written {
+            Ok(()) => {
+                emptying.0.filled = true;
+                std::mem::forget(emptying);
+                Ok(self.saved)
+            }
+            Err(failure) => {
+                let emptied = emptying.0.empty();
+                std::mem::forget(emptying);
+                match emptied {
+                    Ok(()) => Err(failure),
+                    Err(_) => Err(PublishError::LeftCopy {
+                        staging: self.path.clone(),
+                        cause: Box::new(failure),
+                    }),
+                }
+            }
+        }
+    }
+
+    fn write(
+        &mut self,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> Result<(), PublishError> {
+        self.empty()?;
+        write(&mut self.file)?;
+        self.file.sync_all()?;
+        stopped()?;
+        self.named()
+    }
+
+    /// The file emptied and its position back at the start. An empty one is left as it is: macOS
+    /// asks its sandbox about a truncation, and not about a write to a file open already.
+    fn empty(&mut self) -> io::Result<()> {
+        if self.file.metadata()?.len() != 0 {
+            self.file.set_len(0)?;
+        }
+        self.file.seek(SeekFrom::Start(0)).map(|_| ())
+    }
+
+    fn named(&self) -> Result<(), PublishError> {
+        match still_at(&self.file, &self.real) {
+            Ok(true) => Ok(()),
+            _ => Err(PublishError::Replaced(self.path.clone())),
+        }
+    }
+
+    /// Removes the file where no [`ReservedFile::fill`] succeeded, and only while its name still
+    /// leads to it; an error where it stays, empty. A filled one stays, and that is no error.
+    pub fn remove(mut self) -> io::Result<()> {
+        self.take_away()
+    }
+
+    fn take_away(&mut self) -> io::Result<()> {
+        if std::mem::replace(&mut self.filled, true) {
+            return Ok(());
+        }
+        remove_reserved(&self.file, &self.real)
+    }
+}
+
+/// Empties the file again where the caller's writing unwinds; forgotten once it returned.
+struct Emptying<'a>(&'a mut ReservedFile);
+
+impl Drop for Emptying<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.empty();
+    }
+}
+
+impl Drop for ReservedFile {
+    fn drop(&mut self) {
+        let _ = self.take_away();
+    }
+}
+
+impl std::fmt::Debug for ReservedFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReservedFile")
+            .field("path", &self.path)
+            .field("private", &self.is_private())
+            .field("filled", &self.filled)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(unix)]
+impl std::os::fd::AsFd for ReservedFile {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.file.as_fd()
+    }
+}
+
+#[cfg(unix)]
+impl std::os::fd::AsRawFd for ReservedFile {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.file.as_raw_fd()
+    }
+}
+
+#[cfg(windows)]
+impl std::os::windows::io::AsHandle for ReservedFile {
+    fn as_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
+        self.file.as_handle()
+    }
+}
+
+#[cfg(test)]
+#[cfg(any(unix, windows))]
+mod tests {
+    use super::*;
+    use crate::SaveOptions;
+    use std::fs;
+    use std::io::Write;
+
+    fn reserved(name: &str) -> (PathBuf, ReservedFile) {
+        let folder = crate::fixture_root(&format!("reserved-{name}"));
+        let file = SaveOptions::new()
+            .reserve_file(&folder.join("saved"))
+            .unwrap();
+        (folder, file)
+    }
+
+    /// A file reserved is there, empty and private; filled, it holds what was written alone, stays,
+    /// and is filled no second time.
+    #[test]
+    fn a_reserved_file_is_filled_once() {
+        let (folder, mut file) = reserved("filled");
+        let path = folder.join("saved");
+        assert_eq!((file.path(), file.is_private()), (path.as_path(), true));
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        assert_eq!(
+            SaveOptions::new()
+                .reserve_file(&path)
+                .map(|_| ())
+                .map_err(|error| error.kind()),
+            Err(io::ErrorKind::AlreadyExists)
+        );
+        assert!(
+            file.fill(|file| file.write_all(b"public words"))
+                .unwrap()
+                .is_private()
+        );
+        let again = file.fill(|file| file.write_all(b"other"));
+        assert!(matches!(again, Err(PublishError::Taken(_))), "{again:?}");
+        file.remove().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"public words");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A writing that fails or panics leaves the file empty, and it can be filled after; unused, it
+    /// goes with its value.
+    #[test]
+    fn a_failed_writing_leaves_a_reserved_file_empty() {
+        let (folder, mut file) = reserved("failed");
+        let path = folder.join("saved");
+        let failed = file.fill(|file| {
+            file.write_all(b"more than what follows")?;
+            Err(io::Error::other("the disk is full"))
+        });
+        assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = file.fill(|file| {
+                file.write_all(b"more than what follows")?;
+                panic!("the caller's own")
+            });
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        file.fill(|file| file.write_all(b"whole")).unwrap();
+        drop(file);
+        assert_eq!(fs::read(&path).unwrap(), b"whole");
+        let unused = folder.join("unused");
+        drop(SaveOptions::new().reserve_file(&unused).unwrap());
+        assert!(!unused.exists());
+        SaveOptions::new()
+            .reserve_file(&unused)
+            .unwrap()
+            .remove()
+            .unwrap();
+        assert!(!unused.exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A file whose name leads elsewhere, before the writing or after it, holds nothing of what was
+    /// written, and what took the name stays as it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_reserved_file_whose_name_is_taken_holds_nothing() {
+        let (folder, mut file) = reserved("replaced");
+        let (path, moved) = (folder.join("saved"), folder.join("moved"));
+        let during = file.fill(|written| {
+            written.write_all(b"public words")?;
+            fs::rename(&path, &moved)?;
+            fs::write(&path, b"theirs")
+        });
+        assert!(
+            matches!(during, Err(PublishError::Replaced(_))),
+            "{during:?}"
+        );
+        let before = file.fill(|written| written.write_all(b"public words"));
+        assert!(
+            matches!(before, Err(PublishError::Replaced(_))),
+            "{before:?}"
+        );
+        assert_eq!(fs::metadata(&moved).unwrap().len(), 0);
+        file.remove().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"theirs");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// On Windows no one can move or remove a file reserved, nor its folder.
+    #[cfg(windows)]
+    #[test]
+    fn a_reserved_file_is_held_at_its_name() {
+        let (folder, mut file) = reserved("held");
+        let path = folder.join("saved");
+        assert!(fs::rename(&path, folder.join("moved")).is_err());
+        assert!(fs::remove_file(&path).is_err());
+        assert!(fs::rename(&folder, folder.with_extension("moved")).is_err());
+        file.fill(|file| file.write_all(b"public words")).unwrap();
+        drop(file);
+        assert_eq!(fs::read(&path).unwrap(), b"public words");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+}

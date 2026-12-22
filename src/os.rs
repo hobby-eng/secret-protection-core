@@ -42,8 +42,11 @@ pub(crate) use windows::stack_end;
 pub(crate) use windows::{memory_figures, unencrypted_swap};
 
 pub(crate) use files::{
-    Given, Left, Place, Staged, Within, private_file, private_folder, rename_new,
+    Allowed, Given, Left, Place, ReservationLeft, Staged, Within, private_file, private_folder,
+    remove_reserved, rename_new, still_at,
 };
+#[cfg(all(unix, test))]
+pub(crate) use files::{MOUNT, Mount};
 #[cfg(any(unix, windows))]
 pub(crate) use kept::clear as give_back_kept;
 pub(crate) use registers::clear_registers;
@@ -157,7 +160,7 @@ pub(crate) use windows::{Awake, exclude_from_capture};
 #[cfg(windows)]
 pub(crate) use windows::{
     Folder, close_inherited, enter_for_window, enter_granting, handle_stop_signals, on_stop_signal,
-    pass_stop_signals_to,
+    pass_stop_signals_to, path_place,
 };
 #[cfg(windows)]
 pub(crate) use windows::{

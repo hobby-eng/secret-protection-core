@@ -141,6 +141,16 @@ jobs:
           grep -q TCFLSH "$RUNNER_TEMP/ioctl.log"
           if grep -E 'TCSET[ASX][WF]|TCSBRK' "$RUNNER_TEMP/ioctl.log"; then exit 1; fi
           if grep -rnE 'libc::(\{[^}]*)?(TCSADRAIN|TCSAFLUSH|TIOCSETA[WF]|TIOCDRAIN|tcdrain|tcsendbreak)' src; then exit 1; fi
+      # A volume that keeps no access rights, as most flash drives are, which no unit test can mount.
+      - name: Save on a FAT32 volume
+        run: |
+          truncate --size=64M "$RUNNER_TEMP/fat.img"
+          mkfs.vfat -F 32 "$RUNNER_TEMP/fat.img"
+          mkdir "$RUNNER_TEMP/fat"
+          sudo mount -o loop,uid="$(id -u)",gid="$(id -g)" "$RUNNER_TEMP/fat.img" "$RUNNER_TEMP/fat"
+          SECRET_PROTECTION_CORE_OPEN_VOLUME="$RUNNER_TEMP/fat" \
+            cargo test --locked --test open_volume -- --ignored --nocapture
+          sudo umount "$RUNNER_TEMP/fat"
       # Last, as it changes the runner: while Yama lets any process of the user attach, no worker
       # may start.
       - name: Run the worker tests with Yama's ptrace_scope at 0
@@ -212,6 +222,45 @@ jobs:
             cargo test --locked --release --lib --no-run ${{ matrix.target && format('--target {0}', matrix.target) || '' }} 2>&1
           } | tee "$RUNNER_TEMP/build.log"
           if grep -E '^warning' "$RUNNER_TEMP/build.log"; then exit 1; fi
+      # As in the job above, on what each system makes of FAT32 and exFAT.
+      - name: Save on FAT32 and exFAT volumes (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          for system in "MS-DOS FAT32" ExFAT; do
+            hdiutil create -size 64m -fs "$system" -volname OPENVOL "$RUNNER_TEMP/open.dmg"
+            hdiutil attach -mountpoint "$RUNNER_TEMP/open" "$RUNNER_TEMP/open.dmg"
+            SECRET_PROTECTION_CORE_OPEN_VOLUME="$RUNNER_TEMP/open" \
+              cargo test --locked --test open_volume -- --ignored --nocapture
+            hdiutil detach "$RUNNER_TEMP/open"
+            rm "$RUNNER_TEMP/open.dmg"
+          done
+      - name: Save on FAT32 and exFAT volumes (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($system in 'fat32', 'exfat') {
+            $disk = "$env:RUNNER_TEMP\$system.vhd"
+            @"
+          create vdisk file="$disk" maximum=128 type=fixed
+          select vdisk file="$disk"
+          attach vdisk
+          create partition primary
+          format fs=$system quick
+          assign letter=V
+          "@ | Set-Content -Encoding ascii "$env:RUNNER_TEMP\make.txt"
+            diskpart /s "$env:RUNNER_TEMP\make.txt"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            $env:SECRET_PROTECTION_CORE_OPEN_VOLUME = 'V:\'
+            cargo test --locked --test open_volume ${{ matrix.target && format('--target {0}', matrix.target) || '' }} -- --ignored --nocapture
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            @"
+          select vdisk file="$disk"
+          detach vdisk
+          "@ | Set-Content -Encoding ascii "$env:RUNNER_TEMP\take.txt"
+            diskpart /s "$env:RUNNER_TEMP\take.txt"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
       # macOS confirms NoMemoryReading only under the hardened runtime, and for a program with a
       # window only with library validation too: the isolation and worker programs again, ad hoc
       # signed with both. Signed ad hoc with the hardened runtime alone, a program's status shows

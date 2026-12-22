@@ -23,8 +23,8 @@ use windows_sys::Win32::Security::{ACL, GetSecurityDescriptorSacl, LABEL_SECURIT
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
-    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, OPEN_EXISTING, READ_CONTROL,
-    RemoveDirectoryW, VOLUME_NAME_DOS, WRITE_OWNER,
+    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, OPEN_EXISTING, QueryDosDeviceW,
+    READ_CONTROL, RemoveDirectoryW, VOLUME_NAME_DOS, VOLUME_NAME_NT, WRITE_OWNER,
 };
 use windows_sys::Win32::System::WindowsProgramming::{
     DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE,
@@ -237,7 +237,7 @@ pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
     // A folder and no link, on a volume that keeps access lists, this user's alone and empty, as
     // the folders of a save are checked.
     let kept = open_folder(&name, FILE_LIST_DIRECTORY | READ_CONTROL)
-        .and_then(|held| is_made(&held, path));
+        .and_then(|held| is_made(&held, path, false));
     if kept.as_ref().is_ok_and(|&made| made) {
         return Ok(());
     }
@@ -249,11 +249,12 @@ pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
 /// A new file at `path`, for writing, that this user alone may open; `AlreadyExists` where
 /// something is there.
 pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
-    create_private_file(path, 0)
+    create_private_file(path, 0, false)
 }
 
-/// [`private_file`], its handle with the rights `more` too, and shared with no one while open.
-pub(super) fn create_private_file(path: &Path, more: u32) -> io::Result<std::fs::File> {
+/// [`private_file`], its handle with the rights `more` too, and shared with no one while open; on
+/// an `open` volume, which keeps no access lists, a file as the volume makes it.
+pub(super) fn create_private_file(path: &Path, more: u32, open: bool) -> io::Result<std::fs::File> {
     use windows_sys::Win32::Foundation::GENERIC_WRITE;
     use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, FILE_ATTRIBUTE_NORMAL};
     plain_path(path)?;
@@ -280,8 +281,10 @@ pub(super) fn create_private_file(path: &Path, more: u32) -> io::Result<std::fs:
     let held = unsafe { OwnedHandle::from_raw_handle(raw) };
     // The file made is checked, not the volume alone: a name of a stream of a file that is there
     // would take that file's access list.
-    let alone =
-        keeps_access_lists(&held).and_then(|keeps| Ok(keeps && user_alone(held.as_raw_handle())?));
+    let alone = keeps_access_lists(&held).and_then(|keeps| match keeps {
+        true => user_alone(held.as_raw_handle()),
+        false => Ok(open),
+    });
     match alone {
         Ok(true) => Ok(std::fs::File::from(held)),
         kept => {
@@ -293,19 +296,53 @@ pub(super) fn create_private_file(path: &Path, more: u32) -> io::Result<std::fs:
 }
 
 /// The path Windows gives the handle, through every link and junction, with its drive letter
-/// where it has one: `\\?\C:\…`, or `\\?\UNC\…` on a share.
+/// where it has one: `\\?\C:\…`, or `\\?\UNC\…` on a share. A volume mounted without Windows's
+/// mount manager, as some RAM disks and encrypted volumes are, has no such path: there the letter
+/// is the one that leads to the volume's device.
 pub(super) fn final_path(handle: &OwnedHandle) -> Option<Vec<u16>> {
+    path_by(handle, VOLUME_NAME_DOS)
+        .or_else(|| lettered(&path_by(handle, VOLUME_NAME_NT)?, device_of))
+}
+
+/// `path`, which begins with a device's name, with the first drive letter that `device_of` says
+/// leads to that very device in its place.
+fn lettered(path: &[u16], device_of: impl Fn(u8) -> Option<Vec<u16>>) -> Option<Vec<u16>> {
+    (b'A'..=b'Z').find_map(|letter| {
+        let device = device_of(letter)?;
+        let rest = path.strip_prefix(device.as_slice())?;
+        (rest.first() == Some(&u16::from(b'\\'))).then(|| {
+            (r"\\?\".encode_utf16())
+                .chain([u16::from(letter), u16::from(b':')])
+                .chain(rest.iter().copied())
+                .collect()
+        })
+    })
+}
+
+/// The device a drive letter leads to, such as `\Device\HarddiskVolume3`; `None` where it leads to
+/// none, as one that stands for a folder does.
+fn device_of(letter: u8) -> Option<Vec<u16>> {
+    let name = [u16::from(letter), u16::from(b':'), 0];
+    let mut target = [0_u16; 1024];
+    // SAFETY: a NUL-terminated name and a buffer of the length given, which live for the call.
+    let length = unsafe { QueryDosDeviceW(name.as_ptr(), target.as_mut_ptr(), 1024) };
+    // The texts the letter stood for, the one it stands for now first, each ended by a NUL.
+    let device = target
+        .get(..usize::try_from(length).ok()?)?
+        .split(|&unit| unit == 0)
+        .next()?;
+    let devices: Vec<u16> = r"\Device\".encode_utf16().collect();
+    (device.len() > devices.len() && device.starts_with(&devices)).then(|| device.to_vec())
+}
+
+/// The path Windows gives the handle, its volume named as `volume` asks.
+fn path_by(handle: &OwnedHandle, volume: u32) -> Option<Vec<u16>> {
     let mut path = vec![0_u16; 512];
     loop {
         let room = u32::try_from(path.len()).ok()?;
         // SAFETY: a live handle and a buffer of `room` units that lives for the call.
         let length = unsafe {
-            GetFinalPathNameByHandleW(
-                handle.as_raw_handle(),
-                path.as_mut_ptr(),
-                room,
-                VOLUME_NAME_DOS,
-            )
+            GetFinalPathNameByHandleW(handle.as_raw_handle(), path.as_mut_ptr(), room, volume)
         };
         let length = usize::try_from(length).ok()?;
         if length == 0 || length > 32_768 {
@@ -329,11 +366,14 @@ fn held_locally(handle: &OwnedHandle) -> bool {
     let Some(&[letter, colon, slash, ..]) = path.strip_prefix(prefix.as_slice()) else {
         return false;
     };
-    let lettered = u8::try_from(letter).is_ok_and(|letter| letter.is_ascii_alphabetic());
-    if !lettered || colon != u16::from(b':') || slash != u16::from(b'\\') {
-        return false;
-    }
-    let root = [letter, colon, slash, 0];
+    colon == u16::from(b':')
+        && slash == u16::from(b'\\')
+        && u8::try_from(letter).is_ok_and(|letter| letter.is_ascii_alphabetic() && local(letter))
+}
+
+/// Whether the drive of `letter` is there and local: a fixed, removable, optical or RAM disk.
+fn local(letter: u8) -> bool {
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
     // SAFETY: a NUL-terminated root path that lives for the call.
     let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
     matches!(
@@ -342,11 +382,34 @@ fn held_locally(handle: &OwnedHandle) -> bool {
     )
 }
 
+/// The letter of the drive that `path` begins with; `None` for a share, a device or no drive.
+fn drive_letter(path: &Path) -> Option<u8> {
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => Some(letter),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Where a path lies, as [`crate::path_place`] tells it.
+pub(crate) fn path_place(path: &Path) -> crate::PathPlace {
+    if !on_local_drive(path) {
+        crate::PathPlace::Elsewhere
+    } else if in_startup_folder(path) {
+        crate::PathPlace::StartupFolder
+    } else {
+        crate::PathPlace::LocalDrive
+    }
+}
+
 /// What a file or folder is: its volume's serial number and its 128-bit identifier there, which
 /// ReFS needs whole.
 pub(crate) type Identity = (u64, u128);
 
-/// The [`Identity`] of what `handle` holds.
+/// The [`Identity`] of what `handle` holds: on a volume without 128-bit identifiers, as FAT and
+/// exFAT, by the 64-bit index, which holds there while the file is open or stays at its name.
 pub(super) fn identity_of(
     handle: std::os::windows::io::BorrowedHandle<'_>,
 ) -> io::Result<Identity> {
@@ -365,10 +428,26 @@ pub(super) fn identity_of(
         )
     };
     if read == 0 {
-        return Err(io::Error::last_os_error());
+        return index_of(handle);
     }
     let id = u128::from_le_bytes(information.FileId.Identifier);
     Ok((information.VolumeSerialNumber, id))
+}
+
+/// The serial number of the volume and the index on it of what `handle` holds.
+fn index_of(handle: std::os::windows::io::BorrowedHandle<'_>) -> io::Result<Identity> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is valid; the call fills it.
+    let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: a live handle and a struct that lives for the call.
+    if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &raw mut information) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let index =
+        u128::from(information.nFileIndexHigh) << 32 | u128::from(information.nFileIndexLow);
+    Ok((u64::from(information.dwVolumeSerialNumber), index))
 }
 
 /// Whether the volume of `handle` keeps access lists and labels: NTFS and ReFS do; FAT and exFAT
@@ -495,40 +574,23 @@ pub(crate) fn on_local_drive(path: &Path) -> bool {
     let Ok(full) = std::path::absolute(path) else {
         return false;
     };
-    let mut parts = full.components();
-    let letter = match parts.next() {
-        Some(Component::Prefix(prefix)) => match prefix.kind() {
-            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter,
-            _ => return false,
-        },
-        _ => return false,
-    };
+    // Told before anything is looked up at the path, which on a share would reach the network. A
+    // letter with no root after it, as in `\\?\C:`, names the volume's device.
+    let rooted = full.components().nth(1) == Some(Component::RootDir);
+    if !rooted || !drive_letter(&full).is_some_and(local) {
+        return false;
+    }
     // No Win32 name holds a `?`: `\??\` begins an NT path, which opens as it is, a share
     // included. A `:` names a stream of a file, or a device as in `LPT1:x`.
-    if parts.any(|part| {
+    if full.components().any(|part| {
         matches!(part, Component::Normal(name)
             if device_name(name) || name.to_string_lossy().contains(['?', '*', ':']))
     }) {
         return false;
     }
-    // Where it really lies, through a junction or a link above it, such as one to a share.
-    let letter = match real_location(path)
-        .as_ref()
-        .and_then(|real| real.components().next())
-    {
-        Some(Component::Prefix(prefix)) => match prefix.kind() {
-            Prefix::Disk(real) | Prefix::VerbatimDisk(real) => real,
-            _ => return false,
-        },
-        _ => letter,
-    };
-    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
-    // SAFETY: a NUL-terminated root path that lives for the call.
-    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
-    matches!(
-        kind,
-        DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_CDROM | DRIVE_RAMDISK
-    )
+    // Where it really lies, through a junction or a link, such as one to a share; a link that
+    // cannot be followed tells nothing.
+    real_location(path).is_some_and(|real| drive_letter(&real).is_some_and(local))
 }
 
 /// The Startup folders, whose items the shell opens at each logon: the user's beneath %APPDATA%
@@ -568,6 +630,8 @@ fn configured_startup_folders() -> Result<Vec<PathBuf>, ()> {
     ]
     .into_iter()
     .filter_map(|(root, value)| registry_text(root, key, value).transpose())
+    // An empty value names no folder.
+    .filter(|text| !text.as_ref().is_ok_and(|text| text.is_empty()))
     .map(|text| text.map(PathBuf::from))
     .collect()
 }
@@ -613,32 +677,67 @@ fn registry_text(
     }
 }
 
-/// Whether `path` lies in one of `folders`, each where it really is: links and short names
-/// resolved from the nearest folder of each that exists, letters compared without case. A folder
-/// that cannot be told where it lies counts as holding it.
+/// Whether `path`, on a local drive, lies in one of `folders`: by the names as they are written,
+/// and where each really is, links and short names resolved from the nearest folder of each that
+/// exists; letters compared without case. A folder on a share, on a drive mapped to one or on a
+/// drive that is away holds nothing on a local drive, and is told by its name alone, so that no
+/// share is asked. A folder whose name cannot be made whole counts as holding the path.
 fn in_any_of(path: &Path, folders: &[PathBuf]) -> bool {
-    let Some(real) = real_location(path) else {
-        return false;
+    let named = std::path::absolute(path).ok().map(|path| spelled(&path));
+    let real = real_location(path).map(|path| spelled(&path));
+    let within = |folder: &Path| {
+        let folder = spelled(folder);
+        [&named, &real]
+            .into_iter()
+            .flatten()
+            .any(|path| path.starts_with(&folder))
     };
-    let real = PathBuf::from(real.to_string_lossy().to_lowercase());
     folders.iter().any(|folder| {
-        real_location(folder)
-            .is_none_or(|folder| real.starts_with(folder.to_string_lossy().to_lowercase()))
+        let Ok(full) = std::path::absolute(folder) else {
+            return true;
+        };
+        within(&full)
+            || (drive_letter(&full).is_some_and(local)
+                && real_location(&full).is_some_and(|folder| within(&folder)))
     })
 }
 
-/// Where `path` really lies: its nearest folder that exists, resolved, and the rest of it after.
+/// `path` to compare: in lower case, and without the `\\?\` that begins the paths Windows gives.
+fn spelled(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy().to_lowercase();
+    PathBuf::from(
+        text.strip_prefix(r"\\?\")
+            .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+            .unwrap_or(&text),
+    )
+}
+
+/// Where `path` really lies: its nearest part that is there, resolved, and the rest of it after.
+/// `None` where that part does not open, as a link to what is not there or may not be reached,
+/// whose own place says nothing of where it leads.
 fn real_location(path: &Path) -> Option<PathBuf> {
     let full = std::path::absolute(path).ok()?;
-    full.ancestors().find_map(|folder| {
-        let real = std::fs::canonicalize(folder).ok()?;
-        let rest = full.strip_prefix(folder).ok()?;
-        Some(if rest.as_os_str().is_empty() {
-            real
-        } else {
-            real.join(rest)
-        })
+    let there = full.ancestors().find(|part| {
+        !std::fs::symlink_metadata(part).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    })?;
+    let real = resolved(there)?;
+    let rest = full.strip_prefix(there).ok()?;
+    Some(if rest.as_os_str().is_empty() {
+        real
+    } else {
+        real.join(rest)
     })
+}
+
+/// What is at `path`, through every link, by the path Windows gives its handle ([`final_path`]).
+fn resolved(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let held = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .ok()?;
+    final_path(&held.into()).map(|units| PathBuf::from(OsString::from_wide(&units)))
 }
 
 /// Whether `name` is a name Windows gives to a device, with or without an extension: CON, PRN,
@@ -688,9 +787,35 @@ mod tests {
             "/??/UNC/attacker.example/share/x.txt",
             r"C:\x\x.cmd:stream.txt",
             r"C:\x\LPT1:x.txt",
+            r"\\?\C:",
         ] {
             assert!(!on_local_drive(Path::new(remote)), "{remote}");
         }
+    }
+
+    /// A path through a link that cannot be followed is told as no local one: where it leads is not
+    /// known. Once what it leads to is there, it is.
+    #[test]
+    fn a_link_that_leads_nowhere_is_not_told() {
+        let root = crate::fixture_root("dead-link");
+        let (link, gone) = (root.join("link"), root.join("gone"));
+        // A junction, which needs no privilege, unlike a symbolic link.
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &gone])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let paths = [link.clone(), link.join("a.txt"), link.join("b").join("c")];
+        assert_eq!(
+            paths.each_ref().map(|path| on_local_drive(path)),
+            [false; 3]
+        );
+        assert!(on_local_drive(&root.join("new").join("a.txt")));
+        std::fs::create_dir(&gone).unwrap();
+        assert_eq!(paths.each_ref().map(|path| on_local_drive(path)), [true; 3]);
+        std::fs::remove_dir(&link).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A folder in a Startup folder is told by where it really lies.
@@ -709,7 +834,48 @@ mod tests {
         ));
         assert!(!in_any_of(&root.join("Other").join("a"), &folders));
         assert!(!in_any_of(&root.join("Startup-old").join("a"), &folders));
+        // A folder redirected to a share or to a drive that is away holds nothing here, and is
+        // told by its name; one with no name to tell counts as holding everything.
+        let away = (b'A'..=b'Z').rev().find(|&letter| !local(letter)).unwrap();
+        let away = PathBuf::from(format!(r"{}:\Startup", char::from(away)));
+        let share = PathBuf::from(r"\\server.example\profiles\Startup");
+        for gone in [away, share] {
+            assert!(!in_any_of(&root.join("a"), std::slice::from_ref(&gone)));
+            assert!(in_any_of(&gone.join("A.cmd"), std::slice::from_ref(&gone)));
+        }
+        assert!(in_any_of(&root.join("a"), &[PathBuf::new()]));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A volume whose path Windows gives only by its device gets the letter that leads to that
+    /// device, not to one whose name begins like it; the device of the system drive is found.
+    #[test]
+    fn a_device_path_gets_its_letter() {
+        let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+        let devices = |letter: u8| match letter {
+            b'C' => Some(units(r"\Device\HarddiskVolume3")),
+            b'R' => Some(units(r"\Device\ImDisk1")),
+            b'S' => Some(units(r"\Device\ImDisk10")),
+            _ => None,
+        };
+        let path = |text: &str| lettered(&units(text), devices);
+        assert_eq!(path(r"\Device\ImDisk1\a\b"), Some(units(r"\\?\R:\a\b")));
+        assert_eq!(path(r"\Device\ImDisk10\"), Some(units(r"\\?\S:\")));
+        for other in [
+            r"\Device\ImDisk2\a",
+            r"\Device\Mup\server\share\a",
+            r"\Device\ImDisk1",
+        ] {
+            assert_eq!(path(other), None, "{other}");
+        }
+        let handle = open_folder(
+            &wide_path(&std::env::temp_dir()).unwrap(),
+            FILE_LIST_DIRECTORY,
+        )
+        .unwrap();
+        let by_device = lettered(&path_by(&handle, VOLUME_NAME_NT).unwrap(), device_of);
+        assert_eq!(by_device, path_by(&handle, VOLUME_NAME_DOS));
+        assert_eq!(by_device, final_path(&handle));
     }
 
     /// A folder made is new, this user's alone and labelled low; a second at the same path is
