@@ -373,7 +373,7 @@ impl HiddenTerminal {
                 if cancelled(lease) {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
-                match self.read_unit(unit) {
+                match console_unit(self.input.as_raw_handle(), unit) {
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                         if first && interruptible {
                             return Err(error);
@@ -390,30 +390,6 @@ impl HiddenTerminal {
                 }
             }
         })
-    }
-
-    /// Reads one UTF-16 unit into `unit`; `false` when the console gave none.
-    fn read_unit(&mut self, unit: &mut u16) -> io::Result<bool> {
-        let mut read = 0;
-        // SAFETY: ReadConsoleW writes at most one unit, into `unit`, which lives for the call.
-        let done = unsafe {
-            ReadConsoleW(
-                self.input.as_raw_handle(),
-                ptr::from_mut(unit).cast(),
-                1,
-                &mut read,
-                ptr::null(),
-            )
-        };
-        if done == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // A Ctrl+Break, which stays a signal, ends a read with nothing and this error.
-        // SAFETY: reads this thread's last error, which ReadConsoleW set.
-        if read == 0 && unsafe { GetLastError() } == ERROR_OPERATION_ABORTED {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        Ok(read == 1)
     }
 
     /// Whether a key that types a character waits, or comes within `wait`; other input, such as
@@ -740,6 +716,24 @@ fn looks_within(
     }
 }
 
+/// Reads one UTF-16 unit of the console `input` into `unit`; `false` when it gave none, and
+/// `Interrupted` where a Ctrl+C or Ctrl+Break ended the read.
+pub(super) fn console_unit(input: HANDLE, unit: &mut u16) -> io::Result<bool> {
+    let mut read = 0;
+    // SAFETY: ReadConsoleW writes at most one unit, into `unit`, which lives for the call.
+    let done =
+        unsafe { ReadConsoleW(input, ptr::from_mut(unit).cast(), 1, &mut read, ptr::null()) };
+    if done == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // A read that a signal of the console ends gives nothing and this error.
+    // SAFETY: reads this thread's last error, which ReadConsoleW set.
+    if read == 0 && unsafe { GetLastError() } == ERROR_OPERATION_ABORTED {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Ok(read == 1)
+}
+
 /// How many input records wait in the console's queue; none where it does not tell.
 fn records_waiting(input: HANDLE) -> u32 {
     let mut count = 0;
@@ -1051,6 +1045,14 @@ fn mode_back() -> bool {
         SCREEN_MODE.store(0, Ordering::Release);
     }
     back
+}
+
+/// The number under which the inventory lists the handle the session `id` writes to; `None` where
+/// it is not up.
+pub(crate) fn screen_channel(id: usize) -> Option<i32> {
+    let output = SCREEN_OUTPUT.load(Ordering::Acquire);
+    (SCREEN_OWNER.load(Ordering::Acquire) == id && !output.is_null())
+        .then(|| i32::try_from(output.addr()).unwrap_or(i32::MAX))
 }
 
 /// Closes the handle of the session `id`, in the turn of the writes, where it is still that
@@ -1468,13 +1470,13 @@ pub(crate) fn terminal_size() -> Option<(u16, u16)> {
 }
 
 /// A standard handle of this process, which it keeps open; a missing one is no console.
-fn standard(which: STD_HANDLE) -> HANDLE {
+pub(super) fn standard(which: STD_HANDLE) -> HANDLE {
     // SAFETY: GetStdHandle takes an integer and returns a handle or an invalid one.
     unsafe { GetStdHandle(which) }
 }
 
 /// The mode of the console behind `handle`, or `None` when it is no console.
-fn mode(handle: HANDLE) -> Option<CONSOLE_MODE> {
+pub(super) fn mode(handle: HANDLE) -> Option<CONSOLE_MODE> {
     let mut mode = 0;
     // SAFETY: writes the mode into `mode`, and fails when the handle is no console.
     (unsafe { GetConsoleMode(handle, &mut mode) } != 0).then_some(mode)

@@ -142,12 +142,12 @@ pub(crate) use unix::{
 };
 #[cfg(unix)]
 pub(crate) use unix::{
-    HiddenTerminal, QuietTerminal, SavedTerminal, StackThread, WorkerProcess, close_inherited,
-    core_dumps_off, detach_from_terminal, error_on_terminal, handlers_done, input_bytes,
-    keeping_errno, leads_session, leave_terminal, open_channels, output_on_screen,
-    restore_input_finally, restore_input_on_signal, run_on_stack, screen_abort, screen_close,
-    screen_mode_back, screen_open, screen_prepare, screen_text, screen_write, spawn_on_stack,
-    starts_clean, terminal_size, worker_streams, write_secret,
+    HiddenTerminal, InputSource, QuietTerminal, SavedTerminal, StackThread, WorkerProcess,
+    close_inherited, core_dumps_off, detach_from_terminal, error_on_terminal, handlers_done,
+    input_bytes, keeping_errno, leads_session, leave_terminal, open_channels, output_on_screen,
+    restore_input_finally, restore_input_on_signal, run_on_stack, screen_abort, screen_channel,
+    screen_close, screen_mode_back, screen_open, screen_prepare, screen_text, screen_write,
+    spawn_on_stack, starts_clean, terminal_size, worker_streams, write_secret,
 };
 #[cfg(unix)]
 pub(crate) use unix::{
@@ -165,12 +165,12 @@ pub(crate) use unsupported::{
 pub(crate) use windows::{Awake, exclude_from_capture};
 #[cfg(windows)]
 pub(crate) use windows::{
-    ConsoleModes, HiddenTerminal, QuietTerminal, SavedTerminal, StackThread, WorkerProcess,
-    console_acts_on_sequences, detach_from_terminal, enter, evidence, handlers_done, input_bytes,
-    keeping_errno, leave_terminal, open_channels, output_on_screen, restore_input_finally,
-    restore_input_on_signal, run_on_stack, screen_close, screen_mode_back, screen_open,
-    screen_prepare, screen_text, screen_write, sequences_back, spawn_on_stack, starts_clean,
-    terminal_size, worker_streams, write_secret,
+    ConsoleModes, HiddenTerminal, InputSource, QuietTerminal, SavedTerminal, StackThread,
+    WorkerProcess, console_acts_on_sequences, detach_from_terminal, enter, evidence, handlers_done,
+    input_bytes, keeping_errno, leave_terminal, open_channels, output_on_screen,
+    restore_input_finally, restore_input_on_signal, run_on_stack, screen_channel, screen_close,
+    screen_mode_back, screen_open, screen_prepare, screen_text, screen_write, sequences_back,
+    spawn_on_stack, starts_clean, terminal_size, worker_streams, write_secret,
 };
 #[cfg(windows)]
 pub(crate) use windows::{

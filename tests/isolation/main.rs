@@ -105,9 +105,15 @@ fn main() {
         #[cfg(windows)]
         Ok("console-modes") => console::console_modes_role(),
         #[cfg(windows)]
+        Ok("console-whole") => console::console_whole_role(),
+        #[cfg(windows)]
         Ok("console-closing") => console::console_closing_role(),
         #[cfg(windows)]
         Ok("console-unlockable") => console::console_unlockable_role(),
+        #[cfg(any(unix, windows))]
+        Ok(role @ (whole_input::PIPE | whole_input::FILE | whole_input::EMPTY)) => {
+            whole_input::role(role);
+        }
         #[cfg(unix)]
         Ok(role @ ("stop-signals" | "stop-waiter" | "stop-blocked")) => stopping::role(role),
         #[cfg(unix)]
@@ -158,6 +164,8 @@ fn main() {
         Ok("screen-lent") => screen::screen_lent_role(),
         #[cfg(target_os = "linux")]
         Ok("screen-prepared") => screen::screen_prepared_role(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Ok(role) if screen::CHANNELS.contains(&role) => screen::screen_channel_role(role),
         #[cfg(target_os = "linux")]
         Ok("screen-up") => giving_way::screen_up_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -376,6 +384,21 @@ fn roles_of_0_5_0() {
     run(
         "the console's modes come back after control sequences, a hidden echo and an exit",
         console::the_modes_of_a_console_come_back,
+    );
+    #[cfg(any(unix, windows))]
+    run(
+        "a stop ends a reading of the whole input, which goes on after it",
+        whole_input::a_stop_ends_a_reading_which_goes_on_after,
+    );
+    #[cfg(any(unix, windows))]
+    run(
+        "a file and an empty input are read whole to their end",
+        whole_input::a_file_and_an_empty_input_are_read_to_their_end,
+    );
+    #[cfg(windows)]
+    run(
+        "a console is read whole as UTF-8, and Ctrl+C ends the reading",
+        console::a_console_is_read_whole,
     );
     #[cfg(windows)]
     run(
@@ -668,6 +691,11 @@ fn started_and_terminal_checks() {
     run(
         "a screen up gives way to isolation, which reaches the whole process",
         giving_way::a_screen_up_gives_way_to_isolation,
+    );
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    run(
+        "a screen up through isolation tells the number the inventory lists it under",
+        screen::a_screen_up_tells_its_channel,
     );
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     run(
@@ -1381,6 +1409,8 @@ mod suspending;
 #[cfg(unix)]
 mod terminal;
 
+#[cfg(any(unix, windows))]
+mod whole_input;
 #[cfg(any(unix, windows))]
 mod window;
 #[cfg(windows)]

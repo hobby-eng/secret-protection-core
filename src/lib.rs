@@ -47,8 +47,8 @@ pub use files::{
 };
 #[cfg(any(unix, windows))]
 pub use input::{
-    ControlKeys, CtrlC, HiddenEcho, HiddenInput, LineEnd, Reading, TerminalState, read_hidden_line,
-    read_hidden_line_with, read_secret_line, read_secret_line_with,
+    ControlKeys, CtrlC, HiddenEcho, HiddenInput, LineEnd, Reading, StandardInput, TerminalState,
+    read_hidden_line, read_hidden_line_with, read_secret_line, read_secret_line_with,
 };
 pub use input::{Keystroke, KeystrokeBytes, SecretLine};
 pub use memory::{UnlockedCounts, available_memory, lockable_bytes, unlocked_counts};

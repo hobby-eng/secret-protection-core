@@ -94,7 +94,6 @@ struct Link {
     #[cfg(target_os = "linux")]
     starter: ThreadId,
     /// The session's descriptor, by its number in the thread's table, and its node.
-    #[cfg(target_os = "linux")]
     output: libc::c_int,
     #[cfg(target_os = "linux")]
     own: Node,
@@ -360,7 +359,7 @@ fn start_thread(id: usize, start: Start) -> Result<Link, Refused> {
             not(target_os = "linux"),
             expect(
                 unused_variables,
-                reason = "the descriptor is held for isolation on Linux"
+                reason = "the node is looked at as isolation takes the descriptor, on Linux"
             )
         )]
         Ok((output, own)) => Ok(Link {
@@ -369,7 +368,6 @@ fn start_thread(id: usize, start: Start) -> Result<Link, Refused> {
             thread: handle.thread().id(),
             #[cfg(target_os = "linux")]
             starter: std::thread::current().id(),
-            #[cfg(target_os = "linux")]
             output,
             #[cfg(target_os = "linux")]
             own,
@@ -827,6 +825,18 @@ fn wait_writable(
         return Err(io::Error::last_os_error());
     }
     Ok(ready > 0)
+}
+
+/// The number of the descriptor the session `id` writes through, the same while isolation is
+/// entered and after it, as the descriptor only changes hands; `None` where it is not up.
+pub(crate) fn screen_channel(id: usize) -> Option<i32> {
+    let slot = LINK.lock().unwrap_or_else(PoisonError::into_inner);
+    let session = slot.as_ref().filter(|session| session.owner() == id)?;
+    Some(match session {
+        Session::Thread(link) => link.output,
+        #[cfg(target_os = "linux")]
+        Session::Held(held) => held.output.as_raw_fd(),
+    })
 }
 
 /// Nothing to put back on Unix.

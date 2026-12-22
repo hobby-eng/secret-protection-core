@@ -1,0 +1,56 @@
+//! [`StandardInput`]: standard input for a reader of a whole secret, with no buffer in between.
+
+use std::fmt;
+use std::io;
+
+/// Standard input with no buffer, for [`crate::Secret::read_from`] or a program's own bounded
+/// reader: `std::io::stdin()` keeps a copy of what it reads that nothing wipes. It holds a copy of
+/// the descriptor or handle, taken once, and reads straight into the caller's buffer.
+///
+/// A read waits for input and ends with an error of the kind `Other` once a stop signal is
+/// recorded ([`crate::stop_signal`]) or Ctrl+Z asks the program to stop
+/// ([`crate::suspend_requested`]), before the read or while it waits: `Interrupted`, which the
+/// readers of the standard library repeat, would go round for ever. Nothing is lost by it: after
+/// [`crate::forget_cancel`] or [`crate::suspend_now`] the next read goes on. It should be the only
+/// reader of the input: where another takes what it saw, it waits for the next byte with no look
+/// at the signals. On Unix an input set not to wait gives `WouldBlock` at once.
+///
+/// A terminal is read as it is set, by lines that it shows: [`crate::read_hidden_line`] hides one.
+/// A Windows console gives UTF-16, which comes as UTF-8, a character at a time; the bytes of one
+/// that the caller's buffer has no room for wait here and are wiped, as is the stack it passed
+/// through, and a line that begins with Ctrl+Z ends the input. A pipe whose writer has closed it
+/// has ended.
+pub struct StandardInput {
+    source: crate::os::InputSource,
+}
+
+impl StandardInput {
+    /// Takes a copy of standard input as it is now; an error where the program was started with it
+    /// closed. On Windows no standard input reads as an empty one.
+    pub fn open() -> io::Result<Self> {
+        crate::os::InputSource::open().map(|source| Self { source })
+    }
+
+    /// The number under which [`crate::open_channels`] lists the copy, to name among the expected
+    /// channels of [`crate::OpenChannels::only`]; `None` on Windows without a standard input.
+    pub fn channel(&self) -> Option<i32> {
+        self.source.channel()
+    }
+}
+
+impl io::Read for StandardInput {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let stopped = || crate::stop_signal().is_some() || crate::suspend_requested();
+        (self.source.read(buffer, stopped)?)
+            .ok_or_else(|| io::Error::other("a stop signal ended the reading of standard input"))
+    }
+}
+
+impl fmt::Debug for StandardInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StandardInput")
+    }
+}

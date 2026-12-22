@@ -19,6 +19,7 @@ use super::{Access, Pages, Region};
 mod child;
 pub(super) mod forks;
 mod inherited;
+mod input;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod relay;
 mod screen;
@@ -29,12 +30,13 @@ mod test_support;
 mod worker;
 
 pub(crate) use inherited::close_inherited;
+pub(crate) use input::InputSource;
 #[cfg(test)]
 pub(crate) use screen::PAUSE;
 #[cfg(target_os = "linux")]
 pub(crate) use screen::{Resume, screen_pause};
 pub(crate) use screen::{
-    error_on_terminal, keeping_errno, output_on_screen, screen_abort, screen_close,
+    error_on_terminal, keeping_errno, output_on_screen, screen_abort, screen_channel, screen_close,
     screen_mode_back, screen_open, screen_prepare, screen_text, screen_write,
 };
 pub(crate) use signals::{
@@ -1165,14 +1167,7 @@ pub(crate) fn write_secret(descriptor: libc::c_int, text: &str) -> io::Result<()
 /// that points standard input elsewhere meanwhile changes neither. Where the check cannot tell, it
 /// refuses.
 pub(crate) fn input_bytes() -> io::Result<impl FnMut(&mut u8) -> io::Result<bool>> {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    // SAFETY: F_DUPFD_CLOEXEC takes a descriptor and a number and makes a new descriptor.
-    let copy = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_DUPFD_CLOEXEC, 3) };
-    if copy < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the descriptor just made, which nothing else holds.
-    let copy = unsafe { OwnedFd::from_raw_fd(copy) };
+    let copy = input::standard_input_copy()?;
     refuse_a_terminal(copy.as_raw_fd())?;
     Ok(move |byte: &mut u8| read_input_byte(copy.as_raw_fd(), byte))
 }

@@ -380,6 +380,90 @@ pub(crate) fn screen_prepared_role() {
     assert!(!shown.contains("after the way out"), "{shown:?}");
 }
 
+/// The roles of [`a_screen_up_tells_its_channel`]: a screen on a copy of the prepared descriptor,
+/// and one that opens the terminal itself.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) const CHANNELS: [&str; 2] = ["screen-channel-prepared", "screen-channel-opened"];
+
+/// Starts each of [`CHANNELS`] and expects it to end well.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn a_screen_up_tells_its_channel() {
+    for role in CHANNELS {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .env(crate::ROLE, role)
+            .env("TERM", "xterm")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        crate::support::role_ended(role, output.status, &output.stderr);
+    }
+}
+
+/// A screen up as the process isolates itself is in the inventory under the number it tells, the
+/// same before and after, and nothing else is new there; without that number it is what the check
+/// names. The screen still writes, and once left it is in the inventory no more.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn screen_channel_role(role: &str) {
+    use secret_protection_core::{ChannelKind, OpenChannels, open_channels};
+    let Some((controller, terminal)) = pseudo_terminal() else {
+        crate::support::skip_role_off_ci("no pseudo-terminal");
+    };
+    // SAFETY: dup and dup2 take integers; the descriptors are this process's.
+    let saved_error = unsafe {
+        let saved = libc::dup(2);
+        assert!(saved >= 0);
+        assert_eq!(libc::dup2(terminal.as_raw_fd(), 2), 2);
+        OwnedFd::from_raw_fd(saved)
+    };
+    let look = || {
+        let mut open = open_channels().unwrap();
+        // A build measured for coverage maps its profile file shared.
+        (open.shared_mappings).retain(|map| !cfg!(coverage) || !map.name.ends_with(".profraw"));
+        open
+    };
+    let numbers = |open: &OpenChannels| -> Vec<i32> {
+        (open.channels.iter()).map(|c| c.descriptor).collect()
+    };
+    let mut own = numbers(&look());
+    let steps = || -> std::io::Result<_> {
+        if role == CHANNELS[0] {
+            own.extend(PrivateScreen::prepare()?);
+        }
+        let screen = PrivateScreen::enter()?;
+        let before = screen.channel();
+        let isolation = protect::Isolation::enter();
+        let after = screen.channel();
+        screen.write("words after")?;
+        let up = look();
+        screen.leave()?;
+        Ok((before, isolation, after, up, look(), own))
+    };
+    let done = steps().map_err(|error| error.to_string());
+    // SAFETY: dup2 takes integers; standard error comes back for the checks below.
+    unsafe { libc::dup2(saved_error.as_raw_fd(), 2) };
+    let shown = shown(&controller);
+    let (before, isolation, after, up, left, own) = done.unwrap();
+    assert!(isolation.whole_process, "{isolation:?}");
+    let number = before.unwrap();
+    assert_eq!(after, before);
+    assert!(!own.contains(&number), "{number} of {own:?}");
+    let unnamed = up.clone().only(&own).unwrap_err();
+    assert_eq!(numbers(&unnamed), [number], "{up:?}");
+    assert_eq!(unnamed.channels[0].writable, Some(true));
+    assert!(
+        matches!(
+            unnamed.channels[0].kind,
+            ChannelKind::Terminal | ChannelKind::Device
+        ),
+        "{unnamed:?}"
+    );
+    assert_eq!(up.only(&[&own[..], &[number]].concat()), Ok(()));
+    assert_eq!(left.only(&own), Ok(()));
+    assert!(shown.contains("words after"), "{shown:?}");
+}
+
 /// The numbers of this process's threads.
 #[cfg(target_os = "linux")]
 pub(crate) fn threads() -> Vec<String> {

@@ -13,10 +13,10 @@ use std::time::{Duration, Instant};
 use std::{mem, ptr};
 
 use secret_protection_core::{
-    ControlSequences, CtrlC, Guarantee, HiddenEcho, HiddenInput, LineEnd, PrivateScreen,
-    SecretLine, StopHandling, StopSignal, StrictError, TerminalState, on_stop_signal,
-    read_hidden_line, repeated_stop_signal, restore_terminal_before_exit, stop_signal, strict,
-    write_secret_to_stderr,
+    ControlSequences, CtrlC, Guarantee, HiddenEcho, HiddenInput, LineEnd, PrivateScreen, Secret,
+    SecretLine, StandardInput, StopHandling, StopSignal, StrictError, TerminalState,
+    on_stop_signal, read_hidden_line, repeated_stop_signal, restore_terminal_before_exit,
+    stop_signal, strict, write_secret_to_stderr,
 };
 use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
@@ -166,7 +166,11 @@ pub(crate) fn console_keys_role() {
     screen
         .write(&format!("{}\u{1f512}", "s".repeat(255)))
         .unwrap();
+    // The handle it writes through is in the inventory under the number it tells, while it is up.
+    let number = screen.channel().unwrap();
+    assert!(listed(number), "{number}");
     screen.leave().unwrap();
+    assert!(!listed(number), "{number}");
     assert_eq!(mode(), before);
     // In strict work the writers and the look at the keys waiting copy what they hold only into the
     // work's own locked stack: they work there, the look at an opening included.
@@ -455,6 +459,44 @@ fn in_a_small_working_set() -> bool {
     }
 }
 
+/// Lines typed on a console come whole to a reader of the whole input, until one begins with
+/// Ctrl+Z, and a Ctrl+C ends a reading in the middle of a line.
+pub(crate) fn a_console_is_read_whole() {
+    let mut console = OnConsole::start("console-whole");
+    console.type_after("[break]", "abc\x03");
+    console.type_after("[whole]", "z\u{e4}\u{1f600} \x1a\rsecond\r\x1a rest\r");
+    console.type_after("[after]", "third\r");
+    let (code, shown) = console.end();
+    assert_eq!(code, 0, "the role failed; the console showed:\n{shown}");
+}
+
+/// The `console-whole` role, on the pseudo console its parent made.
+pub(crate) fn console_whole_role() {
+    take_the_console();
+    StopHandling::new().unblock_signals().install().unwrap();
+    let mut input = StandardInput::open().unwrap();
+    let number = input.channel().unwrap();
+    assert!(listed(number), "{number}");
+    write_secret_to_stderr("[break]").unwrap();
+    let error = input.read(&mut [0; 64]).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::Other, "{error}");
+    assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
+    secret_protection_core::forget_cancel();
+    write_secret_to_stderr("[whole]").unwrap();
+    // A byte at a time, then by a reader of a secret: a character is given in parts.
+    let mut first = [0; 4];
+    for byte in &mut first {
+        assert_eq!(input.read(std::slice::from_mut(byte)).unwrap(), 1);
+    }
+    assert_eq!(&first, b"z\xc3\xa4\xf0");
+    let rest = Secret::read_from(&mut input, 64, &[]).unwrap();
+    assert_eq!(rest.as_bytes(), b"\x9f\x98\x80 \x1a\r\nsecond\r\n");
+    write_secret_to_stderr("[after]").unwrap();
+    let mut after = [0; 7];
+    input.read_exact(&mut after).unwrap();
+    assert_eq!(&after, b"third\r\n");
+}
+
 /// The console's modes come back after each way this crate switches them.
 pub(crate) fn the_modes_of_a_console_come_back() {
     let (code, shown) = OnConsole::start("console-modes").end();
@@ -545,6 +587,12 @@ fn open_console(name: &str) -> HANDLE {
     };
     assert_ne!(handle, INVALID_HANDLE_VALUE, "no console {name:?}");
     handle
+}
+
+/// Whether the inventory of this process's channels holds the handle `number` tells.
+fn listed(number: i32) -> bool {
+    let open = secret_protection_core::open_channels().unwrap();
+    (open.channels.iter()).any(|channel| channel.descriptor == number)
 }
 
 /// Makes the console this process is attached to its standard input, output and error, whatever

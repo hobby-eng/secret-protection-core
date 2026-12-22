@@ -2,7 +2,8 @@
 //! The GUI sees each key event. Its toolkit and the application control any copies they retain.
 //! On a terminal, [`read_hidden_line`] reads the keys into a line without showing them, and
 //! [`HiddenInput`] switches the terminal for a program that edits its line itself;
-//! [`read_secret_line`] reads a line of a script's standard input.
+//! [`read_secret_line`] reads a line of a script's standard input, and [`StandardInput`] gives all
+//! of it to a reader, with no buffer in between.
 
 #[cfg(any(unix, windows))]
 use std::io;
@@ -17,6 +18,8 @@ mod hidden;
 mod piped;
 #[cfg(any(unix, windows))]
 mod state;
+#[cfg(any(unix, windows))]
+mod whole;
 
 #[cfg(any(unix, windows))]
 pub use hidden::{CtrlC, HiddenInput};
@@ -26,6 +29,8 @@ pub(crate) use piped::{DROPPED_BYTES, line_of};
 pub use piped::{read_secret_line, read_secret_line_with};
 #[cfg(any(unix, windows))]
 pub use state::{HiddenEcho, TerminalState};
+#[cfg(any(unix, windows))]
+pub use whole::StandardInput;
 
 /// The sizes a reading of a secret works with: the stack it wipes below itself after it, the
 /// margin that wiping leaves above the stack's end, and the most bytes it drops; and what a

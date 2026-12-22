@@ -337,7 +337,7 @@ impl HiddenTerminal {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
                 // Waits of 100 ms, so that a handler on another thread ends the reading soon.
-                match wait_readable(input, Some(Duration::from_millis(100)), &blocked)? {
+                match wait_readable(input, Some(Duration::from_millis(100)), Some(&blocked))? {
                     Waited::Key => {}
                     Waited::Signal if cancelled() || (first && interruptible) => {
                         return Err(io::ErrorKind::Interrupted.into());
@@ -383,7 +383,7 @@ impl HiddenTerminal {
             let waited = wait_readable(
                 self.input,
                 Some(left.min(Duration::from_millis(100))),
-                &blocked,
+                Some(&blocked),
             )?;
             drop(blocked);
             match waited {
@@ -604,23 +604,22 @@ impl Busy {
 }
 
 /// What a wait for a key ended with.
-enum Waited {
+pub(super) enum Waited {
     Key,
     Signal,
     Time,
 }
 
 /// Waits until `input` has a key to read, or `left` runs out where there is one, with the signals
-/// that `blocked` found unblocked for the wait alone, as pselect does it at once.
-fn wait_readable(
+/// that `blocked` found unblocked for the wait alone, as pselect does it at once; without it the
+/// thread's signals are as they are.
+pub(super) fn wait_readable(
     input: RawFd,
     left: Option<Duration>,
-    blocked: &SignalsBlocked,
+    blocked: Option<&SignalsBlocked>,
 ) -> io::Result<Waited> {
     if usize::try_from(input).is_ok_and(|index| index >= libc::FD_SETSIZE) || input < 0 {
-        return Err(io::Error::other(
-            "the terminal's descriptor is beyond pselect's reach",
-        ));
+        return Err(io::Error::other("the descriptor is beyond pselect's reach"));
     }
     #[allow(
         clippy::unnecessary_fallible_conversions,
@@ -633,6 +632,7 @@ fn wait_readable(
     let timeout = timeout
         .as_ref()
         .map_or(std::ptr::null(), std::ptr::from_ref);
+    let mask = blocked.map_or(std::ptr::null(), |blocked| &raw const blocked.before);
     // SAFETY: an all-zero fd_set is valid and FD_ZERO clears it again; the descriptor is below
     // FD_SETSIZE (above); pselect reads and writes the set and reads the timeout and the mask,
     // which live for the call.
@@ -646,7 +646,7 @@ fn wait_readable(
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             timeout,
-            &raw const blocked.before,
+            mask,
         )
     };
     match ready {
@@ -1435,7 +1435,7 @@ pub(super) fn within_reach(descriptor: RawFd) -> io::Result<()> {
     } else {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "the terminal's descriptor is beyond pselect's reach (FD_SETSIZE); nothing was done",
+            "the descriptor is beyond pselect's reach (FD_SETSIZE); nothing was done",
         ))
     }
 }

@@ -14,6 +14,7 @@ mod capture;
 mod census;
 mod console;
 mod folder;
+mod input;
 mod memory;
 mod place;
 mod session;
@@ -92,10 +93,11 @@ pub(crate) use census::{close_inherited, open_channels};
 pub(crate) use console::{
     ConsoleModes, HiddenTerminal, QuietTerminal, SavedTerminal, console_acts_on_sequences,
     handlers_done, input_bytes, keeping_errno, output_on_screen, restore_input_finally,
-    restore_on_signal as restore_input_on_signal, screen_close, screen_mode_back, screen_open,
-    screen_prepare, screen_text, screen_write, sequences_back, terminal_size,
+    restore_on_signal as restore_input_on_signal, screen_channel, screen_close, screen_mode_back,
+    screen_open, screen_prepare, screen_text, screen_write, sequences_back, terminal_size,
 };
 pub(crate) use folder::{Folder, path_place, private_file, private_folder, wide_path};
+pub(crate) use input::InputSource;
 pub(crate) use memory::memory_figures;
 pub(crate) use place::{Left, MadeAs, Place, Staged, Within, remove_reserved, still_at};
 pub(crate) use signals::{handle_stop_signals, on_stop_signal, pass_stop_signals_to};

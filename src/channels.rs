@@ -72,7 +72,9 @@ impl OpenChannels {
     /// open no new channel itself. Else what was unexpected, with `complete` as found. Numbers
     /// only, of one moment and, on Linux, of the calling thread's table: check an expected
     /// descriptor by its purpose, and trust the peer of every endpoint kept, as a Unix socket can
-    /// still receive a descriptor after the check.
+    /// still receive a descriptor after the check. What this crate holds for the program counts
+    /// too: `PrivateScreen::channel`, `StandardInput::channel`, [`crate::Worker::channels`] and
+    /// [`crate::KeepAwake::channel`] tell its numbers.
     ///
     /// Windows shares some memory with each process by itself, which this refuses: take an
     /// inventory first in `main`, and leave the mappings it lists out of the later one.

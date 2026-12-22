@@ -120,12 +120,22 @@ pub struct PrivateScreen {
 impl PrivateScreen {
     /// Opens standard error's terminal again, without waiting, for the screens entered later, as
     /// after isolation, which refuses the open; Unix only, `None` elsewhere. Call it before
-    /// isolation and name the descriptor among the program's open channels. Refused where standard
-    /// error is no terminal, or one that opens neither by a name of its own nor, as the controlling
-    /// terminal, through `/dev/tty`. Only the thread that prepared it uses it: a second call there
-    /// returns it, elsewhere it is refused.
+    /// isolation and name the descriptor among the program's open channels; a screen that is up has
+    /// one more, [`PrivateScreen::channel`]. Refused where standard error is no terminal, or one
+    /// that opens neither by a name of its own nor, as the controlling terminal, through
+    /// `/dev/tty`. Only the thread that prepared it uses it: a second call there returns it,
+    /// elsewhere it is refused.
     pub fn prepare() -> io::Result<Option<i32>> {
         crate::os::screen_prepare()
+    }
+
+    /// The number under which [`crate::open_channels`] lists what this screen writes through, for a
+    /// program that checks its channels while the screen is up ([`crate::OpenChannels::only`]): a
+    /// descriptor, or on Windows a handle, of the screen's own, beside the one
+    /// [`PrivateScreen::prepare`] opened. It stays the same through isolation. `None` once the
+    /// screen is no longer up.
+    pub fn channel(&self) -> Option<i32> {
+        crate::os::screen_channel(self.id)
     }
 
     /// Enters the private screen. Refuses where standard error is no terminal, on Unix where
