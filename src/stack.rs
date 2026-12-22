@@ -218,10 +218,10 @@ steps! {
 /// thread's stack below the caller's frame, where `work` and what it called kept their locals,
 /// also when `work` panics, as the panic is caught and resumed after the clearing, and zeroes the
 /// registers a call may change, but AArch64's x18. What `work` captures and returns leaves no second
-/// copy in this call's frames; what the caller's own frames hold of it stays, so capture secrets by
-/// reference. Best effort: heap copies and other threads' stacks stay as they are. It stays above
-/// the stack's end, as
-/// [`clear_stack_bytes`] does; more in docs/API.md.
+/// copy in this call's frames in an optimized build; without optimization the compiler copies a
+/// value captured by move between them, and those copies stay, as does what the caller's own frames
+/// hold, so capture secrets by reference. Best effort: heap copies and other threads' stacks stay
+/// as they are. It stays above the stack's end, as [`clear_stack_bytes`] does; more in docs/API.md.
 /// [`with_cleared_stack_steps`] with [`Step4K`], [`CLEARING_CUSHION_BYTES`] and
 /// [`STACK_END_MARGIN_BYTES`].
 #[inline(never)]
