@@ -604,7 +604,6 @@ impl Place {
         name: &OsStr,
     ) -> io::Result<Given> {
         let to = c_name(name)?;
-        let made = made_as(staged, file)?;
         let given = match link_new(staged.holder.as_raw_fd(), &staged.name, self.dir(), &to) {
             Ok(()) => Given::Linked,
             Err(error) if no_hard_links(&error) => {
@@ -613,7 +612,7 @@ impl Place {
             }
             Err(error) => return Err(between_folders(error)),
         };
-        Ok(self.checked(&to, made, given))
+        Ok(self.checked(&to, made_as(staged, file), given))
     }
 
     /// Gives the staged folder the name `name` in the place by a rename from where it is staged,
@@ -623,11 +622,8 @@ impl Place {
         let to = c_name(name)?;
         // Held over the rename: an open volume may number again what nothing holds.
         let held = open_at(staged.holder.as_raw_fd(), &staged.name, LOOK)?;
-        let made = made_as(staged, &held)?;
         self.rename_new(staged, &to, true)?;
-        let given = self.checked(&to, made, Given::Renamed);
-        drop(held);
-        Ok(given)
+        Ok(self.checked(&to, made_as(staged, &held), Given::Renamed))
     }
 
     /// Renames what is staged, a `folder` or a file, to `to` in the place, refused where that is
@@ -692,9 +688,9 @@ impl Place {
     /// `given` where the name `to` leads to `identity`, else `Replaced`: the name leads to
     /// something else, as when someone who may change the place's entries moved what was named
     /// and put something else there, or the look failed, gone or refused, and what was named may
-    /// still lie there.
-    fn checked(&self, to: &CStr, identity: Identity, given: Given) -> Given {
-        match still(self.dir(), to, Some(identity)) {
+    /// still lie there. The `identity` is read once the name is given ([`made_as`]).
+    fn checked(&self, to: &CStr, identity: io::Result<Identity>, given: Given) -> Given {
+        match identity.and_then(|identity| still(self.dir(), to, Some(identity))) {
             Ok(_) => given,
             Err(_) => Given::Replaced,
         }
@@ -733,8 +729,8 @@ impl Place {
     }
 }
 
-/// What was staged as `staged`: as it was made, or on an open volume, which may have numbered it
-/// again since, as `held`, a handle of it, tells now.
+/// What was staged as `staged`: as it was made, or on an open volume, which may number it again as
+/// it is written and as it is renamed, as `held`, a handle of it, tells now.
 fn made_as(staged: &Staged, held: &File) -> io::Result<Identity> {
     match staged.identity {
         Some(made) => Ok(made),
@@ -845,7 +841,7 @@ mod tests {
         // Something else at a name is told as replaced.
         let other = c_name(OsStr::new("export")).unwrap();
         assert!(matches!(
-            place.checked(&other, (0, 0), Given::Renamed),
+            place.checked(&other, Ok((0, 0)), Given::Renamed),
             Given::Replaced
         ));
         drop(place);

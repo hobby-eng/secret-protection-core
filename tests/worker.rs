@@ -366,6 +366,8 @@ fn main() {
         ))]
         Ok("without-null") => return linux::without_null(),
         Ok("unserved") => return unserved(),
+        #[cfg(windows)]
+        Ok("channels") => return channels_told(),
         #[cfg(unix)]
         Ok("pipes-control") => {
             let pipes = answer(b"pipes before main");
@@ -1026,7 +1028,22 @@ fn unknown(open: &secret_protection_core::OpenChannels) -> String {
 /// numbers and what was open before the start, before a call and while one waits for the worker's
 /// answer, where Windows answers no question about its pipe. Without them it names them all.
 fn the_channels_to_a_worker_are_told() {
+    #[cfg(windows)]
+    windows::without_inherited_handles("channels");
+    #[cfg(not(windows))]
+    channels_told();
+}
+
+/// [`the_channels_to_a_worker_are_told`] in this process; on Windows the `channels` role.
+fn channels_told() {
     use secret_protection_core::{ChannelKind, open_channels};
+    #[cfg(windows)]
+    {
+        use secret_protection_core::{Keep, close_inherited};
+        // SAFETY: the role's first step: nothing in the process owns an inherited handle.
+        let kept = unsafe { close_inherited(Keep::Nothing) };
+        assert_eq!(kept, Ok(Vec::new()));
+    }
     // The first start opens what this process keeps for the next ones too.
     assert!(Worker::start(Options::new(), &[]).unwrap().end());
     let before: Vec<i32> = (open_channels().unwrap().channels.iter())

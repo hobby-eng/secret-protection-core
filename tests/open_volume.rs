@@ -143,6 +143,33 @@ fn a_reserved_file_is_filled_or_removed() {
     assert_eq!(scratch.names(), ["one", "words.txt"]);
 }
 
+/// A save there knows its file by the number that its handle and its name both tell once it is
+/// renamed, whatever number it had before.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a volume without access rights"]
+fn a_renamed_file_has_one_number() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new("numbers");
+    for words in [WORDS, b""] {
+        let staged = scratch.0.join(".staging-0123456789abcdef");
+        let mut file = fs::File::create_new(&staged).unwrap();
+        file.write_all(words).unwrap();
+        file.sync_all().unwrap();
+        let before = file.metadata().unwrap().ino();
+        let named = scratch.0.join("words.txt");
+        fs::rename(&staged, &named).unwrap();
+        let held = file.metadata().unwrap().ino();
+        let found = fs::symlink_metadata(&named).unwrap().ino();
+        println!(
+            "{} bytes: {before}, renamed {held}, by its name {found}",
+            words.len()
+        );
+        assert_eq!(held, found);
+        fs::remove_file(&named).unwrap();
+    }
+}
+
 /// The volume is a local drive with a letter on Windows, and a folder granted for writing there
 /// says that it is not this user's alone.
 #[test]

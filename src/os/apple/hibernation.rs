@@ -98,7 +98,9 @@ struct Object {
 
 impl Object {
     fn new(calls: &Calls, object: *const c_void) -> Option<Self> {
-        (!object.is_null()).then_some(Self {
+        // Made only for an object: one of nothing would be released on its drop, and CFRelease ends
+        // the process there.
+        (!object.is_null()).then(|| Self {
             object,
             release: calls.release,
         })
@@ -127,7 +129,7 @@ impl<'a> Entry<'a> {
         }
         // SAFETY: 0 names the default port, and the path is NUL-terminated and lives for the call.
         let entry = unsafe { (calls.entry_from_path)(0, path.as_ptr()) };
-        (entry != 0).then_some(Self { calls, entry })
+        (entry != 0).then(|| Self { calls, entry })
     }
 
     fn property(&self, name: &CStr) -> Option<Object> {
@@ -169,5 +171,20 @@ pub(super) fn mode_set() -> Result<Option<i64>, SwapError> {
         Ok(Some(value))
     } else {
         Err(SwapError::Unreadable)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A property the entry does not have, as `Hibernate Mode` on a Mac without that setting, is
+    /// none, and nothing is released for it.
+    #[test]
+    fn a_property_not_there_is_none() {
+        let calls = calls().unwrap();
+        let root = Entry::power_root(calls).unwrap();
+        assert!(root.property(c"No Such Property").is_none());
+        assert!(root.property(ALWAYS).is_some());
     }
 }

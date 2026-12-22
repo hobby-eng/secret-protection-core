@@ -40,6 +40,17 @@ pub(super) fn a_new_thread_opens() -> String {
     opened
 }
 
+/// Runs the check of a worker's channels in a process of its own that has closed the handles it
+/// inherited: a runner passes on pipes that it reads from, about which Windows answers nothing
+/// meanwhile, and an inventory with one of them is not whole.
+pub(super) fn without_inherited_handles(role: &str) {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(super::ROLE, role)
+        .output()
+        .unwrap();
+    super::support::role_ended(role, output.status, &output.stderr);
+}
+
 /// What Windows tells of `handle`, for one whose kind an inventory could not tell: each answer as
 /// it comes, on a thread of its own, as a question about a file in use may wait for its end.
 pub(super) fn told_of(handle: i32) -> String {

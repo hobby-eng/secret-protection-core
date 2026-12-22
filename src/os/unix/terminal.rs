@@ -216,7 +216,7 @@ impl HiddenTerminal {
         let mut original = match settings(input) {
             Ok(original) => original,
             Err(error) => {
-                SWITCHED.store(false, Ordering::SeqCst);
+                unclaim();
                 return Err(error);
             }
         };
@@ -2087,10 +2087,18 @@ mod tests {
         let (_controller, terminal) = pseudo_terminal();
         let descriptor = terminal.as_raw_fd();
         let before = settings(descriptor)?;
-        let restored = |start: &std::sync::Barrier, round: usize| {
+        // How long each takes by itself: the restores come at every point of it, however slow the
+        // system's calls are, as under a tracer.
+        let begun = Instant::now();
+        let mut alone = holding_the_slot(descriptor)?;
+        let opening = begun.elapsed();
+        alone.restore()?;
+        let ending = begun.elapsed() - opening;
+        let restored = |start: &std::sync::Barrier, wait: Duration| {
             let mark = HANDLER.cancelled.load(Ordering::SeqCst);
             start.wait();
-            for _ in 0..round * 20 {
+            let begun = Instant::now();
+            while begun.elapsed() < wait {
                 std::hint::spin_loop();
             }
             restore_on_signal();
@@ -2099,10 +2107,11 @@ mod tests {
         };
         let mut late = 0;
         for round in 0..400 {
+            let point = |whole: Duration| whole * (round % 100) / 100;
             let mut hidden = holding_the_slot(descriptor)?;
             let start = std::sync::Barrier::new(2);
             std::thread::scope(|scope| {
-                let other = scope.spawn(|| restored(&start, round % 100));
+                let other = scope.spawn(|| restored(&start, point(ending)));
                 start.wait();
                 let ended = hidden.restore();
                 assert!(other.join().unwrap().0, "round {round}: hidden at the end");
@@ -2110,7 +2119,7 @@ mod tests {
             })?;
             let start = std::sync::Barrier::new(2);
             std::thread::scope(|scope| {
-                let other = scope.spawn(|| restored(&start, round % 100));
+                let other = scope.spawn(|| restored(&start, point(opening)));
                 start.wait();
                 let opened = HiddenTerminal::on(descriptor, None, CtrlC::Signal);
                 let (shown, claimed) = other.join().unwrap();
