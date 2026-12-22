@@ -37529,5 +37529,457 @@
       "verificationCommit": "3e129d57a9a5d2c80c61a5101a3fc93597c9db20",
       "evidence": "Found at docs/API.md:33. src/os/windows.rs:53,279. Fixed in `3e129d5`: docs/API.md names Windows 10 version 1703 and Windows Server 2016 as the least. Verified there: CI run 50960123884 and the review of the fixes."
     }
+  ],
+  "developmentReviews": [
+    {
+      "id": "R3",
+      "date": "2026-12-22",
+      "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578",
+      "summary": "A review of the changes made after the release, on the working tree over this commit",
+      "findings": [
+        {
+          "id": "R3-API001",
+          "title": "On Windows the inventory of open channels was never complete while a worker lived",
+          "severity": "high",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["cebe290a146d779255812b5bf0ee1545bd4a7c44"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "The census knows the crate's own handle to a worker's process, whose rights do not let its number be asked, and tells it as `Other`; `Worker::channels` names it. `the_channels_to_a_worker_are_told` compares with an inventory taken before the start."
+        },
+        {
+          "id": "R3-SEC001",
+          "title": "hibernation_possible brought in powrprof.dll, which Windows may look for beside the program",
+          "severity": "high",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["cebe290a146d779255812b5bf0ee1545bd4a7c44"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "`NtPowerInformation` of ntdll answers instead. `imports_come_from_the_system` covers the imports."
+        },
+        {
+          "id": "R3-SEC002",
+          "title": "path_place told a link it could not follow as a local drive",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["315c9322ca0b395946c05065f42eb9a89625e031"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "Only a name at which nothing is goes on to its parent; any other failure is `Elsewhere`. `a_link_that_leads_nowhere_is_not_told`."
+        },
+        {
+          "id": "R3-SEC003",
+          "title": "The end of ControlSequences could switch the sequences off under a private screen whose handle was opened apart",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["5286be132c217023b24e7b8365fe5bba156a1eb4"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "`one_buffer` tells two handles to one screen buffer by a mode switched for a moment. The `console-modes` role."
+        },
+        {
+          "id": "R3-DOC001",
+          "title": "The texts said that SaveOptions checks where a path lies",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["315c9322ca0b395946c05065f42eb9a89625e031"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "They name `WritableFolder` alone and ask for `path_place` before a save."
+        },
+        {
+          "id": "R3-FUN001",
+          "title": "On macOS hibernation_possible said no until the first sleep after a start",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["cebe290a146d779255812b5bf0ee1545bd4a7c44"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "It reads the setting itself, `Hibernate Mode` of the power management's root, through IOKit. A test compares it with `pmset -g`."
+        },
+        {
+          "id": "R3-API002",
+          "title": "On Linux Worker::channels left out the worker's pidfd",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["cebe290a146d779255812b5bf0ee1545bd4a7c44"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "It is listed until the `Worker` is dropped. The same test as R3-API001."
+        },
+        {
+          "id": "R3-API003",
+          "title": "SaveOptions::try_folder said yes where the save was then refused",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["315c9322ca0b395946c05065f42eb9a89625e031"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "It saves an empty file under a name of its own and removes it. The tests in src/files/options.rs and tests/open_volume.rs."
+        },
+        {
+          "id": "R3-API004",
+          "title": "make_folders with stage_beside failed in every ordinary folder",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["315c9322ca0b395946c05065f42eb9a89625e031"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "It passes on `allow_open_volume` alone. A test in src/files/options.rs with a parent of mode 0755."
+        },
+        {
+          "id": "R3-FUN002",
+          "title": "After restore_terminal_before_exit on Windows, HiddenEcho and ControlSequences still opened",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["5286be132c217023b24e7b8365fe5bba156a1eb4"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "Both look at the seal. The `console-modes` role."
+        },
+        {
+          "id": "R3-SEC004",
+          "title": "path_place told \\\\?\\C:, the raw volume, as a local drive",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["315c9322ca0b395946c05065f42eb9a89625e031"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "A root must follow the drive. A case in the test of refused paths."
+        },
+        {
+          "id": "R3-FUN003",
+          "title": "restore_terminal_before_exit answered Ok on Unix where the echo did not come back",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["5286be132c217023b24e7b8365fe5bba156a1eb4"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "It reads the settings back and answers an error. `the_last_pass_puts_back_what_a_late_switch_hid`."
+        },
+        {
+          "id": "R3-FUN004",
+          "title": "detach_from_terminal called twice on one command made every start fail",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["5286be132c217023b24e7b8365fe5bba156a1eb4"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "A child that already leads its session goes on. A test in src/session.rs calls it twice."
+        },
+        {
+          "id": "R3-DOC002",
+          "title": "The texts said that nothing is looked up on the network, though a link to a share is followed",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["315c9322ca0b395946c05065f42eb9a89625e031"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "docs/API.md and docs/TECHNICAL.md say what is followed."
+        },
+        {
+          "id": "R3-DOC003",
+          "title": "terminal_acts_on_sequences was said to be undone by a later ControlSequences",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["5286be132c217023b24e7b8365fe5bba156a1eb4"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "The rustdoc and docs/API.md say that it leaves the mode on."
+        },
+        {
+          "id": "R3-DOC004",
+          "title": "A new test stood between another test and its comment",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["cebe290a146d779255812b5bf0ee1545bd4a7c44"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "Moved."
+        },
+        {
+          "id": "R3-DOC005",
+          "title": "No text said that a ProtectedThread cannot be joined on its own thread",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["cebe290a146d779255812b5bf0ee1545bd4a7c44"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "The rustdoc and docs/API.md say so."
+        },
+        {
+          "id": "R3-DOC006",
+          "title": "The paragraph on restore_terminal_on_signal described an earlier behaviour and left out poll",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["5286be132c217023b24e7b8365fe5bba156a1eb4"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "Corrected in docs/API.md and in the code's comment."
+        },
+        {
+          "id": "R3-DOC007",
+          "title": "The texts said that a folder open to others stays refused on a volume that keeps rights",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["315c9322ca0b395946c05065f42eb9a89625e031"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "They say that such a volume is treated as without the option."
+        },
+        {
+          "id": "R3-DOC008",
+          "title": "No text said that a Ctrl+C without a handler leaves the echo off under HiddenEcho",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["5286be132c217023b24e7b8365fe5bba156a1eb4"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "The rustdoc and docs/API.md ask for `StopHandling` first."
+        },
+        {
+          "id": "R3-DOC009",
+          "title": "Two limits were stated too narrowly: the name of a failed rename, and how long the answer on hibernation holds",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["315c9322ca0b395946c05065f42eb9a89625e031", "cebe290a146d779255812b5bf0ee1545bd4a7c44"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "Both are stated in the rustdoc and docs/API.md."
+        },
+        {
+          "id": "R3-BLD001",
+          "title": "No Windows test used ControlSequences, HiddenEcho or restore_terminal_before_exit, and none filled a reserved file after isolation",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["315c9322ca0b395946c05065f42eb9a89625e031", "5286be132c217023b24e7b8365fe5bba156a1eb4"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "The roles `console-modes` and `reserved-file`."
+        },
+        {
+          "id": "R3-SEC005",
+          "title": "with_cleared_stack and with_cleared_stack_steps left a second copy of what the work captured by value and of its result on the stack",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "af9e0ff975ef77ed27289a7ed5a8be26241ce498"
+          },
+          "fixCommits": ["cebe290a146d779255812b5bf0ee1545bd4a7c44"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "Both wait in slots that are wiped after the clearing; the thread of a protected stack on Windows does the same. `a_result_stays_in_no_frame_of_the_clearing`, `captures_stay_in_no_frame_of_the_clearing` and two checks of the WebAssembly bench."
+        },
+        {
+          "id": "R3-SEC006",
+          "title": "On Unix an abort without a panic left a private screen up with its secret",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "af9e0ff975ef77ed27289a7ed5a8be26241ce498"
+          },
+          "fixCommits": ["f86a658609d6f08ce92acbfc5c9aa3d9cf463578"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "SIGABRT's handler leaves the screen, in `f86a658`. The `aborting` roles."
+        },
+        {
+          "id": "R3-FUN005",
+          "title": "On Unix a Ctrl+C at the moment a hidden reading switched the terminal could leave the echo off",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "af9e0ff975ef77ed27289a7ed5a8be26241ce498"
+          },
+          "fixCommits": ["5286be132c217023b24e7b8365fe5bba156a1eb4"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "A handler that comes meanwhile sets the settings too, and the switch looks again after it. The race tests in src/os/unix/terminal.rs."
+        },
+        {
+          "id": "R3-FUN006",
+          "title": "On Windows a writable folder and a save failed on a disk without a volume name, and a writable folder failed where the Startup folder lies on a share",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "af9e0ff975ef77ed27289a7ed5a8be26241ce498"
+          },
+          "fixCommits": ["315c9322ca0b395946c05065f42eb9a89625e031"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "The path comes from the NT device name, and such a Startup folder is compared by its name. Unit tests in src/os/windows/folder.rs."
+        },
+        {
+          "id": "R3-FUN007",
+          "title": "restart_without_swap put the whole command line into the user's journal and dropped the group's memory limit",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "af9e0ff975ef77ed27289a7ed5a8be26241ce498"
+          },
+          "fixCommits": ["cebe290a146d779255812b5bf0ee1545bd4a7c44"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "The scope has a description of its own, and a limited group is refused with `MemoryLimited`. Tests in src/swap.rs."
+        },
+        {
+          "id": "R3-FUN008",
+          "title": "On a Mac whose power management keeps no hibernation mode hibernation_possible ended the program",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["17cc8cb9466f2d48d7f96752333219902af1fed3"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "The null that macOS answers is looked at before it is wrapped. `hibernation_is_read_where_the_system_tells` on the native runs."
+        },
+        {
+          "id": "R3-FUN009",
+          "title": "On FAT32 on macOS a save told a file it had published whole as Replaced",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["17cc8cb9466f2d48d7f96752333219902af1fed3"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "The file's number is read through the handle held once the name is given, as the volume changes it at a rename. `a_renamed_file_has_one_number` and the saves in tests/open_volume.rs."
+        },
+        {
+          "id": "R3-FUN010",
+          "title": "On macOS a Ctrl+Z between two readings could stop the program with the terminal hidden, under Suspend::RequestWhileHidden",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["a5a3f3136d0370b0ee023305cd7d4e91316d14a4"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "The switch waits until no stop is under way: macOS marks a process stopped before it holds its threads. `a_stopped_process_is_marked` and the isolation check that sends the signal while the terminal is switched."
+        },
+        {
+          "id": "R3-FUN011",
+          "title": "On a virtual Mac on Apple silicon hibernation_possible answered Unreadable",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["a5a3f3136d0370b0ee023305cd7d4e91316d14a4"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "Its kernel is built without hibernation and has no such setting, which answers false. The same test as R3-FUN008."
+        },
+        {
+          "id": "R3-DOC010",
+          "title": "The rustdoc of SaveOptions linked WritableFolder, which iOS lacks",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["fdb208c56c403c6d4cdd45c4ddb00ec8038c6a38"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "Named without a link. The documentation of every target is built with warnings as errors."
+        },
+        {
+          "id": "R3-DOC011",
+          "title": "No text said that Windows shares writable memory with a process from its start, which OpenChannels::only refuses",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "f86a658609d6f08ce92acbfc5c9aa3d9cf463578"
+          },
+          "fixCommits": ["a5a3f3136d0370b0ee023305cd7d4e91316d14a4"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "The rustdoc and docs/API.md ask for an inventory first in `main`. `the_channels_to_a_worker_are_told` compares with one."
+        },
+        {
+          "id": "R3-FUN012",
+          "title": "On Windows WritableFolder::create failed on FAT32 with \"The parameter is incorrect\", though the texts give it a folder there that is not private",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R3",
+            "commit": "af9e0ff975ef77ed27289a7ed5a8be26241ce498"
+          },
+          "fixCommits": ["b4642863cbb6256b8eec68bc21883adbee43019d"],
+          "verificationCommit": "b4642863cbb6256b8eec68bc21883adbee43019d",
+          "evidence": "Whether a handle holds a folder is asked through `GetFileInformationByHandle`, as Microsoft's FAT driver answers no `FileAttributeTagInfo`. tests/open_volume.rs on a FAT32 volume on Windows."
+        }
+      ]
+    }
   ]
 }
