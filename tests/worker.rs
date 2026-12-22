@@ -1008,6 +1008,19 @@ fn a_worker_starts_no_worker() {
     );
 }
 
+/// What the system tells of the entries of `open` whose kind the inventory could not tell.
+fn unknown(open: &secret_protection_core::OpenChannels) -> String {
+    let unknown = (open.channels.iter())
+        .filter(|channel| channel.kind == secret_protection_core::ChannelKind::Unknown);
+    #[cfg(windows)]
+    return unknown
+        .map(|channel| windows::told_of(channel.descriptor))
+        .collect::<Vec<_>>()
+        .join("; ");
+    #[cfg(not(windows))]
+    format!("{} unknown", unknown.count())
+}
+
 /// What this process holds of a worker is in the inventory under the numbers the worker tells, of
 /// a kind that is told, and nothing else is new there: [`OpenChannels::only`] passes with those
 /// numbers and what was open before the start, before a call and while one waits for the worker's
@@ -1038,7 +1051,11 @@ fn the_channels_to_a_worker_are_told() {
         let left: Vec<i32> = left.channels.iter().map(|c| c.descriptor).collect();
         assert_eq!(left, numbers, "{open:?}");
         let expected = [&before[..], &numbers[..]].concat();
-        assert!(open.clone().only(&expected).is_ok(), "{open:?}");
+        assert!(
+            open.clone().only(&expected).is_ok(),
+            "{open:?} {}",
+            unknown(&open)
+        );
     };
     told();
     std::thread::scope(|scope| {

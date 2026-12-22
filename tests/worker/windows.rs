@@ -40,6 +40,64 @@ pub(super) fn a_new_thread_opens() -> String {
     opened
 }
 
+/// What Windows tells of `handle`, for one whose kind an inventory could not tell: each answer as
+/// it comes, on a thread of its own, as a question about a file in use may wait for its end.
+pub(super) fn told_of(handle: i32) -> String {
+    use windows_sys::Wdk::Foundation::NtQueryObject;
+    use windows_sys::Win32::Storage::FileSystem::GetFileType;
+    use windows_sys::Win32::System::Pipes::GetNamedPipeInfo;
+    use windows_sys::Win32::System::Threading::{GetProcessId, GetProcessIdOfThread};
+    /// The text NtQueryObject begins its answer with, for the type (2) and the name (1).
+    fn text(handle: HANDLE, class: i32) -> String {
+        let mut buffer = [0_u64; 128];
+        // SAFETY: writes at most the buffer's length into it; the UNICODE_STRING it begins with
+        // points at text in the same buffer.
+        unsafe {
+            let status = NtQueryObject(
+                handle,
+                class,
+                buffer.as_mut_ptr().cast(),
+                size_of::<[u64; 128]>() as u32,
+                ptr::null_mut(),
+            );
+            if status < 0 {
+                return format!("{status:#x}");
+            }
+            let bytes = buffer.as_ptr().cast::<u16>().read();
+            let text = buffer.as_ptr().cast::<*const u16>().add(1).read();
+            if text.is_null() {
+                return "none".to_owned();
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(text, usize::from(bytes / 2)))
+        }
+    }
+    let (answer, answers) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let handle: HANDLE = ptr::without_provenance_mut(handle.cast_unsigned() as usize);
+        let _ = answer.send(format!("handle {handle:?}, type {}", text(handle, 2)));
+        // SAFETY: each asks about a handle of this process and writes into this frame alone.
+        unsafe {
+            let ids = (GetProcessId(handle), GetProcessIdOfThread(handle));
+            let _ = answer.send(format!("of process {ids:?}"));
+            let mut basic = [0_u32; 14];
+            let status = NtQueryObject(handle, 0, basic.as_mut_ptr().cast(), 56, ptr::null_mut());
+            let _ = answer.send(format!("rights {:#x} ({status:#x})", basic[1]));
+            let file = GetFileType(handle);
+            let _ = answer.send(format!("file type {file}, error {}", GetLastError()));
+            let mut flags = 0;
+            let none = ptr::null_mut();
+            let pipe = GetNamedPipeInfo(handle, &mut flags, none, none, none);
+            let _ = answer.send(format!("pipe {pipe}, error {}", GetLastError()));
+        }
+        let _ = answer.send(format!("name {}", text(handle, 1)));
+    });
+    let mut told = Vec::new();
+    while let Ok(next) = answers.recv_timeout(std::time::Duration::from_secs(1)) {
+        told.push(next);
+    }
+    told.join(", ")
+}
+
 pub(super) fn token_metadata() -> String {
     let mut primary: HANDLE = ptr::null_mut();
     let mut effective: HANDLE = ptr::null_mut();

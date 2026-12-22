@@ -88,9 +88,12 @@ fn ended_on_a_terminal(role: &str) -> Option<(ExitStatus, String)> {
     // SAFETY: tcflow takes integers; output goes on for the controller to read.
     unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOON) };
     seen.push_str(&shown(&controller));
+    // PENDIN and FLUSHO are the terminal's own state: macOS sets PENDIN when line editing comes
+    // back on.
+    let settings_only = !(libc::PENDIN | libc::FLUSHO);
     assert_eq!(
-        (after.c_lflag, after.c_iflag),
-        (original.c_lflag, original.c_iflag),
+        (after.c_lflag & settings_only, after.c_iflag),
+        (original.c_lflag & settings_only, original.c_iflag),
         "{role} {seen:?}"
     );
     Some((status, seen))

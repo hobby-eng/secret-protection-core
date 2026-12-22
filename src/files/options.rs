@@ -71,8 +71,8 @@ impl SaveOptions {
 
     /// Stages beside the name, under a name of its own (`.staging-` and 16 digits), rather than in
     /// a private folder of the save: no name moves between folders then, which a Landlock layer of
-    /// ABI 1 (Linux 5.13 to 5.18) refuses even beneath a [`crate::WritableFolder`]. Only in a folder
-    /// that is this user's alone, mode 0700, as a [`crate::WritableFolder`] and what is made
+    /// ABI 1 (Linux 5.13 to 5.18) refuses even beneath a `WritableFolder`. Only in a folder
+    /// that is this user's alone, mode 0700, as a `WritableFolder` and what is made
     /// private beneath it are, or on a volume [`SaveOptions::allow_open_volume`] allows:
     /// `PermissionDenied` elsewhere. Windows stages in a private folder all the same.
     pub const fn stage_beside(mut self) -> Self {

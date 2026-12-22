@@ -275,6 +275,21 @@ jobs:
             codesign --sign - --force --options runtime,library "$binary"
             SECRET_PROTECTION_CORE_TEST_HARDENED=1 "$binary"
           done
+      # A test program that crashes leaves the number of a signal in the log and nothing else: the
+      # system's own report names the thread and the calls it was in.
+      - name: Show what crashed (macOS)
+        if: failure() && runner.os == 'macOS'
+        run: |
+          sleep 15
+          python3 - <<'EOF'
+          import glob, json, os
+          for path in glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/*.ips")):
+              body = json.loads(open(path).read().split("\n", 1)[1])
+              print(body.get("procName"), body.get("exception"), body.get("termination"), body.get("asi"))
+              images = body["usedImages"]
+              for frame in body["threads"][body["faultingThread"]]["frames"]:
+                  print("  ", images[frame["imageIndex"]].get("name"), frame.get("symbol"), frame["imageOffset"])
+          EOF
 
   # The WebAssembly build has no test runner: wasm/ builds a module of checks, which Node runs.
   # Heap buffers, input encoding, and Unsupported from everything that needs processes, stacks or
