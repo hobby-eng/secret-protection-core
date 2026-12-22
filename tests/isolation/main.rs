@@ -178,6 +178,8 @@ fn main() {
         Ok("screen-up") => giving_way::screen_up_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("screen-controlling") => screen::screen_controlling_role(),
+        #[cfg(unix)]
+        Ok(role) if role.starts_with(aborting::ROLES) => aborting::screen_abort_role(role),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("terminal-leader") => leaving::terminal_leader_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -637,6 +639,11 @@ fn started_and_terminal_checks() {
     run(
         "a build that aborts on a panic puts the terminal back and leaves the screen",
         screen::a_build_that_aborts_on_a_panic_puts_the_terminal_back,
+    );
+    #[cfg(unix)]
+    run(
+        "an abort that is no panic leaves the private screen before the process ends",
+        aborting::an_abort_leaves_the_private_screen,
     );
     #[cfg(target_os = "linux")]
     run(
@@ -1326,6 +1333,8 @@ fn cannot_be_read_from_outside(pid: u32) {
     let _ = pid;
 }
 
+#[cfg(unix)]
+mod aborting;
 #[cfg(any(windows, target_os = "macos"))]
 mod capture;
 #[cfg(windows)]

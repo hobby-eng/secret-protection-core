@@ -35,9 +35,14 @@ static NEXT: AtomicUsize = AtomicUsize::new(1);
 /// finds the clearing out and writes none.
 static LEAVING: Mutex<()> = Mutex::new(());
 
-/// Set in [`STATE`] once the panic hook of a build that aborts begins, and never cleared: in the
-/// word every entry and every write looks at, so that from then on no session goes up, no write is
-/// taken but the hook's clearing, and no screen is entered until the process ends.
+/// The last session whose clearing went out whole, for the handler of SIGABRT, which may come
+/// between the clearing and the session's end.
+static LEFT: AtomicUsize = AtomicUsize::new(0);
+
+/// Set in [`STATE`] once the panic hook of a build that aborts, or the handler of SIGABRT, begins,
+/// and never cleared: in the word every entry and every write looks at, so that from then on no
+/// session goes up, no write is taken but a clearing, and no screen is entered until the process
+/// ends.
 const SEALED: usize = 1 << (usize::BITS - 1);
 
 /// The process that entered the private screen: a child of `fork` shares the terminal and copies
@@ -64,21 +69,21 @@ fn phase_of(id: usize) -> Option<usize> {
     phase_in(STATE.load(Ordering::SeqCst), id)
 }
 
-/// Whether the session `id` takes writes: up, this process's, no handler stopped it and no panic
-/// hook sealed it.
+/// Whether the session `id` takes writes: up, this process's, no handler stopped it and
+/// nothing sealed it.
 fn takes_writes(id: usize) -> bool {
     let now = STATE.load(Ordering::SeqCst);
     now & SEALED == 0 && phase_in(now, id) == Some(UP)
 }
 
-/// Whether the panic hook has sealed the screen, after which no hidden reading opens either.
+/// Whether the screen is sealed as the process ends, after which no hidden reading opens either.
 pub(crate) fn sealed() -> bool {
     STATE.load(Ordering::SeqCst) & SEALED != 0
 }
 
-/// The refusal of a hidden reading once the panic hook has sealed the screen.
+/// The refusal of a hidden reading once the screen is sealed.
 pub(crate) fn ending_input() -> io::Error {
-    io::Error::other("the process is ending after a panic: no hidden reading opens")
+    io::Error::other("the process is ending: no hidden reading opens")
 }
 
 /// Moves the session `id` from `from`, any phase where `None`, on to `phase`, where it is still
@@ -137,9 +142,7 @@ impl PrivateScreen {
                 "the terminal is dumb: it has no alternate screen to switch to",
             ));
         }
-        let ending = || {
-            io::Error::other("the process is ending after a panic: no private screen is entered")
-        };
+        let ending = || io::Error::other("the process is ending: no private screen is entered");
         // Never 0, below the seal once shifted, and never again: refused once they run out, as
         // a 32-bit system's do after about 2^29 screens.
         let Ok(id) = NEXT.try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
@@ -288,8 +291,11 @@ fn leave(id: usize, deadline: Option<Instant>) -> io::Result<()> {
         // is out, marked cleared there, so that a refused mode below, or a leave whose wait timed
         // out after its write, never writes it again.
         let uncleared = move || phase_of(id).is_some_and(|phase| phase != CLEARED);
-        let wrote =
-            crate::os::screen_write(LEAVE, uncleared, move || move_on(id, CLEARED), deadline);
+        let cleared = move || {
+            LEFT.store(id, Ordering::SeqCst);
+            move_on(id, CLEARED);
+        };
+        let wrote = crate::os::screen_write(LEAVE, uncleared, cleared, deadline);
         // A clearing another leave wrote meanwhile, as a hook's whose wait timed out, counts.
         if wrote.is_err() && phase_of(id) != Some(CLEARED) {
             return wrote;
@@ -399,6 +405,27 @@ pub(crate) fn restore_on_abort() {
     });
 }
 
+/// What the handler of SIGABRT does before the process ends, as no drop runs after it: the screen
+/// sealed, the terminal put back, the screen's writes stopped, then the screen left, within a
+/// second; a clearing the terminal did not take by then is not tried again. A child of `fork`
+/// leaves its parent's screen up. No lock and no allocation.
+#[cfg(unix)]
+pub(crate) fn leave_on_abort() {
+    let session = STATE.fetch_or(SEALED, Ordering::SeqCst) & !SEALED;
+    restore_terminal_on_signal();
+    // None, or one still being entered, which can no longer go up: nothing written to leave.
+    if session == 0
+        || session & 3 == ENTERING
+        || ENTERED_BY.load(Ordering::SeqCst) != std::process::id()
+    {
+        return;
+    }
+    let id = session >> 2;
+    if crate::os::screen_abort(id, LEAVE, || LEFT.load(Ordering::SeqCst) == id) {
+        move_on(id, CLEARED);
+    }
+}
+
 /// What the panic hook of a build that aborts does: the screen sealed, the terminal put back, the
 /// screen's writes stopped, then the screen left by `deadline`.
 fn abort_cleanup(deadline: Instant) -> io::Result<()> {
@@ -492,6 +519,86 @@ mod tests {
             "{shown_by_the_hook:?}"
         );
         assert!(shown.is_empty(), "{shown:?}");
+    }
+
+    /// The handler of SIGABRT waits for a write that already looked at its session, whose text
+    /// would otherwise show on the main screen: the clearing comes after it, and nothing after the
+    /// clearing, the guard's own leave included. Run in a process of its own, standard error a
+    /// terminal.
+    #[cfg(unix)]
+    #[test]
+    fn an_aborts_clearing_comes_after_an_admitted_write() {
+        use std::os::fd::AsRawFd;
+        use std::sync::atomic::Ordering::SeqCst;
+        if !alone("screen::tests::an_aborts_clearing_comes_after_an_admitted_write") {
+            return;
+        }
+        let (controller, terminal) = crate::os::pseudo_terminal();
+        let error = crate::os::ErrorTo::new(terminal.as_raw_fd());
+        let screen = PrivateScreen::enter().unwrap();
+        crate::os::PAUSE.store(1, SeqCst);
+        let (admitted, after) = std::thread::scope(|scope| {
+            let writer = scope.spawn(|| screen.write("admitted words"));
+            while crate::os::PAUSE.load(SeqCst) != 2 {
+                std::thread::yield_now();
+            }
+            let handler = scope.spawn(leave_on_abort);
+            std::thread::sleep(Duration::from_millis(200));
+            crate::os::PAUSE.store(3, SeqCst);
+            let admitted = writer.join().unwrap();
+            handler.join().unwrap();
+            (admitted, screen.write("late words"))
+        });
+        let shown_by_the_handler = shown(&controller);
+        drop(screen);
+        let entered_after = PrivateScreen::enter().is_ok();
+        drop(error);
+        let shown = shown(&controller);
+        assert!(
+            admitted.is_ok() && after.is_err() && !entered_after,
+            "{shown_by_the_handler:?}"
+        );
+        assert!(
+            shown_by_the_handler.ends_with("admitted words\x1b[2J\x1b[H\x1b[?1049l"),
+            "{shown_by_the_handler:?}"
+        );
+        assert!(shown.is_empty(), "{shown:?}");
+    }
+
+    /// The handler of SIGABRT beside a leave whose clearing is going out writes no second one,
+    /// which would clear the main screen, also where the session has ended by the time it looks.
+    /// Run in a process of its own, standard error a terminal.
+    #[cfg(unix)]
+    #[test]
+    fn an_abort_beside_a_leave_clears_once() {
+        use std::os::fd::AsRawFd;
+        use std::sync::atomic::Ordering::SeqCst;
+        if !alone("screen::tests::an_abort_beside_a_leave_clears_once") {
+            return;
+        }
+        let (controller, terminal) = crate::os::pseudo_terminal();
+        let error = crate::os::ErrorTo::new(terminal.as_raw_fd());
+        let screen = PrivateScreen::enter().unwrap();
+        crate::os::PAUSE.store(1, SeqCst);
+        let left = std::thread::scope(|scope| {
+            let leaving = scope.spawn(move || screen.leave());
+            while crate::os::PAUSE.load(SeqCst) != 2 {
+                std::thread::yield_now();
+            }
+            let handler = scope.spawn(leave_on_abort);
+            std::thread::sleep(Duration::from_millis(200));
+            crate::os::PAUSE.store(3, SeqCst);
+            handler.join().unwrap();
+            leaving.join().unwrap()
+        });
+        drop(error);
+        let shown = shown(&controller);
+        assert!(left.is_ok(), "{shown:?}");
+        assert_eq!(
+            shown.matches("\x1b[2J\x1b[H\x1b[?1049l").count(),
+            1,
+            "{shown:?}"
+        );
     }
 
     /// A screen held between taking its session and putting it up when the panic hook begins can
@@ -695,19 +802,19 @@ mod tests {
         assert!(
             refused
                 .as_deref()
-                .is_some_and(|why| why.contains("ending after a panic")),
+                .is_some_and(|why| why.contains("the process is ending")),
             "{refused:?}"
         );
         assert!(
             switch
                 .as_ref()
-                .is_err_and(|why| why.contains("ending after a panic")),
+                .is_err_and(|why| why.contains("the process is ending")),
             "{switch:?}"
         );
         assert!(
             line_read
                 .as_ref()
-                .is_err_and(|why| why.contains("ending after a panic")),
+                .is_err_and(|why| why.contains("the process is ending")),
             "{line_read:?}"
         );
     }

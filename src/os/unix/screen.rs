@@ -2,8 +2,8 @@
 //! The private screen on Unix ([`crate::PrivateScreen`]): each session's writes are made by a
 //! thread of its own, through a descriptor of the terminal it was entered on that the thread
 //! alone holds, so that no other thread's descriptor table matters. While isolation is entered on
-//! Linux the thread gives way, so that the process can have one thread then ([`screen_pause`]). A
-//! signal handler writes nothing here.
+//! Linux the thread gives way, so that the process can have one thread then ([`screen_pause`]). Of
+//! the signal handlers SIGABRT's alone writes here, to leave the screen ([`aborting`]).
 #![allow(
     unsafe_code,
     reason = "isatty, fstat, fcntl, pselect, ttyname_r, open and write are foreign functions"
@@ -22,6 +22,10 @@ use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use super::terminal::{SignalsBlocked, multiplexer, open_output_stop, within_reach};
+
+mod aborting;
+
+pub(crate) use aborting::screen_abort;
 
 /// A terminal's node: its file system, its inode and the device it names.
 pub(super) type Node = (libc::dev_t, libc::ino_t, libc::dev_t);
@@ -324,7 +328,7 @@ fn start_thread(id: usize, start: Start) -> Result<Link, Refused> {
     };
     let handle = std::thread::Builder::new()
         .name("private-screen".into())
-        .spawn(move || serve(&taken, &opened, &queue));
+        .spawn(move || serve(id, &taken, &opened, &queue));
     drop(blocked);
     let handle = match handle {
         Ok(handle) => handle,
@@ -381,10 +385,11 @@ fn start_thread(id: usize, start: Start) -> Result<Link, Refused> {
     }
 }
 
-/// The session's thread: takes its descriptor from what `taken` brings, tells whether it could,
-/// its own number and the descriptor's, then makes the writes asked of it, in turn, until its
-/// queue closes; the descriptor closes with it, unless it is asked to give it back.
+/// The thread of the session `id`: takes its descriptor from what `taken` brings, tells whether it
+/// could, its own number and the descriptor's, then makes the writes asked of it, in turn, until
+/// its queue closes; the descriptor closes with it, unless it is asked to give it back.
 fn serve(
+    id: usize,
     taken: &mpsc::Receiver<Start>,
     opened: &mpsc::Sender<Opened>,
     queue: &mpsc::Receiver<Ask>,
@@ -394,6 +399,7 @@ fn serve(
     };
     let output = match session_from(start) {
         Ok((output, own)) => {
+            aborting::record(id, output.as_raw_fd(), own);
             let _ = opened.send((own_task(), Ok((output.as_raw_fd(), own))));
             output
         }
@@ -562,6 +568,8 @@ fn as_opened(output: libc::c_int, node: Node) -> bool {
 /// Writes `bytes` whole to `output` while `session` holds, by `deadline` where one is given, and
 /// runs `written` once the last byte is out. The session is looked at before each write, and the
 /// write follows at once, on this thread alone; waits for room, of 100 ms at most, look again.
+/// Each look, its write and `written` are one turn, which the handler of SIGABRT waits out before
+/// it leaves the screen, and after which it lets none begin.
 fn write_whole(
     output: &OwnedFd,
     bytes: &[u8],
@@ -578,10 +586,14 @@ fn write_whole(
         if deadline.is_some_and(|end| Instant::now() >= end) {
             return Err(io::ErrorKind::TimedOut.into());
         }
+        let Some(turn) = aborting::Turn::take() else {
+            return Err(io::Error::other("the process is aborting"));
+        };
         if !session() {
             return Err(io::Error::other("the private screen was left"));
         }
         if !room {
+            drop(turn);
             room = wait_writable(descriptor, &blocked, deadline)?;
             continue;
         }
@@ -597,6 +609,10 @@ fn write_whole(
             Err(_) if error.kind() == io::ErrorKind::WouldBlock => room = false,
             Err(_) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => return Err(error),
+        }
+        if rest.is_empty() {
+            written();
+            return Ok(());
         }
     }
     written();

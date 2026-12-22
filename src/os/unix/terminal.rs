@@ -990,15 +990,15 @@ fn restore_claim(last: bool) {
 
 /// A terminal's node in atomics of 32 bits, which every system has, written and read under the
 /// slot's generation count.
-struct NodeCells([AtomicU32; 6]);
+pub(super) struct NodeCells([AtomicU32; 6]);
 
 impl NodeCells {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self([const { AtomicU32::new(0) }; 6])
     }
 
     /// The node as six halves of its three numbers.
-    fn halves(node: Node) -> [u32; 6] {
+    pub(super) fn halves(node: Node) -> [u32; 6] {
         let wide = |number: u64| {
             let [a, b, c, d, e, f, g, h] = number.to_be_bytes();
             [
@@ -1012,13 +1012,13 @@ impl NodeCells {
         [a, b, c, d, e, f]
     }
 
-    fn store(&self, node: Node) {
+    pub(super) fn store(&self, node: Node) {
         for (cell, half) in self.0.iter().zip(Self::halves(node)) {
             cell.store(half, Ordering::Relaxed);
         }
     }
 
-    fn load(&self) -> [u32; 6] {
+    pub(super) fn load(&self) -> [u32; 6] {
         self.0.each_ref().map(|cell| cell.load(Ordering::Relaxed))
     }
 }
@@ -1299,7 +1299,7 @@ fn same(now: &libc::termios, then: &libc::termios) -> bool {
 
 /// The node `descriptor` names, by fstat alone, which a signal handler may call: equal to a
 /// terminal's node, whose controller it never is, it is that terminal.
-fn stat_node(descriptor: RawFd) -> Option<Node> {
+pub(super) fn stat_node(descriptor: RawFd) -> Option<Node> {
     let mut status = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: fstat fills the stat when it succeeds.
     if unsafe { libc::fstat(descriptor, status.as_mut_ptr()) } != 0 {

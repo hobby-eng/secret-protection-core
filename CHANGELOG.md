@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Private screen after an abort.** On Unix, a program that installs `StopHandling` now leaves its [private screen](docs/API.md#the-private-screen) when it aborts without a panic, for example after a failed memory allocation or a stack overflow. In 0.5.0 the screen stayed up and the secret on it stayed visible.
+
 ## 0.5.0 (2026-12-22)
 
 ### Upgrading from 0.4

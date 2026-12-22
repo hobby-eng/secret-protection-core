@@ -1,0 +1,134 @@
+//! An abort that is no panic, in a program that takes the stop signals, while a private screen is
+//! up: the handler of SIGABRT leaves the screen before the process ends.
+#![allow(
+    unsafe_code,
+    reason = "tcflow, fork, waitpid and _exit are foreign functions"
+)]
+
+use std::os::fd::AsRawFd;
+use std::os::unix::process::ExitStatusExt;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use secret_protection_core::{CtrlC, HiddenInput, PrivateScreen, StopHandling};
+
+use crate::terminal::{pseudo_terminal, settings, shown};
+
+/// What the name of each role starts with; a case follows.
+pub(crate) const ROLES: &str = "screen-abort-";
+
+/// How a screen is left, whole.
+const LEAVE: &str = "\x1b[2J\x1b[H\x1b[?1049l";
+
+/// The process ends by SIGABRT with the terminal's modes back and the screen left once, nothing
+/// written after it: with nothing else at work, while another thread writes, beside another
+/// thread's leave, after the screen was left, after a child of `fork` aborted, which leaves its
+/// parent's screen up, and after isolation. On a terminal whose output is stopped the handler gives
+/// up, and the process still ends.
+pub(crate) fn an_abort_leaves_the_private_screen() {
+    let mut cases = vec!["plain", "left", "forked"];
+    // Each run meets the other thread at another point of its write or leave.
+    cases.extend(["writing", "leaving"].iter().flat_map(|case| [*case; 10]));
+    // Only Linux's pseudo-terminals are known to take no output once stopped; there too a filter
+    // is in force after isolation.
+    if cfg!(target_os = "linux") {
+        cases.extend(["stopped", "isolated"]);
+    }
+    for case in cases {
+        let Some((controller, terminal)) = pseudo_terminal() else {
+            return crate::support::skip("no pseudo-terminal");
+        };
+        let original = settings(terminal.as_raw_fd());
+        let start = Instant::now();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .env(crate::ROLE, format!("{ROLES}{case}"))
+            .env("TERM", "xterm")
+            .stdin(terminal.try_clone().unwrap())
+            .stdout(terminal.try_clone().unwrap())
+            .stderr(terminal.try_clone().unwrap())
+            .spawn()
+            .unwrap();
+        // Read meanwhile, so that a full terminal holds up no write.
+        let mut seen = String::new();
+        let status = loop {
+            seen.push_str(&shown(&controller));
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > Duration::from_secs(20) {
+                child.kill().unwrap();
+                break child.wait().unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let after = settings(terminal.as_raw_fd());
+        // SAFETY: tcflow takes integers; output goes on for the controller to read.
+        unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOON) };
+        seen.push_str(&shown(&controller));
+        assert_eq!(status.signal(), Some(libc::SIGABRT), "{case} {seen:?}");
+        assert_eq!(
+            (after.c_lflag, after.c_iflag),
+            (original.c_lflag, original.c_iflag),
+            "{case}"
+        );
+        assert!(seen.contains("abort words"), "{case} {seen:?}");
+        let left = seen.matches("\x1b[?1049l").count();
+        if case == "stopped" {
+            assert_eq!(left, 0, "{seen:?}");
+            assert!(!seen.contains("waiting words"), "{seen:?}");
+        } else {
+            assert_eq!(left, 1, "{case} {seen:?}");
+            assert!(seen.ends_with(LEAVE), "{case} {seen:?}");
+        }
+        assert_eq!(seen.contains("parent words"), case == "forked", "{seen:?}");
+    }
+}
+
+/// The roles: a hidden reading open and a private screen up, then the case, then an abort.
+pub(crate) fn screen_abort_role(role: &str) {
+    let case = role.strip_prefix(ROLES).unwrap();
+    StopHandling::new().install().unwrap();
+    #[cfg(target_os = "linux")]
+    let _isolation = (case == "isolated").then(|| {
+        PrivateScreen::prepare().unwrap();
+        secret_protection_core::Isolation::enter()
+    });
+    let _input = HiddenInput::open(CtrlC::Key).unwrap();
+    let screen = PrivateScreen::enter().unwrap();
+    screen.write("abort words").unwrap();
+    match case {
+        "left" => screen.leave().unwrap(),
+        "leaving" => {
+            std::thread::spawn(move || screen.leave());
+        }
+        "forked" => {
+            a_child_aborts();
+            screen.write("parent words").unwrap();
+            std::mem::forget(screen);
+        }
+        "writing" | "stopped" => {
+            if case == "stopped" {
+                // SAFETY: tcflow takes integers.
+                assert_eq!(unsafe { libc::tcflow(2, libc::TCOOFF) }, 0);
+            }
+            std::thread::spawn(move || while screen.write("waiting words ").is_ok() {});
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Up until the abort.
+        _ => std::mem::forget(screen),
+    }
+    std::process::abort();
+}
+
+/// A child of `fork` that aborts at once, as its handler finds its parent's screen up.
+fn a_child_aborts() {
+    // SAFETY: the child calls `abort` alone, whose handler makes only calls a handler may make.
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        std::process::abort();
+    }
+    let mut status = 0;
+    // SAFETY: waits for the child just made, writing its status.
+    assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);
+    assert!(libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGABRT);
+}

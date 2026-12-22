@@ -209,11 +209,12 @@ extern "C" fn on_signal(number: libc::c_int) {
     });
 }
 
-/// SIGABRT, which an abort raises: no drop runs after it. The terminal goes back, the command is
-/// hung up and given a second to end, then the signal is raised again, which ends the process by
-/// its default once the handler returns, the handler being reset as it ran.
+/// SIGABRT, which an abort raises: no drop runs after it. The terminal goes back, the private
+/// screen is left, within a second, the command is hung up and given a second to end, then the
+/// signal is raised again, which ends the process by its default once the handler returns, the
+/// handler being reset as it ran.
 extern "C" fn on_abort(number: libc::c_int) {
-    crate::restore_terminal_on_signal();
+    crate::screen::leave_on_abort();
     // A child of `fork` leaves its parent's command alone. A command another thread is starting
     // is waited for until the signals go to it, within the second; the thread starting it goes on
     // only once this handler returns.
@@ -278,7 +279,7 @@ fn command_taken() -> bool {
 }
 
 /// Waits 10 ms; safe in a handler.
-fn pause() {
+pub(super) fn pause() {
     // SAFETY: poll with no descriptor waits out its timeout.
     unsafe { libc::poll(std::ptr::null_mut(), 0, 10) };
 }
