@@ -11,7 +11,7 @@ use std::ptr;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
+use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType};
 use windows_sys::Win32::System::Console::STD_INPUT_HANDLE;
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use zeroize::Zeroizing;
@@ -33,6 +33,12 @@ pub(crate) enum InputSource {
     /// A pipe, looked at before each read: nothing else ends a read of an empty one.
     Pipe(File),
     Console(Console),
+}
+
+/// Whether `file` is on a disk: a file or a volume, and no pipe, console or other device.
+pub(crate) fn on_a_disk(file: &File) -> bool {
+    // SAFETY: a live handle, which the call only asks about.
+    unsafe { GetFileType(file.as_raw_handle()) == FILE_TYPE_DISK }
 }
 
 impl InputSource {

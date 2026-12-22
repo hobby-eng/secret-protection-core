@@ -19,13 +19,47 @@ impl Secret {
     /// come as they are, and a reader that counts more bytes than it was given room for is
     /// `InvalidData`. What was read is wiped on every error.
     pub fn read_from(
+        reader: impl io::Read,
+        most: usize,
+        required: &[Guarantee],
+    ) -> io::Result<Self> {
+        Self::read_into(FIRST_BYTES, reader, most, required)
+    }
+
+    /// The `bytes` bytes that `reader` gives to its end, read straight into the pages of one buffer
+    /// of `bytes` + 1 made before, for an input whose size is known, as a file's: nothing is copied
+    /// into a larger one, for which [`Secret::read_from`] holds up to three times the bytes for a
+    /// moment. An input that has become shorter is `UnexpectedEof`, a longer one `FileTooLarge`;
+    /// all else is as with [`Secret::read_from`].
+    pub fn read_exact_from(
+        reader: impl io::Read,
+        bytes: usize,
+        required: &[Guarantee],
+    ) -> io::Result<Self> {
+        let held = Self::read_into(usize::MAX, reader, bytes, required)?;
+        if held.len < bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!(
+                    "the input ended after {} of {bytes} bytes; what was read of it is wiped",
+                    held.len
+                ),
+            ));
+        }
+        Ok(held)
+    }
+
+    /// [`Secret::read_from`] with a first buffer of `first` bytes, or of all it may need where that
+    /// is less.
+    fn read_into(
+        first: usize,
         mut reader: impl io::Read,
         most: usize,
         required: &[Guarantee],
     ) -> io::Result<Self> {
         // One byte past `most` tells an input of `most` bytes from a longer one.
         let bound = most.saturating_add(1);
-        let mut held = buffer(FIRST_BYTES.min(bound), required)?;
+        let mut held = buffer(first.min(bound), required)?;
         loop {
             if held.len == held.capacity {
                 if held.capacity >= bound {
@@ -178,6 +212,32 @@ mod tests {
         };
         let trickled = Secret::read_from(trickle, 1 << 20, &[]).unwrap();
         assert_eq!(trickled.as_bytes(), &input[..40_000]);
+    }
+
+    /// An input of the size named comes whole into the one buffer made for it, in pieces too, and
+    /// one that became shorter or longer is refused, with nothing read past the first byte more.
+    #[test]
+    fn an_input_of_a_known_size_comes_into_one_buffer() {
+        for bytes in [0, 7, FIRST_BYTES, 3 * FIRST_BYTES] {
+            let input = counting(bytes + 10);
+            let exact = Secret::read_exact_from(&input[..bytes], bytes, &[]).unwrap();
+            assert_eq!(exact.as_bytes(), &input[..bytes], "{bytes}");
+            assert_eq!(exact.capacity(), bytes + 1);
+            let trickle = Trickle {
+                bytes: &input[..bytes],
+                interrupted: false,
+            };
+            let trickled = Secret::read_exact_from(trickle, bytes, &[]).unwrap();
+            assert_eq!(trickled.as_bytes(), exact.as_bytes(), "{bytes}");
+            let mut rest = &input[..];
+            let longer = Secret::read_exact_from(&mut rest, bytes, &[]).unwrap_err();
+            assert_eq!(longer.kind(), io::ErrorKind::FileTooLarge, "{bytes}");
+            assert_eq!(rest.len(), 9, "{bytes}");
+            let shorter = Secret::read_exact_from(&input[..bytes], bytes + 1, &[]).unwrap_err();
+            assert_eq!(shorter.kind(), io::ErrorKind::UnexpectedEof, "{bytes}");
+        }
+        let endless = Secret::read_exact_from(io::empty(), usize::MAX, &[]).unwrap_err();
+        assert_eq!(endless.kind(), io::ErrorKind::OutOfMemory);
     }
 
     /// A reader that counts more than its room is refused, and one that fails passes its error on.

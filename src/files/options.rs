@@ -146,16 +146,24 @@ impl SaveOptions {
     /// counted: it saves an empty one there, under a name of its own (`.staging-` and 16 digits),
     /// and removes it again, as no look at the permissions tells what a sandbox, a mount or the
     /// file system refuses. The answer is what a save there would give; `LeftCopy` where the empty
-    /// file could not be removed, which [`crate::remove_left`] does not try again.
+    /// file could not be removed, which [`crate::remove_left`] tries again.
     pub fn try_folder(self, folder: &Path) -> Result<Saved, PublishError> {
         let path = folder.join(staged_name());
         let saved = self.publish_file(&path, |_| Ok(()))?;
         match fs::remove_file(&path) {
             Ok(()) => Ok(saved),
-            Err(error) => Err(PublishError::LeftCopy {
-                staging: path,
-                cause: Box::new(PublishError::Io(error)),
-            }),
+            Err(error) => {
+                // Whole, so that a later change of directory has no say.
+                let staging = std::path::absolute(&path).unwrap_or(path);
+                super::TRIED
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(staging.clone());
+                Err(PublishError::LeftCopy {
+                    staging,
+                    cause: Box::new(PublishError::Io(error)),
+                })
+            }
         }
     }
 }

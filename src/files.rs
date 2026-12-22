@@ -17,12 +17,14 @@ use crate::os::{Allowed, Given, Left, Place, ReservationLeft, Staged, Within};
 )]
 mod filling;
 mod located;
+mod opened;
 mod options;
 mod reserved;
 
 #[cfg(any(unix, windows))]
 pub(crate) use filling::fill;
 pub use located::{PathPlace, path_place};
+pub use opened::{OpenFileError, open_regular_file};
 pub use options::{SaveOptions, Saved};
 pub use reserved::ReservedFile;
 
@@ -41,9 +43,9 @@ pub enum PublishError {
     /// removed: it lies in the private folder at `staging`, which [`remove_left`] tries again, or
     /// at `staging` itself where it was staged beside the name
     /// ([`SaveOptions::stage_beside`]), written into a [`ReservedFile`] or saved, empty, by
-    /// [`SaveOptions::try_folder`]. Of a `WritableFolder` that was being filled, `staging` is the
-    /// folder, in which something of what the writer made stays, or something else lies at a name
-    /// it gave.
+    /// [`SaveOptions::try_folder`], which [`remove_left`] tries again too. Of a `WritableFolder`
+    /// that was being filled, `staging` is the folder, in which something of what the writer made
+    /// stays, or something else lies at a name it gave.
     LeftCopy {
         /// Where the copy lies.
         staging: PathBuf,
@@ -117,6 +119,9 @@ impl From<io::Error> for PublishError {
 /// Staged files and folders not yet removed, for [`remove_left`], each with what it was made as
 /// and, on Unix, the folder it lies in, held open.
 static STAGED: Mutex<Vec<Left>> = Mutex::new(Vec::new());
+
+/// The empty files of [`SaveOptions::try_folder`] that could not be removed, for [`remove_left`].
+static TRIED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// Records what was staged for [`remove_left`], before the save goes on with it: a save whose
 /// record cannot be held does not go on.
@@ -385,8 +390,9 @@ fn finished(
 /// end after a stop signal, and returns those that stay: one whose staged name now leads to
 /// something else is left alone, whole; in one that also holds anything else, what was staged is
 /// removed and the folder stays with the rest; one whose removal failed stays recorded, for a
-/// later call. It takes the records of saves still running on other threads too: call it once
-/// no save is under way.
+/// later call. The empty files that [`SaveOptions::try_folder`] could not remove are tried again
+/// and returned in the same way. It takes the records of saves still running on other threads too:
+/// call it once no save is under way.
 pub fn remove_left() -> Vec<PathBuf> {
     let held = || {
         STAGED
@@ -394,9 +400,40 @@ pub fn remove_left() -> Vec<PathBuf> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
     let staged = std::mem::take(&mut *held());
-    let (left, again) = remove_listed(staged);
+    let (mut left, again) = remove_listed(staged);
     held().extend(again);
+    let tried = || {
+        TRIED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let empty = std::mem::take(&mut *tried());
+    let (stay, again) = remove_tried(empty);
+    tried().extend(again);
+    left.extend(stay);
     left
+}
+
+/// Removes each of `tried` that is still an empty file: the paths that stay, and those of them to
+/// try again. Its name holds 16 random digits, and nothing is lost with an empty file.
+fn remove_tried(tried: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut left, mut again) = (Vec::new(), Vec::new());
+    for path in tried {
+        let removed = match fs::symlink_metadata(&path) {
+            Ok(found) if found.is_file() && found.len() == 0 => fs::remove_file(&path),
+            // Something else is there now: not this crate's to remove.
+            Ok(_) => {
+                left.push(path);
+                continue;
+            }
+            Err(error) => Err(error),
+        };
+        if removed.is_err_and(|error| error.kind() != io::ErrorKind::NotFound) {
+            left.push(path.clone());
+            again.push(path);
+        }
+    }
+    (left, again)
 }
 
 /// Removes each of `staged` whose name still leads to what was staged: the paths that stay, and
@@ -964,6 +1001,35 @@ mod tests {
         }
         // The place held keeps its folder: on Windows it cannot be removed meanwhile.
         drop(place);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// The empty file of a trial save goes at a later try, one gone meanwhile is forgotten, and
+    /// what took its name since stays and is named once.
+    #[test]
+    fn an_empty_file_of_a_trial_is_removed_later() {
+        let folder = scratch("tried");
+        let (empty, filled) = (folder.join("empty"), folder.join("filled"));
+        fs::write(&empty, b"").unwrap();
+        fs::write(&filled, b"public words").unwrap();
+        let tried = vec![empty.clone(), folder.join("gone"), filled.clone()];
+        let (left, again) = remove_tried(tried);
+        assert_eq!((left, again), (vec![filled.clone()], Vec::new()));
+        assert!(!empty.exists() && filled.exists());
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::uid(&fs::metadata(&folder).unwrap()) != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(&empty, b"").unwrap();
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+            let (left, again) = remove_tried(vec![empty.clone()]);
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(
+                (&left, &again),
+                (&vec![empty.clone()], &vec![empty.clone()])
+            );
+            assert_eq!(remove_tried(again), (Vec::new(), Vec::new()));
+            assert!(!empty.exists());
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 

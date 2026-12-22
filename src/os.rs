@@ -167,7 +167,7 @@ pub(crate) use windows::{Awake, exclude_from_capture};
 pub(crate) use windows::{
     ConsoleModes, HiddenTerminal, InputSource, QuietTerminal, SavedTerminal, StackThread,
     WorkerProcess, console_acts_on_sequences, detach_from_terminal, enter, evidence, handlers_done,
-    input_bytes, keeping_errno, leave_terminal, open_channels, output_on_screen,
+    input_bytes, keeping_errno, leave_terminal, on_a_disk, open_channels, output_on_screen,
     restore_input_finally, restore_input_on_signal, run_on_stack, screen_channel, screen_close,
     screen_mode_back, screen_open, screen_prepare, screen_text, screen_write, sequences_back,
     spawn_on_stack, starts_clean, terminal_size, worker_streams, write_secret,
