@@ -1,10 +1,10 @@
 # Test coverage
 
-The Linux x86-64 run on 2026-12-07 covered **90.74%** (11,266 of 12,416 measured source lines), 90.14% of the regions and 92.21% of the functions. All 313 checks that ran passed (210 unit tests, 56 isolation checks, 17 secret-memory checks, 25 worker checks and 5 documentation tests).
+The Linux x86-64 run on 2026-12-22 covered **91.44%** (12,459 of 13,626 measured source lines), 90.83% of the regions and 93.28% of the functions. All 369 checks that ran passed (245 unit tests, 3 checks of the API guide, 61 isolation checks, 23 secret-memory checks, 32 worker checks and 5 documentation tests).
 
 ## Measurement
 
-Rust 1.100.1 and cargo-llvm-cov 0.9.1 measured the source of version 0.4.1, with two test threads. The SHA-256 of its measured input manifest is `e3f651da294e47c8b95ce6e9138f0c744e39eb502cd119e289c08bdf776c28ed` (87 files), which names that source exactly. LLVM reported mismatched profile data for 4 functions. The isolation check that aborts a release build of `examples/abort_on_panic.rs` on a panic ran too, given that build in `SECRET_PROTECTION_CORE_ABORT_EXAMPLE`, as CI makes it in a step of its own.
+Rust 1.100.1 and cargo-llvm-cov 0.9.1 measured the source of version 0.5.0, with two test threads. The SHA-256 of its measured input manifest is `df9ed82378535fe86d6de760dd89ef2eafda8a8612251897216733b20b65afe3` (102 files), which names that source exactly. LLVM reported mismatched profile data for 8 functions. The isolation check that aborts a release build of `examples/abort_on_panic.rs` on a panic ran too, given that build in `SECRET_PROTECTION_CORE_ABORT_EXAMPLE`, as CI makes it in a step of its own.
 
 ## Scope and exclusions
 
@@ -53,48 +53,52 @@ git ls-files -- 'src/*.rs' 'tests/*.rs' Cargo.toml Cargo.lock rust-toolchain.tom
 | File                             | Covered lines | Measured lines | Coverage |
 | -------------------------------- | ------------: | -------------: | -------: |
 | `src/awake.rs`                   |             0 |             10 |    0.00% |
-| `src/channels.rs`                |            54 |             61 |   88.52% |
-| `src/command.rs`                 |           103 |            108 |   95.37% |
+| `src/channels.rs`                |            75 |             82 |   91.46% |
+| `src/command.rs`                 |           188 |            195 |   96.41% |
+| `src/compare.rs`                 |            20 |             20 |  100.00% |
 | `src/display.rs`                 |           152 |            152 |  100.00% |
-| `src/files.rs`                   |           426 |            493 |   86.41% |
+| `src/files.rs`                   |           453 |            513 |   88.30% |
 | `src/input.rs`                   |           470 |            480 |   97.92% |
 | `src/input/hidden.rs`            |            16 |             26 |   61.54% |
-| `src/input/piped.rs`             |           154 |            160 |   96.25% |
+| `src/input/piped.rs`             |           168 |            174 |   96.55% |
 | `src/input/state.rs`             |             0 |              9 |    0.00% |
+| `src/lib.rs`                     |            24 |             24 |  100.00% |
 | `src/memory.rs`                  |            87 |             91 |   95.60% |
-| `src/os.rs`                      |           150 |            175 |   85.71% |
+| `src/os.rs`                      |           154 |            179 |   86.03% |
 | `src/os/allocator.rs`            |            52 |             54 |   96.30% |
-| `src/os/files.rs`                |            48 |             79 |   60.76% |
-| `src/os/files/place.rs`          |           322 |            358 |   89.94% |
-| `src/os/kept.rs`                 |            46 |             50 |   92.00% |
-| `src/os/linux.rs`                |           633 |            658 |   96.20% |
-| `src/os/linux/awake.rs`          |            74 |            102 |   72.55% |
+| `src/os/files.rs`                |            69 |             85 |   81.18% |
+| `src/os/files/place.rs`          |           321 |            363 |   88.43% |
+| `src/os/kept.rs`                 |           239 |            268 |   89.18% |
+| `src/os/linux.rs`                |           683 |            706 |   96.74% |
+| `src/os/linux/awake.rs`          |            77 |            105 |   73.33% |
 | `src/os/linux/landlock_layer.rs` |            49 |             49 |  100.00% |
-| `src/os/linux/mappings.rs`       |            83 |             84 |   98.81% |
+| `src/os/linux/mappings.rs`       |           113 |            115 |   98.26% |
 | `src/os/linux/seccomp.rs`        |           269 |            272 |   98.90% |
 | `src/os/linux/stack.rs`          |           333 |            351 |   94.87% |
-| `src/os/registers.rs`            |           176 |            242 |   72.73% |
+| `src/os/registers.rs`            |           187 |            253 |   73.91% |
 | `src/os/typed.rs`                |           167 |            170 |   98.24% |
-| `src/os/unix.rs`                 |           470 |            526 |   89.35% |
+| `src/os/unix.rs`                 |           528 |            589 |   89.64% |
 | `src/os/unix/child.rs`           |           127 |            155 |   81.94% |
 | `src/os/unix/forks.rs`           |            23 |             23 |  100.00% |
-| `src/os/unix/inherited.rs`       |            89 |             98 |   90.82% |
-| `src/os/unix/relay.rs`           |           278 |            313 |   88.82% |
-| `src/os/unix/screen.rs`          |           542 |            641 |   84.56% |
-| `src/os/unix/signals.rs`         |           231 |            315 |   73.33% |
-| `src/os/unix/terminal.rs`        |          1187 |           1328 |   89.38% |
-| `src/os/unix/worker.rs`          |           360 |            415 |   86.75% |
-| `src/protect.rs`                 |           633 |            639 |   99.06% |
-| `src/protect/closed.rs`          |           205 |            211 |   97.16% |
-| `src/protect/folder.rs`          |           134 |            161 |   83.23% |
-| `src/protect/options.rs`         |           172 |            172 |  100.00% |
+| `src/os/unix/inherited.rs`       |            91 |            100 |   91.00% |
+| `src/os/unix/relay.rs`           |           280 |            315 |   88.89% |
+| `src/os/unix/screen.rs`          |           548 |            642 |   85.36% |
+| `src/os/unix/signals.rs`         |           231 |            314 |   73.57% |
+| `src/os/unix/terminal.rs`        |          1202 |           1343 |   89.50% |
+| `src/os/unix/test_support.rs`    |           105 |            108 |   97.22% |
+| `src/os/unix/worker.rs`          |           474 |            529 |   89.60% |
+| `src/protect.rs`                 |           660 |            668 |   98.80% |
+| `src/protect/closed.rs`          |           207 |            213 |   97.18% |
+| `src/protect/folder.rs`          |           133 |            160 |   83.12% |
+| `src/protect/options.rs`         |           190 |            190 |  100.00% |
 | `src/protect/patience.rs`        |            32 |             32 |  100.00% |
-| `src/protect/read.rs`            |           110 |            122 |   90.16% |
-| `src/protect/strict.rs`          |           274 |            293 |   93.52% |
-| `src/protect/vec.rs`             |           230 |            258 |   89.15% |
-| `src/screen.rs`                  |           475 |            525 |   90.48% |
+| `src/protect/read.rs`            |           127 |            139 |   91.37% |
+| `src/protect/strict.rs`          |           308 |            337 |   91.39% |
+| `src/protect/vec.rs`             |           231 |            260 |   88.85% |
+| `src/screen.rs`                  |           478 |            525 |   91.05% |
 | `src/signals.rs`                 |            93 |            104 |   89.42% |
 | `src/stack.rs`                   |           425 |            444 |   95.72% |
-| `src/swap.rs`                    |           631 |            685 |   92.12% |
-| `src/terminal_filter.rs`         |           316 |            327 |   96.64% |
-| `src/worker.rs`                  |           365 |            395 |   92.41% |
+| `src/swap.rs`                    |           774 |            836 |   92.58% |
+| `src/terminal_filter.rs`         |           330 |            342 |   96.49% |
+| `src/window.rs`                  |            10 |             10 |  100.00% |
+| `src/worker.rs`                  |           486 |            502 |   96.81% |

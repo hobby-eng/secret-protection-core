@@ -1,58 +1,69 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-22)
 
-### Changes in behavior
+### Upgrading from 0.4
 
-- On Unix `run_passing_stop_signals` closes the command's piped input before it waits, and collects the command however its wait ends. The worker's channels, the private screen's terminal, the wakeup pipes, the Linux process handles, the files and folders that `new_private_file`, `new_private_folder` and the saves make and open, and the control-group files read for the memory available take numbers above standard error, so a standard stream the program closed stays closed, and a diagnostic written there no longer goes into a file being saved. A session ID that cannot be read leaves the terminal attached.
-- The Linux no-swap restart passes the path and the arguments unchanged. `systemd-run` expands `${…}` and `$$` in a scope's command line from version 254 unless told `--expand-environment=no`: the restart passes that option where a first scope shows that it keeps `$$` as it is, and goes without it on an older `systemd-run`, which neither knows it nor expands. The mapping census keeps whitespace in paths.
-- `unlocked_counts` counts a buffer from the first write it may hold: an empty write and an end of input count no more, and a read that fails or unwinds out of the reader counts, as it may have written part of a secret first; an unwind that comes later, while the secret read lives, does not.
-- On Windows the handle census counts more rights as writing: deleting a folder's entries (`FILE_DELETE_CHILD`), the audit list (`ACCESS_SYSTEM_SECURITY`), the access list and owner (`WRITE_DAC`, `WRITE_OWNER`) of a section, a registry key, a process or a thread, starting a process as another's child (`PROCESS_CREATE_PROCESS`), mapping memory into a process (`PROCESS_VM_OPERATION`) or setting its information, setting a thread's information, as its description, or its token, extending or deleting a section, and deleting a key or making its links. The census lists a handle with any of them as open for writing, and `Keep::ReadOnly` closes an inherited file or folder handle with either of the first two.
-- `MemoryLimited` reads `Confirmed` where the limit reads back at the size asked or below it, as a tighter limit set earlier holds too.
-- On Unix signal mode sets Ctrl+C as the interrupt key and puts the original back. The terminal filter recognizes a UTF-8 string terminator split across writes. The long-line reader stops counting at its limit.
-- `Protection::ALL` is four entries longer, for `PrimaryLowIntegrity`, `NoHeapInReports`, `NotAdministrator` and `ProtectedReturns`, so code that names its type, `[Protection; 21]`, no longer compiles; `Isolation` has a field for each.
-- On Windows `StopHandling::install` loads `user32.dll` and starts a thread with a hidden top-level window, and fails where Windows makes none; `exclude_from_capture` loads it too. The crate does not import it, so it does not load it in a program that calls neither, nor in a worker, which starts from the same program; other code there may. A program that has loaded `user32.dll` gets no `CTRL_LOGOFF_EVENT` or `CTRL_SHUTDOWN_EVENT` through a console handler of its own any more; the window takes the end of the session instead. `WM_CLOSE` sent to the window, as `taskkill` without `/F` sends it, asks the process to end as `StopSignal::Terminate`, and so does the Restart Manager's request to close it.
-- `Options::limit_memory` takes `u32` MiB, where it took `u16`: a cap past 64 GiB, up to 4 PiB less 1 MiB, for memory-hard work of terabytes. A call with a `u16` value needs `u32::from`; one with a literal builds as it is. A size the system's limit cannot hold, as 4 GiB or more on 32-bit Linux with glibc, sets none and reads `Refused`. [Options](docs/API.md#options)
-- `unencrypted_swap` reads macOS and Windows, where it answered `Unsupported`: on macOS whether `vm.swapusage` reports the swap encrypted, else the prefix of its files; on Windows whether the page files are encrypted (`NtfsEncryptPagingFile`), else the page files. That setting is off unless an administrator turns it on, and a page file on a volume BitLocker encrypts counts as unencrypted, so a program that warned on a list it got now warns on most Windows machines, where it got `Unsupported` before. Neither system keeps a whole process out of swap, so a program there may accept encrypted swap. [Check swap](docs/API.md#check-swap)
-- On macOS `NoNewPrograms` is confirmed where the crate's sandbox answers that it refuses a new program and a fork (`sandbox_check`), which runs neither; it read `Unknown` after the sandbox's entry. [Protections](docs/API.md#protection-identifiers-and-report-fields)
-- On Windows an isolated process of its own now confirms `LowIntegrity`, which read `Unknown`, and with it `FolderWrites` for `enter_with_folders`, which read `Refused`: once its token is low, Windows refuses it the kernel's list of its threads, so it walks them through handles it opens to them instead. The walk counts only where the first pass, before the token was lowered, held every thread it listed, and found each again unless it ended. [Protections](docs/API.md#protection-identifiers-and-report-fields)
-- On Windows `HiddenInput::key_within` looks at every input record waiting at the call whatever its wait, so a key typed before a call with no time to wait is found by it, where more than 64 records before it made it answer false.
-- On Windows the console's copies of a text written to a private screen or a hidden input, and of the input records waiting when a hidden input opens, go through a small buffer on the calling thread's stack, wiped after, where they went to the heap: in `strict` work that stack has every guarantee the work requires.
-- On Windows the parent closes the handles with every right that the creation of a worker gives it, the process's before the worker runs and its first thread's as it starts, and keeps only the one that waits for the worker and ends it. A worker's pipe name carries the parent's process number, so that a program that looks at the pipes can tell whose each is. A protected stack's refused lock gives the kept pages back and is tried again, as on Unix.
-- On Linux the checks of tracers, of the thread count and of the shadow stack read the status files as bytes, so a thread name that the kernel cut inside a character no longer leaves them `Unknown`; the mapping census reads a path that is not UTF-8 too, with U+FFFD for its bytes that are not.
-- `available_memory` passes over a control-group file that opens but cannot be read, as one that does not open: a limit whose use cannot be read leaves no room, where the whole hierarchy was dropped.
-- `restart_without_swap` starts the program again only where the file at its path is the one running, by device and inode: not a file put in its place since, nor one that merely ends in ` (deleted)`, the name Linux gives a deleted program.
-- On Linux and Android `new_private_folder`, the saves and `StagedFolder::new_folder` make their folders in a folder with the set-group-ID bit too, which each folder made there takes from it and which grants nothing: they refused such a folder as not private.
-- A worker on Linux or macOS that ends while its parent writes a request gives the call an error, `BrokenPipe`, where it raised SIGPIPE in the parent and ended a program that keeps that signal's default: the parent writes the channel with `MSG_NOSIGNAL` on Linux and with `F_SETNOSIGPIPE` set on macOS.
-- On Windows `open_channels` lists a handle that stands for several standard streams, as a console's or a file's does for standard output and standard error, under the number of each, where only the first of them appeared.
-- On macOS the evidence of `NoNewSockets` where the sandbox refuses no socket says that the check with a UDP socket met no refusal by a sandbox (`EPERM`), where it claimed that the socket was bound and connected, which another error may have prevented. The outcome, `Refused`, stays as it was.
-- On Unix a worker's call that a cancel can end, and one with a deadline, wait for whole milliseconds as they are, where each wait took one more: the look at the cancel comes every 20 ms, not 21.
+- **Process memory limit.** `Options::limit_memory` now takes a `u32` in MiB, so Linux and Windows apps can request 64 GiB or more. `options.limit_memory(1024)` still requests 1 GiB. If `mib` is a `u16`, use `options.limit_memory(u32::from(mib))`. On 32-bit Linux with glibc, a request for 4 GiB or more sets no limit and the report shows `Refused`. [Memory limits](docs/API.md#options)
+- **Isolation reports.** `Protection::ALL` now lists 25 checks. If you hard-coded `[Protection; 21]`, let Rust infer the size with `let checks = Protection::ALL;`. Loops over `Protection::ALL` pick up the four new checks automatically.
+
+### Swap on macOS and Windows
+
+[`unencrypted_swap()`](docs/API.md#check-swap) used to return `SwapError::Unsupported` on both systems. It now lists where the system might write memory to disk without encryption.
+
+- On macOS, the list contains the swap file prefix if the kernel reports unencrypted swap.
+- On Windows, the list contains page files if NTFS page file encryption is off or the registry keys for that setting have changed since startup. A page file can appear even on a drive encrypted with BitLocker.
+
+An empty list can mean that swap is encrypted or disabled. If the check cannot read the settings, it returns `SwapError::Unreadable`.
 
 ### New features
 
-- Windows on ARM64 is supported: its tests run on an ARM64 runner, and a worker there gets every protection it gets on x86-64.
-- `Protection::ProtectedReturns` and `Isolation::protected_returns`: the processor guards return addresses. A Windows worker asks for it at its creation, CET shadow stacks on x86-64 and pointer authentication on ARM64, and reports the policy it reads back, whose reading does not tell why a guard is off; a Windows that refuses the request starts the worker without it. Shadow stacks in audit mode, in which Windows only logs a broken return, read `Refused`. A program linked with `/CETCOMPAT` on x86-64 can have shadow stacks from its start, its own code guarded too, where the policy it reads back has them on and enforced; Rust does not mark it by default. Windows 11 on ARM64 turns pointer authentication on for every process on some machines, and it guards only code that signs return addresses, which this crate's Rust does not yet ([roadmap](docs/ROADMAP.md)). On Linux and Android on x86-64 the report reads the calling thread's shadow stack.
-- On Windows `StopHandling::install` also makes a hidden window that takes the end of the session, `WM_ENDSESSION`, as `StopSignal::Terminate`: it runs the work of `on_stop_signal` and waits for `cleanup_done`, so that a process wipes its secrets and ends cleanly at sign-out or shutdown. A process that loads `user32.dll`, and one without a console, got no console event for it. [Stop signals](docs/API.md#stop-signals)
-- `exclude_from_capture` asks Windows or macOS to leave a window out of screen captures, through its display affinity on Windows (`WDA_EXCLUDEFROMCAPTURE`, black before Windows 10 version 2004, or `WDA_MONITOR` where it is refused) or its sharing type on macOS (`NSWindowSharingNone`), and answers what read back as a `CaptureExclusion`: on macOS `Marked`, as ScreenCaptureKit captures such a window from macOS 15 all the same. On macOS it takes an `NSWindow` or an `NSView` in one, as `raw-window-handle` gives. [Keep a window out of screen captures](docs/API.md#keep-a-window-out-of-screen-captures)
-- `Isolation::enter_for_window` gives a program with a window the protections it can keep, where the full isolation would shut its dialogs, drops and clipboard: no core dumps (on Windows error reports without the heap), no reading of its memory by other programs of the user (`PT_DENY_ATTACH` under the hardened runtime with library validation on macOS, the cleared dumpable flag on Android), and whether it runs as root or administrator; each read back. On Windows it sets the access lists and checks for a debugger, but reads `NoMemoryReading` refused, as a window hook of another program of the user loads a DLL into a process with a window. On Linux it sets the core-dump limit and leaves the process dumpable, which xdg-desktop-portal's file dialogs need, so `NoCoreDumps` and `NoMemoryReading` read refused there while it stays dumpable; Android, which has no portal, clears the flag. On Windows a program the process starts afterwards, whose token copies the restricted default access list, can be neither ended nor queried by the user's other programs, a Task Manager that is not elevated included. [A program with a window](docs/API.md#a-program-with-a-window)
-- Two protections more, read back by every isolation: `NoHeapInReports`, Windows Error Reporting leaving the heap out of a crash's report, which the isolation asked for before without reading it back, and which a full dump that an administrator sets up still takes in whole; and `NotAdministrator`, a process that runs as neither root nor administrator, which a program that refuses to run as either requires; a Linux process's capabilities are not counted, and on Windows it reaches the calling thread, whose token holds the group, so it admits no worker. [Protections](docs/API.md#protection-identifiers-and-report-fields)
-- On Windows the integrity level has two outcomes: `PrimaryLowIntegrity` for the primary token and the calling thread's own, known where the threads cannot be listed too, which reaches that thread and those it starts, not every thread; and `LowIntegrity` as before, for the primary token and the effective token of every thread. [Protections](docs/API.md#protection-identifiers-and-report-fields)
-- `Worker::call_cancellable` takes a flag that, turning true, ends the wait for the answer, as a recorded stop signal such as Ctrl+C does once `StopHandling` is installed; it answers `CallEnd::Cancelled` or `CallEnd::Answered`. A cancel already there when the call starts sends nothing and keeps the worker; one during the call gives the worker up, as a deadline does, which may be given too: on Windows the worker is terminated at once. `Worker::given_up` tells the two apart. [Run a worker](docs/API.md#run-a-worker)
-- `equal_bytes` compares two slices of bytes in a time that does not depend on their contents, for a code, a tag or a checksum held against the one expected, through the `subtle` crate, the crate's one new dependency. [Compare secret bytes](docs/API.md#compare-secret-bytes)
+- Windows on ARM64 is now supported, including isolated workers.
+- [`Isolation::enter_for_window`](docs/API.md#a-program-with-a-window) lets a desktop app keep its file dialogs, drag and drop, and clipboard. Check the returned report to see which protections the app could enable.
+- [`exclude_from_capture`](docs/API.md#keep-a-window-out-of-screen-captures) asks Windows or macOS to hide a window from screen captures. On macOS 15 and later, ScreenCaptureKit can still record the window even if the call returns `CaptureExclusion::Marked`.
+- [`Worker::call_cancellable`](docs/API.md#run-a-worker) lets you stop waiting for a reply by setting a flag. With `StopHandling` installed, a recorded Ctrl+C also ends the wait. If the flag is already set when the call starts, it sends nothing. After `CallEnd::Cancelled`, start a new worker if `worker.given_up()` returns `true`.
+- [`equal_bytes`](docs/API.md#compare-secret-bytes) uses `subtle` to compare equal-length byte slices without stopping at the first difference. It returns immediately if the lengths differ.
 
-### Tests
+### Isolation reports
 
-- CI runs the tests on iOS, in a booted iPhone simulator, and on Android, in an emulator of an x86-64 device, a target kept for tests as an ARM64 image cannot run on the x86-64 runner; ARM64 Android and iOS devices stay built and linted.
-- A test checks that docs/API.md names every public item of the crate but those of the fuzz-only module, members with their owners, so that an item added or renamed cannot be missing from the guide. It looks for names alone: it compares no signatures and no systems an item is on, and finds no name the guide keeps after its item is gone.
-- Three fuzz targets more: `uid_map`, the IDs of a user namespace as `NotAdministrator` maps them, `page_files`, the registry's list of page files as `unencrypted_swap` reads it, and `mappings`, the header lines of `/proc/self/smaps` as the mapping census reads them.
-- More tests on macOS and Windows: a program with a window, a window left out of captures, the end of a Windows session, the integrity outcomes and their census, and, on Linux too, memory limits past 64 GiB.
-- A part of a check that a role leaves out always reaches the report of the run, the empty network of an isolated process among them. Checks under a lock limit run in a user namespace too, where `CAP_IPC_LOCK` lifts no limit, and a measure that fails in a scope of systemd's fails its check, which it left out before.
-- On Windows a folder granted with `Isolation::enter_with_folders` is written in after the isolation, and one that held something is refused.
-- The release workflow runs by hand too, on the release commit before it is tagged: the same checks, dependency audit, fuzzing and package as on the tag, with the version checked against the tag it is given. Only the run a tag push starts attests the package.
+The [isolation report](docs/API.md#protection-identifiers-and-report-fields) includes four new checks.
 
-### Package
+- `PrimaryLowIntegrity` checks the Windows process token and the calling thread for low integrity. Use `LowIntegrity` if you need to check every thread.
+- `NoHeapInReports` tells you whether Windows Error Reporting omits the heap from crash reports. An administrator can still request a full dump.
+- `NotAdministrator` checks whether the program runs without root or administrator privileges. On Windows it checks the calling thread's token. On Linux it does not check capabilities.
+- [`ProtectedReturns`](docs/API.md#return-addresses-on-windows) reports hardware protection for return addresses. Windows workers request CET shadow stacks on x86-64 or pointer authentication on ARM64. CET in audit mode counts as `Refused`. On ARM64, only code that signs return addresses benefits. The crate’s Rust code does not yet sign them. On Linux and Android x86-64, the check covers the calling thread's shadow stack.
 
-- The package leaves out `docs/audits/`, the audit records and their harnesses, which stay in the repository; the guides link there. Several of the harnesses are Cargo packages of their own, which a package cannot hold, so links to them from the records led nowhere in it.
+### Workers, shutdown and files
+
+- On Windows, [`StopHandling::install`](docs/API.md#stop-signals) creates a hidden window so cleanup can run at sign-out or shutdown. Installation fails if Windows cannot create the window. Both this call and `exclude_from_capture` load `user32.dll`. Once it loads, Windows stops sending session events to console handlers.
+- If a worker exits while the parent sends a request on Linux or macOS, the write now returns `BrokenPipe` without raising `SIGPIPE`.
+- On Unix, `run_passing_stop_signals` closes the input pipe before waiting for a command so the command can read EOF.
+- On Unix, if standard error is closed, a save moves its new file to another descriptor as soon as it opens it. Later diagnostics no longer end up in the file.
+- On Windows, saving a file or folder under a name that ends with a dot or a space now returns `InvalidInput`. Earlier versions reported success, but Windows drops the dot or space from ordinary paths, so the result could not be found under that name.
+- On macOS, `read_secret_line` now accepts a socket or `/dev/null` as standard input. Earlier versions returned an error.
+- On Linux and Android, private folders and saves now work in directories with the setgid bit set.
+- On Linux, `restart_without_swap` preserves dollar signs in the executable path and arguments. Before restarting, it checks that the path still points to the running executable.
+
+### Memory and isolation fixes
+
+- `unlocked_counts()` skips empty writes and end of input. It counts an unlocked buffer if a read fails or panics because the reader may already have written part of a secret.
+- `MemoryLimited` accepts an existing limit tighter than the one requested.
+- On Linux and Android, `unencrypted_swap()` now lists swap on a dm-integrity or dm-verity device with no encryption below it. It used to count as encrypted.
+- On Linux, `available_memory()` treats a cgroup with a known limit but unreadable usage as having no room left.
+- On Windows, `open_channels` lists each standard stream even when several share a handle. It also flags more handles as writable, including those that can delete directory entries or change permissions.
+- On macOS, `NoNewPrograms` can now confirm that the sandbox blocks both starting a program and forking.
+- On Windows, `Isolation::enter_with_folders` can now confirm `LowIntegrity` and `FolderWrites` after the process switches to low integrity.
+- On Linux, a thread name with invalid UTF-8 no longer prevents checks for a debugger, the thread count or a shadow stack.
+
+### Terminal fixes
+
+- On Windows, the console code wipes temporary copies of input records and text sent to a private screen or hidden input. `HiddenInput::key_within` now finds a queued key even after more than 64 other events, and a character typed with Alt and the numeric keypad.
+- On Unix, signal mode sets Ctrl+C as the interrupt key and restores the previous key afterward. `TerminalFilter` recognizes a UTF-8 string terminator split across writes.
+
+### Tests and packaging
+
+- CI now runs tests on Windows ARM64, an iOS simulator and an Android emulator. A new test checks that the API guide names public items. New fuzz targets cover user ID mappings, Windows page file lists and Linux memory mappings.
+- The Cargo package omits the [audit reports and test harnesses](https://github.com/hobby-eng/secret-protection-core/tree/main/docs/audits). They remain in the repository.
 
 ## 0.4.1 (2026-12-07)
 
