@@ -99,8 +99,10 @@ impl OpenChannels {
     /// right to write, a mapping with its place, length and name, is left out. For Windows, which
     /// opens handles and shares memory in a process before `main`.
     ///
-    /// On Windows the first [`crate::Worker::start`] of a process leaves handles of Windows' own
-    /// open, a registry key among them: check before it, and take `start` anew after it.
+    /// On Windows install [`crate::StopHandling`] before `start` is taken, as it loads user32.dll,
+    /// whose handles of the desktop's theme an administrator's process could write through before
+    /// its isolation. The first [`crate::Worker::start`] of a process leaves handles of Windows'
+    /// own open, a registry key among them: check before it, and take `start` anew after it.
     ///
     /// It trusts all that `start` lists, so call [`close_inherited`] before `start` is taken: a
     /// socket that a launcher left open would pass here. A descriptor closed since, whose number

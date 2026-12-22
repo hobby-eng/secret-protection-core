@@ -78,9 +78,12 @@ pub(crate) fn late_handles_role() {
     };
     // SAFETY: nothing in this role owns an inherited handle but the standard ones.
     unsafe { close_inherited(Keep::Nothing) }.unwrap();
+    // Before the start, as the texts ask: it loads user32.dll, whose sections of the desktop's
+    // theme an administrator may change until the isolation.
+    StopHandling::new().install().unwrap();
     let start = open_channels().unwrap();
     let place = std::env::temp_dir().join(format!("spc-late-{}", std::process::id()));
-    let steps: [(&str, &dyn Fn()); 11] = [
+    let steps: [(&str, &dyn Fn()); 10] = [
         ("a second inventory", &|| {}),
         ("the text of a system error", &|| {
             let missing = std::fs::File::open(place.join("missing")).unwrap_err();
@@ -106,9 +109,6 @@ pub(crate) fn late_handles_role() {
             publish_new_file(&place.join("saved"), |_| Ok(())).unwrap();
             drop(SaveOptions::new().reserve_file(&place.join("reserved")));
             std::fs::remove_dir_all(&place).unwrap();
-        }),
-        ("the stop signals", &|| {
-            StopHandling::new().install().unwrap();
         }),
         ("the isolation", &|| {
             Isolation::enter();
