@@ -19,8 +19,8 @@ use std::time::Duration;
 use windows_sys::Wdk::Foundation::NtQueryObject;
 use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, NO_ERROR,
-    STATUS_INFO_LENGTH_MISMATCH,
+    CloseHandle, DuplicateHandle, ERROR_ACCESS_DENIED, GetHandleInformation, GetLastError, HANDLE,
+    HANDLE_FLAG_INHERIT, NO_ERROR, STATUS_INFO_LENGTH_MISMATCH,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_STANDARD_INFO, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FileStandardInfo,
@@ -479,7 +479,38 @@ fn standard_numbers() -> [(usize, i32); 3] {
     })
 }
 
+/// Whether a copy of `section`, a handle that only reads shared memory, may be made that writes to
+/// it or changes its access list or owner: Windows gives a copy more rights than its original
+/// where the object's access list allows them. Shared memory that no copy writes carries nothing
+/// out, such as the desktop's theme, which Windows opens as user32.dll is loaded. An answer other
+/// than a refusal counts as a copy.
+fn a_copy_writes(section: HANDLE) -> bool {
+    // SECTION_MAP_WRITE, SECTION_EXTEND_SIZE, DELETE, WRITE_DAC and WRITE_OWNER, each asked for
+    // alone, as one refused would refuse them all.
+    [0x2, 0x10, 0x1_0000, 0x4_0000, 0x8_0000]
+        .into_iter()
+        .any(|right| {
+            let mut copy = ptr::null_mut();
+            // SAFETY: the pseudo handle of this process needs no closing; the copy, inherited by
+            // no child, is closed at once.
+            unsafe {
+                let own = GetCurrentProcess();
+                if DuplicateHandle(own, section, own, &raw mut copy, right, 0, 0) == 0 {
+                    return GetLastError() != ERROR_ACCESS_DENIED;
+                }
+                CloseHandle(copy);
+            }
+            true
+        })
+}
+
 pub(crate) fn open_channels() -> io::Result<OpenChannels> {
+    // First what nearly every Rust program does sooner or later and Windows opens something for
+    // good at, so that it is in the first inventory and not new in the second: a map asks for
+    // random bits, and the text of a system error (2, a file not found) opens the file with
+    // Windows' messages.
+    let mut types: HashMap<u32, Option<String>> = HashMap::new();
+    drop(io::Error::from_raw_os_error(2).to_string());
     let Some(entries) = handles() else {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -490,7 +521,6 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
     let own_workers = worker_processes().clone();
     // SAFETY: takes nothing and answers.
     let own = unsafe { GetCurrentProcessId() };
-    let mut types: HashMap<u32, Option<String>> = HashMap::new();
     let mut found = Vec::new();
     let mut files = Vec::new();
     let mut file_rights: HashMap<usize, u32> = HashMap::new();
@@ -511,7 +541,10 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
                 file_rights.insert(handle, access);
                 Some((ChannelKind::Unknown, access & FILE_WRITES != 0))
             }
-            Some("Section") => Some((ChannelKind::Other, access & SECTION_WRITES != 0)),
+            Some("Section") => {
+                let writes = access & SECTION_WRITES != 0;
+                (writes || a_copy_writes(entry.handle)).then_some((ChannelKind::Other, writes))
+            }
             Some("Key") if access & KEY_WRITES != 0 => Some((ChannelKind::Other, true)),
             Some("Process") if own_workers.contains(&handle) => {
                 Some((ChannelKind::Other, access & PROCESS_WRITES != 0))

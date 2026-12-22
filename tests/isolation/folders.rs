@@ -108,7 +108,14 @@ pub(crate) fn role(name: &str) {
 fn reserved_file_role() {
     let place = place();
     let reserve = |name: &str| SaveOptions::new().reserve_file(&place.join(name)).unwrap();
+    let start = open_channels().unwrap();
     let (mut words, mut again) = (reserve("words"), reserve("again"));
+    let numbers = [words.channel().unwrap(), again.channel().unwrap()];
+    let since = open_channels().unwrap();
+    let unnamed = since.only_since(&start, &numbers[..1]).unwrap_err();
+    let left: Vec<i32> = unnamed.channels.iter().map(|c| c.descriptor).collect();
+    assert_eq!(left, numbers[1..], "{unnamed:?}");
+    assert_eq!(since.only_since(&start, &numbers), Ok(()));
     let isolation = Isolation::enter();
     #[cfg(target_os = "linux")]
     if !landlock() {

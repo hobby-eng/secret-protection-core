@@ -178,6 +178,24 @@ pub(crate) use windows::{
     pass_stop_signals_to, path_place,
 };
 
+/// The number under which [`crate::open_channels`] lists what `held` holds open.
+#[cfg(unix)]
+pub(crate) fn number_of(held: &impl std::os::fd::AsRawFd) -> Option<i32> {
+    Some(held.as_raw_fd())
+}
+
+/// The number under which [`crate::open_channels`] lists what `held` holds open, no standard
+/// handle.
+#[cfg(windows)]
+pub(crate) fn number_of(held: &impl std::os::windows::io::AsRawHandle) -> Option<i32> {
+    Some(i32::try_from(held.as_raw_handle().addr()).unwrap_or(i32::MAX))
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) const fn number_of<T>(_held: &T) -> Option<i32> {
+    None
+}
+
 /// Lets the panics `caught` while values were wiped or dropped go: the first goes on unwinding;
 /// what a later one's drop throws is dropped too, and only a third such panic is forgotten.
 pub(crate) fn resume_first_panic(caught: Vec<Box<dyn std::any::Any + Send>>) {

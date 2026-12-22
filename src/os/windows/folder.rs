@@ -637,60 +637,27 @@ pub(crate) fn in_startup_folder(path: &Path) -> bool {
 /// The Startup folders the registry names, the user's and everyone's, as Known Folder
 /// redirection sets them, their variables expanded; an error where one is there but cannot be read.
 fn configured_startup_folders() -> Result<Vec<PathBuf>, ()> {
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-    use windows_sys::core::w;
-    let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
-    [
-        (HKEY_CURRENT_USER, w!("Startup")),
-        (HKEY_LOCAL_MACHINE, w!("Common Startup")),
-    ]
-    .into_iter()
-    .filter_map(|(root, value)| registry_text(root, key, value).transpose())
-    // An empty value names no folder.
-    .filter(|text| !text.as_ref().is_ok_and(|text| text.is_empty()))
-    .map(|text| text.map(PathBuf::from))
-    .collect()
-}
-
-/// The text of a registry value, expanded where it holds variables; `None` where there is none,
-/// an error where it cannot be read.
-fn registry_text(
-    root: windows_sys::Win32::System::Registry::HKEY,
-    key: windows_sys::core::PCWSTR,
-    value: windows_sys::core::PCWSTR,
-) -> Result<Option<OsString>, ()> {
-    use windows_sys::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
-    let mut text = vec![0_u16; 1024];
-    loop {
-        let mut bytes = u32::try_from(text.len() * 2).map_err(|_| ())?;
-        // SAFETY: NUL-terminated names and a buffer of `bytes` bytes, which the call fills; an
-        // expandable value comes expanded, as a plain one.
-        let status = unsafe {
-            RegGetValueW(
-                root,
-                key,
-                value,
-                RRF_RT_REG_SZ,
-                ptr::null_mut(),
-                text.as_mut_ptr().cast(),
-                &raw mut bytes,
-            )
-        };
-        match status {
-            0 => {
-                let length = text
-                    .iter()
-                    .position(|&unit| unit == 0)
-                    .unwrap_or(text.len());
-                return Ok(text.get(..length).map(OsString::from_wide));
-            }
-            // ERROR_FILE_NOT_FOUND: no such key or value, nothing configured.
-            2 => return Ok(None),
-            // ERROR_MORE_DATA: more room, up to the longest path.
-            234 if text.len() < 32_768 => text.resize(text.len() * 2, 0),
-            _ => return Err(()),
+    use super::registry::Key;
+    use windows_sys::Win32::System::Registry::RRF_RT_REG_SZ;
+    /// The longest path in units, its NUL included.
+    const LONGEST: usize = 1 << 15;
+    let place = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders";
+    let mut folders = Vec::new();
+    for (key, value) in [
+        (Key::of_user(place)?, "Startup"),
+        (Key::of_machine(place)?, "Common Startup"),
+    ] {
+        let Some(key) = key else { continue };
+        let units = key
+            .units(value, RRF_RT_REG_SZ, LONGEST)?
+            .unwrap_or_default();
+        let named = units.split(|&unit| unit == 0).next().unwrap_or_default();
+        // An empty value names no folder.
+        if !named.is_empty() {
+            folders.push(PathBuf::from(OsString::from_wide(named)));
         }
     }
+    Ok(folders)
 }
 
 /// Whether `path`, on a local drive, lies in one of `folders`: by the names as they are written,

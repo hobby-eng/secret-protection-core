@@ -128,6 +128,12 @@ impl WritableFolder {
         &self.path
     }
 
+    /// The number under which [`crate::open_channels`] lists the descriptor that holds the folder,
+    /// to name among the expected channels of [`crate::OpenChannels::only`].
+    pub fn channel(&self) -> Option<i32> {
+        crate::os::number_of(&self.descriptor)
+    }
+
     /// Whether only this user can reach it, as made, by the owner and mode the file system reports:
     /// a mount that keeps no Unix modes may report this user and 0700 for every file, and then the
     /// mount's own options set the access. On macOS also false where an access list on it or

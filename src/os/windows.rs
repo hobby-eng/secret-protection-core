@@ -17,6 +17,7 @@ mod folder;
 mod input;
 mod memory;
 mod place;
+mod registry;
 mod session;
 mod signals;
 mod swap;

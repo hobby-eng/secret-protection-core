@@ -15,8 +15,8 @@ use crate::os::{Allowed, Place, remove_reserved, still_at};
 ///
 /// One that no `fill` succeeded for is removed when it is dropped, or by [`ReservedFile::remove`],
 /// which says whether it went: an isolation that lets the program change no folder refuses that on
-/// Unix, and the file stays, empty. On Unix its descriptor stays open over the isolation, and a
-/// strict check is given it as the program's own (`std::os::fd::AsRawFd`).
+/// Unix, and the file stays, empty. It stays open over the isolation, and a strict check is given
+/// its number as the program's own ([`ReservedFile::channel`]).
 pub struct ReservedFile {
     file: File,
     /// As given, for messages.
@@ -54,6 +54,12 @@ impl ReservedFile {
     /// Whether only this user may open it, as [`Saved::is_private`] says.
     pub const fn is_private(&self) -> bool {
         self.saved.is_private()
+    }
+
+    /// The number under which [`crate::open_channels`] lists the file held open, to name among the
+    /// expected channels of [`crate::OpenChannels::only`]: a descriptor, or on Windows a handle.
+    pub fn channel(&self) -> Option<i32> {
+        crate::os::number_of(&self.file)
     }
 
     /// Has `write` fill the file, empty, and flushes it to the disk. The name is looked at before
@@ -193,6 +199,22 @@ mod tests {
             .reserve_file(&folder.join("saved"))
             .unwrap();
         (folder, file)
+    }
+
+    /// The inventory lists the file, and a granted folder, under the number each tells.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_reserved_file_and_a_granted_folder_tell_their_numbers() {
+        use crate::ChannelKind::{Directory, File};
+        let (folder, file) = reserved("channel");
+        let granted = crate::WritableFolder::create(folder.join("granted")).unwrap();
+        let open = crate::open_channels().unwrap();
+        for (number, kind) in [(file.channel(), File), (granted.channel(), Directory)] {
+            let listed = (open.channels.iter()).find(|c| Some(c.descriptor) == number);
+            assert_eq!(listed.map(|c| c.kind), Some(kind), "{number:?} of {open:?}");
+        }
+        drop((file, granted));
+        fs::remove_dir_all(folder).unwrap();
     }
 
     /// A file reserved is there, empty and private; filled, it holds what was written alone, stays,

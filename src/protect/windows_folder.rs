@@ -35,6 +35,12 @@ impl WritableFolder {
         self.folder.path()
     }
 
+    /// The number under which [`crate::open_channels`] lists the handle that holds the folder, to
+    /// name among the expected channels of [`crate::OpenChannels::only`].
+    pub fn channel(&self) -> Option<i32> {
+        crate::os::number_of(self.folder.handle())
+    }
+
     /// Whether only this user could reach it and its label held when it was made: false on a
     /// drive that keeps no access lists. The answer does not change later; isolation reads the
     /// access list and label again before it grants the folder.

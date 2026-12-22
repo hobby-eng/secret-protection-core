@@ -26,7 +26,7 @@ use windows_sys::Win32::System::Threading::{
 mod census;
 mod folders;
 
-pub(super) use census::census_role;
+pub(super) use census::{census_role, late_handles_role};
 pub(super) use folders::{
     ROLES as FOLDER_ROLES, folder_role, folders_are_granted_only_as_they_were_made,
 };

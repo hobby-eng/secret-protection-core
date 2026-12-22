@@ -1045,7 +1045,8 @@ fn channels_told() {
         let kept = unsafe { close_inherited(Keep::Nothing) };
         assert_eq!(kept, Ok(Vec::new()));
     }
-    let at_start = open_channels().unwrap().shared_mappings;
+    let start = open_channels().unwrap();
+    let at_start = start.shared_mappings.clone();
     assert!(
         cfg!(any(windows, coverage)) || at_start.is_empty(),
         "{at_start:?}"
@@ -1102,6 +1103,9 @@ fn channels_told() {
     drop(worker);
     let after = look();
     assert!(after.clone().only(&before).is_ok(), "{after:?}");
+    // The same check without the handles and mappings of the start.
+    let since = open_channels().unwrap().only_since(&start, &before);
+    assert_eq!(since, Ok(()));
 }
 
 /// A process of the same user may open the worker's pipe before the worker does, as a program

@@ -62,8 +62,69 @@ pub(crate) fn census_role() {
     std::fs::remove_file(&path).unwrap();
     a_handle_of_several_streams_has_the_number_of_each();
     a_view_made_read_only_is_still_shared();
+    shared_memory_only_read_is_listed_where_a_copy_writes();
     audit_list_rights_count_as_writing();
     censuses_while_a_read_waits_leave_few_threads();
+}
+
+/// What a program calls before it reads a secret opens no handle for good that the strict check
+/// since the start would then refuse: each step is followed by that check, and what it finds new
+/// is named with the step.
+pub(crate) fn late_handles_role() {
+    use secret_protection_core::{
+        Isolation, Keep, SaveOptions, Secret, StackProperties, StandardInput, StopHandling,
+        WritableFolder, close_inherited, hardened_signature, hibernation_possible, open_channels,
+        path_place, publish_new_file, run_on_protected_stack, swap_state, unencrypted_swap,
+    };
+    // SAFETY: nothing in this role owns an inherited handle but the standard ones.
+    unsafe { close_inherited(Keep::Nothing) }.unwrap();
+    let start = open_channels().unwrap();
+    let place = std::env::temp_dir().join(format!("spc-late-{}", std::process::id()));
+    let steps: [(&str, &dyn Fn()); 11] = [
+        ("a second inventory", &|| {}),
+        ("the text of a system error", &|| {
+            let missing = std::fs::File::open(place.join("missing")).unwrap_err();
+            assert!(!missing.to_string().is_empty());
+        }),
+        ("the place of a path", &|| {
+            path_place(place.join("saved"));
+        }),
+        ("the state of the swap", &|| {
+            let _ = (swap_state(), unencrypted_swap(), hibernation_possible());
+            hardened_signature();
+        }),
+        ("a secret", &|| drop(Secret::locked(4096))),
+        ("standard input", &|| drop(StandardInput::open())),
+        ("a protected stack", &|| {
+            run_on_protected_stack(1 << 16, StackProperties::default(), || ()).unwrap();
+        }),
+        ("a granted folder", &|| {
+            WritableFolder::create(&place).unwrap();
+        }),
+        ("saves", &|| {
+            SaveOptions::new().try_folder(&place).unwrap();
+            publish_new_file(&place.join("saved"), |_| Ok(())).unwrap();
+            drop(SaveOptions::new().reserve_file(&place.join("reserved")));
+            std::fs::remove_dir_all(&place).unwrap();
+        }),
+        ("the stop signals", &|| {
+            StopHandling::new().install().unwrap();
+        }),
+        ("the isolation", &|| {
+            Isolation::enter();
+        }),
+    ];
+    let mut known = start;
+    let mut late = Vec::new();
+    for (step, call) in steps {
+        call();
+        let now = open_channels().unwrap();
+        if let Err(found) = now.only_since(&known, &[]) {
+            late.push(format!("{step}: {found:?}"));
+        }
+        known = now;
+    }
+    assert!(late.is_empty(), "{late:#?}");
 }
 
 /// A handle that stands for several standard streams is listed under the number of each, of the
@@ -337,6 +398,76 @@ fn a_view_made_read_only_is_still_shared() {
         CloseHandle(section);
     }
     assert!(listed, "{census:?}");
+}
+
+/// A handle that only reads shared memory is listed, as read-only, where the memory's access list
+/// lets a copy of the handle write, and not at all where it lets no copy write or change the list.
+fn shared_memory_only_read_is_listed_where_a_copy_writes() {
+    use windows_sys::Win32::Foundation::{DuplicateHandle, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
+    use windows_sys::core::w;
+    /// SECTION_QUERY and SECTION_MAP_READ.
+    const READS: u32 = 0x5;
+    // The owner's rights are named too, as an owner may else always change the list.
+    for (list, listed) in [
+        (w!("D:P(A;;0x5;;;OW)(A;;0x5;;;WD)"), None),
+        (w!("D:P(A;;0x7;;;OW)(A;;0x7;;;WD)"), Some(Some(false))),
+    ] {
+        let name: Vec<u16> = format!(
+            "Local\\spc-census-copy-{}-{}",
+            std::process::id(),
+            listed.is_some()
+        )
+        .encode_utf16()
+        .chain([0])
+        .collect();
+        let mut descriptor = ptr::null_mut();
+        let mut reading = ptr::null_mut();
+        // SAFETY: NUL-terminated texts; the descriptor is freed once the section is made with it,
+        // and the section's first handle closed once it is copied, for reading alone.
+        unsafe {
+            assert_ne!(
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    list,
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    ptr::null_mut(),
+                ),
+                0
+            );
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            let section = CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                &attributes,
+                PAGE_READWRITE,
+                0,
+                4096,
+                name.as_ptr(),
+            );
+            assert!(!section.is_null(), "{}", std::io::Error::last_os_error());
+            LocalFree(descriptor);
+            let own = GetCurrentProcess();
+            assert_ne!(
+                DuplicateHandle(own, section, own, &mut reading, READS, 0, 0),
+                0
+            );
+            CloseHandle(section);
+        }
+        let census = secret_protection_core::open_channels().unwrap();
+        let number = i32::try_from(reading.addr()).unwrap();
+        let found = census.channels.iter().find(|c| c.descriptor == number);
+        assert_eq!(found.map(|c| c.writable), listed, "{census:?}");
+        // SAFETY: closes the copy made above, once.
+        unsafe { CloseHandle(reading) };
+    }
 }
 
 /// Handles that hold the right to change an object's audit list (`ACCESS_SYSTEM_SECURITY`), with

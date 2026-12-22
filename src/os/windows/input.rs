@@ -69,12 +69,11 @@ impl InputSource {
     }
 
     pub(crate) fn channel(&self) -> Option<i32> {
-        let handle = match self {
-            Self::Nothing => return None,
-            Self::File(copy) | Self::Pipe(copy) => copy.as_raw_handle(),
-            Self::Console(console) => console.input.as_raw_handle(),
-        };
-        Some(i32::try_from(handle.addr()).unwrap_or(i32::MAX))
+        match self {
+            Self::Nothing => None,
+            Self::File(copy) | Self::Pipe(copy) => crate::os::number_of(copy),
+            Self::Console(console) => crate::os::number_of(&console.input),
+        }
     }
 
     /// Reads what has come into `buffer`, which has room, 0 bytes at the end; `None` once `stopped`

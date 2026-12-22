@@ -89,6 +89,8 @@ fn main() {
         #[cfg(windows)]
         Ok("census") => windows::census_role(),
         #[cfg(windows)]
+        Ok("late-handles") => windows::late_handles_role(),
+        #[cfg(windows)]
         Ok(role) if windows::FOLDER_ROLES.iter().any(|&(name, _)| name == role) => {
             windows::folder_role(windows::FOLDER_ROLES.contains(&(role, true)));
         }
@@ -342,6 +344,14 @@ fn roles_of_0_4_0() {
         let output = child("census").wait_with_output().unwrap();
         support::role_ended("census", output.status, &output.stderr);
     });
+    #[cfg(windows)]
+    run(
+        "what a program calls before a secret leaves no handle open",
+        || {
+            let output = child("late-handles").wait_with_output().unwrap();
+            support::role_ended("late-handles", output.status, &output.stderr);
+        },
+    );
 }
 
 /// The roles of what 0.5.0 adds: IDs in a user namespace, a memory limit past 64 GiB, a program

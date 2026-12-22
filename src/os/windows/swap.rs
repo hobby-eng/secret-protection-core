@@ -5,26 +5,21 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::ptr;
 
-use windows_sys::Win32::System::Registry::{
-    HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_MULTI_SZ, RegGetValueW,
-};
-use windows_sys::core::{PCWSTR, w};
+use windows_sys::Win32::System::Registry::RRF_RT_REG_MULTI_SZ;
 
+use super::registry::Key;
 use crate::{SwapError, SwapState};
 
 /// The key whose `NtfsEncryptPagingFile` makes NTFS encrypt the page files, as `fsutil behavior set
 /// encryptpagingfile 1` sets it.
-const FILE_SYSTEM: PCWSTR = w!(r"SYSTEM\CurrentControlSet\Control\FileSystem");
+const FILE_SYSTEM: &str = r"SYSTEM\CurrentControlSet\Control\FileSystem";
 /// The key where Group Policy's "Enable NTFS pagefile encryption" writes the same value.
-const POLICIES: PCWSTR = w!(r"SYSTEM\CurrentControlSet\Policies");
+const POLICIES: &str = r"SYSTEM\CurrentControlSet\Policies";
 /// Both places of the setting.
-const PLACES: [PCWSTR; 2] = [FILE_SYSTEM, POLICIES];
+const PLACES: [&str; 2] = [FILE_SYSTEM, POLICIES];
 /// The key that names the page files: `ExistingPageFiles`, those in use, and `PagingFiles`, those
 /// configured.
-const MEMORY: PCWSTR = w!(r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management");
-/// ERROR_FILE_NOT_FOUND and ERROR_MORE_DATA of winerror.h, as RegGetValueW answers them.
-const NOT_FOUND: u32 = 2;
-const MORE_DATA: u32 = 234;
+const MEMORY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
 /// The most UTF-16 units a list of page files is read in: 16 paths of the longest length.
 const MOST_UNITS: usize = 16 << 15;
 
@@ -35,9 +30,9 @@ const MOST_UNITS: usize = 16 << 15;
 /// may not hold yet, and counts as off.
 pub(crate) fn swap_state() -> Result<SwapState, SwapError> {
     let files = || {
-        let named = match text_list(w!("ExistingPageFiles"))? {
+        let named = match text_list("ExistingPageFiles")? {
             Some(named) => named,
-            None => text_list(w!("PagingFiles"))?.unwrap_or_default(),
+            None => text_list("PagingFiles")?.unwrap_or_default(),
         };
         Ok(crate::swap::page_files(&named)
             .into_iter()
@@ -85,26 +80,13 @@ fn encrypted() -> Result<bool, SwapError> {
 }
 
 /// `NtfsEncryptPagingFile` in the key `place`, `None` where neither the key nor the value is there.
-fn setting(place: PCWSTR) -> Result<Option<u32>, SwapError> {
-    let mut value = 0_u32;
-    let mut bytes = size_of::<u32>() as u32;
-    // SAFETY: NUL-terminated names, and a DWORD the call fills, whose size it is told.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            place,
-            w!("NtfsEncryptPagingFile"),
-            RRF_RT_REG_DWORD,
-            ptr::null_mut(),
-            (&raw mut value).cast(),
-            &raw mut bytes,
-        )
-    };
-    match status {
-        0 => Ok(Some(value)),
-        NOT_FOUND => Ok(None),
-        _ => Err(SwapError::Unreadable),
+fn setting(place: &str) -> Result<Option<u32>, SwapError> {
+    match Key::of_machine(place) {
+        Ok(Some(key)) => key.number("NtfsEncryptPagingFile"),
+        Ok(None) => Ok(None),
+        Err(()) => Err(()),
     }
+    .map_err(|()| SwapError::Unreadable)
 }
 
 /// Whether either key of the setting was written since Windows started (see [`written_since`]).
@@ -122,46 +104,21 @@ fn changed_since_start() -> Result<bool, SwapError> {
 /// Any value of the key counts, so a change of another may make a setting already in force count
 /// as off, and a clock set forward since the write, as by a time sync, may make a change not yet in
 /// force count as older than the start.
-fn written_since(place: PCWSTR) -> Result<bool, SwapError> {
+fn written_since(place: &str) -> Result<bool, SwapError> {
     use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::System::Registry::{
-        HKEY, KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW, RegQueryInfoKeyW,
-    };
     use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
     let ticks =
         |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
-    let mut key: HKEY = ptr::null_mut();
-    let mut written = FILETIME::default();
-    let mut now = FILETIME::default();
-    // SAFETY: opens the key for reading into `key`, closed below; the query writes the time of the
-    // last write and nothing else, its other places null; the clock calls write and take nothing.
-    let (read, running) = unsafe {
-        match RegOpenKeyExW(HKEY_LOCAL_MACHINE, place, 0, KEY_QUERY_VALUE, &mut key) {
-            0 => {}
-            NOT_FOUND => return Ok(false),
-            _ => return Err(SwapError::Unreadable),
-        }
-        let read = RegQueryInfoKeyW(
-            key,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            &mut written,
-        ) == 0;
-        RegCloseKey(key);
-        GetSystemTimeAsFileTime(&mut now);
-        (read, GetTickCount64())
+    let Some(key) = Key::of_machine(place).map_err(|()| SwapError::Unreadable)? else {
+        return Ok(false);
     };
-    if !read {
-        return Err(SwapError::Unreadable);
-    }
+    let written = key.last_write().map_err(|()| SwapError::Unreadable)?;
+    let mut now = FILETIME::default();
+    // SAFETY: the calls write the time and take nothing.
+    let running = unsafe {
+        GetSystemTimeAsFileTime(&mut now);
+        GetTickCount64()
+    };
     Ok(crate::swap::written_since_start(
         ticks(written),
         ticks(now),
@@ -170,30 +127,11 @@ fn written_since(place: PCWSTR) -> Result<bool, SwapError> {
 }
 
 /// The REG_MULTI_SZ value `name` of [`MEMORY`], `None` where there is none.
-fn text_list(name: PCWSTR) -> Result<Option<Vec<u16>>, SwapError> {
-    let mut units = vec![0_u16; 1024];
-    loop {
-        let mut bytes = u32::try_from(units.len() * 2).map_err(|_| SwapError::Unreadable)?;
-        // SAFETY: NUL-terminated names and a buffer of `bytes` bytes, which the call fills.
-        let status = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                MEMORY,
-                name,
-                RRF_RT_REG_MULTI_SZ,
-                ptr::null_mut(),
-                units.as_mut_ptr().cast(),
-                &raw mut bytes,
-            )
-        };
-        match status {
-            0 => {
-                units.truncate(bytes as usize / 2);
-                return Ok(Some(units));
-            }
-            NOT_FOUND => return Ok(None),
-            MORE_DATA if units.len() < MOST_UNITS => units.resize(units.len() * 2, 0),
-            _ => return Err(SwapError::Unreadable),
-        }
+fn text_list(name: &str) -> Result<Option<Vec<u16>>, SwapError> {
+    match Key::of_machine(MEMORY) {
+        Ok(Some(key)) => key.units(name, RRF_RT_REG_MULTI_SZ, MOST_UNITS),
+        Ok(None) => Ok(None),
+        Err(()) => Err(()),
     }
+    .map_err(|()| SwapError::Unreadable)
 }

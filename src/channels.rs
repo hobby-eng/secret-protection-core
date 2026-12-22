@@ -73,11 +73,12 @@ impl OpenChannels {
     /// only, of one moment and, on Linux, of the calling thread's table: check an expected
     /// descriptor by its purpose, and trust the peer of every endpoint kept, as a Unix socket can
     /// still receive a descriptor after the check. What this crate holds for the program counts
-    /// too: `PrivateScreen::channel`, `StandardInput::channel`, [`crate::Worker::channels`] and
+    /// too: `PrivateScreen::channel`, `StandardInput::channel`, `WritableFolder::channel`,
+    /// [`crate::ReservedFile::channel`], [`crate::Worker::channels`] and
     /// [`crate::KeepAwake::channel`] tell its numbers.
     ///
-    /// Windows shares some memory with each process by itself, which this refuses: take an
-    /// inventory first in `main`, and leave the mappings it lists out of the later one.
+    /// Windows opens some handles in each process and shares some memory with it by itself, which
+    /// this refuses: [`OpenChannels::only_since`] leaves them out.
     pub fn only(&self, expected: &[i32]) -> Result<(), Self> {
         let unexpected = Self {
             channels: (self.channels.iter())
@@ -91,6 +92,32 @@ impl OpenChannels {
             && unexpected.channels.is_empty()
             && unexpected.shared_mappings.is_empty();
         if clean { Ok(()) } else { Err(unexpected) }
+    }
+
+    /// As [`OpenChannels::only`], for what came since `start`, an inventory taken first in `main`:
+    /// what `start` lists and is listed here the same, a descriptor with its number, kind and
+    /// right to write, a mapping with its place, length and name, is left out. For Windows, which
+    /// opens handles and shares memory in a process before `main`.
+    ///
+    /// On Windows the first [`crate::Worker::start`] of a process leaves handles of Windows' own
+    /// open, a registry key among them: check before it, and take `start` anew after it.
+    ///
+    /// It trusts all that `start` lists, so call [`close_inherited`] before `start` is taken: a
+    /// socket that a launcher left open would pass here. A descriptor closed since, whose number
+    /// another of the same kind took, passes too.
+    pub fn only_since(&self, start: &Self, expected: &[i32]) -> Result<(), Self> {
+        Self {
+            channels: (self.channels.iter())
+                .filter(|channel| !start.channels.contains(channel))
+                .copied()
+                .collect(),
+            shared_mappings: (self.shared_mappings.iter())
+                .filter(|mapping| !start.shared_mappings.contains(mapping))
+                .cloned()
+                .collect(),
+            complete: self.complete,
+        }
+        .only(expected)
     }
 }
 
@@ -223,6 +250,44 @@ mod tests {
         assert_eq!(numbers_of(8, &[(8, 0), (8, 1), (8, 2)]), [0, 1, 2]);
         assert_eq!(numbers_of(RAW, &shared), [0x40]);
         assert_eq!(numbers_of(usize::MAX, &shared), [i32::MAX]);
+    }
+
+    /// What was open at the start passes while it is the same: another kind or right under its
+    /// number does not, nor a mapping that grew, nor anything after an incomplete look.
+    #[test]
+    fn what_was_open_at_the_start_passes_unchanged_alone() {
+        let channel = |descriptor, kind, writable| Channel {
+            descriptor,
+            kind,
+            writable: Some(writable),
+        };
+        let mapping = |length| SharedMapping {
+            start: 0x1000,
+            length,
+            name: "section".into(),
+        };
+        let start = OpenChannels {
+            channels: vec![
+                channel(4, ChannelKind::File, false),
+                channel(8, ChannelKind::Pipe, true),
+            ],
+            shared_mappings: vec![mapping(4096)],
+            complete: true,
+        };
+        assert_eq!(start.only_since(&start, &[]), Ok(()));
+        let mut now = start.clone();
+        now.channels[0].writable = Some(true);
+        now.channels[1].kind = ChannelKind::Socket;
+        now.channels.push(channel(12, ChannelKind::File, true));
+        now.shared_mappings.push(mapping(8192));
+        let left = now.only_since(&start, &[12]).unwrap_err();
+        assert_eq!(left.channels, now.channels[..2]);
+        assert_eq!(left.shared_mappings, now.shared_mappings[1..]);
+        let blind = OpenChannels {
+            complete: false,
+            ..start.clone()
+        };
+        assert!(blind.only_since(&start, &[]).is_err());
     }
 
     #[test]
