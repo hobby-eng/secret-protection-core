@@ -1,0 +1,81 @@
+# AUD-071, temporary: every unit test of the library under Miri, one test per process, so that a
+# test Miri cannot run (a system call it does not model) stops only itself. Pushed alone on a
+# branch on top of the reviewed commit, as .github/workflows/miri-sweep.yml, and deleted after.
+name: Miri sweep
+on:
+  push:
+    branches: [audit/miri-071]
+permissions:
+  contents: read
+jobs:
+  miri:
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - { name: x86_64-strict, target: x86_64-unknown-linux-gnu, flags: -Zmiri-strict-provenance }
+          - { name: x86_64-tree, target: x86_64-unknown-linux-gnu, flags: -Zmiri-strict-provenance -Zmiri-tree-borrows }
+          - { name: i686-strict, target: i686-unknown-linux-gnu, flags: -Zmiri-strict-provenance }
+          - { name: s390x-strict, target: s390x-unknown-linux-gnu, flags: -Zmiri-strict-provenance }
+        shard: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      TOOLCHAIN: nightly-2026-12-19
+      TARGET: ${{ matrix.config.target }}
+      MIRIFLAGS: ${{ matrix.config.flags }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned nightly with Miri
+        run: |
+          rustup toolchain install "$TOOLCHAIN" --profile minimal --component miri,rust-src
+          cargo "+$TOOLCHAIN" miri setup --target "$TARGET"
+      - name: Build the library's tests for Miri and list them
+        run: |
+          cargo "+$TOOLCHAIN" miri test --locked --all-features --lib --target "$TARGET" --no-run
+          cargo "+$TOOLCHAIN" miri test --locked --all-features --lib --target "$TARGET" -- --list --format terse \
+            | sed -n 's/: test$//p' | sort > all-tests.txt
+          wc -l all-tests.txt
+          awk -v n=4 -v i=${{ matrix.shard }} '(NR - 1) % n == i' all-tests.txt > tests.txt
+          wc -l tests.txt
+      - name: Run each test alone under Miri
+        run: |
+          mkdir -p logs
+          : > results.tsv
+          while IFS= read -r test; do
+            safe=$(printf '%s' "$test" | tr -c 'A-Za-z0-9_.-' '_')
+            started=$(date +%s)
+            set +e
+            timeout --signal=KILL 2400 cargo "+$TOOLCHAIN" miri test --locked --all-features --lib \
+              --target "$TARGET" -- --exact "$test" --test-threads=1 > "logs/$safe.log" 2>&1
+            code=$?
+            set -e
+            seconds=$(( $(date +%s) - started ))
+            log="logs/$safe.log"
+            if grep -q 'Undefined Behavior' "$log"; then class=ub
+            elif [ "$code" = 137 ]; then class=timeout
+            elif grep -q 'test result: ok. 1 passed' "$log"; then class=pass
+            elif grep -q 'memory leaked' "$log"; then class=leak
+            elif grep -q 'unsupported operation' "$log"; then class=unsupported
+            elif grep -q 'due to isolation' "$log"; then class=isolation
+            elif grep -q '0 passed; 0 failed; 1 ignored' "$log"; then class=ignored
+            else class=fail
+            fi
+            printf '%s\t%s\t%s\t%s\n' "$test" "$class" "$code" "$seconds" | tee -a results.tsv
+          done < tests.txt
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: miri-${{ matrix.config.name }}-${{ matrix.shard }}
+          path: |
+            results.tsv
+            all-tests.txt
+            logs/
+          retention-days: 14
+      - name: Fail on undefined behaviour or a failed test
+        run: |
+          cut -f2 results.tsv | sort | uniq -c
+          ! grep -P '\t(ub|fail)\t' results.tsv
