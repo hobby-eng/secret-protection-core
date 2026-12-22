@@ -8,8 +8,8 @@
 )]
 
 use std::io;
-use std::sync::atomic::{AtomicI32, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::signals::{StopSignal, Suspend};
 
@@ -36,7 +36,7 @@ static WAKE_OWNER: AtomicI32 = AtomicI32::new(0);
 static COMMAND_OWNER: AtomicI32 = AtomicI32::new(0);
 /// Whether the system refused a signal passed on to the command since its start, other than for
 /// a command already gone, so that it may have missed one.
-static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static REFUSED: AtomicBool = AtomicBool::new(false);
 /// The thread starting a command, from just before its spawn until the signals go to it, as
 /// [`this_thread`] names it; 0 for none. An abort on another thread meanwhile waits for that, so
 /// as to hang the command up; one on that thread, which cannot go on under it, sends by number.
@@ -372,9 +372,90 @@ fn handler() -> libc::sighandler_t {
     on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t
 }
 
-/// The turn of whoever changes what SIGTSTP does, which is the whole process's: an install, and a
-/// stop of the job, which sets it aside and puts it back. Never taken in a handler.
-static SUSPENSION: Mutex<()> = Mutex::new(());
+/// What `signal` does now.
+fn action_of(signal: libc::c_int) -> Option<libc::sigaction> {
+    // SAFETY: a zeroed sigaction is valid to write into; sigaction writes it during the call.
+    unsafe {
+        let mut current: libc::sigaction = std::mem::zeroed();
+        (libc::sigaction(signal, std::ptr::null(), &raw mut current) == 0).then_some(current)
+    }
+}
+
+/// What SIGTSTP does, which is the whole process's, in the turn of whoever changes it.
+struct Suspension {
+    /// What it did before [`on_signal`] took it, to be given back; `None` while it is not taken.
+    before: Option<libc::sigaction>,
+    /// The flags its handler gets.
+    flags: libc::c_int,
+}
+
+impl Suspension {
+    /// [`on_signal`] takes it; whether that reads back.
+    fn take(&mut self) -> bool {
+        let Some(now) = action_of(libc::SIGTSTP) else {
+            return false;
+        };
+        if now.sa_sigaction != handler() {
+            self.before = Some(now);
+        }
+        install(libc::SIGTSTP, handler(), self.flags)
+    }
+
+    /// It does again what it did before it was taken, unless the program has set something else
+    /// since; whether the system took that.
+    fn give_back(&mut self) -> bool {
+        let Some(before) = self.before.take() else {
+            return true;
+        };
+        let taken = action_of(libc::SIGTSTP).is_some_and(|now| now.sa_sigaction == handler());
+        // SAFETY: sigaction reads the action an earlier call gave, which lives for the call.
+        !taken
+            || unsafe {
+                libc::sigaction(libc::SIGTSTP, &raw const before, std::ptr::null_mut()) == 0
+            }
+    }
+}
+
+/// The turn: an install's, that of a stop of the job, which sets the action aside and puts it
+/// back, and that of a terminal switched or put back. Never taken in a handler.
+static SUSPENSION: Mutex<Suspension> = Mutex::new(Suspension {
+    before: None,
+    flags: 0,
+});
+/// Whether SIGTSTP is taken only while the terminal is switched ([`Suspend::RequestWhileHidden`]).
+/// Changed in the turn.
+static WHILE_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+fn suspension() -> MutexGuard<'static, Suspension> {
+    SUSPENSION.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Takes SIGTSTP where it is taken only while the terminal is switched: called with the terminal
+/// claimed, before it is switched. An install sets its mark before it looks for the claim, and
+/// this call looks for the mark after the claim, so that one of the two takes it.
+pub(super) fn terminal_switching() -> io::Result<()> {
+    if !WHILE_HIDDEN.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let mut turn = suspension();
+    if WHILE_HIDDEN.load(Ordering::SeqCst) && !turn.take() {
+        return Err(io::Error::other("the handler of SIGTSTP did not take"));
+    }
+    Ok(())
+}
+
+/// Gives SIGTSTP back where it is taken only while the terminal is switched: called with the
+/// settings back and the claim given up. Where another has claimed the terminal since, it stays
+/// taken, for that claim's end to give back.
+pub(super) fn terminal_back() {
+    if !WHILE_HIDDEN.load(Ordering::SeqCst) {
+        return;
+    }
+    let mut turn = suspension();
+    if WHILE_HIDDEN.load(Ordering::SeqCst) && !super::terminal::claimed_now() {
+        turn.give_back();
+    }
+}
 
 /// Installs every handler, then unblocks the signals handled for this thread where `unblock` asks,
 /// and answers the first that did not read back as set, or as let through.
@@ -384,11 +465,8 @@ pub(crate) fn handle_stop_signals(
     unblock: bool,
 ) -> io::Result<()> {
     // A stop of the job meanwhile would put back what SIGTSTP did before this install.
-    let _turn = SUSPENSION.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut turn = suspension();
     let flags = if restart_calls { libc::SA_RESTART } else { 0 };
-    if suspend != Suspend::Unhandled {
-        SUSPEND_MODE.store(u8::from(suspend == Suspend::AsInterrupt), Ordering::SeqCst);
-    }
     let on_abort = on_abort as extern "C" fn(libc::c_int) as libc::sighandler_t;
     let mut signals = vec![
         (libc::SIGINT, "SIGINT"),
@@ -396,15 +474,28 @@ pub(crate) fn handle_stop_signals(
         (libc::SIGTERM, "SIGTERM"),
         (libc::SIGHUP, "SIGHUP"),
     ];
-    if suspend != Suspend::Unhandled {
-        signals.push((libc::SIGTSTP, "SIGTSTP"));
-    }
     // Every one is tried, whether or not an earlier one was refused.
-    let refused: Vec<&str> = signals
+    let mut refused: Vec<&str> = signals
         .iter()
         .filter(|&&(signal, _)| !install(signal, handler(), flags))
         .map(|&(_, name)| name)
         .collect();
+    if suspend != Suspend::Unhandled {
+        SUSPEND_MODE.store(u8::from(suspend == Suspend::AsInterrupt), Ordering::SeqCst);
+        turn.flags = flags;
+        let while_hidden = suspend == Suspend::RequestWhileHidden;
+        WHILE_HIDDEN.store(while_hidden, Ordering::SeqCst);
+        // Back to what it did before an earlier install, but under a terminal switched now.
+        let done = if while_hidden && !super::terminal::claimed_now() {
+            turn.give_back()
+        } else {
+            turn.take()
+        };
+        if !done {
+            refused.push("SIGTSTP");
+        }
+        signals.push((libc::SIGTSTP, "SIGTSTP"));
+    }
     let aborting = install(libc::SIGABRT, on_abort, flags | libc::SA_RESETHAND);
     signals.push((libc::SIGABRT, "SIGABRT"));
     // After the handlers, so that a signal that waited finds its own.
@@ -447,7 +538,7 @@ fn still_blocked(signals: &[(libc::c_int, &'static str)]) -> Option<&'static str
 /// alone. One at a time, in [`SUSPENSION`]'s turn: two at once could each put back the other's
 /// setting.
 pub(crate) fn stop_job() {
-    let _turn = SUSPENSION.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = suspension();
     // SAFETY: zeroed sigactions are valid; sigaction reads and writes them during the call; kill
     // takes a process group, 0 for this one, and raise a signal number: either stops the process
     // until SIGCONT.

@@ -97,6 +97,18 @@ pub(crate) struct HiddenTerminal {
 /// second switch would take the first's hidden settings for those to restore.
 static SWITCHED: AtomicBool = AtomicBool::new(false);
 
+/// Whether that claim is held now.
+pub(super) fn claimed_now() -> bool {
+    SWITCHED.load(Ordering::SeqCst)
+}
+
+/// Gives the claim up, the settings being back, and with it SIGTSTP where it was taken for the
+/// claim ([`super::signals::terminal_back`]).
+fn unclaim() {
+    SWITCHED.store(false, Ordering::SeqCst);
+    super::signals::terminal_back();
+}
+
 impl HiddenTerminal {
     /// The terminal of standard input, else of standard error, where a worker on the terminal has
     /// it, as far as it is open for reading; the prompt goes to the first of it, standard error
@@ -230,6 +242,8 @@ impl HiddenTerminal {
         if crate::screen::sealed() {
             return Err(crate::screen::ending());
         }
+        // A stop from here on would leave the terminal hidden for the shell.
+        super::signals::terminal_switching()?;
         let mut hidden = hidden_from(&original, ctrl_c);
         terminal.switch(&hidden)?;
         // tcsetattr succeeds when any one of the changes was made: what reads back decides.
@@ -399,7 +413,12 @@ impl HiddenTerminal {
         if self.lease.take().is_some() {
             HANDLER.release();
         }
-        SWITCHED.store(false, Ordering::SeqCst);
+        if own {
+            unclaim();
+        } else {
+            // Another thread of the parent may have held the turn at SIGTSTP at the fork.
+            SWITCHED.store(false, Ordering::SeqCst);
+        }
         restored
     }
 
@@ -1303,7 +1322,7 @@ impl QuietTerminal {
         saved.settings = match settings(input) {
             Ok(found) => found,
             Err(error) => {
-                SWITCHED.store(false, Ordering::SeqCst);
+                unclaim();
                 return Err(error);
             }
         };
@@ -1319,6 +1338,7 @@ impl QuietTerminal {
         if crate::screen::sealed() {
             return Err(crate::screen::ending());
         }
+        super::signals::terminal_switching()?;
         let mut hidden = quiet.saved.settings;
         hidden.c_lflag &= !(libc::ECHO | libc::ECHONL);
         {
@@ -1343,7 +1363,12 @@ impl QuietTerminal {
         if self.lease.take().is_some() {
             HANDLER.release();
         }
-        SWITCHED.store(false, Ordering::SeqCst);
+        if own {
+            unclaim();
+        } else {
+            // Another thread of the parent may have held the turn at SIGTSTP at the fork.
+            SWITCHED.store(false, Ordering::SeqCst);
+        }
         restored
     }
 
@@ -1377,7 +1402,7 @@ fn claimed<R>(work: impl FnOnce() -> io::Result<R>) -> io::Result<R> {
     struct Claim;
     impl Drop for Claim {
         fn drop(&mut self) {
-            SWITCHED.store(false, Ordering::SeqCst);
+            unclaim();
         }
     }
     if SWITCHED.swap(true, Ordering::SeqCst) {

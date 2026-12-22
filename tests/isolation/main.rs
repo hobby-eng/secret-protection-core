@@ -110,6 +110,8 @@ fn main() {
         Ok("console-unlockable") => console::console_unlockable_role(),
         #[cfg(unix)]
         Ok(role @ ("stop-signals" | "stop-waiter" | "stop-blocked")) => stopping::role(role),
+        #[cfg(unix)]
+        Ok(role @ (suspending::STEPS | suspending::RACE)) => suspending::role(role),
         #[cfg(target_os = "linux")]
         Ok("traced") => linux::traced_role(false),
         #[cfg(target_os = "linux")]
@@ -316,6 +318,16 @@ fn roles_of_0_4_0() {
             let output = child("stop-blocked").wait_with_output().unwrap();
             support::role_ended("stop-blocked", output.status, &output.stderr);
         },
+    );
+    #[cfg(unix)]
+    run(
+        "Ctrl+Z is taken only while the terminal is switched, where asked",
+        suspending::ctrl_z_is_taken_only_while_the_terminal_is_switched,
+    );
+    #[cfg(unix)]
+    run(
+        "no Ctrl+Z between two readings finds the terminal hidden",
+        suspending::no_stop_finds_the_terminal_hidden,
     );
     #[cfg(windows)]
     run("the census of a process of one thread is whole", || {
@@ -1364,6 +1376,8 @@ mod screen;
 mod stopping;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod streams;
+#[cfg(unix)]
+mod suspending;
 #[cfg(unix)]
 mod terminal;
 

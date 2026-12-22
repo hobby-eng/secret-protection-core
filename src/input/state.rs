@@ -38,7 +38,11 @@ impl TerminalState {
 /// back, whatever the command left, with [`HiddenEcho::restore`] or the drop, what was typed and
 /// not read dropped. Ctrl+C and the terminal's own line editing go on meanwhile, and every hidden
 /// reading of this process is refused. Install [`crate::StopHandling`], or a handler of the
-/// program's own, first: a Ctrl+C that ends the program by itself leaves the echo off on Unix.
+/// program's own, first: a Ctrl+C that ends the program by itself leaves the echo off on Unix, and
+/// so does a Ctrl+Z that stops it. Where a Ctrl+Z stops the command,
+/// [`crate::run_passing_stop_signals`] stops the program too, with the terminal as the command left
+/// it: the common shells then set their own modes, and one that does not shows no typing until the
+/// program goes on or `stty sane`.
 ///
 /// A stop signal's handler and [`crate::restore_terminal_on_signal`] leave the echo off, as the
 /// command may be at a hidden reading of its own. It comes back without a drop where a build that
