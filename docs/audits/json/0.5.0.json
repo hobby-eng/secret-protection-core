@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "version": "0.5.0",
-  "releaseCommit": null,
+  "releaseCommit": "af9e0ff975ef77ed27289a7ed5a8be26241ce498",
   "rounds": [
     {
       "schemaVersion": 1,
@@ -35436,16 +35436,16 @@
     {
       "id": "AUD-060-BLD001",
       "severity": "medium",
-      "status": "fixed",
+      "status": "verified",
       "title": "Release workflow cannot run before the tag",
       "foundIn": {
         "auditId": "AUD-060",
         "commit": "85881f7fcd1cf30db40c23841b302c6a9d7b03f8"
       },
       "fixCommits": ["2a53fdc847438683c724fe79c25c8b3f0effd321"],
-      "verificationCommit": null,
+      "verificationCommit": "af9e0ff975ef77ed27289a7ed5a8be26241ce498",
       "relatedIds": ["AUD-061-BLD001"],
-      "evidence": "Candidate adds manual dispatch and tag gating. Update 2026-12-18: the release workflow dispatched on c22b902 (c22b9020bd07466e7f183ec6105783803eeccb0b) passed every job, the attestation skipped (https://github.com/hobby-eng/secret-protection-core/actions/runs/50168691356); the tag run that packages and attests is still required, so the status stays fixed"
+      "evidence": "Candidate adds manual dispatch and tag gating. Update 2026-12-18: the release workflow dispatched on c22b902 (c22b9020bd07466e7f183ec6105783803eeccb0b) passed every job, the attestation skipped (https://github.com/hobby-eng/secret-protection-core/actions/runs/50168691356). The run of the tag `v0.5.0`, 50965392281, packaged and attested the crate."
     },
     {
       "id": "AUD-061-BLD001",
@@ -37494,14 +37494,14 @@
       "id": "AUD-074-DOC010",
       "title": "Three entries of the changelog draft say more or other than the code does",
       "severity": "low",
-      "status": "open",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-074",
         "commit": "da1b18fa9bac389be3e90bf18538ab2241204ffb"
       },
-      "fixCommits": [],
-      "verificationCommit": null,
-      "evidence": "Found at CHANGELOG.md:7,29,47 at `da1b18f`. The changelog of the release is written anew without the three statements and comes with the release commit."
+      "fixCommits": ["af9e0ff975ef77ed27289a7ed5a8be26241ce498"],
+      "verificationCommit": "af9e0ff975ef77ed27289a7ed5a8be26241ce498",
+      "evidence": "Found at CHANGELOG.md:7,29,47 at `da1b18f`. The changelog of the release is written anew without the three statements and comes with the release commit. Fixed in `af9e0ff`: the changelog of the release has none of the three statements. Verified there against the code."
     },
     {
       "id": "AUD-074-DOC011",
