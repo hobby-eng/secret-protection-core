@@ -99,7 +99,7 @@ pub(crate) use folder::{Folder, path_place, private_file, private_folder, wide_p
 pub(crate) use memory::memory_figures;
 pub(crate) use place::{Left, Place, Staged, Within, remove_reserved, still_at};
 pub(crate) use signals::{handle_stop_signals, on_stop_signal, pass_stop_signals_to};
-pub(crate) use swap::unencrypted_swap;
+pub(crate) use swap::{hibernation_possible, swap_state};
 pub(crate) use worker::{
     WorkerProcess, detach_from_terminal, leave_terminal, starts_clean, worker_streams,
 };
@@ -1506,19 +1506,24 @@ fn write_all(
 /// margin and the step a clearing leaves free above them, and the frames above the work.
 const STACK_ROOM: usize = 64 << 10;
 
+/// The whole pages a thread's stack takes for work of `bytes`.
+fn stack_size(bytes: usize) -> Result<usize, crate::StackError> {
+    bytes
+        .checked_add(STACK_ROOM)
+        .and_then(|size| size.checked_next_multiple_of(page_size()))
+        .ok_or(crate::StackError::Size)
+}
+
 /// Runs `work` on a new thread whose own stack, `bytes` and [`STACK_ROOM`], the thread commits,
 /// locks and keeps out of error reports before the work starts, and overwrites after it, before it
 /// ends: `CreateThread` takes no stack from its caller. The work runs only if the stack has every
-/// property in `required`.
-pub(crate) fn run_on_stack<R: Send, F: FnOnce() -> R + Send>(
+/// property in `required`, and is told those it has.
+pub(crate) fn run_on_stack<R: Send, F: FnOnce(crate::StackProperties) -> R + Send>(
     bytes: usize,
     required: crate::StackProperties,
     work: F,
 ) -> Result<(R, crate::StackProperties), crate::StackError> {
-    let size = bytes
-        .checked_add(STACK_ROOM)
-        .and_then(|size| size.checked_next_multiple_of(page_size()))
-        .ok_or(crate::StackError::Size)?;
+    let size = stack_size(bytes)?;
     std::thread::scope(|scope| {
         let thread = std::thread::Builder::new()
             .stack_size(size)
@@ -1530,10 +1535,82 @@ pub(crate) fn run_on_stack<R: Send, F: FnOnce() -> R + Send>(
     })
 }
 
+/// What a thread on a held stack gives back.
+type Held<R> = Result<(R, crate::StackProperties), crate::StackError>;
+
+/// A thread on a held stack that its starter does not wait for: joined once, by
+/// [`StackThread::join`] or when dropped. The thread overwrites its stack itself, before it ends.
+pub(crate) struct StackThread<R> {
+    /// The thread, until the join.
+    running: Option<std::thread::JoinHandle<Held<R>>>,
+    has: crate::StackProperties,
+}
+
+/// Starts `work` on a new thread as [`run_on_stack`] runs it, without waiting for it: only until
+/// the thread has told whether its stack is protected as `required`.
+pub(crate) fn spawn_on_stack<R: Send + 'static>(
+    bytes: usize,
+    required: crate::StackProperties,
+    work: impl FnOnce(crate::StackProperties) -> R + Send + 'static,
+) -> Result<StackThread<R>, crate::StackError> {
+    let size = stack_size(bytes)?;
+    let (tell, told) = std::sync::mpsc::sync_channel(1);
+    let thread = std::thread::Builder::new()
+        .stack_size(size)
+        .spawn(move || {
+            // Where the stack is refused the work is dropped unrun, and the sender with it.
+            on_held_stack(bytes, required, move |has| {
+                let _ = tell.send(has);
+                work(has)
+            })
+        })
+        .map_err(crate::StackError::System)?;
+    if let Ok(has) = told.recv() {
+        return Ok(StackThread {
+            running: Some(thread),
+            has,
+        });
+    }
+    match thread.join() {
+        Ok(Err(refused)) => Err(refused),
+        Ok(Ok(_)) | Err(_) => Err(crate::StackError::System(io::Error::other(
+            "the thread did not run the work",
+        ))),
+    }
+}
+
+impl<R> StackThread<R> {
+    pub(crate) fn properties(&self) -> crate::StackProperties {
+        self.has
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished)
+    }
+
+    pub(crate) fn join(mut self) -> std::thread::Result<R> {
+        let unrun = || Err(Box::new("the thread did not run the work") as _);
+        match self.running.take().map(std::thread::JoinHandle::join) {
+            Some(Ok(Ok((value, _)))) => Ok(value),
+            Some(Err(panic)) => Err(panic),
+            Some(Ok(Err(_))) | None => unrun(),
+        }
+    }
+}
+
+impl<R> Drop for StackThread<R> {
+    fn drop(&mut self) {
+        // What the work returned or its panic goes unread.
+        drop(self.running.take().map(std::thread::JoinHandle::join));
+    }
+}
+
 /// On a new thread: holds its stack, runs `work` if the stack has every property in `required`,
 /// below a cushion as `with_cleared_stack` does, and overwrites what the work left below this
 /// frame before it lets the stack go: a closure that would run in this frame runs below it.
-pub(crate) fn on_held_stack<R, F: FnOnce() -> R>(
+pub(crate) fn on_held_stack<R, F: FnOnce(crate::StackProperties) -> R>(
     bytes: usize,
     required: crate::StackProperties,
     work: F,
@@ -1546,13 +1623,20 @@ pub(crate) fn on_held_stack<R, F: FnOnce() -> R>(
     if !has.locked {
         crate::memory::count_unlocked(crate::memory::Unlocked::Stack);
     }
+    let mut kept = crate::os::Slot::new();
+    kept.fill(work);
+    let mut slot = crate::os::Slot::new();
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::stack::below_cushion::<{ crate::CLEARING_CUSHION_BYTES }, R>(work)
+        crate::stack::below_cushion::<{ crate::CLEARING_CUSHION_BYTES }, ()>(|| {
+            // SAFETY: filled above, and taken once, as this runs once.
+            slot.fill(unsafe { kept.take() }(has));
+        });
     }));
     crate::clear_stack_bytes(usize::MAX);
     drop(held);
     match done {
-        Ok(value) => Ok((value, has)),
+        // SAFETY: the work returned, so the slot was filled, and it is taken once.
+        Ok(()) => Ok((unsafe { slot.take() }, has)),
         Err(panic) => std::panic::resume_unwind(panic),
     }
 }

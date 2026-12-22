@@ -705,6 +705,8 @@ mod awake;
 #[cfg(target_os = "macos")]
 mod capture;
 #[cfg(target_os = "macos")]
+mod hibernation;
+#[cfg(target_os = "macos")]
 pub(crate) use awake::Awake;
 #[cfg(target_os = "macos")]
 pub(crate) use capture::exclude_from_capture;
@@ -713,10 +715,16 @@ mod acl;
 #[cfg(target_os = "macos")]
 pub(crate) use acl::{listed_access, owners_ignored};
 
-/// The prefix of the swap files where macOS reports swap and reports it unencrypted
-/// (`vm.swapusage`), else none, as where there is no swap at all ([`crate::unencrypted_swap`]).
+/// [`crate::hardened_signature`].
 #[cfg(target_os = "macos")]
-pub(crate) fn unencrypted_swap() -> Result<Vec<std::path::PathBuf>, crate::SwapError> {
+pub(crate) fn hardened_signature() -> Option<bool> {
+    macos::hardened()
+}
+
+/// What macOS reports of its swap (`vm.swapusage`), with the prefix of the swap files where it
+/// reports it unencrypted ([`crate::swap_state`]).
+#[cfg(target_os = "macos")]
+pub(crate) fn swap_state() -> Result<crate::SwapState, crate::SwapError> {
     use std::os::unix::ffi::OsStrExt;
     // SAFETY: xsw_usage holds integers alone, for which zero bytes are a value.
     let mut usage: libc::xsw_usage = unsafe { std::mem::zeroed() };
@@ -735,8 +743,8 @@ pub(crate) fn unencrypted_swap() -> Result<Vec<std::path::PathBuf>, crate::SwapE
     if !read || size != size_of::<libc::xsw_usage>() {
         return Err(crate::SwapError::Unreadable);
     }
-    if !crate::swap::unencrypted_swap_reported(usage.xsu_encrypted != 0, usage.xsu_pagesize) {
-        return Ok(Vec::new());
+    if let Some(state) = crate::swap::reported_swap(usage.xsu_encrypted != 0, usage.xsu_pagesize) {
+        return Ok(state);
     }
     let mut prefix = [0_u8; 1024];
     let mut size = prefix.len();
@@ -755,7 +763,36 @@ pub(crate) fn unencrypted_swap() -> Result<Vec<std::path::PathBuf>, crate::SwapE
     if !read || text.is_empty() {
         return Err(crate::SwapError::Unreadable);
     }
-    Ok(vec![std::ffi::OsStr::from_bytes(text).into()])
+    Ok(crate::SwapState::Unencrypted(vec![
+        std::ffi::OsStr::from_bytes(text).into(),
+    ]))
+}
+
+/// Whether macOS writes memory to its sleep image ([`crate::hibernation_possible`]): the mode it is
+/// set to is other than 0, or where it has no such setting, the kernel's own, `kern.hibernatemode`.
+#[cfg(target_os = "macos")]
+pub(crate) fn hibernation_possible() -> Result<bool, crate::SwapError> {
+    if let Some(mode) = hibernation::mode_set()? {
+        return Ok(mode != 0);
+    }
+    let mut mode: libc::c_uint = 0;
+    let mut size = size_of::<libc::c_uint>();
+    // SAFETY: the name is NUL-terminated; the call writes at most `size` bytes into `mode`, and
+    // their number into `size`.
+    let read = unsafe {
+        libc::sysctlbyname(
+            c"kern.hibernatemode".as_ptr(),
+            (&raw mut mode).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0;
+    if read && size == size_of::<libc::c_uint>() {
+        Ok(mode != 0)
+    } else {
+        Err(crate::SwapError::Unreadable)
+    }
 }
 
 /// The memory the system keeps wired for the process, which its locks are part of

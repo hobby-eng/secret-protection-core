@@ -8,10 +8,12 @@
 )]
 
 use std::collections::HashMap;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
 use windows_sys::Wdk::Foundation::NtQueryObject;
@@ -118,6 +120,89 @@ impl Drop for Asker {
         ASKED[self.0].store(0, Ordering::SeqCst);
     }
 }
+/// The ends of the pipes to this process's workers. A call to a worker waits on one, and Windows
+/// answers no question about a pipe while a read of it waits: a census takes them for what they are.
+static WORKER_PIPES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+fn worker_pipes() -> MutexGuard<'static, Vec<usize>> {
+    WORKER_PIPES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The handles of this process's workers, which hold the rights to wait for one and to end it, and
+/// not the one to ask whose they are: a census takes them for another process's.
+static WORKER_PROCESSES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+fn worker_processes() -> MutexGuard<'static, Vec<usize>> {
+    WORKER_PROCESSES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The handle of a worker's process, which a census knows while it is open.
+pub(super) struct ProcessHandle(OwnedHandle);
+
+impl ProcessHandle {
+    pub(super) fn new(process: OwnedHandle) -> Self {
+        worker_processes().push(process.as_raw_handle().addr());
+        Self(process)
+    }
+}
+
+impl std::ops::Deref for ProcessHandle {
+    type Target = OwnedHandle;
+
+    fn deref(&self) -> &OwnedHandle {
+        &self.0
+    }
+}
+
+impl Drop for ProcessHandle {
+    /// As [`WorkerPipe`]'s.
+    fn drop(&mut self) {
+        let own = self.0.as_raw_handle().addr();
+        worker_processes().retain(|&process| process != own);
+    }
+}
+
+/// One end of the pipe to a worker, which a census knows while it is open.
+pub(super) struct WorkerPipe(File);
+
+impl WorkerPipe {
+    pub(super) fn new(pipe: OwnedHandle) -> Self {
+        worker_pipes().push(pipe.as_raw_handle().addr());
+        Self(File::from(pipe))
+    }
+
+    /// The handle's value.
+    pub(super) fn number(&self) -> usize {
+        self.0.as_raw_handle().addr()
+    }
+}
+
+impl Drop for WorkerPipe {
+    /// Forgotten before it is closed, so that no other handle that gets its value is taken for it.
+    fn drop(&mut self) {
+        let own = self.number();
+        worker_pipes().retain(|&pipe| pipe != own);
+    }
+}
+
+impl Read for WorkerPipe {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl Write for WorkerPipe {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
 /// The access rights that write: FILE_WRITE_DATA, FILE_APPEND_DATA, GENERIC_ALL and
 /// GENERIC_WRITE for a file; SECTION_MAP_WRITE for shared memory; KEY_SET_VALUE and
 /// KEY_CREATE_SUB_KEY for a registry key; PROCESS_VM_WRITE, PROCESS_CREATE_THREAD and
@@ -401,6 +486,8 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
             "Windows did not list the process's handles",
         ));
     };
+    let own_pipes = worker_pipes().clone();
+    let own_workers = worker_processes().clone();
     // SAFETY: takes nothing and answers.
     let own = unsafe { GetCurrentProcessId() };
     let mut types: HashMap<u32, Option<String>> = HashMap::new();
@@ -416,6 +503,9 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
         let access = entry.granted_access;
         let handle = entry.handle.addr();
         let listed = match name.as_deref() {
+            Some("File") if own_pipes.contains(&handle) => {
+                Some((ChannelKind::Pipe, writes(ChannelKind::Pipe, access)))
+            }
             Some("File") => {
                 files.push(handle);
                 file_rights.insert(handle, access);
@@ -423,6 +513,9 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
             }
             Some("Section") => Some((ChannelKind::Other, access & SECTION_WRITES != 0)),
             Some("Key") if access & KEY_WRITES != 0 => Some((ChannelKind::Other, true)),
+            Some("Process") if own_workers.contains(&handle) => {
+                Some((ChannelKind::Other, access & PROCESS_WRITES != 0))
+            }
             // SAFETY: asks which process the handle is of; 0 where it may not be asked.
             Some("Process") => match unsafe { GetProcessId(entry.handle) } {
                 id if id == own => None,

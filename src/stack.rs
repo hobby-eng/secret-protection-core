@@ -1,4 +1,5 @@
-//! [`run_on_protected_stack`]: secret work on a thread whose stack lives in protected pages.
+//! [`run_on_protected_stack`]: secret work on a thread whose stack lives in protected pages, and
+//! [`spawn_on_protected_stack`], which does not wait for it.
 //! [`with_cleared_stack`], [`clear_stack`] and [`clear_stack_bytes`]: what secret work left on the
 //! calling thread's own stack, overwritten after it, never past the stack's end where the system
 //! names it.
@@ -67,10 +68,11 @@ pub struct StackRun<R> {
 }
 
 /// Runs `work` on a new thread only when its stack, of `stack_bytes` at least, has every property
-/// in `required`. On Unix the stack is pages of the crate's own, wiped after the thread exits. On
-/// Windows, which makes every stack itself, the thread commits, locks and keeps its own out of
-/// error reports before the work, and overwrites it after, but for the margin a clearing leaves
-/// above its end. With unwinding enabled, a panic propagates to the caller. A panic-abort build
+/// in `required`; it asks the system for the others all the same, and [`StackRun::properties`]
+/// tells which it gave. On Unix the stack is pages of the crate's own, wiped after the thread
+/// exits. On Windows, which makes every stack itself, the thread commits, locks and keeps its own
+/// out of error reports before the work, and overwrites it after, but for the margin a clearing
+/// leaves above its end. With unwinding enabled, a panic propagates to the caller. A panic-abort build
 /// exits immediately. Avoid `fork` anywhere in the process while this stack is active. Registers
 /// and heap copies have separate lifetimes.
 pub fn run_on_protected_stack<R: Send>(
@@ -78,8 +80,64 @@ pub fn run_on_protected_stack<R: Send>(
     required: StackProperties,
     work: impl FnOnce() -> R + Send,
 ) -> Result<StackRun<R>, StackError> {
-    crate::os::run_on_stack(stack_bytes, required, work)
+    run_on_protected_stack_with(stack_bytes, required, |_| work())
+}
+
+/// As [`run_on_protected_stack`], with `work` told what protects its stack before it starts: the
+/// best the system gives, never less than `least`.
+pub fn run_on_protected_stack_with<R: Send>(
+    stack_bytes: usize,
+    least: StackProperties,
+    work: impl FnOnce(StackProperties) -> R + Send,
+) -> Result<StackRun<R>, StackError> {
+    crate::os::run_on_stack(stack_bytes, least, work)
         .map(|(value, properties)| StackRun { value, properties })
+}
+
+/// As [`run_on_protected_stack_with`], without waiting: the thread goes on beside the caller, and
+/// the handle ends it, waiting for the work, where it is joined or dropped. The work and what it
+/// captures pass through the heap: hand it a secret in a buffer such as a [`crate::Secret`].
+pub fn spawn_on_protected_stack<R: Send + 'static>(
+    stack_bytes: usize,
+    least: StackProperties,
+    work: impl FnOnce(StackProperties) -> R + Send + 'static,
+) -> Result<ProtectedThread<R>, StackError> {
+    crate::os::spawn_on_stack(stack_bytes, least, work).map(ProtectedThread)
+}
+
+/// A thread that [`spawn_on_protected_stack`] started. Joined or dropped, it waits until the work
+/// has ended and its stack is wiped: a stack is never given back with what the work left on it.
+/// Work that never ends keeps a drop waiting: tell it to end first. On its own thread, as where the
+/// handle was sent into its own work, it would wait for itself: the process aborts there, or never
+/// goes on.
+#[must_use = "dropped, it waits for the work to end"]
+pub struct ProtectedThread<R>(crate::os::StackThread<R>);
+
+impl<R> ProtectedThread<R> {
+    /// What protects the thread's stack.
+    pub fn properties(&self) -> StackProperties {
+        self.0.properties()
+    }
+
+    /// Whether the work has ended, so that a join waits for the thread's own end alone.
+    pub fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+
+    /// Waits for the work, then gives what it returned, or the panic it ended with, once the
+    /// stack is wiped, as [`run_on_protected_stack`] wipes it.
+    pub fn join(self) -> std::thread::Result<R> {
+        self.0.join()
+    }
+}
+
+impl<R> fmt::Debug for ProtectedThread<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProtectedThread")
+            .field("properties", &self.properties())
+            .field("finished", &self.is_finished())
+            .finish()
+    }
 }
 
 /// How much of the stack below the caller's frame [`clear_stack`] and [`with_cleared_stack`]
@@ -159,8 +217,10 @@ steps! {
 /// Runs `work` in a frame of its own, then overwrites [`CLEARED_STACK_BYTES`] of the calling
 /// thread's stack below the caller's frame, where `work` and what it called kept their locals,
 /// also when `work` panics, as the panic is caught and resumed after the clearing, and zeroes the
-/// registers a call may change, but AArch64's x18. Best effort: what `work` captures and returns,
-/// heap copies and other threads' stacks stay as they are. It stays above the stack's end, as
+/// registers a call may change, but AArch64's x18. What `work` captures and returns leaves no second
+/// copy in this call's frames; what the caller's own frames hold of it stays, so capture secrets by
+/// reference. Best effort: heap copies and other threads' stacks stay as they are. It stays above
+/// the stack's end, as
 /// [`clear_stack_bytes`] does; more in docs/API.md.
 /// [`with_cleared_stack_steps`] with [`Step4K`], [`CLEARING_CUSHION_BYTES`] and
 /// [`STACK_END_MARGIN_BYTES`].
@@ -196,6 +256,10 @@ pub(crate) fn with_cleared<T>(bytes: usize, margin: usize, work: impl FnOnce() -
 /// );
 /// ```
 #[inline(never)]
+#[expect(
+    unsafe_code,
+    reason = "taking a value out of its slot is this function's promise that it was filled"
+)]
 pub fn with_cleared_stack_steps<S: Step, const CUSHION: usize, T>(
     bytes: usize,
     margin: usize,
@@ -207,14 +271,27 @@ pub fn with_cleared_stack_steps<S: Step, const CUSHION: usize, T>(
             "the cushion is under CLEARING_CUSHION_BYTES"
         );
     };
+    // The work is taken from its slot and writes its result into one itself, both below the
+    // cushion: moved into the catch and returned through it, what it captures and its result would
+    // leave copies in this frame, which the clearing starts below.
+    let mut held = crate::os::Slot::new();
+    held.fill(work);
+    let mut slot = crate::os::Slot::new();
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        below_cushion::<CUSHION, T>(work)
+        below_cushion::<CUSHION, ()>(|| {
+            // SAFETY: filled above, and taken once, as this runs once.
+            slot.fill(unsafe { held.take() }());
+        });
     }));
     clear_stack_steps::<S>(
         bytes.saturating_add(CUSHION - CLEARING_CUSHION_BYTES),
         margin,
     );
-    done.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    if let Err(panic) = done {
+        std::panic::resume_unwind(panic);
+    }
+    // SAFETY: the work returned, so the slot was filled, and it is taken once.
+    unsafe { slot.take() }
 }
 
 /// Runs `work` below `CUSHION` bytes of this frame, never written: a clearing that starts in this
@@ -406,6 +483,62 @@ mod clearing {
         assert!(!stack_holds(!MARK));
     }
 
+    /// What a work returns lies where the caller puts it, above what the check reads, and in no
+    /// frame of the clearing: 4 KiB, so that a copy there reaches below the check's own frames.
+    #[test]
+    fn a_result_stays_in_no_frame_of_the_clearing() {
+        /// "SPC_RES!" and "SPC_SEE!".
+        const MARK: u64 = 0x5350_435f_5245_5321;
+        const SEEN: u64 = 0x5350_435f_5345_4521;
+        #[inline(never)]
+        fn given(mark: u64) -> [u64; 512] {
+            [black_box(inside(mark)); 512]
+        }
+        /// As a call that returns through a frame of its own leaves its copy there.
+        #[inline(never)]
+        fn passed_on(mark: u64) -> u64 {
+            let mut copy = given(mark);
+            black_box(&mut copy);
+            !copy[17]
+        }
+        clear_stack();
+        assert_eq!(passed_on(SEEN), returned(SEEN));
+        assert!(stack_holds(!SEEN));
+        let result = with_cleared_stack(|| given(MARK));
+        assert!(!stack_holds(!MARK));
+        assert_eq!(!black_box(&result)[511], returned(MARK));
+    }
+
+    /// What a work captures by value lies in the frame of its caller, above what the check reads,
+    /// and in no frame of the clearing, which it goes through on its way.
+    #[test]
+    fn captures_stay_in_no_frame_of_the_clearing() {
+        /// "SPC_CAP!" and "SPC_CPY!".
+        const MARK: u64 = 0x5350_435f_4341_5021;
+        const SEEN: u64 = 0x5350_435f_4350_5921;
+        #[inline(never)]
+        fn words(mark: u64) -> [u64; 512] {
+            [black_box(inside(mark)); 512]
+        }
+        /// As a call that hands its work on through a frame of its own leaves the captures there.
+        #[inline(never)]
+        fn handed_on(work: impl FnOnce() -> u64) -> u64 {
+            let mut copy = std::mem::MaybeUninit::new(work);
+            black_box(&mut copy);
+            // SAFETY: just written, and read once.
+            let work = unsafe { copy.assume_init_read() };
+            work()
+        }
+        let seen = words(SEEN);
+        clear_stack();
+        assert_eq!(handed_on(move || !black_box(&seen)[17]), returned(SEEN));
+        assert!(stack_holds(!SEEN));
+        let captured = words(MARK);
+        let given = with_cleared_stack(move || !black_box(&captured)[17]);
+        assert!(!stack_holds(!MARK));
+        assert_eq!(given, returned(MARK));
+    }
+
     /// Fills a frame with `mark` and returns its complement, so that only that frame holds it.
     #[inline(never)]
     fn work(mark: u64) -> u64 {
@@ -448,7 +581,7 @@ mod clearing {
                 assert_eq!(work(SEEN), returned(SEEN));
                 assert!(stack_holds(!SEEN));
                 let none = StackProperties::default();
-                let (value, _) = crate::os::on_held_stack(256 << 10, none, || work(MARK)).unwrap();
+                let (value, _) = crate::os::on_held_stack(256 << 10, none, |_| work(MARK)).unwrap();
                 assert_eq!(value, returned(MARK));
                 assert!(!stack_holds(!MARK));
             })
@@ -470,7 +603,7 @@ mod clearing {
             .spawn(|| {
                 clear_stack();
                 let none = StackProperties::default();
-                let (value, _) = crate::os::on_held_stack(256 << 10, none, || {
+                let (value, _) = crate::os::on_held_stack(256 << 10, none, |_| {
                     let mut words = [black_box(inside(MARK)); 1024];
                     black_box(&mut words);
                     !words[5]
@@ -479,7 +612,7 @@ mod clearing {
                 assert_eq!(value, returned(MARK));
                 assert!(!stack_holds(!MARK));
                 let caught = std::panic::catch_unwind(|| {
-                    crate::os::on_held_stack(256 << 10, none, || {
+                    crate::os::on_held_stack(256 << 10, none, |_| {
                         let mut words = [black_box(inside(PANIC)); 1024];
                         black_box(&mut words);
                         std::panic::panic_any(!words[3]);
@@ -1009,5 +1142,113 @@ mod tests {
         };
         assert!(all.covers(StackProperties::default()) && all.covers(all));
         assert!(!StackProperties::default().covers(all));
+    }
+}
+
+#[cfg(test)]
+#[cfg(any(unix, windows))]
+mod threads {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    const ROOM: usize = 256 << 10;
+    const NONE: StackProperties = StackProperties {
+        locked: false,
+        out_of_dumps: false,
+        out_of_children: false,
+    };
+    const EVERY: StackProperties = StackProperties {
+        locked: true,
+        out_of_dumps: true,
+        out_of_children: true,
+    };
+
+    /// The work knows what protects its stack before it does anything, and it is what the caller
+    /// is told; a stack that lacks what is asked for runs none of it.
+    #[test]
+    fn work_is_told_what_protects_its_stack() {
+        let run = run_on_protected_stack_with(ROOM, NONE, |has| has).unwrap();
+        assert_eq!(run.value, run.properties);
+        let mut ran = false;
+        match run_on_protected_stack_with(ROOM, EVERY, |has| ran = has == EVERY) {
+            Ok(run) => assert!(ran && run.properties == EVERY),
+            Err(StackError::NotProtected(has)) => assert!(!ran && has != EVERY, "{has:?}"),
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// The caller goes on beside the thread, which is told the properties its handle tells, and a
+    /// join gives what the work returned.
+    #[test]
+    fn a_spawned_thread_runs_beside_its_caller() {
+        let (ask, asked) = mpsc::channel::<u32>();
+        let (tell, told) = mpsc::channel();
+        let thread = spawn_on_protected_stack(ROOM, NONE, move |has| {
+            tell.send(has).unwrap();
+            asked.recv().unwrap() + 1
+        })
+        .unwrap();
+        assert_eq!(told.recv().unwrap(), thread.properties());
+        assert!(!thread.is_finished(), "it waits for the caller");
+        ask.send(41).unwrap();
+        let since = Instant::now();
+        while !thread.is_finished() {
+            assert!(since.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(thread.join().unwrap(), 42);
+    }
+
+    /// Another thread than the one that started it may join it, and a panic of the work comes back
+    /// from the join and not into the caller.
+    #[test]
+    fn a_join_gives_the_panic_of_the_work() {
+        let thread = spawn_on_protected_stack(ROOM, NONE, |_| -> u8 {
+            std::panic::resume_unwind(Box::new("public"))
+        })
+        .unwrap();
+        let joined = std::thread::spawn(move || thread.join()).join().unwrap();
+        assert_eq!(joined.unwrap_err().downcast_ref(), Some(&"public"));
+    }
+
+    /// A handle dropped waits until the work has ended, also work that panics.
+    #[test]
+    fn a_dropped_handle_waits_for_the_work() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for panics in [false, true] {
+            let ended = Arc::new(AtomicBool::new(false));
+            let marks = Arc::clone(&ended);
+            let thread = spawn_on_protected_stack(ROOM, NONE, move |_| {
+                std::thread::sleep(Duration::from_millis(50));
+                marks.store(true, Ordering::SeqCst);
+                if panics {
+                    std::panic::resume_unwind(Box::new(()));
+                }
+            })
+            .unwrap();
+            drop(thread);
+            assert!(ended.load(Ordering::SeqCst));
+        }
+    }
+
+    /// A stack that lacks what is asked for, or cannot be made, starts no thread, and what the
+    /// work captured is dropped.
+    #[test]
+    fn a_refused_stack_starts_no_thread() {
+        let (kept, dropped) = mpsc::channel::<()>();
+        let work = kept.clone();
+        let size = spawn_on_protected_stack(usize::MAX, NONE, move |_| drop(work));
+        assert!(matches!(size, Err(StackError::Size)), "{size:?}");
+        match spawn_on_protected_stack(ROOM, EVERY, move |has| {
+            drop(kept);
+            has
+        }) {
+            Ok(thread) => assert_eq!(thread.join().unwrap(), EVERY),
+            Err(StackError::NotProtected(has)) => assert_ne!(has, EVERY),
+            Err(error) => panic!("{error}"),
+        }
+        assert_eq!(dropped.recv(), Err(mpsc::RecvError));
     }
 }

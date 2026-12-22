@@ -1091,12 +1091,33 @@ mod linux {
             unsafe { std::env::set_var(BEFORE, argument) };
         }
         let found = secret_protection_core::restart_without_swap(NO_SWAP_MARKER);
-        eprintln!("{found:?} {}", std::env::var_os(NO_SWAP_MARKER).is_some());
+        let again = std::env::var_os(NO_SWAP_MARKER).is_some();
+        if again {
+            describes_no_command_line();
+        }
+        eprintln!("{found:?} {again}");
+    }
+
+    /// The scope of the process, as the restart made it, is described without the program and its
+    /// arguments: systemd writes the description to the journal.
+    fn describes_no_command_line() {
+        let groups = std::fs::read_to_string("/proc/self/cgroup").unwrap();
+        let unit = groups.trim_end().rsplit('/').next().unwrap();
+        let output = Command::new("/usr/bin/systemctl")
+            .args(["--user", "show", "--property=Description", "--value", unit])
+            .output()
+            .unwrap();
+        assert!(unit.starts_with("no-swap-"), "{unit}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "A program without swap"
+        );
     }
 
     /// Where its group already forbids swap the role finds that; elsewhere it starts again in a
     /// scope without swap or says why not. In a scope of the user's that allows swap, where the
-    /// user's systemd makes one, it starts again, and swap is forbidden there. The role runs from
+    /// user's systemd makes one, it starts again, and swap is forbidden there; in one that limits
+    /// its memory it goes on, as the new scope would not limit it. The role runs from
     /// a folder with `$` in its name, which the restart must pass as it is too.
     pub(super) fn a_program_starts_again_without_swap() {
         let own = std::env::current_exe().unwrap();
@@ -1127,16 +1148,22 @@ mod linux {
             assert_eq!(direct, "Forbidden false");
         } else {
             assert!(
-                ["Forbidden true", "NotTaken true", "NoScope false"].contains(&direct.as_str()),
+                [
+                    "Forbidden true",
+                    "NotTaken true",
+                    "NoScope false",
+                    "MemoryLimited false"
+                ]
+                .contains(&direct.as_str()),
                 "{direct}"
             );
         }
         // This scope keeps the argument as the library's own does, so that the role gets the
         // literal one and its restart is what is tested.
-        let scope = |program: &std::path::Path, literal: bool| {
+        let scope = |program: &std::path::Path, literal: bool, most: &str| {
             let mut command = Command::new("/usr/bin/systemd-run");
             command
-                .args(["--user", "--scope", "--quiet", "-p", "MemoryMax=256M"])
+                .args(["--user", "--scope", "--quiet", "-p", most])
                 .args(["-p", "MemorySwapMax=infinity"])
                 .args(literal.then_some("--expand-environment=no"))
                 .arg("--")
@@ -1144,7 +1171,7 @@ mod linux {
             command
         };
         let unchanged = |literal| {
-            scope(std::path::Path::new("/bin/echo"), literal)
+            scope(std::path::Path::new("/bin/echo"), literal, "MemoryMax=256M")
                 .arg("$$")
                 .stderr(std::process::Stdio::null())
                 .output()
@@ -1154,9 +1181,15 @@ mod linux {
             .into_iter()
             .find(|&literal| unchanged(literal))
         {
-            let mut in_scope = scope(program, literal);
-            in_scope.arg(LITERAL);
-            assert_eq!(said(in_scope), "Forbidden true");
+            for (most, answer) in [
+                ("MemoryMax=infinity", "Forbidden true"),
+                ("MemoryMax=256M", "MemoryLimited false"),
+                ("MemoryHigh=256M", "MemoryLimited false"),
+            ] {
+                let mut in_scope = scope(program, literal, most);
+                in_scope.arg(LITERAL);
+                assert_eq!(said(in_scope), answer, "{most}");
+            }
         } else {
             crate::support::not_checked("no scope of the user's: the start without swap");
         }

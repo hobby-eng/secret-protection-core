@@ -96,7 +96,8 @@ impl OpenChannels {
 /// On Windows the handles that reach outside the process, the standard ones as 0, 1 and 2, one
 /// that stands for several of them under each of their numbers, and a file's kind `Unknown` where
 /// Windows does not tell it in time, where a thread of an earlier inventory still waits on it, or
-/// where 16 such threads are out. Fails where the system can't list them (`Unsupported` in
+/// where 16 such threads are out; the pipe to a [`crate::Worker`] is told also while a call waits
+/// on it. Fails where the system can't list them (`Unsupported` in
 /// WebAssembly).
 pub fn open_channels() -> io::Result<OpenChannels> {
     crate::os::open_channels()

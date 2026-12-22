@@ -29,7 +29,8 @@ for (const [name, expected] of groups) {
 // What a clearing leaves below the caller: the stack is painted, cleared, and searched for any
 // byte that is neither the paint nor zero, such as the address of a frame of the clearing itself,
 // and for paint between the lowest zero and the caller, bytes neither pass wrote. Steps of each
-// size, and work that `with_cleared_stack` clears, whose mark must be gone too.
+// size, and work that `with_cleared_stack` clears, whose mark must be gone too. `marks` counts the
+// words of the mark anywhere below the caller.
 const PAINT = 0xa5;
 const PAINTED = 512 * 1024;
 const CLEARED = 128 * 1024;
@@ -59,9 +60,11 @@ function leftovers(call) {
     }
   }
   let skipped = 0;
+  let gap = 0;
   for (let at = below.length - zeros; at < below.length; at += 1) {
     if (below[at] === PAINT) {
       skipped += 1;
+      gap = Math.max(gap, below.length - at);
     }
   }
   const view = new DataView(below.buffer, below.byteOffset, below.byteLength);
@@ -76,7 +79,13 @@ function leftovers(call) {
       break;
     }
   }
-  return { left, zeros, skipped, depth, result };
+  // At every byte, as the caller's address is no multiple of 4, and up to the end of its 16 bytes.
+  const whole = new DataView(exports.memory.buffer);
+  let marks = 0;
+  for (let at = top - PAINTED; at <= (top | 15) - 3; at += 1) {
+    marks += whole.getUint32(at, true) === MARK ? 1 : 0;
+  }
+  return { left, zeros, skipped, gap, depth, marks, result };
 }
 
 const raw = leftovers(() => exports.uncleared_work(MARK));
@@ -91,18 +100,37 @@ const clearings = [1, 2, 4, 8, 16].map((kib) => [
   () => exports.clear_in_steps(kib, CLEARED, LEAST),
   CLEARED,
 ]);
-clearings.push(["work cleared by with_cleared_stack", () => exports.cleared_work(MARK), 11]);
+// Its own frame, 16 bytes above where the clearing starts, holds the wiped slots of the work and of
+// its result, and what nothing writes after them.
+clearings.push(["work cleared by with_cleared_stack", () => exports.cleared_work(MARK), 11, 16]);
 let clean = 0;
-for (const [name, call, expected] of clearings) {
-  const { left, zeros, skipped, depth, result } = leftovers(call);
-  const passed = result === expected && depth === 0 && left === 0 && skipped === 0 && zeros >= CLEARED;
+for (const [name, call, expected, own = 0] of clearings) {
+  const { left, zeros, skipped, gap, depth, result } = leftovers(call);
+  const passed =
+    result === expected && depth === 0 && left === 0 && gap <= own && zeros >= CLEARED;
   clean += passed ? 1 : 0;
   console.log(
-    `  ${name}: zeros ${zeros} bytes down, ${left} other bytes left, ${skipped} painted among them`,
+    `  ${name}: zeros ${zeros} bytes down, ${left} other bytes left, ${skipped} painted among them` +
+      (gap > 0 ? `, ${gap} bytes down at most` : ""),
   );
 }
 console.log(`leftovers: ${clean} of ${clearings.length} checks passed`);
 if (clean !== clearings.length) {
+  process.exitCode = 1;
+}
+
+// The result of cleared work, 64 words of the mark, lies in the caller's frame and nowhere else.
+const { marks, result: given } = leftovers(() => exports.cleared_result(MARK));
+console.log(`a cleared work's result: ${marks} words of it on the stack, 64 its caller's`);
+if (marks !== 64 || given !== (MARK & 1)) {
+  process.exitCode = 1;
+}
+
+// What cleared work captures by value, 64 words of the mark, lies in the caller's frame alone: as
+// the array there and in the closure made of it.
+const { marks: captured, result: taken } = leftovers(() => exports.cleared_capture(MARK));
+console.log(`a cleared work's captures: ${captured} words of them on the stack`);
+if (captured > 128 || taken !== (MARK & 1)) {
   process.exitCode = 1;
 }
 

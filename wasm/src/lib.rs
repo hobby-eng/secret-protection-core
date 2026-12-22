@@ -174,6 +174,26 @@ pub extern "C" fn cleared_work(mark: u32) -> u32 {
     with_cleared_stack(|| deep(mark, 10))
 }
 
+/// Work whose result, 256 bytes of `mark`, comes back through `with_cleared_stack` into this frame,
+/// the one place where `run.mjs` may find it.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub extern "C" fn cleared_result(mark: u32) -> u32 {
+    let given = with_cleared_stack(|| std::hint::black_box([mark; 64]));
+    std::hint::black_box(&given);
+    given[7] & 1
+}
+
+/// Work that captures 256 bytes of `mark` by value, which this frame holds, the one place where
+/// `run.mjs` may find them.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub extern "C" fn cleared_capture(mark: u32) -> u32 {
+    let mut captured = [mark; 64];
+    std::hint::black_box(&mut captured);
+    with_cleared_stack(move || std::hint::black_box(&captured)[7] & 1)
+}
+
 #[inline(never)]
 fn deep(mark: u32, level: u32) -> u32 {
     let mut room = [mark; 1024];

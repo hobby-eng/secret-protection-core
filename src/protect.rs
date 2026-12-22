@@ -17,6 +17,7 @@ mod options;
 mod patience;
 mod read;
 mod strict;
+mod text;
 mod vec;
 #[cfg(windows)]
 mod windows_folder;
@@ -31,6 +32,7 @@ pub use patience::{LEAST_FORK_PATIENCE, raise_fork_patience};
 #[cfg(all(test, any(unix, windows)))]
 pub(crate) use strict::refusing;
 pub use strict::{StrictError, strict, strict_refused, strict_required};
+pub use text::SecretText;
 pub use vec::SecretVec;
 #[cfg(windows)]
 pub use windows_folder::WritableFolder;
@@ -79,7 +81,8 @@ pub enum SecretError {
     /// reason.
     NotLocked,
     /// The system gave no pages for a work area, or for a buffer made with
-    /// [`Secret::try_with_capacity`], [`Secret::try_zeroed`], [`SecretVec::try_with_capacity`] or
+    /// [`Secret::try_with_capacity`], [`Secret::try_zeroed`], [`SecretVec::try_with_capacity`],
+    /// [`ClosedSecret::try_with_capacity`], [`ClosedSecret::try_preferring_lock`] or
     /// `Nfkd::write`.
     NoMemory,
     /// The pages lack this guarantee, which `require` or strict work asked for.
@@ -875,6 +878,17 @@ pub fn core_dumps_off() -> bool {
     {
         false
     }
+}
+
+/// Whether the program's code signature keeps the user's other programs out of its memory on macOS:
+/// the hardened runtime, without `get-task-allow`. What the isolation reports as part of
+/// [`Protection::NoMemoryReading`], for a program that must know before its first question. `None`
+/// where the status cannot be read, and on every other system.
+pub fn hardened_signature() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    return crate::os::hardened_signature();
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 /// Writes `text` to standard output without leaving a copy in the standard library's buffer: it

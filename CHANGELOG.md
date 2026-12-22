@@ -10,16 +10,23 @@
 - **Echo off for a command.** [`HiddenEcho`](docs/API.md#the-terminal-around-a-command) hides what is typed while another program runs, until that program hides it itself.
 - **Colours on Windows.** [`ControlSequences`](docs/API.md#control-sequences) turns on colours and cursor moves in a Windows console and puts the console back afterwards.
 - **The controlling terminal.** [`give_up_terminal`](docs/API.md#the-controlling-terminal) gives it up before the program's first question, `leads_session` tells in advance whether that can work, and `detach_from_terminal` starts a program such as a browser without it.
-- **Second Ctrl+C.** `repeated_stop_signal` reports it. `StopHandling::unblock_signals` makes Ctrl+C work even if the program that started yours had turned it off.
+- **Second Ctrl+C.** `repeated_stop_signal` reports it, and [`Worker::call_cancellable_by_repeat`](docs/API.md#run-a-worker) lets the first Ctrl+C ask a worker to finish and the second stop waiting for it. `StopHandling::unblock_signals` makes Ctrl+C work even if the program that started yours had turned it off.
+- **Secret text.** [`SecretText`](docs/API.md#secrettext) is a protected buffer that reads as `str` and takes `write!`.
+- **Protected thread in the background.** [`spawn_on_protected_stack`](docs/API.md#protected-thread-stacks) does not wait for the work, unlike `run_on_protected_stack`. `run_on_protected_stack_with` tells the work how its stack is protected.
+- **More checks.** `swap_state` tells "no swap" from "encrypted swap". `hibernation_possible` says whether the system may write all memory to a disk. `hardened_signature` checks the program's signature on macOS. [`path_place`](docs/API.md#where-a-path-lies-on-windows) tells whether a Windows path is on a local drive and outside the Startup folders. `Worker::channels` lists the handles that belong to a worker, so that a program can recognize them among its open ones. `WritableFolder::still_new` shows which folder isolation did not accept.
+- `ClosedSecret::try_with_capacity` and `try_preferring_lock` return an error when there is no memory, instead of ending the program.
 
 ### Changed
 
+- On Linux, `restart_without_swap` no longer restarts a program whose memory is limited by its control group, because the restart would remove the limit. It returns the new `NoSwap::MemoryLimited`.
 - On Windows, `FolderWrites` now reads `Unsupported` for a folder on a drive without access rights and `Unknown` if the integrity level could not be read. Both used to read `Refused`.
 
 ### Fixed
 
 - **Echo after Ctrl+C.** On Unix, a Ctrl+C at the very moment a hidden reading switched the terminal could leave the echo off after the program had ended.
+- **Arguments in the journal.** On Linux, `restart_without_swap` let systemd write the program's whole command line to the user's journal. It no longer does.
 - **Folders on Windows.** `WritableFolder::create` and saves now work on virtual disks that Windows gives no volume name. `WritableFolder::create` also works when the Startup folder has been moved to a network share, and refuses a path through a link it cannot follow.
+- **Results of cleared work.** `with_cleared_stack` and `with_cleared_stack_steps` left a second copy of what the work captured by value and of what it returned on the stack. Now only the caller has them.
 - **Private screen after an abort.** On Unix, a program that installs `StopHandling` now leaves its [private screen](docs/API.md#the-private-screen) when it aborts without a panic, for example after a failed memory allocation or a stack overflow. In 0.5.0 the screen stayed up and the secret on it stayed visible.
 
 ## 0.5.0 (2026-12-22)

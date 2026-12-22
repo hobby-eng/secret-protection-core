@@ -10,7 +10,7 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::core::{PCWSTR, w};
 
-use crate::SwapError;
+use crate::{SwapError, SwapState};
 
 /// The key whose `NtfsEncryptPagingFile` makes NTFS encrypt the page files, as `fsutil behavior set
 /// encryptpagingfile 1` sets it.
@@ -28,23 +28,49 @@ const MORE_DATA: u32 = 234;
 /// The most UTF-16 units a list of page files is read in: 16 paths of the longest length.
 const MOST_UNITS: usize = 16 << 15;
 
-/// The page files that may hold the memory of the process unencrypted: none where the setting
-/// that encrypts them is on and was so at this start, as it takes effect at the next; else those
+/// What the page files are to the memory of the process: safe where the setting that encrypts
+/// them is on and was so at this start, as it takes effect at the next; else those
 /// in use (`ExistingPageFiles`, an empty list where none is), or where that value is not there
 /// the ones configured. A setting that is not there is off; one whose key changed since the start
 /// may not hold yet, and counts as off.
-pub(crate) fn unencrypted_swap() -> Result<Vec<PathBuf>, SwapError> {
-    if encrypted()? && !changed_since_start()? {
-        return Ok(Vec::new());
-    }
-    let named = match text_list(w!("ExistingPageFiles"))? {
-        Some(named) => named,
-        None => text_list(w!("PagingFiles"))?.unwrap_or_default(),
+pub(crate) fn swap_state() -> Result<SwapState, SwapError> {
+    let files = || {
+        let named = match text_list(w!("ExistingPageFiles"))? {
+            Some(named) => named,
+            None => text_list(w!("PagingFiles"))?.unwrap_or_default(),
+        };
+        Ok(crate::swap::page_files(&named)
+            .into_iter()
+            .map(|path| PathBuf::from(OsString::from_wide(&path)))
+            .collect())
     };
-    Ok(crate::swap::page_files(&named)
-        .into_iter()
-        .map(|path| PathBuf::from(OsString::from_wide(&path)))
-        .collect())
+    crate::swap::page_file_state(files(), || Ok(encrypted()? && !changed_since_start()?))
+}
+
+/// Whether there is a hibernation file, which Windows writes all memory to
+/// ([`crate::hibernation_possible`]).
+pub(crate) fn hibernation_possible() -> Result<bool, SwapError> {
+    use windows_sys::Wdk::System::SystemServices::NtPowerInformation;
+    use windows_sys::Win32::System::Power::{SYSTEM_POWER_CAPABILITIES, SystemPowerCapabilities};
+    // ntdll's call, not GetPwrCapabilities: powrprof.dll is no DLL Windows takes from System32
+    // whoever asks, so a program that imported it could load another one from its own folder.
+    // SAFETY: the struct holds integers alone, for which zero bytes are a value.
+    let mut found: SYSTEM_POWER_CAPABILITIES = unsafe { std::mem::zeroed() };
+    let size = size_of::<SYSTEM_POWER_CAPABILITIES>() as u32;
+    // SAFETY: no input; fills the struct, of the size given, which lives for the call.
+    let status = unsafe {
+        NtPowerInformation(
+            SystemPowerCapabilities,
+            ptr::null(),
+            0,
+            (&raw mut found).cast(),
+            size,
+        )
+    };
+    if status < 0 {
+        return Err(SwapError::Unreadable);
+    }
+    Ok(found.HiberFilePresent != 0)
 }
 
 /// Whether `NtfsEncryptPagingFile` is 1 wherever it is set, in [`FILE_SYSTEM`] and in

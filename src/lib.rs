@@ -59,8 +59,9 @@ pub use os::ZeroingAllocator;
 pub use protect::WritableFolder;
 pub use protect::{
     ClosedSecret, Guarantee, Isolation, LEAST_FORK_PATIENCE, Measure, Missing, Options, Outcome,
-    Protection, Reach, Secret, SecretError, SecretVec, StrictError, WorkArea, core_dumps_off,
-    raise_fork_patience, strict, strict_refused, strict_required,
+    Protection, Reach, Secret, SecretError, SecretText, SecretVec, StrictError, WorkArea,
+    core_dumps_off, hardened_signature, raise_fork_patience, strict, strict_refused,
+    strict_required,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use protect::{write_secret, write_secret_to_stderr};
@@ -77,12 +78,16 @@ pub use signals::{
     repeated_stop_signal, stop_signal, suspend_now, suspend_requested,
 };
 pub use stack::{
-    CLEARED_STACK_BYTES, CLEARING_CUSHION_BYTES, STACK_END_MARGIN_BYTES, StackError,
-    StackProperties, StackRun, Step, Step1K, Step2K, Step4K, Step8K, Step16K, clear_stack,
-    clear_stack_bytes, clear_stack_steps, run_on_protected_stack, with_cleared_stack,
+    CLEARED_STACK_BYTES, CLEARING_CUSHION_BYTES, ProtectedThread, STACK_END_MARGIN_BYTES,
+    StackError, StackProperties, StackRun, Step, Step1K, Step2K, Step4K, Step8K, Step16K,
+    clear_stack, clear_stack_bytes, clear_stack_steps, run_on_protected_stack,
+    run_on_protected_stack_with, spawn_on_protected_stack, with_cleared_stack,
     with_cleared_stack_steps,
 };
-pub use swap::{NoSwap, SwapError, restart_without_swap, swap_forbidden, unencrypted_swap};
+pub use swap::{
+    NoSwap, SwapError, SwapState, hibernation_possible, restart_without_swap, swap_forbidden,
+    swap_state, unencrypted_swap,
+};
 pub use terminal_filter::{TerminalFilter, TerminalStream};
 pub use window::{CaptureExclusion, exclude_from_capture};
 pub use worker::{CallEnd, Worker, WorkerError, serve};

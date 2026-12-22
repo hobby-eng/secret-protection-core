@@ -1,8 +1,9 @@
 // long: the swap checks of Linux and the cgroup readings share their readers, and the readers of
 // the Windows registry's text stay here, apart from the system's calls, so that their tests and
 // their fuzz target run on every host.
-//! [`unencrypted_swap`]: whether swap may write the memory of the process to a disk unencrypted,
-//! and [`swap_forbidden`]: whether the process's control group lets it use no swap at all. On
+//! [`swap_state`] and [`unencrypted_swap`]: whether swap may write the memory of the process to a
+//! disk unencrypted, [`swap_forbidden`]: whether the process's control group lets it use no swap at
+//! all, and [`hibernation_possible`]: whether the system may write all memory to a disk. On
 //! Linux and Android both read what the kernel writes, /proc/swaps, /proc/self/cgroup and
 //! /proc/self/mountinfo, whose group names and mount points a user may choose; a form they do not
 //! expect answers the cautious way. The swap check reads `vm.swapusage` and `vm.swapfileprefix` on
@@ -13,7 +14,7 @@
 
 use std::path::PathBuf;
 
-/// Why [`unencrypted_swap`] could not tell.
+/// Why [`swap_state`], [`unencrypted_swap`] or [`hibernation_possible`] could not tell.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwapError {
@@ -35,27 +36,53 @@ impl std::fmt::Display for SwapError {
 
 impl std::error::Error for SwapError {}
 
+/// What swap may do with the memory of the process, as [`swap_state`] found it.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SwapState {
+    /// There is no swap: nothing listed in /proc/swaps, a macOS that says it has none, a Windows
+    /// without a page file. An administrator may still turn some on.
+    Off,
+    /// There is swap, and all of it is encrypted or stays in memory, as zram without a backing
+    /// device does.
+    Safe,
+    /// These swap areas may write the memory to a disk unencrypted, named as
+    /// [`unencrypted_swap`] names them.
+    Unencrypted(Vec<PathBuf>),
+}
+
 /// The swap areas that may write the memory of the process to a disk unencrypted; empty when
-/// there is none or all is safe. On Linux and Android their paths in /proc/swaps, safe on
-/// dm-crypt as cryptsetup sets it up, LUKS2 on a drive that encrypts by itself included, on LVM,
-/// RAID or dm-integrity built on it, on zram without a backing device, or as a swap file on such a
-/// device; read it before isolation, which may refuse /proc and /sys. On macOS the prefix of the
+/// there is none or all is safe, which [`swap_state`] tells apart. On Linux and Android their
+/// paths in /proc/swaps, safe on dm-crypt as cryptsetup sets it up, LUKS2 on a drive that encrypts
+/// by itself included, on LVM, RAID or dm-integrity built on it, on zram without a backing device,
+/// or as a swap file on such a device; read it before isolation, which may refuse /proc and /sys.
+/// On macOS the prefix of the
 /// swap files where the system reports its swap unencrypted (`vm.swapusage`), as it is encrypted
 /// on every Mac since OS X 10.7. On Windows the page files where the setting that encrypts them
 /// (`NtfsEncryptPagingFile`) is off, or was changed since the start, as it takes effect at the
 /// next; a page file on a volume that BitLocker encrypts is named all the same, as only that
 /// setting counts. Neither system can keep a whole process out of swap, so a program may accept
 /// encrypted swap where Linux offers a scope without it; locked pages stay out either way.
-/// Hibernation writes all memory to a disk, locked pages too: Windows's `hiberfil.sys` and the
-/// sleep image of macOS are not read here. Show a path through [`crate::displayable_os`].
+/// Hibernation writes all memory to a disk, locked pages too: see [`hibernation_possible`]. Show a
+/// path through [`crate::displayable_os`].
 pub fn unencrypted_swap() -> Result<Vec<PathBuf>, SwapError> {
+    swap_state().map(|state| match state {
+        SwapState::Unencrypted(areas) => areas,
+        SwapState::Off | SwapState::Safe => Vec::new(),
+    })
+}
+
+/// Whether the system has swap, and whether what it has may write the memory of the process to a
+/// disk unencrypted, as [`unencrypted_swap`] judges it: for a program that says which of the two
+/// good answers holds.
+pub fn swap_state() -> Result<SwapState, SwapError> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        linux::unencrypted_under(std::path::Path::new("/"))
+        linux::state_under(std::path::Path::new("/"))
     }
     #[cfg(any(target_os = "macos", windows))]
     {
-        crate::os::unencrypted_swap()
+        crate::os::swap_state()
     }
     #[cfg(not(any(
         target_os = "linux",
@@ -68,12 +95,56 @@ pub fn unencrypted_swap() -> Result<Vec<PathBuf>, SwapError> {
     }
 }
 
-/// Whether macOS's `vm.swapusage` reports swap that is not encrypted: `encrypted` is its
-/// `xsu_encrypted`, and a page size of 0 its report where there is no swap at all, which says
-/// unencrypted too.
+/// Whether the system may hibernate, which writes all memory to a disk, locked pages too: an
+/// answer of this moment. On Linux, what the kernel offers in /sys/power/state, where it writes its
+/// image to swap, encrypted as that is ([`swap_state`]), and which it does not offer while a
+/// program holds secret memory (`memfd_secret`), this one included. On macOS, the mode `pmset`
+/// shows as `hibernatemode` other than 0, as Mac laptops have it, read through IOKit, which
+/// isolation closes: ask before it. On Windows, whether there is a hibernation file.
+/// [`crate::KeepAwake`] keeps a system that may from going to sleep by itself. `Unsupported` on
+/// Android and elsewhere.
+pub fn hibernation_possible() -> Result<bool, SwapError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::hibernation_under(std::path::Path::new("/"))
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        crate::os::hibernation_possible()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        Err(SwapError::Unsupported)
+    }
+}
+
+/// What macOS's `vm.swapusage` reports, `None` where it is swap that is not encrypted: `encrypted`
+/// is its `xsu_encrypted`, and a page size of 0 its report where there is no swap at all, which
+/// says unencrypted too.
 #[cfg(any(target_os = "macos", test))]
-pub(crate) const fn unencrypted_swap_reported(encrypted: bool, page_size: u32) -> bool {
-    !encrypted && page_size != 0
+pub(crate) const fn reported_swap(encrypted: bool, page_size: u32) -> Option<SwapState> {
+    match (page_size, encrypted) {
+        (0, _) => Some(SwapState::Off),
+        (_, true) => Some(SwapState::Safe),
+        (_, false) => None,
+    }
+}
+
+/// What Windows's page files are to the memory of the process: `files` those it names, and
+/// `encrypted` whether the setting that encrypts them holds since the start. Where it does, a list
+/// that cannot be read changes nothing.
+#[cfg(any(windows, test))]
+pub(crate) fn page_file_state(
+    files: Result<Vec<PathBuf>, SwapError>,
+    encrypted: impl FnOnce() -> Result<bool, SwapError>,
+) -> Result<SwapState, SwapError> {
+    match files {
+        Ok(files) if files.is_empty() => Ok(SwapState::Off),
+        files => match encrypted()? {
+            true => Ok(SwapState::Safe),
+            false => files.map(SwapState::Unencrypted),
+        },
+    }
 }
 
 /// Whether a registry key written at `written` was written since Windows started, which `now`
@@ -147,6 +218,11 @@ pub enum NoSwap {
     /// lingering, in a container or WSL, or no `/usr/bin/systemd-run` or `/bin/echo`; or no first
     /// scope answered `/bin/echo $$` with `$$`, so the arguments could not be passed unchanged.
     NoScope,
+    /// The process's group, or one above it, limits its memory (cgroup v2's `memory.max` or
+    /// `memory.high`, or cgroup v1's memory controller), or that could not be read for sure, as in
+    /// a cgroup namespace of its own. The scope would lie outside that group, and the limit would
+    /// be lost: the program is not started again.
+    MemoryLimited,
     /// The program was not started again: `marker` is no variable name, its file at its path is
     /// not the one running, replaced or deleted since its start, or systemd-run did not start.
     NotStarted,
@@ -165,7 +241,9 @@ pub enum NoSwap {
 /// `main`: the process is replaced, and what it held or had not written out goes. It is started
 /// again by its path, where the file there is the one running, by device and inode: a file put
 /// there since that check, as an update does, starts instead, with the same arguments, which reach
-/// it unchanged. Where it cannot, it says why.
+/// it unchanged and are kept out of the scope's description, which systemd writes to the journal.
+/// It is not started again where its group limits its memory, which the scope, another
+/// group, would not (`MemoryLimited`). Where it cannot, it says why.
 /// [`unencrypted_swap`] then tells what swap may still take.
 pub fn restart_without_swap(marker: &str) -> NoSwap {
     #[cfg(target_os = "linux")]
@@ -189,14 +267,17 @@ mod restart {
 
     /// The program that asks the user's systemd for a scope, by its own path: no search of PATH.
     const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
-    /// A scope of the user's whose processes may use no swap; its name and the program follow.
-    const NO_SWAP_SCOPE: [&str; 6] = [
+    /// A scope of the user's whose processes may use no swap; its name and the program follow. It
+    /// is described in words of its own: systemd writes the description to the user's journal,
+    /// which stays on the disk, and without one that is the program's whole command line.
+    const NO_SWAP_SCOPE: [&str; 7] = [
         "--user",
         "--scope",
         "--quiet",
         "--collect",
         "-p",
         "MemorySwapMax=0",
+        "--description=A program without swap",
     ];
 
     /// The option that keeps systemd-run from expanding `${…}` and `$$` in a scope's command line,
@@ -252,6 +333,9 @@ mod restart {
         // Started again already: a limit that did not take does not start it again and again.
         if std::env::var_os(marker).is_some() {
             return NoSwap::NotTaken;
+        }
+        if super::cgroup::memory_limited() {
+            return NoSwap::MemoryLimited;
         }
         // A scope tried first, as the program is gone once systemd-run has taken its place; it
         // tells too how the command line reaches the program unchanged.
@@ -366,6 +450,65 @@ pub(crate) mod cgroup {
         Some(levels.into_iter().flatten().flatten().collect())
     }
 
+    /// [`memory_limited`]'s files of each group.
+    #[cfg(target_os = "linux")]
+    const LIMITS: [&str; 2] = ["memory.max", "memory.high"];
+
+    /// PROC_CGROUP_INIT_INO: the first cgroup namespace, whose number the kernel fixes. Another
+    /// shows a part of the hierarchy as all of it, and a limit above that part not at all.
+    #[cfg(target_os = "linux")]
+    const FIRST_NAMESPACE: &str = "cgroup:[4026531835]";
+
+    /// Whether the process's group, or one above it, may limit its memory: cgroup v2's
+    /// `memory.max` or `memory.high` other than "max". Where that cannot be told for sure it counts
+    /// as limited, as under v1's memory controller, whose groups are no longer read here, or in a
+    /// cgroup namespace of its own.
+    #[cfg(target_os = "linux")]
+    pub(super) fn memory_limited() -> bool {
+        let membership = std::fs::read("/proc/self/cgroup").unwrap_or_default();
+        let mounts = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
+        !std::fs::read_link("/proc/self/ns/cgroup").is_ok_and(|name| name == *FIRST_NAMESPACE)
+            || memory_limited_with(&membership, &mounts, |place| {
+                each_up(place, &LIMITS, |file| file)
+            })
+    }
+
+    /// [`memory_limited`] for the given /proc files, with `files` finding [`LIMITS`] of each group.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn memory_limited_with(
+        membership: &[u8],
+        mounts: &[u8],
+        files: impl Fn(&Place) -> Option<Vec<Vec<Found>>>,
+    ) -> bool {
+        let Some(place) = place(membership, mounts) else {
+            return true;
+        };
+        // The mount shows every group above, only where it holds the hierarchy's root.
+        let groups = groups(membership).and_then(|groups| groups.unified);
+        let all = groups.map(|group| Path::new(OsStr::from_bytes(group)).components().skip(1));
+        if all.map(Iterator::count) != Some(place.above) {
+            return true;
+        }
+        let Some(levels) = files(&place) else {
+            return true;
+        };
+        (levels.iter().flatten()).any(|file| match file {
+            Found::Text(limit) => limit.trim_ascii() != b"max",
+            Found::Missing => false,
+            Found::Unread => true,
+        })
+    }
+
+    /// A file of a group, as it was found.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Found {
+        Text(Vec<u8>),
+        /// The group has no such file, as the hierarchy's root or a group without the controller.
+        Missing,
+        /// It is there and could not be read, or lies on another mount.
+        Unread,
+    }
+
     /// Files of each group, the group's own first: `None` for one a group lacks.
     pub(crate) type Levels = Vec<Vec<Option<Vec<u8>>>>;
 
@@ -375,12 +518,22 @@ pub(crate) mod cgroup {
     /// over the path, and no link above it, puts another folder there. A file a group lacks, or one
     /// on another mount, or one that cannot be read, is `None`.
     pub(crate) fn files_up(place: &Place, names: &[&str]) -> Option<Levels> {
+        // A file that opens but cannot be read is one the group lacks, as one that does not open:
+        // the other files of the group, and the other groups, still count.
+        each_up(place, names, |file| match file {
+            Found::Text(text) => Some(text),
+            Found::Missing | Found::Unread => None,
+        })
+    }
+
+    /// [`files_up`], each file as `take` takes it.
+    fn each_up<T>(place: &Place, names: &[&str], take: impl Fn(Found) -> T) -> Option<Vec<Vec<T>>> {
         use std::os::fd::AsRawFd;
         let on_mount = |file: &File| mount_of_file(file) == Some(place.mount);
-        let folder = open(&place.folder, libc::O_DIRECTORY)?;
+        let folder = open(&place.folder, libc::O_DIRECTORY).ok()?;
         // This thread's view: its descriptor table need not be the main thread's.
         let mut up = PathBuf::from(format!("/proc/thread-self/fd/{}", folder.as_raw_fd()));
-        let members = open(&up.join("cgroup.procs"), 0)
+        let members = (open(&up.join("cgroup.procs"), 0).ok())
             .filter(on_mount)
             .and_then(read)?;
         let own = std::process::id().to_string();
@@ -394,9 +547,11 @@ pub(crate) mod cgroup {
         for _ in 0..=place.above {
             let mut files = Vec::with_capacity(names.len());
             for name in names {
-                // A file that opens but cannot be read is one the group lacks, as one that does not
-                // open: the other files of the group, and the other groups, still count.
-                files.push(open(&up.join(name), 0).filter(on_mount).and_then(read));
+                files.push(take(match open(&up.join(name), 0) {
+                    Ok(file) if on_mount(&file) => read(file).map_or(Found::Unread, Found::Text),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Found::Missing,
+                    _ => Found::Unread,
+                }));
             }
             levels.push(files);
             up.push("..");
@@ -478,14 +633,13 @@ pub(crate) mod cgroup {
     /// `path` opened for reading as it is, no link, without waiting and as no controlling
     /// terminal, whatever turns up there, at a number above standard error, so that a closed
     /// standard input never reads it.
-    fn open(path: &Path, flags: libc::c_int) -> Option<File> {
+    fn open(path: &Path, flags: libc::c_int) -> std::io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
         let file = (std::fs::OpenOptions::new().read(true))
             .custom_flags(flags)
-            .open(path)
-            .ok()?;
-        crate::os::above_streams(file.into()).ok().map(File::from)
+            .open(path)?;
+        crate::os::above_streams(file.into()).map(File::from)
     }
 
     fn read(mut file: File) -> Option<Vec<u8>> {
@@ -794,6 +948,74 @@ pub(crate) mod cgroup {
             ));
         }
 
+        /// Any limit of the group's memory or of one above counts, a file that cannot be read
+        /// too; "max", and groups without the files, are none. What cannot be told for sure is
+        /// limited: v1's memory controller, no place, and a mount that starts below the root.
+        #[test]
+        fn a_limit_of_the_memory_is_found_or_taken_for_granted() {
+            let run = b"0::/user.slice/run.scope\n";
+            let text = |text: &str| Found::Text(text.into());
+            let limited = |level: fn() -> Vec<Found>| {
+                memory_limited_with(run, MOUNTS, |place| {
+                    assert_eq!(place.above, 2);
+                    let none = || vec![Found::Text(b"max\n".to_vec()), Found::Missing];
+                    Some(vec![none(), level(), vec![Found::Missing, Found::Missing]])
+                })
+            };
+            assert!(!limited(|| vec![
+                Found::Text(b"max\n".to_vec()),
+                Found::Text(b"max\n".to_vec())
+            ]));
+            assert!(limited(|| vec![
+                Found::Text(b"1073741824\n".to_vec()),
+                Found::Missing
+            ]));
+            assert!(limited(|| vec![
+                Found::Missing,
+                Found::Text(b"0\n".to_vec())
+            ]));
+            assert!(limited(|| vec![Found::Missing, Found::Unread]));
+            let free = |_: &Place| Some(vec![vec![text("max\n"), text("max\n")]]);
+            assert!(!memory_limited_with(b"0::/\n", MOUNTS, free));
+            assert!(memory_limited_with(b"4:memory:/a\n0::/\n", MOUNTS, free));
+            assert!(memory_limited_with(b"0::/../a\n", MOUNTS, free));
+            assert!(memory_limited_with(b"", b"", free));
+            assert!(memory_limited_with(run, MOUNTS, |_: &Place| None));
+            let below = b"30 22 0:27 /user.slice /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n";
+            assert!(memory_limited_with(run, below, free));
+        }
+
+        /// A file a group lacks is told apart from one that cannot be read, here a folder, and
+        /// from one on another mount.
+        #[test]
+        fn a_missing_file_is_no_unread_one() {
+            let base = crate::fixture_root("cgroup-limits");
+            std::fs::write(
+                base.join("cgroup.procs"),
+                format!("{}\n", std::process::id()),
+            )
+            .unwrap();
+            std::fs::write(base.join("memory.max"), "max\n").unwrap();
+            std::fs::create_dir(base.join("unread")).unwrap();
+            let place = Place {
+                mount: mount_of_file(&File::open(&base).unwrap()).unwrap(),
+                folder: base.clone(),
+                above: 0,
+            };
+            let found = each_up(&place, &["memory.max", "memory.high", "unread"], |file| {
+                file
+            });
+            assert_eq!(
+                found,
+                Some(vec![vec![
+                    Found::Text(b"max\n".to_vec()),
+                    Found::Missing,
+                    Found::Unread
+                ]])
+            );
+            std::fs::remove_dir_all(&base).unwrap();
+        }
+
         /// Files of each group, the group's own first, as `files_up` gives them.
         fn levels(
             levels: &'static [&'static [Option<&'static str>]],
@@ -975,33 +1197,44 @@ mod linux {
     use std::os::unix::ffi::OsStringExt;
     use std::path::{Path, PathBuf};
 
-    use super::SwapError;
+    use super::{SwapError, SwapState};
 
     /// The columns the first line of /proc/swaps names (Linux, mm/swapfile.c).
     const COLUMNS: [&[u8]; 5] = [b"Filename", b"Type", b"Size", b"Used", b"Priority"];
     /// Device stacks are shallow; a loop in a strange /sys must not hang the check.
     const DEEPEST: usize = 8;
 
-    /// The areas under `root` that are not encrypted or not known to be.
-    pub(super) fn unencrypted_under(root: &Path) -> Result<Vec<PathBuf>, SwapError> {
-        unencrypted_by(root, |path, partition| {
+    /// The swap under `root`: the areas that are not encrypted or not known to be, where there
+    /// are any.
+    pub(super) fn state_under(root: &Path) -> Result<SwapState, SwapError> {
+        state_by(root, |path, partition| {
             number(&under(root, path), partition)
         })
     }
 
-    /// As [`unencrypted_under`], with `number` giving the device number behind an area: of the
+    /// Whether the kernel offers to hibernate, `disk` in /sys/power/state, which it leaves out
+    /// where it was built or started without it, locked down, or holds secret memory. A /sys
+    /// without its power folder, as in some containers, tells nothing.
+    #[cfg(target_os = "linux")]
+    pub(super) fn hibernation_under(root: &Path) -> Result<bool, SwapError> {
+        let states = fs::read(root.join("sys/power/state")).map_err(|_| SwapError::Unreadable)?;
+        Ok(fields(&states).contains(&&b"disk"[..]))
+    }
+
+    /// As [`state_under`], with `number` giving the device number behind an area: of the
     /// block device itself for a partition, of the device that holds it for a file.
-    fn unencrypted_by(
+    fn state_by(
         root: &Path,
         number: impl Fn(&Path, bool) -> Option<u64>,
-    ) -> Result<Vec<PathBuf>, SwapError> {
+    ) -> Result<SwapState, SwapError> {
         let table = fs::read(root.join("proc/swaps")).map_err(|_| SwapError::Unreadable)?;
         let mut lines = table.split(|&byte| byte == b'\n').filter(|l| !l.is_empty());
         if fields(lines.next().ok_or(SwapError::Unreadable)?) != COLUMNS {
             return Err(SwapError::Unreadable);
         }
-        let mut risky = Vec::new();
+        let (mut any, mut risky) = (false, Vec::new());
         for line in lines {
+            any = true;
             let [path, kind, _, _, _] = fields(line)[..] else {
                 return Err(SwapError::Unreadable);
             };
@@ -1016,7 +1249,11 @@ mod linux {
                 risky.push(path);
             }
         }
-        Ok(risky)
+        Ok(match (any, risky.is_empty()) {
+            (false, _) => SwapState::Off,
+            (true, true) => SwapState::Safe,
+            (true, false) => SwapState::Unencrypted(risky),
+        })
     }
 
     fn fields(line: &[u8]) -> Vec<&[u8]> {
@@ -1141,6 +1378,14 @@ mod linux {
             }
         }
 
+        /// The areas a state names.
+        fn areas(state: Result<SwapState, SwapError>) -> Vec<PathBuf> {
+            match state.unwrap() {
+                SwapState::Unencrypted(areas) => areas,
+                other => panic!("{other:?}"),
+            }
+        }
+
         impl Drop for Root {
             fn drop(&mut self) {
                 let _ = fs::remove_dir_all(&self.0);
@@ -1212,7 +1457,7 @@ mod linux {
             root.write("sys/class/block/dm-0/dm/uuid", "CRYPT-LUKS2-0123-swap\n");
             root.write("sys/class/block/dm-1/slaves/dm-0", "");
             fs::create_dir_all(root.0.join("sys/block/zram0")).unwrap();
-            let risky = unencrypted_by(&root.0, number).unwrap();
+            let risky = areas(state_by(&root.0, number));
             let plain = [PathBuf::from("/dev/sda2"), PathBuf::from("/tmp/dm-0")];
             assert_eq!(risky, [&plain[..], &[PathBuf::from("/swap file")]].concat());
             // cryptsetup's name of a device that encrypts nothing makes no area safe, nor does one
@@ -1220,37 +1465,56 @@ mod linux {
             let uuid = "sys/class/block/sdz9/dm/uuid";
             for kind in ["INTEGRITY", "VERITY", "SUBDEV", "TEMP", "LUKS"] {
                 root.write(uuid, &format!("CRYPT-{kind}-home\n"));
-                let risky = unencrypted_by(&root.0, number).unwrap();
+                let risky = areas(state_by(&root.0, number));
                 assert!(risky.contains(&PathBuf::from("/swap file")), "{kind}");
             }
             for kind in ENCRYPTING {
                 root.write(uuid, &format!("CRYPT-{kind}-0456-home\n"));
-                assert_eq!(unencrypted_by(&root.0, number).unwrap(), plain, "{kind}");
+                assert_eq!(areas(state_by(&root.0, number)), plain, "{kind}");
             }
             // LUKS2 on a self-encrypting drive, where the name does not tell whether dm-crypt
             // encrypts too.
             root.write(uuid, "CRYPT-LUKS2-OPAL-0456-home\n");
-            assert_eq!(unencrypted_by(&root.0, number).unwrap(), plain);
+            assert_eq!(areas(state_by(&root.0, number)), plain);
             root.write(uuid, "CRYPT-INTEGRITY-home\n");
             root.write("sys/class/block/sdz9/slaves/dm-0", "");
-            assert_eq!(unencrypted_by(&root.0, number).unwrap(), plain);
+            assert_eq!(areas(state_by(&root.0, number)), plain);
+            // Safe areas alone are swap all the same.
+            let table = "Filename Type Size Used Priority\n/dev/zram0 partition 1 0 5\n";
+            let listed = fs::read_to_string(root.0.join("proc/swaps")).unwrap();
+            root.write("proc/swaps", table);
+            assert_eq!(state_by(&root.0, number), Ok(SwapState::Safe));
+            root.write("proc/swaps", &listed);
             // A node that is no block device, as a plain file here, is not known to be safe.
             root.write("dev/dm-0", "");
-            let risky = unencrypted_under(&root.0).unwrap();
+            let risky = areas(state_under(&root.0));
             assert!(risky.contains(&PathBuf::from("/dev/dm-0")));
         }
 
         #[test]
         fn a_table_that_cannot_be_read_tells_nothing() {
             let root = Root::new("no-swaps");
-            assert_eq!(unencrypted_under(&root.0), Err(SwapError::Unreadable));
+            assert_eq!(state_under(&root.0), Err(SwapError::Unreadable));
             root.write("proc/swaps", "Filename Type Size Used\n");
-            assert_eq!(unencrypted_under(&root.0), Err(SwapError::Unreadable));
+            assert_eq!(state_under(&root.0), Err(SwapError::Unreadable));
             let header = "Filename Type Size Used Priority\n";
             root.write("proc/swaps", &format!("{header}/dev/sda2 disk 1 0 -2\n"));
-            assert_eq!(unencrypted_under(&root.0), Err(SwapError::Unreadable));
+            assert_eq!(state_under(&root.0), Err(SwapError::Unreadable));
             root.write("proc/swaps", header);
-            assert_eq!(unencrypted_under(&root.0), Ok(Vec::new()));
+            assert_eq!(state_under(&root.0), Ok(SwapState::Off));
+        }
+
+        /// The kernel names `disk` among its sleep states only where it would hibernate; no
+        /// file, no answer.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn hibernation_is_the_kernels_offer() {
+            let root = Root::new("hibernation");
+            assert_eq!(hibernation_under(&root.0), Err(SwapError::Unreadable));
+            root.write("sys/power/state", "freeze mem disk\n");
+            assert_eq!(hibernation_under(&root.0), Ok(true));
+            root.write("sys/power/state", "freeze mem\n");
+            assert_eq!(hibernation_under(&root.0), Ok(false));
         }
     }
 }
@@ -1265,7 +1529,12 @@ mod tests {
     /// `Unreadable`.
     #[test]
     fn swap_is_read_where_the_system_says_what_it_is() {
-        let found = unencrypted_swap();
+        let (found, state) = (unencrypted_swap(), swap_state());
+        match &state {
+            Ok(SwapState::Unencrypted(areas)) => assert_eq!(found.as_ref(), Ok(areas)),
+            Ok(_) => assert_eq!(found, Ok(Vec::new())),
+            Err(error) => assert_eq!(found, Err(*error)),
+        }
         let proc_swaps_closed = cfg!(any(target_os = "linux", target_os = "android"))
             && std::fs::File::open("/proc/swaps").is_err();
         if proc_swaps_closed {
@@ -1295,10 +1564,71 @@ mod tests {
     /// all, which reads unencrypted with a page size of 0, names none.
     #[test]
     fn mac_swap_is_named_only_where_there_is_swap_unencrypted() {
-        assert!(unencrypted_swap_reported(false, 4096));
-        assert!(!unencrypted_swap_reported(true, 4096));
-        assert!(!unencrypted_swap_reported(false, 0));
-        assert!(!unencrypted_swap_reported(true, 0));
+        assert_eq!(reported_swap(false, 4096), None);
+        assert_eq!(reported_swap(true, 4096), Some(SwapState::Safe));
+        assert_eq!(reported_swap(false, 0), Some(SwapState::Off));
+        assert_eq!(reported_swap(true, 0), Some(SwapState::Off));
+    }
+
+    /// Windows without a page file has no swap, whatever its setting; with one, the setting
+    /// decides, also where the files cannot be named, and without it an unread list is no answer.
+    #[test]
+    fn page_files_are_safe_only_where_the_setting_holds() {
+        let files = || Ok(vec![PathBuf::from("C:\\pagefile.sys")]);
+        let unread = || Err(SwapError::Unreadable);
+        assert_eq!(page_file_state(Ok(Vec::new()), unread), Ok(SwapState::Off));
+        assert_eq!(page_file_state(files(), || Ok(true)), Ok(SwapState::Safe));
+        assert_eq!(
+            page_file_state(files(), || Ok(false)),
+            files().map(SwapState::Unencrypted)
+        );
+        assert_eq!(page_file_state(files(), unread), Err(SwapError::Unreadable));
+        let unlisted = || Err(SwapError::Unreadable);
+        assert_eq!(
+            page_file_state(unlisted(), || Ok(true)),
+            Ok(SwapState::Safe)
+        );
+        assert_eq!(
+            page_file_state(unlisted(), || Ok(false)),
+            Err(SwapError::Unreadable)
+        );
+    }
+
+    /// The mode `pmset` shows, where this Mac has one.
+    #[cfg(target_os = "macos")]
+    fn shown_by_pmset() -> Option<i64> {
+        let shown = std::process::Command::new("/usr/bin/pmset")
+            .arg("-g")
+            .output()
+            .unwrap();
+        String::from_utf8(shown.stdout)
+            .unwrap()
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("hibernatemode")?
+                    .trim()
+                    .parse()
+                    .ok()
+            })
+    }
+
+    /// Hibernation is told on Linux, macOS and Windows; a Linux container may hide it.
+    #[test]
+    fn hibernation_is_read_where_the_system_tells() {
+        let found = hibernation_possible();
+        if cfg!(any(target_os = "macos", windows)) {
+            assert!(found.is_ok(), "{found:?}");
+            #[cfg(target_os = "macos")]
+            if let Some(shown) = shown_by_pmset() {
+                assert_eq!(found, Ok(shown != 0), "pmset shows {shown}");
+            }
+        } else if cfg!(target_os = "linux") {
+            let told = std::fs::File::open("/sys/power/state").is_ok();
+            assert_eq!(found.is_ok(), told, "{found:?}");
+        } else {
+            assert_eq!(found, Err(SwapError::Unsupported));
+        }
     }
 
     /// A key written after the start counts as written since it, one written at or before it

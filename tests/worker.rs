@@ -491,8 +491,16 @@ fn main() {
         cancel::a_deadline_comes_before_a_cancel,
     );
     run(
+        "the channels to a worker are told, also while a call waits for it",
+        the_channels_to_a_worker_are_told,
+    );
+    run(
         "a Ctrl+C a reading recorded cancels a call as the signal would",
         cancel::a_recorded_ctrl_c_cancels_a_call,
+    );
+    run(
+        "a call that a repeated Ctrl+C cancels goes on after the first",
+        cancel::a_repeated_ctrl_c_cancels_a_call,
     );
     #[cfg(unix)]
     run(
@@ -998,6 +1006,57 @@ fn a_worker_starts_no_worker() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// What this process holds of a worker is in the inventory under the numbers the worker tells, of
+/// a kind that is told, and nothing else is new there: [`OpenChannels::only`] passes with those
+/// numbers and what was open before the start, before a call and while one waits for the worker's
+/// answer, where Windows answers no question about its pipe. Without them it names them all.
+fn the_channels_to_a_worker_are_told() {
+    use secret_protection_core::{ChannelKind, open_channels};
+    // The first start opens what this process keeps for the next ones too.
+    assert!(Worker::start(Options::new(), &[]).unwrap().end());
+    let before: Vec<i32> = (open_channels().unwrap().channels.iter())
+        .map(|channel| channel.descriptor)
+        .collect();
+    let mut worker = Worker::start(Options::new(), &[]).unwrap();
+    let numbers = worker.channels();
+    assert!(numbers.is_sorted(), "{numbers:?}");
+    let told = || {
+        let open = open_channels().unwrap();
+        let kinds: Vec<ChannelKind> = (open.channels.iter())
+            .filter(|channel| numbers.contains(&channel.descriptor))
+            .map(|channel| channel.kind)
+            .collect();
+        let ends = kinds
+            .iter()
+            .filter(|kind| matches!(kind, ChannelKind::Pipe | ChannelKind::Socket));
+        assert_eq!(ends.count(), 2, "{kinds:?}");
+        assert_eq!(kinds.len(), numbers.len(), "{kinds:?}");
+        assert!(!kinds.contains(&ChannelKind::Unknown), "{kinds:?}");
+        let left = open.clone().only(&before).unwrap_err();
+        let left: Vec<i32> = left.channels.iter().map(|c| c.descriptor).collect();
+        assert_eq!(left, numbers, "{open:?}");
+        let expected = [&before[..], &numbers[..]].concat();
+        assert!(open.clone().only(&expected).is_ok(), "{open:?}");
+    };
+    told();
+    std::thread::scope(|scope| {
+        let look = scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(500));
+            told();
+        });
+        assert_eq!(worker.call(b"slow", 10).unwrap().as_bytes(), b"slow");
+        look.join().unwrap();
+    });
+    assert_eq!(worker.channels(), numbers, "a call leaves them as they are");
+    // Given up, it holds its process alone, where the system gave something that stands for it.
+    assert!(worker.call(b"slow", 1).is_err());
+    assert!(worker.given_up());
+    assert_eq!(worker.channels().len(), numbers.len() - 2);
+    drop(worker);
+    let after = open_channels().unwrap();
+    assert!(after.clone().only(&before).is_ok(), "{after:?}");
 }
 
 /// A process of the same user may open the worker's pipe before the worker does, as a program

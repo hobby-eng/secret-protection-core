@@ -113,6 +113,19 @@ impl WorkerProcess {
         })
     }
 
+    /// The descriptors of the channels still open and of the process, where Linux gave one,
+    /// sorted.
+    pub(crate) fn channels(&self) -> Vec<i32> {
+        let mut held: Vec<i32> = [&self.to, &self.from]
+            .into_iter()
+            .flatten()
+            .map(AsRawFd::as_raw_fd)
+            .chain(self.child.descriptor())
+            .collect();
+        held.sort_unstable();
+        held
+    }
+
     /// Closes both channels: a worker waiting to read ends, and so does one waiting to write.
     pub(crate) fn close(&mut self) {
         self.to = None;
@@ -336,7 +349,11 @@ fn deliver(
             if ready.send(Ok(child.clone())).is_err() {
                 child.terminate();
             }
-            let _ = done.send(child.wait());
+            let ended = child.wait();
+            // Let go first, so that the parent's end closes the last descriptor of the process.
+            #[cfg(target_os = "linux")]
+            drop(child);
+            let _ = done.send(ended);
         }
         Err(error) => {
             let _ = ready.send(Err(error));

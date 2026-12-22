@@ -64,13 +64,21 @@ impl ClosedSecret {
     /// the pages. On Windows the pages stay open to keep the lock, and [`Self::is_closed`] is
     /// false.
     pub fn locked(bytes: usize) -> Result<Self, SecretError> {
-        let closed = Self::closed(Secret::locked(bytes)?, true);
-        super::strict::admit(
-            closed.is_locked(),
-            closed.is_out_of_dumps(),
-            closed.is_out_of_children(),
-        )?;
-        Ok(closed)
+        Self::try_closing(Secret::locked(bytes)?, true)
+    }
+
+    /// Like [`Self::with_capacity`], but refuses with [`SecretError::NoMemory`] where the system
+    /// gives no pages, rather than ending the process, and in strict work with
+    /// [`SecretError::NotGuaranteed`].
+    pub fn try_with_capacity(bytes: usize) -> Result<Self, SecretError> {
+        Self::try_closing(Secret::try_with_capacity(bytes)?, false)
+    }
+
+    /// Like [`Self::preferring_lock`], but refuses as [`Self::try_with_capacity`] does.
+    pub fn try_preferring_lock(bytes: usize) -> Result<Self, SecretError> {
+        let secret = Secret::try_with_capacity(bytes)?;
+        let locked = secret.is_locked();
+        Self::try_closing(secret, locked)
     }
 
     /// Locked where the system allows, as [`Self::with_capacity`] is on Unix, where the pages also
@@ -81,6 +89,17 @@ impl ClosedSecret {
         let secret = Secret::with_capacity(bytes);
         let locked = secret.is_locked();
         Self::closing(secret, locked)
+    }
+
+    /// [`Self::closing`] for a constructor that answers an error.
+    fn try_closing(secret: Secret, keeps_lock: bool) -> Result<Self, SecretError> {
+        let closed = Self::closed(secret, keeps_lock);
+        super::strict::admit(
+            closed.is_locked(),
+            closed.is_out_of_dumps(),
+            closed.is_out_of_children(),
+        )?;
+        Ok(closed)
     }
 
     fn closing(secret: Secret, keeps_lock: bool) -> Self {
@@ -352,6 +371,32 @@ mod tests {
             assert_eq!(preferring.is_closed(), !preferring.is_locked());
         } else {
             assert_eq!(preferring.is_closed(), plain.is_closed());
+        }
+    }
+
+    /// The constructors that answer an error refuse where the system has no pages to give, or
+    /// strict work lacks a guarantee, and else make what the others make.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_closed_buffer_that_cannot_be_made_is_an_error() {
+        use crate::Guarantee;
+        type Make = fn(usize) -> Result<ClosedSecret, SecretError>;
+        type Ending = fn(usize) -> ClosedSecret;
+        let pairs: [(Make, Ending); 2] = [
+            (ClosedSecret::try_with_capacity, ClosedSecret::with_capacity),
+            (
+                ClosedSecret::try_preferring_lock,
+                ClosedSecret::preferring_lock,
+            ),
+        ];
+        for (make, plain) in pairs {
+            assert_eq!(make(usize::MAX).err(), Some(SecretError::NoMemory));
+            let refused = crate::protect::refusing(Guarantee::Locked, || make(16).err());
+            assert_eq!(refused, Some(SecretError::NotGuaranteed(Guarantee::Locked)));
+            let (mut made, plain) = (make(16).unwrap(), plain(16));
+            assert_eq!(made.is_closed(), plain.is_closed());
+            made.push(b"public words").unwrap();
+            assert_eq!(made.read(<[u8]>::to_vec), b"public words");
         }
     }
 

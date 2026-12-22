@@ -98,6 +98,15 @@ pub(super) fn launch(
 }
 
 impl Child {
+    /// The descriptor that stands for the process, where there is one.
+    pub(super) fn descriptor(&self) -> Option<i32> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Descriptor(fd) => Some(fd.as_raw_fd()),
+            Self::Number(_) => None,
+        }
+    }
+
     /// Whether the worker was sent SIGKILL, or had already ended (ESRCH), which the wait that
     /// follows reports: only a stable handle can tell.
     pub(super) fn terminate(&self) -> bool {

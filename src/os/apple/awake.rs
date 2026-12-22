@@ -11,7 +11,7 @@ use std::{io, ptr};
 type StringRef = *const c_void;
 
 /// `kCFStringEncodingUTF8`.
-const UTF8: u32 = 0x0800_0100;
+pub(super) const UTF8: u32 = 0x0800_0100;
 /// `kIOPMAssertionLevelOn`.
 const LEVEL_ON: u32 = 255;
 
@@ -35,9 +35,7 @@ fn calls() -> Option<&'static Calls> {
     static CALLS: OnceLock<Option<Calls>> = OnceLock::new();
     CALLS
         .get_or_init(|| {
-            let foundation =
-                open(c"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")?;
-            let iokit = open(c"/System/Library/Frameworks/IOKit.framework/IOKit")?;
+            let (foundation, iokit) = (foundation()?, iokit()?);
             // SAFETY: each name is the C function of that framework with this signature, which
             // the framework's headers declare; the frameworks stay loaded for the process's life.
             unsafe {
@@ -64,6 +62,16 @@ fn calls() -> Option<&'static Calls> {
         .as_ref()
 }
 
+/// CoreFoundation, loaded where it is not yet.
+pub(super) fn foundation() -> Option<*mut c_void> {
+    open(c"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+}
+
+/// IOKit, loaded where it is not yet.
+pub(super) fn iokit() -> Option<*mut c_void> {
+    open(c"/System/Library/Frameworks/IOKit.framework/IOKit")
+}
+
 /// A framework of the system, by its full path, which is never unloaded.
 fn open(path: &CStr) -> Option<*mut c_void> {
     // SAFETY: dlopen takes a NUL-terminated path, which lives for the call.
@@ -72,7 +80,7 @@ fn open(path: &CStr) -> Option<*mut c_void> {
 }
 
 /// The address of `name` in the framework `handle`.
-fn find(handle: *mut c_void, name: &CStr) -> Option<*mut c_void> {
+pub(super) fn find(handle: *mut c_void, name: &CStr) -> Option<*mut c_void> {
     // SAFETY: the handle is a framework dlopen gave, and the name is NUL-terminated.
     let address = unsafe { libc::dlsym(handle, name.as_ptr()) };
     (!address.is_null()).then_some(address)

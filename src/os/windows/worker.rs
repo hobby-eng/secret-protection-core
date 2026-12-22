@@ -7,6 +7,7 @@ use std::io::{self, Read, Write};
 use std::mem::size_of;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
@@ -15,6 +16,7 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_WRITE_DATA
 use windows_sys::core::{HRESULT, PCWSTR};
 
 use super::Descriptor;
+use super::census::{ProcessHandle, WorkerPipe};
 use crate::worker::{PIPE_PREFIX, Until};
 
 /// What a worker may do with its pipe: read it and write to it, and no more, such as making a
@@ -32,9 +34,10 @@ const SYSTEM_VARIABLES: [&str; 4] = ["SystemRoot", "LOCALAPPDATA", "TEMP", "TMP"
 /// The parent's end of a worker: its pipe, as one handle to write to and one to read from, and
 /// the process.
 pub(crate) struct WorkerProcess {
-    pub(crate) to: Option<File>,
-    pub(crate) from: Option<File>,
-    process: OwnedHandle,
+    to: Option<WorkerPipe>,
+    from: Option<WorkerPipe>,
+    /// Shared with the watchdog of a call, which needs no handle of its own.
+    process: Arc<ProcessHandle>,
     id: u32,
     launch_nonce: u128,
 }
@@ -102,7 +105,7 @@ impl WorkerProcess {
         let mut worker = Self {
             to: None,
             from: None,
-            process,
+            process: Arc::new(ProcessHandle::new(process)),
             id,
             launch_nonce,
         };
@@ -116,8 +119,8 @@ impl WorkerProcess {
             }
         }) {
             Ok(second) => {
-                worker.to = Some(File::from(pipe));
-                worker.from = Some(File::from(second));
+                worker.to = Some(WorkerPipe::new(pipe));
+                worker.from = Some(WorkerPipe::new(second));
                 Ok(worker)
             }
             Err(error) => {
@@ -138,8 +141,7 @@ impl WorkerProcess {
         if until.unbounded() {
             return work(self, until);
         }
-        let watched =
-            (self.process.try_clone()).map_err(|error| late_past(until.deadline, error))?;
+        let watched = Arc::clone(&self.process);
         within(&watched, until, || work(self, Until::default()))
     }
 
@@ -165,7 +167,7 @@ impl WorkerProcess {
 
     /// [`Self::observe_threads_now`], ended early as [`Self::read_exact_until`] is.
     pub(crate) fn observe_threads(&mut self, until: Until<'_>) -> io::Result<()> {
-        let watched = self.process.try_clone()?;
+        let watched = Arc::clone(&self.process);
         within(&watched, until, || self.observe_threads_now())
     }
 
@@ -205,6 +207,19 @@ impl WorkerProcess {
             to.write_all(&reply)?;
         }
         Ok(())
+    }
+
+    /// The handles of the pipes still open and of the process, sorted.
+    pub(crate) fn channels(&self) -> Vec<i32> {
+        let mut held: Vec<i32> = [&self.to, &self.from]
+            .into_iter()
+            .flatten()
+            .map(WorkerPipe::number)
+            .chain([self.process.as_raw_handle().addr()])
+            .map(|handle| i32::try_from(handle).unwrap_or(i32::MAX))
+            .collect();
+        held.sort_unstable();
+        held
     }
 
     /// Closes both pipes: a worker that waits to read ends, and so does one that waits to write.

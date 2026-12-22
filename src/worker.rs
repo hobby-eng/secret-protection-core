@@ -88,7 +88,8 @@ impl fmt::Display for WorkerError {
 
 impl std::error::Error for WorkerError {}
 
-/// How a call that a cancel could end came out ([`Worker::call_cancellable`]).
+/// How a call that a cancel could end came out ([`Worker::call_cancellable`],
+/// [`Worker::call_cancellable_by_repeat`]).
 #[derive(Debug)]
 pub enum CallEnd {
     /// The worker's answer, read whole before the wait saw a cancel.
@@ -116,13 +117,19 @@ pub(crate) const CANCEL_LOOK: Duration = Duration::from_millis(20);
 pub(crate) struct Until<'a> {
     pub(crate) deadline: Option<Instant>,
     cancel: Option<&'a AtomicBool>,
+    /// Whether the first stop signal cancels nothing, only the one after it.
+    by_repeat: bool,
 }
 
 impl<'a> Until<'a> {
     /// A wait that `deadline` ends early where there is one, and `cancel` where given: the flag
     /// turning true, or a stop signal recorded.
     pub(crate) const fn new(deadline: Option<Instant>, cancel: Option<&'a AtomicBool>) -> Self {
-        Self { deadline, cancel }
+        Self {
+            deadline,
+            cancel,
+            by_repeat: false,
+        }
     }
 
     /// Whether work that ended at `finished` is late: at the deadline or past it. The one rule of
@@ -150,10 +157,16 @@ impl<'a> Until<'a> {
         self.deadline.is_none() && self.cancel.is_none()
     }
 
-    /// Whether the call was cancelled: its flag is true, or a stop signal was recorded.
+    /// Whether the call was cancelled: its flag is true, or the stop signal that cancels it was
+    /// recorded.
     pub(crate) fn cancelled(self) -> bool {
+        let signal = if self.by_repeat {
+            crate::repeated_stop_signal
+        } else {
+            crate::stop_signal
+        };
         self.cancel
-            .is_some_and(|flag| flag.load(Ordering::SeqCst) || crate::stop_signal().is_some())
+            .is_some_and(|flag| flag.load(Ordering::SeqCst) || signal().is_some())
     }
 
     /// How long the wait from `now` may last before it looks again: until the deadline, and at
@@ -325,6 +338,16 @@ impl Worker {
         self.isolation
     }
 
+    /// The numbers under which [`crate::open_channels`] lists what this process holds of the
+    /// worker, sorted: the two ends of its channel, and what stands for its process, a handle on
+    /// Windows and a descriptor on Linux with glibc 2.39 or later. They are for
+    /// [`crate::OpenChannels::only`], also while a call waits for the worker. Once the worker was
+    /// given up ([`Worker::given_up`]) its channel is closed, and the process's is left until this
+    /// value is dropped.
+    pub fn channels(&self) -> Vec<i32> {
+        self.process.channels()
+    }
+
     /// Sends a framed request and reads its reply into a [`Secret`]. A request too large for
     /// the four-byte length is rejected before sending. A reply larger than `most` is refused;
     /// up to `most`, the worker decides how much the parent reserves before the bytes arrive:
@@ -377,7 +400,37 @@ impl Worker {
         cancel: &AtomicBool,
         deadline: Option<Duration>,
     ) -> io::Result<CallEnd> {
-        let until = Until::new(deadline.and_then(due), Some(cancel));
+        self.cancelled_by(
+            request,
+            most,
+            Until::new(deadline.and_then(due), Some(cancel)),
+        )
+    }
+
+    /// As [`Worker::call_cancellable`], but the first stop signal leaves the call as it is, and the
+    /// one after it ([`crate::repeated_stop_signal`]) or `cancel` ends it: for a program that asks
+    /// its worker to finish at the first Ctrl+C, and gives it up at the second. Two recorded before
+    /// the call, and not forgotten, cancel it at once.
+    pub fn call_cancellable_by_repeat(
+        &mut self,
+        request: &[u8],
+        most: usize,
+        cancel: &AtomicBool,
+        deadline: Option<Duration>,
+    ) -> io::Result<CallEnd> {
+        let until = Until {
+            by_repeat: true,
+            ..Until::new(deadline.and_then(due), Some(cancel))
+        };
+        self.cancelled_by(request, most, until)
+    }
+
+    fn cancelled_by(
+        &mut self,
+        request: &[u8],
+        most: usize,
+        until: Until<'_>,
+    ) -> io::Result<CallEnd> {
         match self.calling(request, most, until) {
             Ok(answer) => Ok(CallEnd::Answered(answer)),
             Err(error) if is_cancel(&error) => Ok(CallEnd::Cancelled),

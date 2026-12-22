@@ -129,6 +129,44 @@ pub(super) fn a_recorded_ctrl_c_cancels_a_call() {
     assert!(matches!(answered, CallEnd::Answered(_)), "{answered:?}");
 }
 
+/// One Ctrl+C leaves a call that only a repeated one cancels as it is, also one that came before
+/// it; the second ends it, and so does the flag alone.
+pub(super) fn a_repeated_ctrl_c_cancels_a_call() {
+    use secret_protection_core::{forget_cancel, record_cancel};
+    let unset = AtomicBool::new(false);
+    let mut worker = Worker::start(Options::new(), &[]).unwrap();
+    record_cancel();
+    let answered = worker
+        .call_cancellable_by_repeat(b"abc", 10, &unset, None)
+        .unwrap();
+    assert!(matches!(answered, CallEnd::Answered(_)), "{answered:?}");
+    let (during, took) = unpaused(|| {
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                record_cancel();
+            });
+            worker.call_cancellable_by_repeat(b"slow", 10, &unset, None)
+        })
+    });
+    assert!(matches!(during, Ok(CallEnd::Cancelled)), "{during:?}");
+    assert!(took < CANCELLED_WITHIN, "{took:?}");
+    assert!(worker.given_up());
+    // Two there before the call cancel it at once, and the worker stays.
+    let mut next = Worker::start(Options::new(), &[]).unwrap();
+    let before = next.call_cancellable_by_repeat(b"abc", 10, &unset, None);
+    assert!(matches!(before, Ok(CallEnd::Cancelled)), "{before:?}");
+    forget_cancel();
+    assert!(!next.given_up());
+    let set = AtomicBool::new(true);
+    let flagged = next.call_cancellable_by_repeat(b"abc", 10, &set, None);
+    assert!(matches!(flagged, Ok(CallEnd::Cancelled)), "{flagged:?}");
+    let answered = next
+        .call_cancellable_by_repeat(b"abc", 10, &unset, None)
+        .unwrap();
+    assert!(matches!(answered, CallEnd::Answered(_)), "{answered:?}");
+}
+
 /// A real SIGINT, sent to a program whose handlers are installed, cancels its call: run as a role
 /// of its own, as the signal's record stays with the process.
 #[cfg(unix)]

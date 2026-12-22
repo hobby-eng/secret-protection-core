@@ -39,7 +39,7 @@ pub(crate) use windows::on_held_stack;
 #[cfg(windows)]
 pub(crate) use windows::stack_end;
 #[cfg(windows)]
-pub(crate) use windows::{memory_figures, unencrypted_swap};
+pub(crate) use windows::{hibernation_possible, memory_figures, swap_state};
 
 pub(crate) use files::{
     Allowed, Given, Left, Place, ReservationLeft, Staged, Within, private_file, private_folder,
@@ -112,7 +112,9 @@ pub(crate) use apple::free_memory;
 #[cfg(target_vendor = "apple")]
 pub(crate) use apple::{enter_for_window, enter_granting, evidence, shared_mappings};
 #[cfg(target_os = "macos")]
-pub(crate) use apple::{exclude_from_capture, unencrypted_swap, wired_bytes};
+pub(crate) use apple::{
+    exclude_from_capture, hardened_signature, hibernation_possible, swap_state, wired_bytes,
+};
 #[cfg(target_os = "macos")]
 pub(crate) use apple::{listed_access, owners_ignored};
 #[cfg(not(any(unix, windows)))]
@@ -140,12 +142,12 @@ pub(crate) use unix::{
 };
 #[cfg(unix)]
 pub(crate) use unix::{
-    HiddenTerminal, QuietTerminal, SavedTerminal, WorkerProcess, close_inherited, core_dumps_off,
-    detach_from_terminal, error_on_terminal, handlers_done, input_bytes, keeping_errno,
-    leads_session, leave_terminal, open_channels, output_on_screen, restore_input_finally,
-    restore_input_on_signal, run_on_stack, screen_abort, screen_close, screen_mode_back,
-    screen_open, screen_prepare, screen_text, screen_write, starts_clean, terminal_size,
-    worker_streams, write_secret,
+    HiddenTerminal, QuietTerminal, SavedTerminal, StackThread, WorkerProcess, close_inherited,
+    core_dumps_off, detach_from_terminal, error_on_terminal, handlers_done, input_bytes,
+    keeping_errno, leads_session, leave_terminal, open_channels, output_on_screen,
+    restore_input_finally, restore_input_on_signal, run_on_stack, screen_abort, screen_close,
+    screen_mode_back, screen_open, screen_prepare, screen_text, screen_write, spawn_on_stack,
+    starts_clean, terminal_size, worker_streams, write_secret,
 };
 #[cfg(unix)]
 pub(crate) use unix::{
@@ -156,18 +158,19 @@ pub(crate) use unix::{
 pub(crate) use unix::{screen_pause, stop_output_for_test};
 #[cfg(not(any(unix, windows)))]
 pub(crate) use unsupported::{
-    WorkerProcess, leave_terminal, open_channels, run_on_stack, starts_clean, worker_streams,
+    StackThread, WorkerProcess, leave_terminal, open_channels, run_on_stack, spawn_on_stack,
+    starts_clean, worker_streams,
 };
 #[cfg(windows)]
 pub(crate) use windows::{Awake, exclude_from_capture};
 #[cfg(windows)]
 pub(crate) use windows::{
-    ConsoleModes, HiddenTerminal, QuietTerminal, SavedTerminal, WorkerProcess,
+    ConsoleModes, HiddenTerminal, QuietTerminal, SavedTerminal, StackThread, WorkerProcess,
     console_acts_on_sequences, detach_from_terminal, enter, evidence, handlers_done, input_bytes,
     keeping_errno, leave_terminal, open_channels, output_on_screen, restore_input_finally,
     restore_input_on_signal, run_on_stack, screen_close, screen_mode_back, screen_open,
-    screen_prepare, screen_text, screen_write, sequences_back, starts_clean, terminal_size,
-    worker_streams, write_secret,
+    screen_prepare, screen_text, screen_write, sequences_back, spawn_on_stack, starts_clean,
+    terminal_size, worker_streams, write_secret,
 };
 #[cfg(windows)]
 pub(crate) use windows::{
@@ -344,6 +347,40 @@ unsafe fn wipe_unwritten(start: *mut u8, bytes: usize) {
     let region =
         unsafe { std::slice::from_raw_parts_mut(start.cast::<std::mem::MaybeUninit<u8>>(), bytes) };
     region.zeroize();
+}
+
+/// Where a work with what it captures, or its result, waits in the frame that clears the stack below
+/// it. The work is taken from here and writes its result from below that frame, and the drop wipes
+/// the place once the result went to the caller: no second copy of either stays in a frame the
+/// clearing does not reach.
+pub(crate) struct Slot<T>(std::mem::MaybeUninit<T>);
+
+impl<T> Slot<T> {
+    pub(crate) const fn new() -> Self {
+        Self(std::mem::MaybeUninit::uninit())
+    }
+
+    #[inline(always)]
+    pub(crate) fn fill(&mut self, value: T) {
+        self.0.write(value);
+    }
+
+    /// Moves the value out; one never taken is not dropped.
+    ///
+    /// # Safety
+    /// [`Slot::fill`] ran, and nothing took the result yet.
+    #[inline(always)]
+    #[allow(unsafe_code, reason = "the slot does not know whether it was filled")]
+    pub(crate) unsafe fn take(&mut self) -> T {
+        // SAFETY: filled and not yet taken, as the caller promises.
+        unsafe { self.0.assume_init_read() }
+    }
+}
+
+impl<T> Drop for Slot<T> {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
 }
 
 /// The size of a reservation for `bytes` bytes in whole pages of `page` bytes between two guard
@@ -540,6 +577,10 @@ mod unsupported {
             self.close();
             true
         }
+
+        pub(crate) fn channels(&self) -> Vec<i32> {
+            Vec::new()
+        }
     }
 
     pub(crate) fn starts_clean() -> bool {
@@ -557,8 +598,33 @@ mod unsupported {
     pub(crate) fn run_on_stack<R>(
         _bytes: usize,
         _required: crate::StackProperties,
-        _work: impl FnOnce() -> R,
+        _work: impl FnOnce(crate::StackProperties) -> R,
     ) -> Result<(R, crate::StackProperties), crate::StackError> {
+        Err(crate::StackError::Unsupported)
+    }
+
+    /// A thread that nothing makes.
+    pub(crate) struct StackThread<R>(std::convert::Infallible, std::marker::PhantomData<R>);
+
+    impl<R> StackThread<R> {
+        pub(crate) fn properties(&self) -> crate::StackProperties {
+            match self.0 {}
+        }
+
+        pub(crate) fn is_finished(&self) -> bool {
+            match self.0 {}
+        }
+
+        pub(crate) fn join(self) -> std::thread::Result<R> {
+            match self.0 {}
+        }
+    }
+
+    pub(crate) fn spawn_on_stack<R>(
+        _bytes: usize,
+        _required: crate::StackProperties,
+        _work: impl FnOnce(crate::StackProperties) -> R,
+    ) -> Result<StackThread<R>, crate::StackError> {
         Err(crate::StackError::Unsupported)
     }
 
