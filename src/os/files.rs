@@ -34,7 +34,8 @@ pub(crate) struct Allowed {
     pub(crate) beside: bool,
 }
 
-/// The failure of a save that took its name with an empty file or folder, which stays there.
+/// The failure of a save that took its name with an empty file or folder, which stays there, or
+/// may, as no look could tell.
 #[derive(Debug)]
 pub(crate) struct ReservationLeft(pub(crate) io::Error);
 
@@ -45,6 +46,52 @@ impl std::fmt::Display for ReservationLeft {
 }
 
 impl std::error::Error for ReservationLeft {}
+
+#[cfg(unix)]
+impl ReservationLeft {
+    /// The error of the save that failed with `error`.
+    fn by(error: io::Error) -> io::Error {
+        io::Error::new(error.kind(), Self(error))
+    }
+}
+
+/// The failure of a step that left something of the save's own behind, at a path recorded for
+/// [`crate::remove_left`].
+#[derive(Debug)]
+#[cfg_attr(
+    not(unix),
+    allow(
+        dead_code,
+        reason = "Windows removes what a step made through its handle"
+    )
+)]
+pub(crate) struct Leftover {
+    /// Where it lies.
+    pub(crate) path: std::path::PathBuf,
+    /// Why the step failed.
+    pub(crate) error: io::Error,
+}
+
+impl std::fmt::Display for Leftover {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}; a leftover of the save stays at {}",
+            self.error,
+            self.path.display()
+        )
+    }
+}
+
+impl std::error::Error for Leftover {}
+
+#[cfg(unix)]
+impl Leftover {
+    /// The error of the step that failed with `error` and left what lies at `path`.
+    fn of(path: std::path::PathBuf, error: io::Error) -> io::Error {
+        io::Error::new(error.kind(), Self { path, error })
+    }
+}
 
 #[cfg(unix)]
 fn c_path(path: &Path) -> io::Result<CString> {

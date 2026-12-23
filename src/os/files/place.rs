@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::{
-    Allowed, Given, ReservationLeft, c_name, c_path, no_hard_links, not_private, own_alone,
-    past_the_mode, renameat_new,
+    Allowed, Given, Leftover, ReservationLeft, c_name, c_path, no_hard_links, not_private,
+    own_alone, past_the_mode, renameat_new,
 };
 
 /// What an object was made as: its device and inode.
@@ -127,19 +127,32 @@ pub(crate) struct Mount {
     pub(crate) without_modes: bool,
     /// Neither a hard link nor a rename that refuses a taken name.
     pub(crate) plain_renames: bool,
-    /// Another program removes a name just reserved and puts a file of its own there.
-    pub(crate) taken_over: bool,
+    /// Another program removes a name reserved and puts a file of its own there: just after it was
+    /// reserved (0), or once the rename over it failed (1).
+    pub(crate) taken_over: Option<u8>,
+    /// The look at a name reserved fails, the first (0) or the one after a failed rename (1).
+    pub(crate) unseen: Option<u8>,
+    /// The rename over a name reserved fails.
+    pub(crate) stuck: bool,
+    /// The empty file that shows what the volume keeps cannot be removed.
+    pub(crate) trial_stays: bool,
+}
+
+#[cfg(test)]
+impl Mount {
+    const NONE: Self = Self {
+        without_modes: false,
+        plain_renames: false,
+        taken_over: None,
+        unseen: None,
+        stuck: false,
+        trial_stays: false,
+    };
 }
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static MOUNT: std::cell::Cell<Mount> = const {
-        std::cell::Cell::new(Mount {
-            without_modes: false,
-            plain_renames: false,
-            taken_over: false,
-        })
-    };
+    pub(crate) static MOUNT: std::cell::Cell<Mount> = const { std::cell::Cell::new(Mount::NONE) };
 }
 
 /// How a name is held to be looked at: on Linux by its place alone, which reads nothing.
@@ -373,9 +386,10 @@ fn remove_container(dir: libc::c_int, container: &Container) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether the volume of `folder` keeps owners and modes, as a new empty file in it shows, which
-/// only this call knows and holds: it has this user and its mode only there. It is removed again.
-fn keeps_rights(folder: &File) -> io::Result<bool> {
+/// Whether the volume of `folder`, which lies at `path`, keeps owners and modes, as a new empty
+/// file in it shows, which only this call knows and holds: it has this user and its mode only
+/// there. It is removed again; where it stays, it is recorded and the error tells its path.
+fn keeps_rights(folder: &File, path: &Path) -> io::Result<bool> {
     let dir = folder.as_raw_fd();
     let (file, name) = loop {
         let name = c_name(&crate::files::staged_name())?;
@@ -393,13 +407,25 @@ fn keeps_rights(folder: &File) -> io::Result<bool> {
     let ignored = super::super::owners_ignored(file.as_raw_fd());
     #[cfg(not(target_os = "macos"))]
     let ignored = false;
-    // SAFETY: a C string that lives for the call; removes the file made above by its name, which
-    // the call made up.
-    let removed = unsafe { libc::unlinkat(dir, name.as_ptr(), 0) } == 0;
-    if !removed {
-        return Err(io::Error::last_os_error());
+    if let Err(error) = gone(remove_trial(dir, &name)) {
+        let left = path.join(OsStr::from_bytes(name.to_bytes()));
+        return Err(Leftover::of(crate::files::note_tried(left), error));
     }
     Ok(own_alone(&found?, 0o600) && !ignored)
+}
+
+/// Removes the empty file that [`keeps_rights`] made, by its name, which that call made up.
+fn remove_trial(dir: libc::c_int, name: &CStr) -> io::Result<()> {
+    #[cfg(test)]
+    if MOUNT.get().trial_stays {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    // SAFETY: a C string that lives for the call.
+    if unsafe { libc::unlinkat(dir, name.as_ptr(), 0) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// `EXDEV` from a link or rename between two folders of one file system: a policy refuses the
@@ -467,7 +493,7 @@ impl Place {
             reserve: allowed.reserved_name,
             beside: allowed.beside,
         };
-        place.open = allowed.open_volume && !keeps_rights(&place.folder)?;
+        place.open = allowed.open_volume && !keeps_rights(&place.folder, &place.path)?;
         if place.beside && !place.open {
             let found = place.folder.metadata()?;
             if !own_alone(&found, 0o700) || past_the_mode(&place.folder) {
@@ -538,7 +564,9 @@ impl Place {
     }
 
     /// Stages what `make` makes in the folder and under the name it is given, in a new private
-    /// folder of the save named `container` or beside the name.
+    /// folder of the save named `container` or beside the name. Where `make` fails the private
+    /// folder goes again; one that stays is recorded, and the error tells its path. What a step
+    /// made and refused itself, it removes itself.
     fn stage<T>(
         &self,
         container: &OsStr,
@@ -556,12 +584,21 @@ impl Place {
                     identity,
                 },
             )),
+            // Beside the name, `make` has taken away what it made.
+            Err(error) if container.is_none() => Err(error),
             Err(error) => {
-                drop(holder);
-                if let Some(container) = &container {
-                    let _ = remove_container(self.dir(), container);
+                // Only the save makes anything in its private folder, so the name tells it.
+                let staged = Staged {
+                    holder,
+                    container,
+                    name,
+                    identity: None,
+                };
+                if gone(self.remove(&staged)).is_ok() {
+                    return Err(error);
                 }
-                Err(error)
+                crate::files::note(self, &staged);
+                Err(Leftover::of(self.path_of(&staged), error))
             }
         }
     }
@@ -655,41 +692,69 @@ impl Place {
     /// it only while the name still leads to it. A file someone puts at the name between that look
     /// and the rename is lost, a limit the caller accepts; a folder is not, as a rename goes over
     /// an empty one alone. Where the rename fails, the empty one is removed again, by its name,
-    /// after one more look.
+    /// after one more look. A look that fails tells nothing: nothing is removed then, and the error
+    /// says that the empty one may stay.
     fn over_reservation(&self, staged: &Staged, to: &CStr, folder: bool) -> io::Result<()> {
         let held = if folder {
             new_folder_at(self.dir(), to, self.open)?.0
         } else {
             new_file_at(self.dir(), to, self.open)?.0
         };
-        #[cfg(test)]
-        if MOUNT.get().taken_over {
-            let name = self.path.join(OsStr::from_bytes(to.to_bytes()));
-            let _ = std::fs::remove_file(&name).or_else(|_| std::fs::remove_dir(&name));
-            std::fs::write(&name, b"theirs").unwrap();
-        }
-        let ours = || {
-            held.metadata()
-                .is_ok_and(|held| still(self.dir(), to, Some(identity_of(&held))).is_ok())
-        };
-        if !ours() {
-            return Err(io::ErrorKind::AlreadyExists.into());
+        match self.leads_to(to, &held, 0) {
+            Ok(true) => {}
+            Ok(false) => return Err(io::ErrorKind::AlreadyExists.into()),
+            Err(error) => return Err(ReservationLeft::by(error)),
         }
         let (from, name) = (staged.holder.as_raw_fd(), staged.name.as_ptr());
+        #[cfg(test)]
+        let from = if MOUNT.get().stuck { -1 } else { from };
         // SAFETY: C strings that live for the call, relative to folders held open.
         if unsafe { libc::renameat(from, name, self.dir(), to.as_ptr()) } == 0 {
             return Ok(());
         }
         let error = io::Error::last_os_error();
-        if !ours() {
-            return Err(error);
+        match self.leads_to(to, &held, 1) {
+            Ok(true) => {}
+            Ok(false) => return Err(error),
+            Err(_) => return Err(ReservationLeft::by(error)),
         }
         let flags = if folder { libc::AT_REMOVEDIR } else { 0 };
         // SAFETY: a C string that lives for the call; the empty file or folder made above.
         if unsafe { libc::unlinkat(self.dir(), to.as_ptr(), flags) } == 0 {
             Err(error)
         } else {
-            Err(io::Error::new(error.kind(), ReservationLeft(error)))
+            Err(ReservationLeft::by(error))
+        }
+    }
+
+    /// Whether the name `to` in the place leads to `held`, or to something else or nothing; an
+    /// error where the look cannot tell. The `turn` says to a test which look it is.
+    #[cfg_attr(not(test), expect(unused_variables, reason = "for a test alone"))]
+    fn leads_to(&self, to: &CStr, held: &File, turn: u8) -> io::Result<bool> {
+        #[cfg(test)]
+        {
+            let mount = MOUNT.get();
+            if mount.taken_over == Some(turn) {
+                let name = self.path.join(OsStr::from_bytes(to.to_bytes()));
+                let _ = std::fs::remove_file(&name).or_else(|_| std::fs::remove_dir(&name));
+                std::fs::write(&name, b"theirs").unwrap();
+            }
+            if mount.unseen == Some(turn) {
+                return Err(io::Error::from_raw_os_error(libc::EMFILE));
+            }
+        }
+        let made = identity_of(&held.metadata()?);
+        match still(self.dir(), to, Some(made)) {
+            Ok(_) => Ok(true),
+            // `ELOOP`: a link, which macOS opens for no look.
+            Err(error)
+                if is_moved(&error)
+                    || error.kind() == io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ELOOP) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
         }
     }
 
@@ -766,7 +831,7 @@ impl Within {
     /// same.
     pub(crate) fn granted(folder: BorrowedFd<'_>, path: &Path) -> io::Result<Self> {
         let folder = File::from(folder.try_clone_to_owned()?);
-        let open = !keeps_rights(&folder)?;
+        let open = !keeps_rights(&folder, path)?;
         Ok(Self {
             folder,
             path: path.to_owned(),
@@ -930,6 +995,39 @@ mod tests {
             place.finish(&staged).unwrap();
         }
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A step that fails takes the save's private folder away again; where that stays too, the
+    /// error tells its path and the record of it lets a later cleanup remove it.
+    #[test]
+    fn a_private_folder_that_stays_after_a_failure_is_recorded() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = scratch("container");
+        let (place, name) = Place::of(&folder.join("saved"), Allowed::default()).unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let full = || io::Error::from(io::ErrorKind::StorageFull);
+        let failed = place.stage::<()>(OsStr::new(".staging"), &name, |_, _| Err(full()));
+        assert_eq!(failed.map(drop).unwrap_err().kind(), full().kind());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        // Root may change a folder whatever its mode, so there the refusal cannot be made.
+        if std::fs::metadata(&folder).unwrap().uid() != 0 {
+            let failed = place.stage::<()>(OsStr::new(".staging"), &name, |_, _| {
+                mode(0o500);
+                Err(full())
+            });
+            mode(0o700);
+            let failed = failed.map(drop).unwrap_err();
+            assert_eq!(failed.kind(), full().kind());
+            let left = place.path().join(".staging");
+            assert!(left.is_dir() && failed.to_string().contains(&*left.to_string_lossy()));
+            let record = crate::files::noted(&left).expect("no record");
+            assert!(record.remove().unwrap());
+            assert!(!left.exists());
+        }
+        drop(place);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

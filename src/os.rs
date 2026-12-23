@@ -42,7 +42,7 @@ pub(crate) use windows::stack_end;
 pub(crate) use windows::{hibernation_possible, memory_figures, swap_state};
 
 pub(crate) use files::{
-    Allowed, Given, Left, MadeAs, Place, ReservationLeft, Staged, Within, private_file,
+    Allowed, Given, Left, Leftover, MadeAs, Place, ReservationLeft, Staged, Within, private_file,
     private_folder, remove_reserved, rename_new, still_at,
 };
 #[cfg(all(unix, test))]

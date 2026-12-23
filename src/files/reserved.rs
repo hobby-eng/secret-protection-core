@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use super::{PublishError, Saved, file_shaped, stopped};
+use super::{PublishError, Saved, file_shaped, not_there, stopped};
 use crate::os::{Allowed, Place, remove_reserved, still_at};
 
 /// A new file at a name chosen before the program isolates itself, empty and held open, to be
@@ -30,6 +30,7 @@ pub struct ReservedFile {
 impl ReservedFile {
     pub(super) fn make(path: &Path, allowed: Allowed) -> io::Result<Self> {
         file_shaped(path)?;
+        not_there(path)?;
         let (place, name): (Place, OsString) = Place::of(
             path,
             Allowed {

@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::os::{Allowed, Given, Left, Place, ReservationLeft, Staged, Within};
+use crate::os::{Allowed, Given, Left, Leftover, Place, ReservationLeft, Staged, Within};
 
 #[cfg_attr(
     not(any(unix, windows)),
@@ -39,13 +39,14 @@ pub enum PublishError {
     Stopped,
     /// The system refused, or the writing failed; nothing was published.
     Io(io::Error),
-    /// The save failed, and its staged copy, which may hold what was written, could not be
-    /// removed: it lies in the private folder at `staging`, or at `staging` itself where it was
-    /// staged beside the name ([`SaveOptions::stage_beside`]) or saved, empty, by
-    /// [`SaveOptions::try_folder`], and [`remove_left`] tries again. It does not know of the other
-    /// two: `staging` is a [`ReservedFile`] that could not be emptied, to be filled again or
-    /// removed, or a `WritableFolder` that was being filled, in which something of what the writer
-    /// made stays, or something else lies at a name it gave.
+    /// The save failed, and its staged copy, which may hold what was written, could not be removed:
+    /// it lies in the private folder at `staging`, or at `staging` itself where it was staged
+    /// beside the name ([`SaveOptions::stage_beside`]) or is an empty file, the one of
+    /// [`SaveOptions::try_folder`] or the one that shows on Unix what the volume keeps, for
+    /// [`SaveOptions::allow_open_volume`] and `WritableFolder::fill`, and [`remove_left`] tries
+    /// again. It does not know of the other two: `staging` is a [`ReservedFile`] that could not be
+    /// emptied, to be filled again or removed, or a `WritableFolder` that was being filled, in
+    /// which something of what the writer made stays, or something else lies at a name it gave.
     LeftCopy {
         /// Where the copy lies.
         staging: PathBuf,
@@ -75,7 +76,9 @@ pub enum PublishError {
         staging: PathBuf,
     },
     /// The save failed after it took its name with an empty file or folder
-    /// ([`SaveOptions::reserve_name`]), which could not be removed and stays at `reserved`, empty.
+    /// ([`SaveOptions::reserve_name`]), which could not be removed, or of which a look at the name
+    /// could not tell whether it is there still: it may stay at `reserved`, empty. The save removes
+    /// nothing it cannot tell for its own; what is there and not empty is someone else's.
     LeftReservation {
         /// The name, with the empty file or folder.
         reserved: PathBuf,
@@ -105,7 +108,11 @@ impl std::fmt::Display for PublishError {
                 staging.display()
             ),
             Self::LeftReservation { reserved, cause } => {
-                write!(f, "{cause}; an empty one stays at {}", reserved.display())
+                write!(
+                    f,
+                    "{cause}; an empty one may stay at {}",
+                    reserved.display()
+                )
             }
         }
     }
@@ -115,7 +122,13 @@ impl std::error::Error for PublishError {}
 
 impl From<io::Error> for PublishError {
     fn from(error: io::Error) -> Self {
-        Self::Io(error)
+        match error.downcast::<Leftover>() {
+            Ok(left) => Self::LeftCopy {
+                staging: left.path,
+                cause: Box::new(Self::Io(left.error)),
+            },
+            Err(error) => Self::Io(error),
+        }
     }
 }
 
@@ -123,16 +136,39 @@ impl From<io::Error> for PublishError {
 /// and, on Unix, the folder it lies in, held open.
 static STAGED: Mutex<Vec<Left>> = Mutex::new(Vec::new());
 
-/// The empty files of [`SaveOptions::try_folder`] that could not be removed, for [`remove_left`].
+/// The empty files of a trial that could not be removed, for [`remove_left`]: those of
+/// [`SaveOptions::try_folder`] and those that show what a volume keeps.
 static TRIED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// Records what was staged for [`remove_left`], before the save goes on with it.
-fn note(place: &Place, staged: &Staged) {
+/// Records the empty file at `path`, under a name of its own, that could not be removed, and gives
+/// the path whole, so that a later change of directory has no say.
+pub(crate) fn note_tried(path: PathBuf) -> PathBuf {
+    let whole = std::path::absolute(&path).unwrap_or(path);
+    TRIED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(whole.clone());
+    whole
+}
+
+/// Records what was staged for [`remove_left`], before the save goes on with it, or where a step
+/// that failed could not take it away.
+pub(crate) fn note(place: &Place, staged: &Staged) {
     let left = place.left(staged);
     STAGED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(left);
+}
+
+/// Takes the record of what was staged at `path` out, for a test.
+#[cfg(all(test, unix))]
+pub(crate) fn noted(path: &Path) -> Option<Left> {
+    let mut staged = STAGED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let at = staged.iter().position(|left| left.path() == path)?;
+    Some(staged.remove(at))
 }
 
 fn forget(path: &Path) {
@@ -293,6 +329,17 @@ fn save_file(
     }
 }
 
+/// Refuses a name that is taken, on Unix, before anything is made in its folder: where that takes
+/// no new file, the empty one that shows what the volume keeps would be refused first, and the
+/// answer for a taken name would turn on the options. What makes the name new refuses a taken one
+/// all the same.
+fn not_there(path: &Path) -> io::Result<()> {
+    if cfg!(unix) && fs::symlink_metadata(path).is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    Ok(())
+}
+
 /// `path` where its last part is a file's name: not empty, `.` or `..`, which `Path` would
 /// pass over to the name before, nor ending with a separator, which `Path` drops.
 fn file_shaped(path: &Path) -> io::Result<()> {
@@ -387,13 +434,13 @@ fn finished(
     }
 }
 
-/// Removes every private folder a save left, with what was staged in it, for a process about to
-/// end after a stop signal, and returns those that stay: one whose staged name now leads to
-/// something else is left alone, whole; in one that also holds anything else, what was staged is
-/// removed and the folder stays with the rest; one whose removal failed stays recorded, for a
-/// later call. The empty files that [`SaveOptions::try_folder`] could not remove are tried again
-/// and returned in the same way. It takes the records of saves still running on other threads too:
-/// call it once no save is under way.
+/// Removes every private folder a save left, with what was staged in it, for a process about to end
+/// after a stop signal, and returns those that stay: one whose staged name now leads to something
+/// else is left alone, whole; in one that also holds anything else, what was staged is removed and
+/// the folder stays with the rest; one whose removal failed stays recorded, for a later call. The
+/// empty files of a trial ([`SaveOptions::try_folder`], [`SaveOptions::allow_open_volume`]) that
+/// could not be removed are tried again and returned in the same way. It takes the records of saves
+/// still running on other threads too: call it once no save is under way.
 pub fn remove_left() -> Vec<PathBuf> {
     let held = || {
         STAGED
@@ -548,7 +595,7 @@ fn staged_file(place: &Place, name: &OsStr) -> Result<(File, Staged), PublishErr
                 return Ok((file, staged));
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(PublishError::Io(error)),
+            Err(error) => return Err(error.into()),
         }
     }
 }
@@ -563,7 +610,7 @@ fn staged_folder(place: &Place, name: &OsStr) -> Result<Staged, PublishError> {
                 return Ok(staged);
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(PublishError::Io(error)),
+            Err(error) => return Err(error.into()),
         }
     }
 }

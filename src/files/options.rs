@@ -49,9 +49,11 @@ impl SaveOptions {
 
     /// Allows a volume that keeps no access rights, as FAT32 and exFAT, most flash drives, keep
     /// none, a mount that gives every file its own owner and mode, and on macOS a volume that
-    /// ignores owners. Whether the volume is one is seen on an empty file made there and removed,
-    /// on Windows by what the volume says of itself: on a volume that does keep rights everything
-    /// stays as without this option. [`Saved::is_private`] answers which it was.
+    /// ignores owners. Whether the volume is one is seen on an empty file made there, under a name
+    /// of its own (`.staging-` and 16 digits), and removed, which refuses the save where it stays
+    /// ([`crate::remove_left`] tries it again); on Windows by what the volume says of itself: on a
+    /// volume that does keep rights everything stays as without this option. [`Saved::is_private`]
+    /// answers which it was.
     pub const fn allow_open_volume(mut self) -> Self {
         self.0.open_volume = true;
         self
@@ -100,8 +102,8 @@ impl SaveOptions {
 
     /// Makes the new, empty file `path`, held open for [`ReservedFile::fill`]: for a program that
     /// may make no file once its isolation holds, and knows before it where it will save.
-    /// `AlreadyExists` where something is there. Of these options
-    /// [`SaveOptions::allow_open_volume`] alone matters here.
+    /// `AlreadyExists` where something is there, also in a folder that takes no new file. Of these
+    /// options [`SaveOptions::allow_open_volume`] alone matters here.
     pub fn reserve_file(self, path: &Path) -> io::Result<ReservedFile> {
         ReservedFile::make(path, self.0)
     }
@@ -133,6 +135,7 @@ impl SaveOptions {
     }
 
     fn make_folder(self, path: &Path) -> io::Result<()> {
+        super::not_there(path)?;
         // Nothing is staged, so nothing lies beside the name.
         let allowed = Allowed {
             open_volume: self.0.open_volume,
@@ -145,10 +148,11 @@ impl SaveOptions {
     /// Whether this program may save a file in `folder` as things are now, its own isolation
     /// counted: it saves an empty one there, under a name of its own (`.staging-` and 16 digits),
     /// and removes it again, as no look at the permissions tells what a sandbox, a mount or the
-    /// file system refuses. The answer is what a save there would give; `LeftCopy` where the empty
-    /// file could not be removed. It is removed too where the save failed after it gave the name,
-    /// or a look at the name failed. What stays, the empty file and what it was staged with,
-    /// [`crate::remove_left`] tries again.
+    /// file system refuses. The answer is what a save there would give; `LeftCopy` where that went
+    /// through and the empty file could not be removed. The file goes too where the save failed
+    /// after it gave the name, or a look at the name failed; where it stays then, the answer is the
+    /// save's own failure alone. What stays, the empty file and what it was staged with,
+    /// [`crate::remove_left`] tries again either way.
     pub fn try_folder(self, folder: &Path) -> Result<Saved, PublishError> {
         // Asked before the name is made, which takes the process's number: WebAssembly has none,
         // and the standard library ends the program there rather than say so.
@@ -170,12 +174,7 @@ fn after_trial(path: PathBuf, saved: Result<Saved, PublishError>) -> Result<Save
     }
     match super::remove_empty(&path) {
         Err(error) => {
-            // Whole, so that a later change of directory has no say.
-            let staging = std::path::absolute(&path).unwrap_or(path);
-            super::TRIED
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(staging.clone());
+            let staging = super::note_tried(path);
             // A failure of the save itself comes first.
             saved.and(Err(PublishError::LeftCopy {
                 staging,
@@ -187,8 +186,8 @@ fn after_trial(path: PathBuf, saved: Result<Saved, PublishError>) -> Result<Save
 }
 
 /// Whether a save that failed so may have left an empty file under its name: the one it saved, or
-/// the one it had taken the name with, also where a look at the name failed and it was taken for
-/// another's.
+/// the one it had taken the name with, also where a look at the name failed, and where the name was
+/// found taken, as by a link a network's file server made and did not tell of.
 fn may_be_named(error: &PublishError) -> bool {
     match error {
         PublishError::LeftStagingLink { .. }
@@ -439,7 +438,7 @@ mod tests {
         // Nor is one put there just after the name was reserved.
         MOUNT.set(Mount {
             plain_renames: true,
-            taken_over: true,
+            taken_over: Some(0),
             ..Mount::default()
         });
         for (taken, name) in save_both(options, &folder).iter().zip(["saved", "export"]) {
@@ -448,6 +447,196 @@ mod tests {
         }
         assert_eq!(entries(&folder), 2);
         MOUNT.set(Mount::default());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A name reserved goes again where the rename over it failed, but only where a look tells that
+    /// it is the save's still: another's file stays as it is, and where a look fails the answer
+    /// says that the empty one may stay.
+    #[cfg(unix)]
+    #[test]
+    fn a_reservation_that_no_look_can_tell_is_said_to_stay() {
+        use crate::os::{MOUNT, Mount};
+        #[derive(Debug, PartialEq)]
+        enum Ends {
+            Saved,
+            Taken,
+            Failed,
+            MayStay,
+        }
+        let folder = scratch("reservation-looks");
+        let options = SaveOptions::new().reserve_name();
+        for (stuck, unseen, taken_over, ends) in [
+            (false, None, None, Ends::Saved),
+            (false, Some(1), None, Ends::Saved),
+            (false, Some(0), None, Ends::MayStay),
+            (true, Some(0), None, Ends::MayStay),
+            (true, Some(1), None, Ends::MayStay),
+            (true, None, None, Ends::Failed),
+            (true, None, Some(1), Ends::Failed),
+            (true, Some(1), Some(1), Ends::MayStay),
+            (true, None, Some(0), Ends::Taken),
+            (false, None, Some(0), Ends::Taken),
+        ] {
+            MOUNT.set(Mount {
+                plain_renames: true,
+                stuck,
+                unseen,
+                taken_over,
+                ..Mount::default()
+            });
+            for (saved, name) in save_both(options, &folder)
+                .into_iter()
+                .zip(["saved", "export"])
+            {
+                let path = folder.join(name);
+                let case = format!("{stuck} {unseen:?} {taken_over:?} {name}: {saved:?}");
+                let ended = match saved {
+                    Ok(_) => Ends::Saved,
+                    Err(PublishError::Taken(_)) => Ends::Taken,
+                    Err(PublishError::Io(_)) => Ends::Failed,
+                    Err(PublishError::LeftReservation { reserved, cause }) => {
+                        assert_eq!(reserved, path, "{case}");
+                        assert!(matches!(*cause, PublishError::Io(_)), "{case}");
+                        Ends::MayStay
+                    }
+                    Err(_) => panic!("{case}"),
+                };
+                assert_eq!(ended, ends, "{case}");
+                if taken_over.is_some() {
+                    assert_eq!(fs::read(&path).unwrap(), b"theirs", "{case}");
+                    fs::remove_file(&path).unwrap();
+                } else if ends == Ends::Failed {
+                    assert!(!path.exists(), "{case}");
+                } else if path.is_dir() {
+                    assert_eq!(entries(&path) == 0, ends == Ends::MayStay, "{case}");
+                    fs::remove_dir_all(&path).unwrap();
+                } else {
+                    let empty = fs::metadata(&path).unwrap().len() == 0;
+                    assert_eq!(empty, ends == Ends::MayStay, "{case}");
+                    fs::remove_file(&path).unwrap();
+                }
+            }
+            // Nothing staged stays, and a trial takes away what may stay of its own.
+            assert_eq!(entries(&folder), 0);
+            if ends != Ends::Taken && taken_over.is_none() {
+                let tried = options.try_folder(&folder);
+                assert_eq!(tried.is_ok(), ends == Ends::Saved, "{tried:?}");
+                assert_eq!(entries(&folder), 0, "{tried:?}");
+            }
+        }
+        MOUNT.set(Mount::default());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// The empty file that shows what the volume keeps, where it cannot be removed, is told by its
+    /// path in every call that makes one, and a later cleanup removes it and nothing else.
+    #[cfg(unix)]
+    #[test]
+    fn a_volume_trial_that_stays_is_told_and_removed_later() {
+        use crate::os::{MOUNT, Mount};
+        // By its real path, as macOS reaches the temporary folder through a link.
+        let folder = fs::canonicalize(scratch("volume-trial")).unwrap();
+        fs::write(folder.join("theirs"), b"").unwrap();
+        let granted = folder.join("granted");
+        let mut writable = crate::WritableFolder::create(&granted).unwrap();
+        let options = SaveOptions::new().allow_open_volume();
+        let set = |trial_stays| {
+            MOUNT.set(Mount {
+                trial_stays,
+                ..Mount::default()
+            });
+        };
+        // The one name in `within` that is a trial's, and the error's word of it.
+        let left = |within: &Path, said: &str| {
+            let mut trials = (fs::read_dir(within).unwrap())
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.to_string_lossy().contains(".staging-"));
+            let trial = trials.next().expect("no trial stays");
+            assert_eq!(trials.next(), None);
+            assert!(said.contains(&*trial.to_string_lossy()), "{said}");
+            trial
+        };
+        let copy = |error: PublishError| match &error {
+            PublishError::LeftCopy { staging, cause } => {
+                assert!(matches!(**cause, PublishError::Io(_)), "{error:?}");
+                staging.to_string_lossy().into_owned()
+            }
+            _ => panic!("{error:?}"),
+        };
+        let calls: [(&Path, &mut dyn FnMut() -> String); 5] = [
+            (&folder, &mut || {
+                copy(options.try_folder(&folder).unwrap_err())
+            }),
+            (&folder, &mut || {
+                let saved = options.publish_file(&folder.join("saved"), |_| Ok(()));
+                copy(saved.unwrap_err())
+            }),
+            (&folder, &mut || {
+                let reserved = options.reserve_file(&folder.join("reserved")).unwrap_err();
+                assert_eq!(reserved.kind(), io::ErrorKind::PermissionDenied);
+                reserved.to_string()
+            }),
+            (&folder, &mut || {
+                let made = options.make_folders(&folder.join("made")).unwrap_err();
+                made.to_string()
+            }),
+            (&granted, &mut || {
+                copy(writable.fill(|_| Ok(())).unwrap_err())
+            }),
+        ];
+        for (within, call) in calls {
+            set(true);
+            let said = call();
+            set(false);
+            let trial = left(within, &said);
+            let mut tried = crate::files::TRIED.lock().unwrap();
+            let at = tried.iter().position(|tried| *tried == trial).unwrap();
+            let recorded = tried.remove(at);
+            drop(tried);
+            let gone = crate::files::remove_tried(vec![recorded]);
+            assert_eq!(gone, (Vec::new(), Vec::new()));
+            assert!(!trial.exists());
+        }
+        assert_eq!(entries(&granted), 0);
+        assert_eq!(entries(&folder), 2);
+        writable.fill(|_| Ok(())).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A taken name is `AlreadyExists` and a new one refused, in a folder that takes no new file,
+    /// whether or not the volume is looked at first; nothing changes there.
+    #[cfg(unix)]
+    #[test]
+    fn a_taken_name_is_told_in_a_folder_that_takes_no_file() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let folder = scratch("read-only");
+        // Root may change a folder whatever its mode, so there the refusal cannot be made.
+        if fs::metadata(&folder).unwrap().uid() == 0 {
+            fs::remove_dir_all(&folder).unwrap();
+            return;
+        }
+        fs::write(folder.join("present"), b"theirs").unwrap();
+        std::os::unix::fs::symlink("nowhere", folder.join("link")).unwrap();
+        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o500);
+        let options = SaveOptions::new();
+        for options in [options, options.allow_open_volume()] {
+            for (name, kind) in [
+                ("present", io::ErrorKind::AlreadyExists),
+                ("link", io::ErrorKind::AlreadyExists),
+                ("missing", io::ErrorKind::PermissionDenied),
+            ] {
+                let path = folder.join(name);
+                let reserved = options.reserve_file(&path).unwrap_err();
+                assert_eq!(reserved.kind(), kind, "{options:?} {name}");
+                let made = options.make_folders(&path).unwrap_err();
+                assert_eq!(made.kind(), kind, "{options:?} {name}");
+            }
+        }
+        mode(0o700);
+        assert_eq!(entries(&folder), 2);
+        assert_eq!(fs::read(folder.join("present")).unwrap(), b"theirs");
         fs::remove_dir_all(&folder).unwrap();
     }
 
