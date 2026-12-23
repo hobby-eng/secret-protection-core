@@ -1083,69 +1083,101 @@ fn write_bytes(output: HANDLE, bytes: &[u8]) -> io::Result<()> {
     (&*output).write_all(bytes)
 }
 
-/// The console screen buffers of standard output and standard error asked to carry out control
-/// sequences ([`crate::ControlSequences`]), each with the mode it had; one set in a process.
+/// The console screen buffers of standard output and standard error that carry out control
+/// sequences while asked to ([`crate::ControlSequences`]); one set in a process.
 static SEQUENCES: Mutex<[Option<Asked>; 2]> = Mutex::new([const { None }; 2]);
 
 /// Whether a value of [`ConsoleModes`] is there.
 static ASKING: AtomicBool = AtomicBool::new(false);
 
-/// One screen buffer asked, through a copy of its handle.
+/// What a screen buffer's mode holds while it carries out control sequences.
+const ACTS: CONSOLE_MODE = ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+
+/// One screen buffer that carries out control sequences while asked to, through a copy of its
+/// handle.
 struct Asked {
     output: OwnedHandle,
-    found: CONSOLE_MODE,
+    /// The mode to put back; `None` for a buffer that carried them out already, and goes on.
+    found: Option<CONSOLE_MODE>,
 }
 
 impl Asked {
-    /// Asks the screen buffer behind the standard handle `which`: whether it carries out control
-    /// sequences now, and the mode to put back where that changed it.
-    fn ask(which: STD_HANDLE) -> io::Result<(bool, Option<Self>)> {
+    /// Asks the screen buffer behind the standard handle `which`; `None` where it carries out no
+    /// control sequences.
+    fn ask(which: STD_HANDLE) -> io::Result<Option<Self>> {
         let handle = standard(which);
         if !screen_buffer(handle) {
-            return Ok((false, None));
+            return Ok(None);
         }
         let output = owned_handle(handle)?;
         let copy = output.as_raw_handle();
         let Some(found) = mode(copy) else {
-            return Ok((false, None));
+            return Ok(None);
         };
-        let sequences = ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
         // A private screen up on the buffer has asked for them, and must leave them on at its end.
         if let Some(before) = screen_keeps(copy) {
-            if before & sequences == sequences {
-                return Ok((true, None));
-            }
-            SCREEN_MODE.store(HELD | u64::from(before | sequences), Ordering::Release);
-            let found = before;
-            return Ok((true, Some(Self { output, found })));
+            let found = (before & ACTS != ACTS).then_some(before);
+            SCREEN_MODE.store(HELD | u64::from(before | ACTS), Ordering::Release);
+            return Ok(Some(Self { output, found }));
         }
-        let wanted = found | sequences;
+        let wanted = found | ACTS;
         if found == wanted {
-            return Ok((true, None));
+            let found = None;
+            return Ok(Some(Self { output, found }));
         }
         // SAFETY: the copy just made, and a mode.
         let set = unsafe { SetConsoleMode(copy, wanted) } != 0;
+        let found = Some(found);
         let asked = Self { output, found };
         if set && mode(copy).is_some_and(|now| now & wanted == wanted) {
-            return Ok((true, Some(asked)));
+            return Ok(Some(asked));
         }
         // An older console refuses, and keeps the mode it had.
         asked.put_back();
-        Ok((false, None))
+        Ok(None)
     }
 
     /// Puts the mode back, in the turn of the private screen's writes, and whether it reads back:
     /// a screen up on the same buffer, whose clearing needs the sequences, puts it back at its end.
     fn put_back(&self) -> bool {
+        let Some(found) = self.found else {
+            return true;
+        };
         let output = self.output.as_raw_handle();
         if screen_keeps(output).is_some() {
-            SCREEN_MODE.store(HELD | u64::from(self.found), Ordering::Release);
+            SCREEN_MODE.store(HELD | u64::from(found), Ordering::Release);
             return true;
         }
         // SAFETY: the copy this value holds, and the mode read before.
-        let set = unsafe { SetConsoleMode(output, self.found) } != 0;
-        set && mode(output) == Some(self.found)
+        let set = unsafe { SetConsoleMode(output, found) } != 0;
+        set && mode(output) == Some(found)
     }
+
+    /// Has the buffer end with the mode `saved`, put back while the sequences are still asked for.
+    /// A mode saved since they were asked for has them on: they go all the same, where they were
+    /// off before.
+    fn end_with(&mut self, saved: CONSOLE_MODE) {
+        self.found = if saved & ACTS == ACTS {
+            self.found.map(|found| saved & (found | !ACTS))
+        } else {
+            Some(saved)
+        };
+    }
+}
+
+/// The mode to set on `output` now for `saved` to be back: with the control sequences left on while
+/// a [`crate::ControlSequences`] has asked this buffer for them, whose end then puts `saved` back.
+/// Asked in the turn of the private screen's writes.
+fn saved_beside_sequences(output: HANDLE, saved: CONSOLE_MODE) -> CONSOLE_MODE {
+    let mut asked = SEQUENCES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut wanted = saved;
+    for asked in asked.iter_mut().flatten() {
+        if one_buffer(output, asked.output.as_raw_handle()) {
+            asked.end_with(saved);
+            wanted |= ACTS;
+        }
+    }
+    wanted
 }
 
 /// The mode a private screen that is up puts back at its end, where `output` is its buffer; asked
@@ -1215,7 +1247,8 @@ impl ConsoleModes {
                 .zip(asked.iter_mut()),
         ) {
             // A handle that cannot be copied is no console asked: the drop puts the other back.
-            (*acts, *kept) = Asked::ask(which)?;
+            *kept = Asked::ask(which)?;
+            *acts = kept.is_some();
         }
         drop(asked);
         Ok(modes)
@@ -1340,7 +1373,8 @@ impl SavedTerminal {
         })
     }
 
-    /// Drops the input waiting unread, then sets the modes back, and reads them back. It holds
+    /// Drops the input waiting unread, then sets the modes back, and reads them back; control
+    /// sequences asked for and not let go of stay on until they are. It holds
     /// the claim a hidden reading takes meanwhile: refused while one has the console switched,
     /// and no reading switches it before the modes are read back.
     pub(crate) fn restore(&self) -> io::Result<()> {
@@ -1366,11 +1400,12 @@ impl SavedTerminal {
         if unsafe { FlushConsoleInputBuffer(input) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        let both = [(input, self.input_mode)].into_iter().chain(
-            self.output
-                .as_ref()
-                .map(|(output, mode)| (output.as_raw_handle(), *mode)),
-        );
+        let both = [(input, self.input_mode)]
+            .into_iter()
+            .chain(self.output.as_ref().map(|(output, mode)| {
+                let output = output.as_raw_handle();
+                (output, saved_beside_sequences(output, *mode))
+            }));
         for (handle, wanted) in both {
             // SAFETY: a console handle this value owns a copy of, and a mode read from it.
             if unsafe { SetConsoleMode(handle, wanted) } == 0 {

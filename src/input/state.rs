@@ -26,7 +26,9 @@ impl TerminalState {
     /// while a hidden reading of this process has the terminal switched, whose own restore comes
     /// first; it holds that claim itself until the settings read back, so that a hidden reading
     /// that starts meanwhile is refused and no restore turns the echo back on under it. On Windows
-    /// also `ResourceBusy` while a private screen of this process is up, until it is left.
+    /// also `ResourceBusy` while a private screen of this process is up, until it is left; control
+    /// sequences that a living [`crate::ControlSequences`] asked for stay on, and the saved mode,
+    /// without them where they were off before it, holds once it is let go.
     pub fn restore(&self) -> io::Result<()> {
         self.0.restore()
     }

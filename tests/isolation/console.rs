@@ -26,11 +26,11 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Console::{
     COORD, CTRL_BREAK_EVENT, CTRL_C_EVENT, ClosePseudoConsole, CreatePseudoConsole,
-    ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
-    FlushConsoleInputBuffer, GenerateConsoleCtrlEvent, GetConsoleMode,
-    GetNumberOfConsoleInputEvents, HPCON, INPUT_RECORD, KEY_EVENT, STD_ERROR_HANDLE,
-    STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode, SetStdHandle,
-    WriteConsoleInputW,
+    ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_OUTPUT,
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING, FlushConsoleInputBuffer, GenerateConsoleCtrlEvent,
+    GetConsoleMode, GetNumberOfConsoleInputEvents, GetStdHandle, HPCON, INPUT_RECORD, KEY_EVENT,
+    STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode,
+    SetStdHandle, WriteConsoleInputW,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
@@ -533,6 +533,32 @@ pub(crate) fn console_modes_role() {
     assert_eq!(second.kind(), std::io::ErrorKind::ResourceBusy);
     sequences.restore().unwrap();
     assert_eq!(mode(output), plain);
+    // Saved modes put back meanwhile leave the sequences on until they are let go: saved before
+    // they were asked for or after, on a buffer that carried them out already or not, with
+    // standard error an opening of its own or standard output's.
+    let on = plain | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+    // SAFETY: asks for a standard handle of this process.
+    let shared = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    for error in [shared, output] {
+        // SAFETY: the handle is this process's and stays open for its life.
+        assert_ne!(unsafe { SetStdHandle(STD_ERROR_HANDLE, error) }, 0);
+        let before = TerminalState::save().unwrap();
+        for found in [plain, on] {
+            set(output, found);
+            let sequences = enabled();
+            let since = TerminalState::save().unwrap();
+            set(input, keys & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT));
+            since.restore().unwrap();
+            assert!(acts() && mode(input) == keys);
+            drop(sequences);
+            assert_eq!(mode(output), found);
+            let sequences = enabled();
+            before.restore().unwrap();
+            assert!(acts());
+            sequences.restore().unwrap();
+            assert_eq!(mode(output), plain, "found {found:#x}");
+        }
+    }
     // Let go under a private screen, they stay on until the screen, which needs them, is left.
     let sequences = enabled();
     let screen = PrivateScreen::enter().unwrap();
