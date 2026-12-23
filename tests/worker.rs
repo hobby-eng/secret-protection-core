@@ -97,6 +97,9 @@ pub extern "C" fn __asan_default_options() -> *const std::ffi::c_char {
     c"detect_leaks=0".as_ptr()
 }
 
+/// How long the worker takes at least before it answers `slow`.
+const SLOW: Duration = Duration::from_secs(3);
+
 /// The worker's answers, by request.
 fn answer(request: &[u8]) -> Secret {
     let text = match request {
@@ -150,7 +153,7 @@ fn answer(request: &[u8]) -> Secret {
             "lingers".to_owned()
         }
         b"slow" => {
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(SLOW);
             "slow".to_owned()
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -366,6 +369,7 @@ fn main() {
         ))]
         Ok("without-null") => return linux::without_null(),
         Ok("unserved") => return unserved(),
+        Ok("first-steps") => return first_steps(),
         #[cfg(windows)]
         Ok("channels") => return channels_told(),
         #[cfg(windows)]
@@ -510,6 +514,10 @@ fn main() {
     run(
         "a SIGINT the program's handlers take cancels its call",
         cancel::a_signal_cancels_a_call,
+    );
+    run(
+        "a program that takes every first step in the guide's order starts its worker",
+        every_first_step_in_order,
     );
     run(
         "a program that reaches the start of a worker before serve starts none",
@@ -1007,6 +1015,50 @@ fn a_request_beyond_the_limit_ends_the_worker() {
     });
 }
 
+/// The variable that marks the `first-steps` role as started again without swap.
+const STARTED_AGAIN: &str = "SECRET_PROTECTION_CORE_TEST_FIRST_STEPS";
+
+/// The first steps of `main` in the order docs/API.md gives, after `serve`, which `main` asked and
+/// which found no worker's setting: what the program inherited is closed, it is started again
+/// where the system can keep it off swap, and its worker starts and answers.
+fn first_steps() {
+    use secret_protection_core::{Keep, NoSwap, close_inherited, restart_without_swap};
+    // SAFETY: `main` has opened nothing that is still open, and no thread runs.
+    let kept = unsafe { close_inherited(Keep::Nothing) };
+    let swap = restart_without_swap(STARTED_AGAIN);
+    let again = std::env::var_os(STARTED_AGAIN).is_some();
+    assert_eq!(kept, Ok(Vec::new()), "started again: {again}");
+    if cfg!(not(target_os = "linux")) {
+        assert_eq!(swap, NoSwap::Unsupported);
+    }
+    assert!(!again || matches!(swap, NoSwap::Forbidden | NoSwap::NotTaken));
+    if cfg!(target_os = "linux") && !again {
+        support::not_checked(&format!("the steps of a program started again: {swap:?}"));
+    }
+    let mut worker = Worker::start(Options::new(), &[]).unwrap();
+    assert_eq!(worker.call(b"cba", 10).unwrap().as_bytes(), b"abc");
+    assert!(worker.end());
+}
+
+/// The `first-steps` role, started with a descriptor it is not meant to have on Unix.
+fn every_first_step_in_order() {
+    #[cfg(unix)]
+    // SAFETY: dup takes an integer and returns a new descriptor without close-on-exec.
+    let left = unsafe { libc::dup(0) };
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(ROLE, "first-steps")
+        .env_remove(STARTED_AGAIN)
+        .output()
+        .unwrap();
+    #[cfg(unix)]
+    // SAFETY: closes the descriptor made above, which nothing else owns.
+    unsafe {
+        assert!(left > 2);
+        libc::close(left);
+    }
+    support::role_ended("first-steps", output.status, &output.stderr);
+}
+
 /// A program whose `main` reached `Worker::start` before `serve` would start itself without
 /// end, each copy waiting for the next. In a process started as a worker the start is refused.
 fn a_worker_starts_no_worker() {
@@ -1100,14 +1152,25 @@ fn channels_told() {
         );
     };
     told();
-    std::thread::scope(|scope| {
-        let look = scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(500));
-            told();
-        });
-        assert_eq!(worker.call(b"slow", 10).unwrap().as_bytes(), b"slow");
-        look.join().unwrap();
+    // The worker had the request at least `SLOW` before the call ended, so a look that began after
+    // that and ended before the call did was made while the call waited; one that a busy machine
+    // moved out of it shows nothing, and is made again.
+    let during = (0..5).any(|_| {
+        std::thread::scope(|scope| {
+            let look = scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(500));
+                let began = std::time::Instant::now();
+                told();
+                (began, std::time::Instant::now())
+            });
+            let answer = worker.call(b"slow", 10);
+            let answered = std::time::Instant::now();
+            assert_eq!(answer.unwrap().as_bytes(), b"slow");
+            let (began, ended) = look.join().unwrap();
+            began + SLOW >= answered && ended <= answered
+        })
     });
+    assert!(during, "no look fell within a call");
     assert_eq!(worker.channels(), numbers, "a call leaves them as they are");
     // Given up, it holds its process alone, where the system gave something that stands for it.
     assert!(worker.call(b"slow", 1).is_err());

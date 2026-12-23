@@ -211,8 +211,11 @@ mod tests {
             SecretText::try_with_capacity(usize::MAX).unwrap_err(),
             SecretError::NoMemory
         );
-        let locked = Secret::locked(16).is_ok();
-        assert_eq!(SecretText::locked(16).is_ok(), locked);
+        // Whether the system locks these pages is its own to say, each time anew.
+        match SecretText::locked(16) {
+            Ok(text) => assert!(text.is_locked()),
+            Err(error) => assert_eq!(error, SecretError::NotLocked),
+        }
         let text = SecretText::with_capacity(16);
         let children = text.is_out_of_children();
         assert_eq!(children, text.as_secret().is_out_of_children());

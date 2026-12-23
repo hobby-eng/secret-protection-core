@@ -365,36 +365,38 @@ mod tests {
     /// not locked.
     #[test]
     fn a_buffer_that_prefers_the_lock_closes_where_it_keeps_it() {
-        let preferring = ClosedSecret::preferring_lock(16);
-        let plain = ClosedSecret::with_capacity(16);
-        if cfg!(windows) {
-            assert_eq!(preferring.is_closed(), !preferring.is_locked());
-        } else {
-            assert_eq!(preferring.is_closed(), plain.is_closed());
-        }
+        closed_unless_the_lock_holds_it_open(&ClosedSecret::preferring_lock(16));
+    }
+
+    /// `preferring` is closed, but for one whose own pages Windows locked.
+    fn closed_unless_the_lock_holds_it_open(preferring: &ClosedSecret) {
+        let open = cfg!(windows) && preferring.is_locked();
+        assert_eq!(preferring.is_closed(), !open, "{preferring:?}");
     }
 
     /// The constructors that answer an error refuse where the system has no pages to give, or
-    /// strict work lacks a guarantee, and else make what the others make.
+    /// strict work lacks a guarantee, and else make a buffer closed as the others are.
     #[cfg(any(unix, windows))]
     #[test]
     fn a_closed_buffer_that_cannot_be_made_is_an_error() {
         use crate::Guarantee;
         type Make = fn(usize) -> Result<ClosedSecret, SecretError>;
-        type Ending = fn(usize) -> ClosedSecret;
-        let pairs: [(Make, Ending); 2] = [
-            (ClosedSecret::try_with_capacity, ClosedSecret::with_capacity),
+        type Look = fn(&ClosedSecret);
+        let makers: [(Make, Look); 2] = [
+            (ClosedSecret::try_with_capacity, |made| {
+                assert!(made.is_closed());
+            }),
             (
                 ClosedSecret::try_preferring_lock,
-                ClosedSecret::preferring_lock,
+                closed_unless_the_lock_holds_it_open,
             ),
         ];
-        for (make, plain) in pairs {
+        for (make, look) in makers {
             assert_eq!(make(usize::MAX).err(), Some(SecretError::NoMemory));
             let refused = crate::protect::refusing(Guarantee::Locked, || make(16).err());
             assert_eq!(refused, Some(SecretError::NotGuaranteed(Guarantee::Locked)));
-            let (mut made, plain) = (make(16).unwrap(), plain(16));
-            assert_eq!(made.is_closed(), plain.is_closed());
+            let mut made = make(16).unwrap();
+            look(&made);
             made.push(b"public words").unwrap();
             assert_eq!(made.read(<[u8]>::to_vec), b"public words");
         }

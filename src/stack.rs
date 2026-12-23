@@ -1174,10 +1174,13 @@ mod threads {
     fn work_is_told_what_protects_its_stack() {
         let run = run_on_protected_stack_with(ROOM, NONE, |has| has).unwrap();
         assert_eq!(run.value, run.properties);
-        let mut ran = false;
-        match run_on_protected_stack_with(ROOM, EVERY, |has| ran = has == EVERY) {
-            Ok(run) => assert!(ran && run.properties == EVERY),
-            Err(StackError::NotProtected(has)) => assert!(!ran && has != EVERY, "{has:?}"),
+        let mut told = Vec::new();
+        match run_on_protected_stack_with(ROOM, EVERY, |has| told.push(has)) {
+            Ok(run) => assert_eq!((run.properties, told), (EVERY, vec![EVERY])),
+            Err(StackError::NotProtected(has)) => {
+                assert_ne!(has, EVERY);
+                assert!(told.is_empty(), "the work ran, told {told:?}");
+            }
             Err(error) => panic!("{error}"),
         }
     }
@@ -1241,18 +1244,23 @@ mod threads {
     /// work captured is dropped.
     #[test]
     fn a_refused_stack_starts_no_thread() {
-        let (kept, dropped) = mpsc::channel::<()>();
-        let work = kept.clone();
-        let size = spawn_on_protected_stack(usize::MAX, NONE, move |_| drop(work));
+        // The work says what it was told, so nothing comes from one that did not run, and the
+        // channel ends once what it captured is gone.
+        let (say, said) = mpsc::channel();
+        let work = say.clone();
+        let size = spawn_on_protected_stack(usize::MAX, NONE, move |has| work.send(has).unwrap());
         assert!(matches!(size, Err(StackError::Size)), "{size:?}");
-        match spawn_on_protected_stack(ROOM, EVERY, move |has| {
-            drop(kept);
-            has
-        }) {
-            Ok(thread) => assert_eq!(thread.join().unwrap(), EVERY),
-            Err(StackError::NotProtected(has)) => assert_ne!(has, EVERY),
+        let ran = match spawn_on_protected_stack(ROOM, EVERY, move |has| say.send(has).unwrap()) {
+            Ok(thread) => {
+                thread.join().unwrap();
+                vec![EVERY]
+            }
+            Err(StackError::NotProtected(has)) => {
+                assert_ne!(has, EVERY);
+                Vec::new()
+            }
             Err(error) => panic!("{error}"),
-        }
-        assert_eq!(dropped.recv(), Err(mpsc::RecvError));
+        };
+        assert_eq!(said.iter().collect::<Vec<_>>(), ran);
     }
 }

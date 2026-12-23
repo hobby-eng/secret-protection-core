@@ -1117,8 +1117,9 @@ mod linux {
     /// Where its group already forbids swap the role finds that; elsewhere it starts again in a
     /// scope without swap or says why not. In a scope of the user's that allows swap, where the
     /// user's systemd makes one, it starts again, and swap is forbidden there; in one that limits
-    /// its memory it goes on, as the new scope would not limit it. The role runs from
-    /// a folder with `$` in its name, which the restart must pass as it is too.
+    /// its memory, itself or by a group above, it goes on, as the new scope would not limit it. What
+    /// the groups above the scope set already is read first and decides the answer to expect. The
+    /// role runs from a folder with `$` in its name, which the restart must pass as it is too.
     pub(super) fn a_program_starts_again_without_swap() {
         let own = std::env::current_exe().unwrap();
         let folder = own
@@ -1160,38 +1161,113 @@ mod linux {
         }
         // This scope keeps the argument as the library's own does, so that the role gets the
         // literal one and its restart is what is tested.
-        let scope = |program: &std::path::Path, literal: bool, most: &str| {
+        let scope = |literal: bool, limits: [&str; 2]| {
             let mut command = Command::new("/usr/bin/systemd-run");
             command
-                .args(["--user", "--scope", "--quiet", "-p", most])
-                .args(["-p", "MemorySwapMax=infinity"])
+                .args(["--user", "--scope", "--quiet", "-p", limits[0]])
+                .args(["-p", limits[1], "-p", "Delegate=yes"])
                 .args(literal.then_some("--expand-environment=no"))
-                .arg("--")
-                .arg(program);
+                .arg("--");
             command
         };
+        const FREE: [&str; 2] = ["MemoryMax=infinity", "MemorySwapMax=infinity"];
         let unchanged = |literal| {
-            scope(std::path::Path::new("/bin/echo"), literal, "MemoryMax=256M")
-                .arg("$$")
+            scope(literal, FREE)
+                .args(["/bin/echo", "$$"])
                 .stderr(std::process::Stdio::null())
                 .output()
                 .is_ok_and(|output| output.status.success() && output.stdout == b"$$\n")
         };
-        if let Some(literal) = [true, false]
+        let Some(literal) = [true, false]
             .into_iter()
             .find(|&literal| unchanged(literal))
-        {
-            for (most, answer) in [
-                ("MemoryMax=infinity", "Forbidden true"),
-                ("MemoryMax=256M", "MemoryLimited false"),
-                ("MemoryHigh=256M", "MemoryLimited false"),
-            ] {
-                let mut in_scope = scope(program, literal, most);
-                in_scope.arg(LITERAL);
-                assert_eq!(said(in_scope), answer, "{most}");
-            }
-        } else {
+        else {
             crate::support::not_checked("no scope of the user's: the start without swap");
+            return;
+        };
+        let output = scope(literal, FREE)
+            .args(["/bin/cat", "/proc/self/cgroup"])
+            .output()
+            .unwrap();
+        let Some(above) = Above::the_scope(&String::from_utf8_lossy(&output.stdout)) else {
+            crate::support::not_checked("no groups of cgroup v2 to read: the start without swap");
+            return;
+        };
+        let limited = "MemoryLimited false";
+        for (limits, answer) in [
+            (
+                FREE,
+                if above.limited {
+                    limited
+                } else {
+                    "Forbidden true"
+                },
+            ),
+            (["MemoryMax=256M", FREE[1]], limited),
+            (["MemoryHigh=256M", FREE[1]], limited),
+            ([FREE[0], "MemorySwapMax=0"], "Forbidden false"),
+        ] {
+            let answer = if above.without_swap {
+                "Forbidden false"
+            } else {
+                answer
+            };
+            let mut in_scope = scope(literal, limits);
+            in_scope.arg(program).arg(LITERAL);
+            assert_eq!(said(in_scope), answer, "{limits:?} {above:?}");
+            // In a group inside the scope's, which has no limit of its own and inherits these.
+            let mut inside = scope(literal, limits);
+            inside
+                .args(["/bin/sh", "-c", INTO_A_GROUP_INSIDE])
+                .arg(program)
+                .arg(LITERAL);
+            assert_eq!(said(inside), answer, "inside {limits:?} {above:?}");
+        }
+    }
+
+    /// Goes into a new group inside its own and becomes the program its arguments name.
+    const INTO_A_GROUP_INSIDE: &str = r#"set -eu
+IFS=: read -r _ _ group < /proc/self/cgroup
+group="/sys/fs/cgroup$group/inside"
+mkdir "$group"
+echo $$ > "$group/cgroup.procs"
+exec "$0" "$@""#;
+
+    /// What the groups above a scope of the user's say about its memory, read by this test itself.
+    #[derive(Debug)]
+    struct Above {
+        /// One of them limits it, or a namespace may hide one that does.
+        limited: bool,
+        /// One of them forbids swap.
+        without_swap: bool,
+    }
+
+    impl Above {
+        /// `membership` is what `/proc/self/cgroup` says in the scope.
+        fn the_scope(membership: &str) -> Option<Self> {
+            let root = std::path::Path::new("/sys/fs/cgroup");
+            let group = membership.trim_end().strip_prefix("0::/")?;
+            if group.contains('\n') || !root.join("cgroup.controllers").exists() {
+                return None;
+            }
+            // The number the kernel gives the first namespace of groups.
+            let namespace = std::fs::read_link("/proc/self/ns/cgroup").ok()?;
+            let mut above = Self {
+                limited: namespace != std::path::Path::new("cgroup:[4026531835]"),
+                without_swap: false,
+            };
+            for group in std::path::Path::new(group).ancestors().skip(1) {
+                let limit = |name: &str| {
+                    let limit = std::fs::read_to_string(root.join(group).join(name));
+                    limit.ok().map(|limit| limit.trim().to_owned())
+                };
+                above.limited |= ["memory.max", "memory.high"]
+                    .into_iter()
+                    .filter_map(limit)
+                    .any(|limit| limit != "max");
+                above.without_swap |= limit("memory.swap.max").is_some_and(|limit| limit == "0");
+            }
+            Some(above)
         }
     }
 

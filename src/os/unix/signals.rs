@@ -699,6 +699,10 @@ pub(crate) fn wait_unreaped(command: u32) -> io::Result<()> {
         super::relay::continue_command();
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
+            // XNU tells of a stop some steps before it suspends the process (`stop` in
+            // bsd/kern/kern_sig.c), and a SIGCONT in between resumes nothing. Where this job did
+            // not stop, as the system has it in a group without a shell, only this gives the time.
+            std::thread::sleep(std::time::Duration::from_millis(10));
             let command = COMMAND.load(Ordering::SeqCst);
             if command > 0 {
                 send(command, libc::SIGCONT);

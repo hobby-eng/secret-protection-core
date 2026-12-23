@@ -170,7 +170,11 @@ mod tests {
             let output = std::process::Command::new("/usr/bin/pmset")
                 .args(["-g", "assertions"])
                 .output();
-            output.map(|output| String::from_utf8_lossy(&output.stdout).contains(REASON))
+            output.map(|output| {
+                // A listing that failed says nothing about the hold.
+                assert!(output.status.success(), "{output:?}");
+                String::from_utf8_lossy(&output.stdout).contains(REASON)
+            })
         };
         let Ok(before) = listed() else {
             eprintln!("not checked here: the hold in the power assertions: pmset could not be run");

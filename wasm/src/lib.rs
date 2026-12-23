@@ -12,13 +12,14 @@ use std::time::Duration;
 
 use secret_protection_core::{
     CaptureExclusion, ClosedSecret, InheritedError, Isolation, Keep, Keystroke, OpenFileError,
-    Options, PathPlace, PublishError, STACK_END_MARGIN_BYTES, SaveOptions, Secret, SecretLine,
-    SecretText, SecretVec, StackError, StackProperties, Step1K, Step2K, Step4K, Step8K, Step16K,
-    StopHandling, SwapError, TerminalKept, WorkArea, Worker, WorkerError, clear_stack_bytes,
-    clear_stack_steps, close_inherited, equal_bytes, exclude_from_capture, give_up_terminal,
-    hardened_signature, hibernation_possible, leads_session, open_channels, open_regular_file,
-    path_place, repeated_stop_signal, run_on_protected_stack, run_on_protected_stack_with,
-    spawn_on_protected_stack, swap_state, unencrypted_swap, unlocked_counts, with_cleared_stack,
+    Options, PathPlace, PublishError, STACK_END_MARGIN_BYTES, SaveOptions, Secret, SecretError,
+    SecretLine, SecretText, SecretVec, StackError, StackProperties, Step1K, Step2K, Step4K, Step8K,
+    Step16K, StopHandling, SwapError, TerminalKept, WorkArea, Worker, WorkerError,
+    clear_stack_bytes, clear_stack_steps, close_inherited, equal_bytes, exclude_from_capture,
+    give_up_terminal, hardened_signature, hibernation_possible, leads_session, open_channels,
+    open_regular_file, path_place, repeated_stop_signal, run_on_protected_stack,
+    run_on_protected_stack_with, spawn_on_protected_stack, swap_state, unencrypted_swap,
+    unlocked_counts, with_cleared_stack,
 };
 
 /// The heap buffers: storing, refusing an overflow, truncating, work areas, closed secrets, the
@@ -62,7 +63,8 @@ pub extern "C" fn buffers() -> u32 {
 }
 
 /// A secret read whole from a reader, one of another length refused, and the constructors that
-/// give an error where memory runs out. Three checks.
+/// give an error where memory runs out: small buffers, and the error for a size that no memory
+/// holds, which asks for none. Four checks.
 #[unsafe(no_mangle)]
 pub extern "C" fn fallible() -> u32 {
     let whole = Secret::read_exact_from(&b"four"[..], 4, &[])
@@ -71,7 +73,14 @@ pub extern "C" fn fallible() -> u32 {
     let tried = ClosedSecret::try_with_capacity(16).is_ok()
         && ClosedSecret::try_preferring_lock(16).is_ok()
         && SecretText::try_with_capacity(8).is_ok();
-    count(&[whole, short, tried])
+    let refused = [
+        Secret::try_with_capacity(usize::MAX).err(),
+        ClosedSecret::try_with_capacity(usize::MAX).err(),
+        ClosedSecret::try_preferring_lock(usize::MAX).err(),
+        SecretText::try_with_capacity(usize::MAX).err(),
+    ];
+    let no_memory = refused == [const { Some(SecretError::NoMemory) }; 4];
+    count(&[whole, short, tried, no_memory])
 }
 
 /// Secret text: a full buffer refuses more, the text and its bytes turn into each other, bytes

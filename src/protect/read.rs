@@ -261,8 +261,8 @@ mod tests {
         assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
     }
 
-    /// A buffer that lacks a guarantee asked for is refused, as `require` refuses it, before a
-    /// byte is read.
+    /// A buffer that lacks a guarantee asked for is refused before a byte is read; one that is read
+    /// has them all. `tests/secret_memory.rs` has the system refuse the lock for sure.
     #[test]
     fn a_missing_guarantee_is_refused_before_a_byte_is_read() {
         let all = [
@@ -270,18 +270,22 @@ mod tests {
             Guarantee::OutOfDumps,
             Guarantee::OutOfChildren,
         ];
-        let lack = Secret::with_capacity(16).require(&all).err();
         let mut input: &[u8] = b"words";
-        match (Secret::read_from(&mut input, 64, &all), lack) {
-            (Ok(secret), None) => assert_eq!(secret.as_bytes(), b"words"),
-            (Err(error), Some(missing)) => {
+        match Secret::read_from(&mut input, 64, &all) {
+            Ok(secret) => {
+                assert_eq!(secret.as_bytes(), b"words");
+                assert_eq!(secret.require(&all).err(), None);
+            }
+            Err(error) => {
                 let carried = error
                     .get_ref()
                     .and_then(|e| e.downcast_ref::<SecretError>());
-                assert_eq!(carried, Some(&missing));
+                assert!(
+                    matches!(carried, Some(SecretError::NotGuaranteed(lack)) if all.contains(lack)),
+                    "{error:?}"
+                );
                 assert_eq!(input, b"words");
             }
-            (read, lack) => panic!("{read:?} where the buffer lacks {lack:?}"),
         }
     }
 }

@@ -352,14 +352,27 @@ mod tests {
         assert!(next.is_ok_and(|end| end.code() == 0));
     }
 
-    /// While one command takes the stop signals, a second is refused rather than share them.
+    /// While one command takes the stop signals, a second is refused rather than share them. The
+    /// first runs until its input ends, which is after the second was refused, and the second
+    /// starts only once the first has taken the signals.
     #[test]
     fn one_command_at_a_time_takes_the_signals() {
         use crate::os::waiting_command;
         let _turn = crate::os::relay_turn();
-        let first = std::thread::spawn(|| run_passing_stop_signals(&mut waiting_command(2)));
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        let (input, writer) = std::io::pipe().unwrap();
+        let first = std::thread::spawn(move || {
+            let mut command = waiting_command(0);
+            command.env(crate::os::WAIT_GATE, "1").stdin(input);
+            run_passing_stop_signals(&mut command)
+        });
+        let since = std::time::Instant::now();
+        while !WAITING.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(!first.is_finished(), "the first command took no signals");
+            assert!(since.elapsed() < std::time::Duration::from_secs(60));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         let second = run_passing_stop_signals(&mut waiting_command(0));
+        drop(writer);
         assert_eq!(
             second.map(|_| ()).map_err(|error| error.kind()),
             Err(io::ErrorKind::ResourceBusy)
@@ -368,8 +381,10 @@ mod tests {
             first
                 .join()
                 .unwrap()
-                .is_ok_and(|end| end.code() == 0 && !end.signal_refused())
+                .is_ok_and(|end| end.code() == 7 && !end.signal_refused())
         );
+        let next = run_passing_stop_signals(&mut waiting_command(0));
+        assert!(next.is_ok_and(|end| end.code() == 0), "the turn is free");
     }
 
     /// A command a signal ended outright names it; one that cleaned up and exited names none.

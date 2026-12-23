@@ -3,13 +3,13 @@
 //! default a stop at once, which never finds the terminal hidden.
 #![allow(
     unsafe_code,
-    reason = "raise, signal, sigaction, waitpid and kill are foreign functions"
+    reason = "raise, signal, sigaction, waitpid, kill and fcntl are foreign functions"
 )]
 
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,72 @@ pub(crate) fn no_stop_finds_the_terminal_hidden() {
     assert!(stops > 0, "no signal came between two readings");
 }
 
+/// How many SIGCHLD came while [`ChildSignals`] counts them.
+static CHILD_SIGNALS: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn child_signal(_: libc::c_int) {
+    CHILD_SIGNALS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Counts SIGCHLD until it is dropped.
+///
+/// The kernel of macOS tells `waitpid` of a stop before it suspends the process: `p_stat` is
+/// `SSTOP` some steps before `task_suspend`, in `psignal_internal` and `stop` of
+/// bsd/kern/kern_sig.c. A SIGCONT between the two resumes nothing, and the process is then
+/// suspended for good. SIGCHLD follows the suspension, so a stop is continued only after it.
+struct ChildSignals {
+    before: libc::sigaction,
+    stops: usize,
+}
+
+impl ChildSignals {
+    fn counted() -> Self {
+        // SAFETY: zeroed sigactions are valid; the calls fill the mask, read one and write the
+        // other, both living for them. The handler only adds to an atomic number.
+        let before = unsafe {
+            let mut count: libc::sigaction = std::mem::zeroed();
+            count.sa_sigaction = child_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            count.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&raw mut count.sa_mask);
+            let mut before: libc::sigaction = std::mem::zeroed();
+            assert_eq!(
+                libc::sigaction(libc::SIGCHLD, &raw const count, &raw mut before),
+                0
+            );
+            before
+        };
+        CHILD_SIGNALS.store(0, Ordering::SeqCst);
+        Self { before, stops: 0 }
+    }
+
+    /// Waits for the signal of the stop that `waitpid` has just told of; false if none comes.
+    fn stop_is_whole(&mut self) -> bool {
+        self.stops += 1;
+        let start = Instant::now();
+        while CHILD_SIGNALS.load(Ordering::SeqCst) < self.stops {
+            if start.elapsed() > Duration::from_secs(10) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_micros(50));
+        }
+        true
+    }
+}
+
+impl Drop for ChildSignals {
+    fn drop(&mut self) {
+        // SAFETY: puts back the action that the system gave.
+        unsafe { libc::sigaction(libc::SIGCHLD, &raw const self.before, std::ptr::null_mut()) };
+    }
+}
+
+/// Ends the role `id`, which is not reaped yet, and what it started, all in its process group: a
+/// program left stopped would keep the pipe of the role's errors open.
+fn end_group(id: libc::pid_t) {
+    // SAFETY: sends a signal to the group that the child not yet reaped leads.
+    unsafe { libc::kill(-id, libc::SIGKILL) };
+}
+
 /// Runs `role` on a terminal of its own, in a process group of its own, which the system lets
 /// stop, and continues it at each stop, once the terminal is seen to be as it was. Gives how it
 /// ended, how often it stopped and what it said; `None` without a terminal.
@@ -75,6 +141,19 @@ fn continued(role: &str) -> Option<(ExitStatus, usize, String)> {
         (now.c_iflag, modes, now.c_cc)
     };
     let before = kept();
+    // A role that no longer reads leaves the terminal's input full, and the Enter below would
+    // wait there past the time given to the role.
+    // SAFETY: reads and sets the flags of a descriptor owned here.
+    unsafe {
+        let flags = libc::fcntl(controller.as_raw_fd(), libc::F_GETFL);
+        let waits_not = flags | libc::O_NONBLOCK;
+        assert!(
+            flags >= 0 && libc::fcntl(controller.as_raw_fd(), libc::F_SETFL, waits_not) == 0,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+    }
+    let mut signals = ChildSignals::counted();
     let start = Instant::now();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .env(crate::ROLE, role)
@@ -96,7 +175,7 @@ fn continued(role: &str) -> Option<(ExitStatus, usize, String)> {
             // that the signals come at different points of its work.
             std::thread::sleep(Duration::from_micros(200 + u64::from(looks % 7) * 150));
             if start.elapsed() > Duration::from_secs(60) {
-                child.kill().unwrap();
+                end_group(id);
             } else if role == RACE {
                 // SAFETY: sends a signal to the child, which is not reaped yet.
                 unsafe { libc::kill(id, libc::SIGTSTP) };
@@ -113,12 +192,13 @@ fn continued(role: &str) -> Option<(ExitStatus, usize, String)> {
             break ExitStatus::from_raw(status);
         }
         let found = (libc::WSTOPSIG(status), kept());
+        let whole = signals.stop_is_whole();
         // SAFETY: continues the child, which is not reaped yet.
         unsafe { libc::kill(id, libc::SIGCONT) };
-        if found != (libc::SIGTSTP, before) {
-            child.kill().unwrap();
+        if !whole || found != (libc::SIGTSTP, before) {
+            end_group(id);
             child.wait().unwrap();
-            panic!("{role}, stop {stops}: {found:?}, before {before:?}");
+            panic!("{role}, stop {stops}, SIGCHLD {whole}: {found:?}, before {before:?}");
         }
         stops += 1;
     };
@@ -316,17 +396,30 @@ fn all_steps() {
     steps_with_programs();
 }
 
+/// A program that ends with the step that started it, also where the step fails and leaves it
+/// stopped.
+struct Other(Child);
+
+impl Drop for Other {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Where the crate takes SIGTSTP all the time, `suspend_now` stops the program all the same, and
 /// the other programs of its job: the signal is no new request, and no Ctrl+C where Ctrl+Z stands
 /// for one. So it does on a thread that blocks the signal, which it blocks again after.
 fn stops_while_taken() {
-    let mut other = Command::new(std::env::current_exe().unwrap())
-        .env(crate::ROLE, "idle")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let id = libc::pid_t::try_from(other.id()).unwrap();
+    let mut other = Other(
+        Command::new(std::env::current_exe().unwrap())
+            .env(crate::ROLE, "idle")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let id = libc::pid_t::try_from(other.0.id()).unwrap();
     for mode in [Suspend::Request, Suspend::AsInterrupt] {
         install(mode);
         let taken = action();
@@ -353,7 +446,7 @@ fn stops_while_taken() {
         }
     }
     // The end of its input ends it.
-    assert!(other.wait().unwrap().success());
+    assert!(other.0.wait().unwrap().success());
 }
 
 /// A command that stops itself stops the job in each mode, and goes on once that is continued: its

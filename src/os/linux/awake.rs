@@ -135,16 +135,40 @@ fn answered(mut output: ChildStdout) -> io::Result<bool> {
 mod tests {
     use super::*;
 
-    /// Whether logind lists an inhibitor of sleep with `reason`.
-    fn listed(reason: &str) -> bool {
-        Command::new(SYSTEMD_INHIBIT)
-            .args(["--list", "--no-pager", "--no-legend"])
-            .output()
-            .is_ok_and(|listing| {
-                String::from_utf8_lossy(&listing.stdout)
-                    .lines()
-                    .any(|line| line.contains(reason) && line.contains("block"))
-            })
+    /// Whether logind lists an inhibitor of sleep with `reason`; an error where `list` could not
+    /// be run or did not end well, which says nothing about the hold.
+    fn listed(list: &mut Command, reason: &str) -> io::Result<bool> {
+        let listing = list.output()?;
+        if !listing.status.success() {
+            let said = String::from_utf8_lossy(&listing.stderr);
+            return Err(io::Error::other(format!("{}: {said}", listing.status)));
+        }
+        Ok(String::from_utf8_lossy(&listing.stdout)
+            .lines()
+            .any(|line| line.contains(reason) && line.contains("block")))
+    }
+
+    fn inhibitors() -> Command {
+        let mut list = Command::new(SYSTEMD_INHIBIT);
+        list.args(["--list", "--no-pager", "--no-legend"]);
+        list
+    }
+
+    /// Only a listing that ended well says that a hold is there or gone.
+    #[test]
+    fn a_failed_listing_is_no_answer() {
+        let shell = |script: &str| {
+            let mut list = Command::new("/bin/sh");
+            list.args(["-c", script]);
+            list
+        };
+        let held = "echo 'program 0 root 1 program sleep why block'";
+        assert!(listed(&mut shell(held), "why").unwrap());
+        assert!(!listed(&mut shell(held), "other").unwrap());
+        assert!(!listed(&mut shell("true"), "why").unwrap());
+        assert!(listed(&mut shell("exit 1"), "why").is_err());
+        assert!(listed(&mut shell(&format!("{held}; exit 1")), "why").is_err());
+        assert!(listed(&mut Command::new("/nonexistent/list"), "why").is_err());
     }
 
     /// Where logind grants it, the hold is listed while it lives and gone after the drop; where it
@@ -165,12 +189,12 @@ mod tests {
                 return;
             }
         };
-        assert!(listed(&reason));
+        assert!(listed(&mut inhibitors(), &reason).unwrap());
         assert!(hold.channel().is_some());
         drop(hold);
         // logind drops an inhibitor once its holder's descriptor closes, which may take a moment.
         let deadline = Instant::now() + Duration::from_secs(2);
-        while listed(&reason) {
+        while listed(&mut inhibitors(), &reason).unwrap() {
             assert!(Instant::now() < deadline, "the hold outlived its drop");
             std::thread::sleep(Duration::from_millis(50));
         }

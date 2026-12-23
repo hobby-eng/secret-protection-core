@@ -443,7 +443,8 @@ jobs:
           timeout 600 sh -c "until \"$adb\" shell getprop sys.boot_completed | grep -q 1; do sleep 5; done"
       - name: Run the tests in the emulator
         # Every program runs, as --no-fail-fast runs them elsewhere, and those that failed are
-        # named at the end.
+        # named at the end. One test at a time: the standard library starts programs by a fork
+        # there, which must not happen while another test's protected stack is in use.
         run: |
           set -euo pipefail
           adb="$ANDROID_HOME/platform-tools/adb"
@@ -453,7 +454,7 @@ jobs:
             echo "::group::$name"
             "$adb" push "$program" "/data/local/tmp/$name" > /dev/null
             # -n: the loop's list stays on its standard input, not the device's.
-            "$adb" shell -n "cd /data/local/tmp && CI=true ./$name; echo exit \$?" \
+            "$adb" shell -n "cd /data/local/tmp && CI=true RUST_TEST_THREADS=1 ./$name; echo exit \$?" \
               | tee "$RUNNER_TEMP/run.log" || true
             echo "::endgroup::"
             tail -n 1 "$RUNNER_TEMP/run.log" | grep -qx 'exit 0' || failed+=("$name")

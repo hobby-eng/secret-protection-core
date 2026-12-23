@@ -204,8 +204,14 @@ pub fn after() {}
 #[cfg(test)]
 mod tests {
     pub fn left_out() {}
+    mod deeper {
+        pub fn left_out_too() {}
+    }
 }
 pub fn past_the_tests() {}
+#[cfg(test)]
+mod tests_in_a_file;
+pub fn past_their_file() {}
 "#;
     let found: Vec<String> = public_items(source, "x.rs")
         .iter()
@@ -235,6 +241,8 @@ pub fn past_the_tests() {}
         "struct Made (x.rs)",
         "struct AlsoMade (x.rs)",
         "fn after (x.rs)",
+        "fn past_the_tests (x.rs)",
+        "fn past_their_file (x.rs)",
     ];
     assert_eq!(found, expected);
     let description = Description::of(
@@ -329,9 +337,6 @@ fn public_items(text: &str, file: &str) -> Vec<Item> {
             continue;
         }
         if std::mem::take(&mut for_tests) {
-            if line.starts_with("mod tests") {
-                break;
-            }
             if opened(line) > closed(line) {
                 inside = Some(body(BodyKind::Hidden, "", line));
             }
@@ -374,6 +379,8 @@ fn public_items(text: &str, file: &str) -> Vec<Item> {
         }
         items.push(found);
     }
+    // A body whose end was missed would hide what comes after it.
+    assert!(inside.is_none(), "a body of {file} does not end");
     items
 }
 
