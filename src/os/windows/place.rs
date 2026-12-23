@@ -13,6 +13,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf};
 use std::ptr;
+use std::sync::Arc;
 
 use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
@@ -45,7 +46,7 @@ pub(crate) struct Place {
 /// staged folder is held open with the right to rename it; a staged file by the writer's own
 /// handle. Each is let go of, taken, once removed.
 pub(crate) struct Staged {
-    container: Cell<Option<OwnedHandle>>,
+    container: Cell<Option<Arc<OwnedHandle>>>,
     container_name: OsString,
     name: OsString,
     held: Cell<Option<OwnedHandle>>,
@@ -64,10 +65,12 @@ pub(crate) struct Within {
 /// What the writer of a [`Within`] made.
 pub(crate) type MadeAs = Identity;
 
-/// What a save staged, for a cleanup after the save itself has ended: its private folder, held by
-/// a copy of its handle, which keeps it in place, and the name and identity of what lies in it.
+/// What a save staged, for a cleanup after the save itself has ended: its private folder, held
+/// through the save's own handle, which keeps it in place, so that no record can fail for want of
+/// another, and the name and identity of what lies in it. `container` is `None` for a private
+/// folder that the save had let go of already.
 pub(crate) struct Left {
-    container: OwnedHandle,
+    container: Option<Arc<OwnedHandle>>,
     path: PathBuf,
     name: OsString,
     identity: Identity,
@@ -287,7 +290,7 @@ impl Place {
             Ok((file, identity)) => Ok((
                 file,
                 Staged {
-                    container: Cell::new(Some(held)),
+                    container: Cell::new(Some(Arc::new(held))),
                     container_name: container.to_owned(),
                     name: name.to_owned(),
                     held: Cell::new(None),
@@ -317,7 +320,7 @@ impl Place {
         });
         match made {
             Ok((held, identity)) => Ok(Staged {
-                container: Cell::new(Some(held_container)),
+                container: Cell::new(Some(Arc::new(held_container))),
                 container_name: container.to_owned(),
                 name: name.to_owned(),
                 held: Cell::new(Some(held)),
@@ -367,25 +370,23 @@ impl Place {
         })
     }
 
-    /// What was staged, for a cleanup after the save, its private folder held by a copy of its
-    /// handle.
-    pub(crate) fn left(&self, staged: &Staged) -> io::Result<Left> {
-        let held = staged.container.take().ok_or(io::ErrorKind::NotFound)?;
-        let copy = held.try_clone();
-        staged.container.set(Some(held));
-        Ok(Left {
-            container: copy?,
+    /// What was staged, for a cleanup after the save, holding its private folder with it.
+    pub(crate) fn left(&self, staged: &Staged) -> Left {
+        let container = staged.container.take();
+        staged.container.set(container.clone());
+        Left {
+            container,
             path: self.path_of(staged),
             name: staged.name.clone(),
             identity: staged.identity,
-        })
+        }
     }
 
     /// Removes the private folder once a name was given: empty then, it goes once its handle is
     /// closed. A folder named stays held, as a file does by the writer's handle, until then.
     pub(crate) fn finish(&self, staged: &Staged) -> io::Result<()> {
         let marked = match staged.container.take() {
-            Some(held) => mark_deleted(&held),
+            Some(held) => mark_deleted(held.as_ref()),
             None => Ok(()),
         };
         drop(staged.held.take());
@@ -417,7 +418,7 @@ impl Place {
         }
         match staged.container.take() {
             Some(held) => {
-                let marked = mark_deleted(&held);
+                let marked = mark_deleted(held.as_ref());
                 if marked.is_err() {
                     staged.container.set(Some(held));
                 }
@@ -648,7 +649,9 @@ impl Left {
         if holds_any(std::fs::read_dir(&self.path)?)? {
             return Ok(false);
         }
-        mark_deleted(&self.container)?;
+        if let Some(container) = &self.container {
+            mark_deleted(container.as_ref())?;
+        }
         Ok(true)
     }
 }

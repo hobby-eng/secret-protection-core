@@ -321,8 +321,10 @@ pub(crate) enum Within {}
 #[derive(Clone, Copy)]
 pub(crate) struct MadeAs;
 
+/// None can be made, which its private field keeps from the callers: `Place::left` gives one with
+/// no error, and code after it is not unreachable to the compiler.
 #[cfg(not(any(unix, windows)))]
-pub(crate) enum Left {}
+pub(crate) struct Left(std::convert::Infallible);
 
 #[cfg(not(any(unix, windows)))]
 impl Place {
@@ -395,7 +397,7 @@ impl Place {
         match *self {}
     }
 
-    pub(crate) fn left(&self, _staged: &Staged) -> io::Result<Left> {
+    pub(crate) fn left(&self, _staged: &Staged) -> Left {
         match *self {}
     }
 }
@@ -422,10 +424,10 @@ impl Within {
 #[cfg(not(any(unix, windows)))]
 impl Left {
     pub(crate) fn path(&self) -> &Path {
-        match *self {}
+        match self.0 {}
     }
 
     pub(crate) fn remove(&self) -> io::Result<bool> {
-        match *self {}
+        match self.0 {}
     }
 }

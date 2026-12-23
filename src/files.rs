@@ -65,11 +65,13 @@ pub enum PublishError {
     /// its path does not lead to the folder at the start, and nothing was written.
     Replaced(PathBuf),
     /// The file or folder was published, whole, but the private folder it was staged in, which
-    /// may hold a second name of the same file, could not be removed: [`remove_left`] tries again.
+    /// may hold a second name of the same file, or that second name alone where it was staged
+    /// beside the first ([`SaveOptions::stage_beside`]), could not be removed: [`remove_left`]
+    /// tries again.
     LeftStagingLink {
         /// What was saved.
         saved: PathBuf,
-        /// The private folder it was staged in, or its second name beside the first.
+        /// Where the private folder it was staged in lies, or its second name beside the first.
         staging: PathBuf,
     },
     /// The save failed after it took its name with an empty file or folder
@@ -98,7 +100,7 @@ impl std::fmt::Display for PublishError {
             }
             Self::LeftStagingLink { saved, staging } => write!(
                 f,
-                "{} was saved, and the folder it was staged in stays at {}",
+                "{} was saved, and a leftover of the save stays at {}",
                 saved.display(),
                 staging.display()
             ),
@@ -124,15 +126,13 @@ static STAGED: Mutex<Vec<Left>> = Mutex::new(Vec::new());
 /// The empty files of [`SaveOptions::try_folder`] that could not be removed, for [`remove_left`].
 static TRIED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// Records what was staged for [`remove_left`], before the save goes on with it: a save whose
-/// record cannot be held does not go on.
-fn note(place: &Place, staged: &Staged) -> io::Result<()> {
-    let left = place.left(staged)?;
+/// Records what was staged for [`remove_left`], before the save goes on with it.
+fn note(place: &Place, staged: &Staged) {
+    let left = place.left(staged);
     STAGED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(left);
-    Ok(())
 }
 
 fn forget(path: &Path) {
@@ -415,23 +415,32 @@ pub fn remove_left() -> Vec<PathBuf> {
     left
 }
 
+/// Removes the empty file at `path`, whose name holds 16 random digits, so that nothing is lost with
+/// it: whether it is gone, `false` where something else is there, not this crate's to remove.
+fn remove_empty(path: &Path) -> io::Result<bool> {
+    let removed = match fs::symlink_metadata(path) {
+        Ok(found) if found.is_file() && found.len() == 0 => fs::remove_file(path),
+        Ok(_) => return Ok(false),
+        Err(error) => Err(error),
+    };
+    match removed {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(true),
+    }
+}
+
 /// Removes each of `tried` that is still an empty file: the paths that stay, and those of them to
-/// try again. Its name holds 16 random digits, and nothing is lost with an empty file.
+/// try again.
 fn remove_tried(tried: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let (mut left, mut again) = (Vec::new(), Vec::new());
     for path in tried {
-        let removed = match fs::symlink_metadata(&path) {
-            Ok(found) if found.is_file() && found.len() == 0 => fs::remove_file(&path),
-            // Something else is there now: not this crate's to remove.
-            Ok(_) => {
-                left.push(path);
-                continue;
+        match remove_empty(&path) {
+            Ok(true) => {}
+            Ok(false) => left.push(path),
+            Err(_) => {
+                left.push(path.clone());
+                again.push(path);
             }
-            Err(error) => Err(error),
-        };
-        if removed.is_err_and(|error| error.kind() != io::ErrorKind::NotFound) {
-            left.push(path.clone());
-            again.push(path);
         }
     }
     (left, again)
@@ -535,10 +544,7 @@ fn staged_file(place: &Place, name: &OsStr) -> Result<(File, Staged), PublishErr
     loop {
         match place.new_file(&staged_name(), name) {
             Ok((file, staged)) => {
-                if let Err(error) = note(place, &staged) {
-                    close(file);
-                    return Err(after_failure(place, &staged, PublishError::Io(error)));
-                }
+                note(place, &staged);
                 return Ok((file, staged));
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -553,9 +559,7 @@ fn staged_folder(place: &Place, name: &OsStr) -> Result<Staged, PublishError> {
     loop {
         match place.new_folder(&staged_name(), name) {
             Ok(staged) => {
-                if let Err(error) = note(place, &staged) {
-                    return Err(after_failure(place, &staged, PublishError::Io(error)));
-                }
+                note(place, &staged);
                 return Ok(staged);
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -952,7 +956,7 @@ mod tests {
         drop(file);
         let (file, theirs) = place.new_file(OsStr::new(".theirs"), &name).unwrap();
         drop(file);
-        let records = vec![place.left(&ours).unwrap(), place.left(&theirs).unwrap()];
+        let records = vec![place.left(&ours), place.left(&theirs)];
         // Another file takes the second staged name while both exist, so that it is another.
         let inner = place.path_of(&theirs).join("saved");
         fs::write(folder.join("other"), b"someone else's").unwrap();
@@ -970,7 +974,7 @@ mod tests {
         drop(file);
         let stray = place.path_of(&more).join("stray");
         fs::write(&stray, b"more").unwrap();
-        let (left, again) = remove_listed(vec![place.left(&more).unwrap()]);
+        let (left, again) = remove_listed(vec![place.left(&more)]);
         assert_eq!((left, again.len()), (vec![place.path_of(&more)], 0));
         assert!(stray.exists() && !place.path_of(&more).join("saved").exists());
         drop(more);
@@ -991,7 +995,7 @@ mod tests {
                     .new_file(OsStr::new("x"))
                     .unwrap(),
             );
-            let records = vec![inner.left(&copy).unwrap()];
+            let records = vec![inner.left(&copy)];
             fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
             let (left, again) = remove_listed(records);
             assert_eq!((left, again.len()), (vec![inner.path_of(&copy)], 1));

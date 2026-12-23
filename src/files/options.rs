@@ -146,7 +146,9 @@ impl SaveOptions {
     /// counted: it saves an empty one there, under a name of its own (`.staging-` and 16 digits),
     /// and removes it again, as no look at the permissions tells what a sandbox, a mount or the
     /// file system refuses. The answer is what a save there would give; `LeftCopy` where the empty
-    /// file could not be removed, which [`crate::remove_left`] tries again.
+    /// file could not be removed. It is removed too where the save failed after it gave the name,
+    /// or a look at the name failed. What stays, the empty file and what it was staged with,
+    /// [`crate::remove_left`] tries again.
     pub fn try_folder(self, folder: &Path) -> Result<Saved, PublishError> {
         // Asked before the name is made, which takes the process's number: WebAssembly has none,
         // and the standard library ends the program there rather than say so.
@@ -154,22 +156,59 @@ impl SaveOptions {
             return Err(PublishError::Io(io::ErrorKind::Unsupported.into()));
         }
         let path = folder.join(staged_name());
-        let saved = self.publish_file(&path, |_| Ok(()))?;
-        match fs::remove_file(&path) {
-            Ok(()) => Ok(saved),
-            Err(error) => {
-                // Whole, so that a later change of directory has no say.
-                let staging = std::path::absolute(&path).unwrap_or(path);
-                super::TRIED
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(staging.clone());
-                Err(PublishError::LeftCopy {
-                    staging,
-                    cause: Box::new(PublishError::Io(error)),
-                })
-            }
+        let saved = self.publish_file(&path, |_| Ok(()));
+        after_trial(path, saved)
+    }
+}
+
+/// The answer of a trial save at `path` that ended as `saved`, with the empty file removed where
+/// the save gave it that name, also one that failed after that; one that stays is recorded for
+/// [`crate::remove_left`].
+fn after_trial(path: PathBuf, saved: Result<Saved, PublishError>) -> Result<Saved, PublishError> {
+    if saved.as_ref().is_err_and(|error| !may_be_named(error)) {
+        return saved;
+    }
+    match super::remove_empty(&path) {
+        Err(error) => {
+            // Whole, so that a later change of directory has no say.
+            let staging = std::path::absolute(&path).unwrap_or(path);
+            super::TRIED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(staging.clone());
+            // A failure of the save itself comes first.
+            saved.and(Err(PublishError::LeftCopy {
+                staging,
+                cause: Box::new(PublishError::Io(error)),
+            }))
         }
+        Ok(_) => saved.map_err(without_the_name),
+    }
+}
+
+/// Whether a save that failed so may have left an empty file under its name: the one it saved, or
+/// the one it had taken the name with, also where a look at the name failed and it was taken for
+/// another's.
+fn may_be_named(error: &PublishError) -> bool {
+    match error {
+        PublishError::LeftStagingLink { .. }
+        | PublishError::LeftReservation { .. }
+        | PublishError::Replaced(_)
+        | PublishError::Taken(_) => true,
+        PublishError::LeftCopy { cause, .. } => may_be_named(cause),
+        _ => false,
+    }
+}
+
+/// `error` once the empty file that took the name is gone.
+fn without_the_name(error: PublishError) -> PublishError {
+    match error {
+        PublishError::LeftReservation { cause, .. } => *cause,
+        PublishError::LeftCopy { staging, cause } => PublishError::LeftCopy {
+            staging,
+            cause: Box::new(without_the_name(*cause)),
+        },
+        error => error,
     }
 }
 
@@ -409,6 +448,88 @@ mod tests {
         }
         assert_eq!(entries(&folder), 2);
         MOUNT.set(Mount::default());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// The empty file of a trial save goes whenever the save gave it its name, also where the save
+    /// then failed, and what the save says stays is still said; one that cannot be removed is
+    /// recorded for `remove_left`.
+    #[test]
+    fn a_trial_that_failed_after_its_name_leaves_no_file() {
+        let folder = scratch("trial");
+        let path = folder.join("tried");
+        let io = || Box::new(PublishError::Io(io::ErrorKind::StorageFull.into()));
+        let link = || PublishError::LeftStagingLink {
+            saved: path.clone(),
+            staging: folder.join("staged"),
+        };
+        let reservation = || PublishError::LeftReservation {
+            reserved: path.clone(),
+            cause: io(),
+        };
+        let both = || PublishError::LeftCopy {
+            staging: folder.join("staged"),
+            cause: Box::new(reservation()),
+        };
+        fs::write(&path, b"").unwrap();
+        let linked = after_trial(path.clone(), Err(link()));
+        assert!(matches!(linked, Err(PublishError::LeftStagingLink { .. })));
+        let staging = folder.join("staged");
+        assert_eq!(
+            link().to_string(),
+            format!(
+                "{} was saved, and a leftover of the save stays at {}",
+                path.display(),
+                staging.display()
+            )
+        );
+        assert!(!path.exists());
+        fs::write(&path, b"").unwrap();
+        let reserved = after_trial(path.clone(), Err(reservation()));
+        assert!(matches!(reserved, Err(PublishError::Io(_))), "{reserved:?}");
+        assert!(!path.exists());
+        fs::write(&path, b"").unwrap();
+        let copied = after_trial(path.clone(), Err(both()));
+        assert!(
+            matches!(&copied, Err(PublishError::LeftCopy { cause, .. })
+                if matches!(**cause, PublishError::Io(_))),
+            "{copied:?}"
+        );
+        assert!(!path.exists());
+        // A name that a failed look took for another's: what is empty goes, all else stays.
+        for error in [PublishError::Taken, PublishError::Replaced] {
+            for (found, stays) in [(&b""[..], false), (b"theirs", true)] {
+                fs::write(&path, found).unwrap();
+                let answer = after_trial(path.clone(), Err(error(path.clone()))).unwrap_err();
+                assert_eq!(answer.to_string(), error(path.clone()).to_string());
+                assert_eq!(path.exists(), stays);
+            }
+        }
+        // A save that never had the name looks at nothing there.
+        fs::write(&path, b"").unwrap();
+        assert!(after_trial(path.clone(), Err(*io())).is_err());
+        assert!(path.exists());
+        // Root may change a folder whatever its mode, so there the refusal cannot be made.
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::uid(&fs::metadata(&folder).unwrap()) != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode));
+            for error in [link(), reservation()] {
+                mode(0o500).unwrap();
+                let said = error.to_string();
+                let failed = after_trial(path.clone(), Err(error)).unwrap_err();
+                mode(0o700).unwrap();
+                assert_eq!(failed.to_string(), said);
+                let mut tried = crate::files::TRIED.lock().unwrap();
+                let at = tried.iter().position(|tried| *tried == path).unwrap();
+                let recorded = tried.remove(at);
+                drop(tried);
+                let gone = crate::files::remove_tried(vec![recorded]);
+                assert_eq!(gone, (Vec::new(), Vec::new()));
+                assert!(!path.exists());
+                fs::write(&path, b"").unwrap();
+            }
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 

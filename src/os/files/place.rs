@@ -17,6 +17,7 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::{
     Allowed, Given, ReservationLeft, c_name, c_path, no_hard_links, not_private, own_alone,
@@ -32,7 +33,7 @@ pub(crate) type MadeAs = Option<Identity>;
 
 /// The folder a save goes into, held open from the save's start to its end.
 pub(crate) struct Place {
-    folder: File,
+    folder: Arc<File>,
     path: PathBuf,
     /// The volume keeps no access rights, and the caller allows that: what is made reads back with
     /// the mount's owner and mode, and may change its number, so neither tells it from another's.
@@ -47,7 +48,7 @@ pub(crate) struct Place {
 /// folder staged, by its name there and the object made, `None` on a volume where nothing tells
 /// it. Where it is staged beside the name, the place itself holds it and `container` is `None`.
 pub(crate) struct Staged {
-    holder: File,
+    holder: Arc<File>,
     container: Option<Container>,
     name: CString,
     identity: Option<Identity>,
@@ -69,10 +70,11 @@ pub(crate) struct Within {
 }
 
 /// What a save staged, for a cleanup after the save itself has ended: the place and the private
-/// folder, held by copies of their descriptors, and what each was made as.
+/// folder, held through the save's own descriptors, so that no record can fail for want of
+/// another, and what each was made as.
 pub(crate) struct Left {
-    parent: File,
-    holder: File,
+    parent: Arc<File>,
+    holder: Arc<File>,
     container: Option<Container>,
     name: CString,
     identity: Option<Identity>,
@@ -459,7 +461,7 @@ impl Place {
         let path = std::fs::canonicalize(parent)?;
         let folder = open_at(libc::AT_FDCWD, &c_path(&path)?, LOOK | libc::O_DIRECTORY)?;
         let mut place = Self {
-            folder,
+            folder: Arc::new(folder),
             path,
             open: false,
             reserve: allowed.reserved_name,
@@ -521,10 +523,10 @@ impl Place {
         &self,
         container: &OsStr,
         name: &OsStr,
-    ) -> io::Result<(File, Option<Container>, CString)> {
+    ) -> io::Result<(Arc<File>, Option<Container>, CString)> {
         let own = c_name(container)?;
         if self.beside {
-            return Ok((self.folder.try_clone()?, None, own));
+            return Ok((Arc::clone(&self.folder), None, own));
         }
         let name = c_name(name)?;
         let (holder, identity) = new_folder_at(self.dir(), &own, self.open)?;
@@ -532,7 +534,7 @@ impl Place {
             name: own,
             identity,
         };
-        Ok((holder, Some(container), name))
+        Ok((Arc::new(holder), Some(container), name))
     }
 
     /// Stages what `make` makes in the folder and under the name it is given, in a new private
@@ -721,17 +723,17 @@ impl Place {
         }
     }
 
-    /// What was staged, for a cleanup after the save, with the place and the private folder held
-    /// by copies of their descriptors.
-    pub(crate) fn left(&self, staged: &Staged) -> io::Result<Left> {
-        Ok(Left {
-            parent: self.folder.try_clone()?,
-            holder: staged.holder.try_clone()?,
+    /// What was staged, for a cleanup after the save, holding the place and the private folder
+    /// with it.
+    pub(crate) fn left(&self, staged: &Staged) -> Left {
+        Left {
+            parent: Arc::clone(&self.folder),
+            holder: Arc::clone(&staged.holder),
             container: staged.container.clone(),
             name: staged.name.clone(),
             identity: staged.identity,
             path: self.path_of(staged),
-        })
+        }
     }
 }
 
