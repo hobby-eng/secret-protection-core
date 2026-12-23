@@ -31,7 +31,7 @@
 - **Echo after Ctrl+C.** On Unix, a Ctrl+C at the very moment a hidden reading switched the terminal could leave the echo off after the program had ended.
 - **Arguments in the journal.** On Linux, `restart_without_swap` let systemd write the program's whole command line to the user's journal. It no longer does.
 - **Folders on Windows.** `WritableFolder::create` always failed on FAT32 drives and now works there. It and saves now work on virtual disks that Windows gives no volume name. It also works when the Startup folder has been moved to a network share, and refuses a path through a link it cannot follow.
-- **Registry key left open.** On Windows, `unencrypted_swap` could leave a registry key open for writing, which `OpenChannels::only` then refused.
+- **Registry key left open.** On Windows, `unencrypted_swap` and `WritableFolder::create` could leave a registry key open for writing, which `OpenChannels::only` then refused.
 - **Results of cleared work.** `with_cleared_stack` and `with_cleared_stack_steps` left a second copy of what the work captured by value and of what it returned on the stack. Now only the caller has them in an optimized build. A debug build still leaves copies, so capture secrets by reference.
 - **Private screen after an abort.** On Unix, a program that installs `StopHandling` now leaves its [private screen](docs/API.md#the-private-screen) when it aborts without a panic, for example after a failed memory allocation or a stack overflow. In 0.5.0 the screen stayed up and the secret on it stayed visible.
 

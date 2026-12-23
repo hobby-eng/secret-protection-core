@@ -37980,6 +37980,104 @@
           "evidence": "Whether a handle holds a folder is asked through `GetFileInformationByHandle`, as Microsoft's FAT driver answers no `FileAttributeTagInfo`. tests/open_volume.rs on a FAT32 volume on Windows."
         }
       ]
+    },
+    {
+      "id": "R4",
+      "date": "2026-12-23",
+      "commit": "fc2b2c5c29ccc5b1b17f61f277a23f66993bf4fb",
+      "summary": "What showed in use, in the reading of the code and in the native runs after R3",
+      "findings": [
+        {
+          "id": "R4-API001",
+          "title": "On Windows unencrypted_swap and WritableFolder::create left a root key of the registry open, with every right the user has to it",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R4",
+            "commit": "af9e0ff975ef77ed27289a7ed5a8be26241ce498"
+          },
+          "fixCommits": [
+            "3e45fa3df77592b54242e5527d093ece2af0d6d6"
+          ],
+          "verificationCommit": "c5e40ec7b57e4345ea271fc229e149706845c9ff",
+          "evidence": "Keys are opened by handles of their own, with the right to read alone, and closed after the read. `keys_are_read_by_handles_of_their_own` and the `late-handles` role."
+        },
+        {
+          "id": "R4-API002",
+          "title": "On Windows a check for what came since the start refused a program that did nothing wrong: the first text of a system error and user32.dll open a message file and two read-only sections that stay",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R4",
+            "commit": "af9e0ff975ef77ed27289a7ed5a8be26241ce498"
+          },
+          "fixCommits": [
+            "3e45fa3df77592b54242e5527d093ece2af0d6d6"
+          ],
+          "verificationCommit": "c5e40ec7b57e4345ea271fc229e149706845c9ff",
+          "evidence": "The inventory asks for such a text and for random bits before it lists the handles, and leaves out a section that no copy of its handle may write. The `late-handles` role, and `shared_memory_only_read_is_listed_where_a_copy_writes` in the `census` role."
+        },
+        {
+          "id": "R4-FUN001",
+          "title": "On Unix a Ctrl+Z just before a HiddenInput began to wait, or on another thread, was noticed only at the next key",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R4",
+            "commit": "af9e0ff975ef77ed27289a7ed5a8be26241ce498"
+          },
+          "fixCommits": [
+            "957661ea14d2a7658f0c5a87ad2dd98a64d8b82d"
+          ],
+          "verificationCommit": "c5e40ec7b57e4345ea271fc229e149706845c9ff",
+          "evidence": "The wait looks at the count of requests with the signals blocked, and each request ends one wait. The `suspend-steps` role, which fails with the look taken out."
+        },
+        {
+          "id": "R4-DOC001",
+          "title": "The texts said that with_cleared_stack leaves no second copy of what its work captures by value, which holds in an optimized build alone",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R4",
+            "commit": "fc2b2c5c29ccc5b1b17f61f277a23f66993bf4fb"
+          },
+          "fixCommits": [
+            "6aa0759c993cfc87057da4cec9124fd4a4841e30"
+          ],
+          "verificationCommit": "c5e40ec7b57e4345ea271fc229e149706845c9ff",
+          "evidence": "The rustdoc and docs/API.md say so and ask for captures by reference. With 512 words captured by move a probe found 2,429 copies of them left without optimization, none with it, and none either way for captures by reference."
+        },
+        {
+          "id": "R4-DOC002",
+          "title": "No text said that on Windows StopHandling::install and the first Worker::start leave handles that a check since the start names",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R4",
+            "commit": "3e45fa3df77592b54242e5527d093ece2af0d6d6"
+          },
+          "fixCommits": [
+            "c5e40ec7b57e4345ea271fc229e149706845c9ff"
+          ],
+          "verificationCommit": "c5e40ec7b57e4345ea271fc229e149706845c9ff",
+          "evidence": "The rustdoc of `only_since` and docs/API.md give the order: the stop signals before the inventory of the start, a check before the first worker and a new inventory after it."
+        },
+        {
+          "id": "R4-BLD001",
+          "title": "A test of the terminal's restore failed on a slow machine, as its second thread always came before the claim",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R4",
+            "commit": "fc2b2c5c29ccc5b1b17f61f277a23f66993bf4fb"
+          },
+          "fixCommits": [
+            "957661ea14d2a7658f0c5a87ad2dd98a64d8b82d"
+          ],
+          "verificationCommit": "c5e40ec7b57e4345ea271fc229e149706845c9ff",
+          "evidence": "Half of its delays count from the claim. With its measured delay cut to a hundredth, the test failed three times of three before the change and passed three of three after it."
+        }
+      ]
     }
   ]
 }
