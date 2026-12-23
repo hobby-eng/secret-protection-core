@@ -285,7 +285,7 @@ pub fn forget_cancel() {
 
 /// Whether Ctrl+Z asked the program to stop ([`Suspend::Request`], [`Suspend::RequestWhileHidden`])
 /// and it has not stopped since: it puts its terminal back first, then calls [`suspend_now`]. A
-/// stop with a command it waits for ([`crate::run_passing_stop_signals`]) answers the request too.
+/// stop with a command it waits for (`run_passing_stop_signals`) answers the request too.
 pub fn suspend_requested() -> bool {
     SUSPEND.load(Ordering::SeqCst)
 }
