@@ -61,9 +61,10 @@ pub fn give_up_terminal() -> Result<(), TerminalKept> {
 /// session of its own on Unix (`setsid`), so that it has no controlling terminal and Ctrl+C does
 /// not reach it, and without a console on Windows (`DETACHED_PROCESS`), its standard streams on the
 /// null device. Set a stream after this call to give it another. The program runs on when this one
-/// ends. On Unix the start fails with `PermissionDenied` where the command is given a process group
-/// of its own (`CommandExt::process_group`), whose leader can start no session; on Windows the call
-/// replaces creation flags set before it.
+/// ends. On Unix the start forks, which it must not while a protected stack is in use
+/// ([`crate::run_on_protected_stack`]), and fails with `PermissionDenied` where the command is given
+/// a process group of its own (`CommandExt::process_group`), whose leader can start no session; on
+/// Windows the call replaces creation flags set before it.
 #[cfg(any(unix, windows))]
 pub fn detach_from_terminal(command: &mut std::process::Command) -> &mut std::process::Command {
     use std::process::Stdio;

@@ -135,16 +135,26 @@ fn continued(role: &str) -> Option<(ExitStatus, usize, String)> {
 /// Plays one of [`ROLES`].
 pub(crate) fn role(role: &str) {
     match role {
-        "suspend-steps" => steps(),
+        "suspend-steps" => all_steps(),
         "suspend-steps-stack" => {
-            run_on_protected_stack(1 << 20, StackProperties::default(), steps).unwrap();
+            // While the stack is in use the process must not fork, as the standard library does on
+            // Android to start a program: the steps that start one follow without the stack there.
+            let on_stack = if cfg!(target_os = "android") {
+                steps
+            } else {
+                all_steps
+            };
+            run_on_protected_stack(1 << 20, StackProperties::default(), on_stack).unwrap();
+            if cfg!(target_os = "android") {
+                steps_with_programs();
+            }
         }
         RACE => race(),
         _ => {
             let (sender, ready) = std::sync::mpsc::channel::<()>();
             let second = std::thread::spawn(move || {
                 ready.recv().unwrap();
-                steps();
+                all_steps();
             });
             // After the start, as a thread takes over its starter's mask.
             if role == "suspend-steps-main-blocked" {
@@ -293,8 +303,17 @@ fn steps() {
     assert_ne!(action(), libc::SIG_DFL);
     drop(input);
     assert_eq!(action(), libc::SIG_DFL);
+}
+
+/// The steps that start programs.
+fn steps_with_programs() {
     stops_while_taken();
     commands_that_stop_themselves();
+}
+
+fn all_steps() {
+    steps();
+    steps_with_programs();
 }
 
 /// Where the crate takes SIGTSTP all the time, `suspend_now` stops the program all the same, and
