@@ -70,9 +70,16 @@ pub(crate) fn locked_role() {
     }
 }
 
+/// The soft and the hard data limit, in bytes, that the `limited` role ends with where it starts
+/// with the hard limit `hard`: 200 MiB, which it sets, and 256 MiB, which it asks for, neither
+/// above a hard limit that is lower.
+pub(crate) fn data_limits_under(hard: u64) -> (u64, u64) {
+    (hard.min(200 << 20), hard.min(256 << 20))
+}
+
 /// The `limited` role: the memory limit and the controlling terminal, as options. Both read back,
-/// the limit holds, memory within it given and a reservation past it refused, and a stricter soft
-/// limit the process had stays as it was.
+/// the limit holds, memory within it given and a reservation past it refused, and a stricter limit
+/// the process had, soft or hard, stays as it was.
 pub(crate) fn limited_role() {
     use secret_protection_core::{Options, Outcome, Protection};
     let data = || {
@@ -84,9 +91,14 @@ pub(crate) fn limited_role() {
         assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_DATA, &mut data) }, 0);
         data
     };
-    let mib = |count: u64| libc::rlim_t::try_from(count << 20).unwrap();
+    #[allow(
+        clippy::useless_conversion,
+        reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ones"
+    )]
+    let (soft, hard) = data_limits_under(u64::from(data().rlim_max));
+    let limit = |bytes: u64| libc::rlim_t::try_from(bytes).unwrap();
     let stricter = libc::rlimit {
-        rlim_cur: mib(200),
+        rlim_cur: limit(soft),
         ..data()
     };
     // SAFETY: setrlimit reads the struct, which lives for the call.
@@ -94,13 +106,19 @@ pub(crate) fn limited_role() {
     let isolation = Isolation::enter_with(Options::new().limit_memory(256).leave_terminal());
     assert!(isolation.memory_limited, "{isolation:?}");
     let after = data();
-    assert_eq!((after.rlim_cur, after.rlim_max), (mib(200), mib(256)));
+    assert_eq!((after.rlim_cur, after.rlim_max), (limit(soft), limit(hard)));
     assert_eq!(
         isolation.outcome(Protection::NoControllingTerminal),
         Outcome::Confirmed
     );
-    let mut within: Vec<u8> = Vec::new();
-    assert!(within.try_reserve_exact(64 << 20).is_ok());
+    if soft >= 128 << 20 {
+        let mut within: Vec<u8> = Vec::new();
+        assert!(within.try_reserve_exact(64 << 20).is_ok());
+    } else {
+        crate::support::not_checked(
+            "64 MiB within the memory limit: the hard limit it started with is under 128 MiB",
+        );
+    }
     let mut past: Vec<u8> = Vec::new();
     assert!(past.try_reserve_exact(512 << 20).is_err());
     // Not asked, neither is reported as asked.

@@ -534,13 +534,27 @@ fn the_work_area_lies_on_pages_of_its_own() {
     #[cfg(target_os = "linux")]
     let before = linux::mappings();
     let area = WorkArea::new(BYTES).unwrap();
-    // Unix locks the area when RLIMIT_MEMLOCK holds all of it; Windows once the working set grew
-    // by its size, which the process of a user may ask for.
+    // Unix locks the area when RLIMIT_MEMLOCK holds all of it, Linux also where no limit holds what
+    // the thread locks; Windows once the working set grew by its size, which the process of a user
+    // may ask for.
     #[cfg(unix)]
     let lockable = lock_limit() >= u64::try_from(BYTES.next_multiple_of(page_size())).unwrap();
     #[cfg(not(unix))]
     let lockable = true;
-    assert_eq!(area.is_locked(), lockable);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let lockable = if lockable {
+        Some(true)
+    } else {
+        no_lock_limit()
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let lockable = Some(lockable);
+    match lockable {
+        Some(lockable) => assert_eq!(area.is_locked(), lockable),
+        None => crate::support::not_checked(
+            "the lock of the work area: /proc does not tell whether a limit holds it",
+        ),
+    }
     #[cfg(target_os = "linux")]
     linux::work_area_is_marked(&before, &area);
 }
@@ -636,6 +650,29 @@ fn lock_limit() -> u64 {
     u64::from(limit.rlim_cur)
 }
 
+/// Whether a thread with this /proc status locks memory without limit, as the kernel decides
+/// it: `CAP_IPC_LOCK`, bit 14 of its `CapEff`, lifts the limit in the first user namespace
+/// alone. `None` where what was read does not tell.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn locks_without_limit(status: Option<&str>, first_namespace: Option<bool>) -> Option<bool> {
+    let capable = status
+        .and_then(|status| status.lines().find_map(|line| line.strip_prefix("CapEff:")))
+        .and_then(|effective| u64::from_str_radix(effective.trim(), 16).ok())
+        .map(|effective| effective & (1 << 14) != 0);
+    match (capable, first_namespace) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether no limit holds what this thread locks; `None` where /proc does not tell.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn no_lock_limit() -> Option<bool> {
+    let status = crate::support::proc_text("/proc/thread-self/status").ok();
+    locks_without_limit(status.as_deref(), crate::support::in_first_user_namespace())
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::ops::Range;
@@ -645,6 +682,8 @@ mod linux {
     use secret_protection_core::{
         self as protect, ClosedSecret, Secret, SecretError, SecretVec, WorkArea,
     };
+
+    use super::{locks_without_limit, no_lock_limit};
 
     /// The variable that starts this program as the child of the lock-limit test.
     pub(super) const ROLE: &str = "SECRET_PROTECTION_CORE_TEST_LOCK_LIMITS";
@@ -670,26 +709,10 @@ mod linux {
         peak_kib() - before
     }
 
-    /// Whether a thread with this /proc status locks memory without limit, as the kernel decides
-    /// it: `CAP_IPC_LOCK`, bit 14 of its `CapEff`, lifts the limit in the first user namespace
-    /// alone. `None` where what was read does not tell.
-    fn locks_without_limit(status: Option<&str>, first_namespace: Option<bool>) -> Option<bool> {
-        let capable = status
-            .and_then(|status| status.lines().find_map(|line| line.strip_prefix("CapEff:")))
-            .and_then(|effective| u64::from_str_radix(effective.trim(), 16).ok())
-            .map(|effective| effective & (1 << 14) != 0);
-        match (capable, first_namespace) {
-            (Some(false), _) | (_, Some(false)) => Some(false),
-            (Some(true), Some(true)) => Some(true),
-            _ => None,
-        }
-    }
-
     /// Ends the role where no limit holds what this thread locks, and, as a reason of its own,
     /// where /proc does not tell whether one does.
     fn need_a_lock_limit() {
-        let status = crate::support::proc_text("/proc/thread-self/status").ok();
-        match locks_without_limit(status.as_deref(), crate::support::in_first_user_namespace()) {
+        match no_lock_limit() {
             Some(false) => {}
             Some(true) => crate::support::skip_role(
                 "the thread may lock memory without limit (CAP_IPC_LOCK in the first user \
@@ -2027,6 +2050,8 @@ exec "$0" "$@""#;
             let preferring = ClosedSecret::preferring_lock(public.len());
             assert_eq!(preferring.is_locked(), holds, "{pages} pages");
             assert!(preferring.is_closed(), "{pages} pages");
+            // What follows counts on the whole limit.
+            drop(preferring);
             if pages == 0 {
                 assert_eq!(WorkArea::locked(1).err(), Some(SecretError::NotLocked));
                 a_stack_that_must_be_locked_is_refused();
@@ -2076,13 +2101,20 @@ exec "$0" "$@""#;
 /// counted separately, so which requests fail depends on the kernel.
 #[cfg(target_os = "linux")]
 fn quota_partly_used(page: usize) {
-    use secret_protection_core::{Secret, SecretError};
+    use secret_protection_core::{Secret, SecretError, lockable_bytes};
+    // Asked for the room, the crate gives back the pages it keeps for new secrets; with none of its
+    // own locked, all of the limit is there.
+    let limit = lock_limit();
+    assert_eq!(
+        lockable_bytes(),
+        Some(limit),
+        "the test holds locked memory itself"
+    );
     let Ok(held) = Secret::locked(3 * page) else {
-        eprintln!(
-            "{}other programs hold this user's lock limit: the partly used quota is not checked.",
-            crate::support::NOT_CHECKED
+        return crate::support::not_checked(
+            "a lock limit partly used: this process holds nothing locked, and yet the kernel gave \
+             it no three of the four pages its limit allows",
         );
-        return;
     };
     let (mut given, mut refused) = (Vec::new(), 0);
     for pages in 1..=4 {

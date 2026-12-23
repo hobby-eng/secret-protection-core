@@ -853,12 +853,16 @@ pub(super) fn locking_all_memory_is_reported() {
 
 /// In a child process: the memory limit and the controlling terminal are given up as asked.
 pub(super) fn the_memory_limit_and_the_terminal_are_reported() {
+    for (hard, expected) in [
+        (u64::MAX, (200 << 20, 256 << 20)),
+        (256 << 20, (200 << 20, 256 << 20)),
+        (224 << 20, (200 << 20, 224 << 20)),
+        (100 << 20, (100 << 20, 100 << 20)),
+    ] {
+        assert_eq!(data_limits_under(hard), expected, "{hard}");
+    }
     let output = super::child("limited").wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::role_ended("limited", output.status, &output.stderr);
 }
 
 /// Starts this program again in `role` and expects it to end well.

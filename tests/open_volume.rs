@@ -1,7 +1,9 @@
 //! Saves on a real volume that keeps no access rights, such as FAT32 or exFAT, whose folder the
 //! variable `SECRET_PROTECTION_CORE_OPEN_VOLUME` names: run with `--ignored` once one is mounted,
 //! as the workflow does on Linux, macOS and Windows. The unit tests stand in for such a volume;
-//! this one meets what a real one answers.
+//! this one meets what a real one answers. On Linux it is mounted with this user as the owner and a
+//! mask that leaves a file its execute bits, as `umask=0022` or `umask=0077` do: under one that
+//! shows each file as 0600, nothing tells the volume from one that keeps modes.
 #![cfg(any(unix, windows))]
 #![allow(
     clippy::print_stdout,
@@ -28,7 +30,24 @@ impl Scratch {
             .expect("SECRET_PROTECTION_CORE_OPEN_VOLUME names a folder on the volume");
         let folder = Path::new(&volume).join(format!("{name}-{}", std::process::id()));
         fs::create_dir(&folder).unwrap();
-        Self(folder)
+        let scratch = Self(folder);
+        #[cfg(target_os = "linux")]
+        scratch.shows_what_it_is();
+        scratch
+    }
+
+    /// Fails with what to mount instead where a file here reads back as this user's with mode 0600.
+    #[cfg(target_os = "linux")]
+    fn shows_what_it_is(&self) {
+        use std::os::unix::fs::PermissionsExt;
+        let probe = self.0.join("probe");
+        fs::write(&probe, b"").unwrap();
+        let mode = fs::metadata(&probe).unwrap().permissions().mode() & 0o777;
+        fs::remove_file(&probe).unwrap();
+        assert_ne!(
+            mode, 0o600,
+            "mount the volume with a mask that leaves a file its execute bits, as umask=0077"
+        );
     }
 
     fn names(&self) -> Vec<String> {
@@ -172,7 +191,8 @@ fn a_renamed_file_has_one_number() {
 }
 
 /// The volume is a local drive with a letter on Windows, and a folder granted for writing there
-/// says that it is not this user's alone.
+/// says whether it is this user's alone: on Linux by the mode the mount gives it, which its mask
+/// decides, and nowhere else is it.
 #[test]
 #[ignore = "needs a volume without access rights"]
 fn the_volume_is_told() {
@@ -184,10 +204,30 @@ fn the_volume_is_told() {
         assert_eq!(place, PathPlace::Unsupported);
     }
     let folder = WritableFolder::create(scratch.0.join("granted")).unwrap();
-    assert!(!folder.is_private());
+    assert_eq!(
+        folder.is_private(),
+        shown_private(&scratch.0.join("granted"))
+    );
     assert!(folder.still_new());
     folder.remove().unwrap();
     assert_eq!(scratch.names(), [""; 0]);
+}
+
+/// Whether the mount shows the folder at `path` as this user's alone, where the mode decides: macOS
+/// ignores the owners of such a volume, and Windows finds no access list.
+fn shown_private(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        println!("the mount gives a folder mode {mode:o}");
+        mode == 0o700
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 /// A folder made for writing there is filled, once a first writing that failed took away what it

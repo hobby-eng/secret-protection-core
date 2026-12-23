@@ -10,6 +10,8 @@ use secret_protection_core::{
     stop_signal,
 };
 
+use crate::support::Started;
+
 /// The roles of this file.
 pub(crate) const ROLES: [&str; 5] = [PIPE, FILE, EMPTY, BYTE_AFTER_A_STOP, END_AFTER_A_STOP];
 const PIPE: &str = "whole-input-pipe";
@@ -19,34 +21,53 @@ const EMPTY: &str = "whole-input-empty";
 const BYTE_AFTER_A_STOP: &str = "whole-input-stop-byte";
 const END_AFTER_A_STOP: &str = "whole-input-stop-end";
 
+/// The signals that [`PIPE`] sends its own threads.
+#[cfg(unix)]
+const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGUSR1, libc::SIGTSTP];
+
 /// What the file holds: longer than the first buffer of [`Secret::read_from`].
 fn found() -> Vec<u8> {
     (0..=250_u8).cycle().take(40 << 10).collect()
 }
 
+/// Starts `role` on `input`, to be waited for step by step.
+fn start(role: &'static str, input: Stdio) -> Started {
+    Started::new(role, &mut command(role, input))
+}
+
 fn command(role: &str, input: Stdio) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command
-        .env(crate::ROLE, role)
-        .stdin(input)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.env(crate::ROLE, role).stdin(input);
     command
 }
 
-/// Starts [`PIPE`] and writes to it, the last of it only once the role has gone through its waits.
+/// Starts [`PIPE`] and writes to it, the last of it only once the role has gone through its waits;
+/// on Unix a second time where a launcher left the signals it needs blocked.
 pub(crate) fn a_stop_ends_a_reading_which_goes_on_after() {
-    let mut child = command(PIPE, Stdio::piped()).spawn().unwrap();
-    let mut input = child.stdin.take().unwrap();
-    input.write_all(b"first").unwrap();
-    let mut waited = [0_u8; 1];
-    let asked = child.stdout.as_mut().unwrap().read_exact(&mut waited);
-    if asked.is_ok() {
-        input.write_all(b"last bytes").unwrap();
+    let ends_well = |mut role: Started| {
+        let mut input = role.input();
+        input.write_all(b"first").unwrap();
+        if role.reaches("each wait ended by a stop") {
+            input.write_all(b"last bytes").unwrap();
+        }
+        drop(input);
+        role.ends("the rest of the input read");
+    };
+    ends_well(start(PIPE, Stdio::piped()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let mut blocked = command(PIPE, Stdio::piped());
+        // SAFETY: between fork and exec the child only changes its signal mask, which may be done
+        // there, by a set on its own stack.
+        unsafe {
+            blocked.pre_exec(|| {
+                crate::terminal::set_mask(libc::SIG_BLOCK, &SIGNALS);
+                Ok(())
+            });
+        }
+        ends_well(Started::new(PIPE, &mut blocked));
     }
-    drop(input);
-    let output = child.wait_with_output().unwrap();
-    crate::support::role_ended(PIPE, output.status, &output.stderr);
 }
 
 /// Starts [`BYTE_AFTER_A_STOP`] and [`END_AFTER_A_STOP`] and sends each its input only once it says
@@ -54,30 +75,34 @@ pub(crate) fn a_stop_ends_a_reading_which_goes_on_after() {
 pub(crate) fn a_stop_comes_before_input_that_came_after_it() {
     for (role, sent) in [(BYTE_AFTER_A_STOP, &b"x"[..]), (END_AFTER_A_STOP, b"")] {
         for _ in 0..3 {
-            let mut child = command(role, Stdio::piped()).spawn().unwrap();
-            let mut input = child.stdin.take().unwrap();
-            let mut recorded = [0_u8; 1];
-            let said = child.stdout.as_mut().unwrap().read_exact(&mut recorded);
-            if said.is_ok() {
+            let mut role = start(role, Stdio::piped());
+            let mut input = role.input();
+            if role.reaches("the stop recorded") {
                 input.write_all(sent).unwrap();
             }
             drop(input);
-            let output = child.wait_with_output().unwrap();
-            crate::support::role_ended(role, output.status, &output.stderr);
+            role.ends("the stop told and the input read after it");
         }
+    }
+}
+
+/// A file removed when dropped, also where a check fails in between.
+struct Removed(std::path::PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
 /// Starts [`FILE`] and [`EMPTY`].
 pub(crate) fn a_file_and_an_empty_input_are_read_to_their_end() {
     let path = std::env::temp_dir().join(format!("spc-whole-input-{}", std::process::id()));
-    std::fs::write(&path, found()).unwrap();
-    let output = command(FILE, std::fs::File::open(&path).unwrap().into()).output();
-    std::fs::remove_file(&path).unwrap();
-    let output = output.unwrap();
-    crate::support::role_ended(FILE, output.status, &output.stderr);
-    let output = command(EMPTY, Stdio::null()).output().unwrap();
-    crate::support::role_ended(EMPTY, output.status, &output.stderr);
+    let file = Removed(path);
+    std::fs::write(&file.0, found()).unwrap();
+    let input = std::fs::File::open(&file.0).unwrap();
+    start(FILE, input.into()).ends("the file read whole");
+    start(EMPTY, Stdio::null()).ends("the empty input read");
 }
 
 pub(crate) fn role(role: &str) {
@@ -126,6 +151,10 @@ fn stopped(input: &mut StandardInput) {
 }
 
 fn pipe() {
+    // Whatever the launcher left blocked: a signal that never comes would end no wait. The threads
+    // started below take this over.
+    #[cfg(unix)]
+    crate::terminal::set_mask(libc::SIG_UNBLOCK, &SIGNALS);
     let mut input = StandardInput::open().unwrap();
     let number = input.channel().unwrap();
     let open = open_channels().unwrap();

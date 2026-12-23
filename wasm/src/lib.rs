@@ -269,23 +269,38 @@ pub extern "C" fn cleared_work(mark: u32) -> u32 {
     with_cleared_stack(move || deep(mark, 10))
 }
 
-/// Work whose result, 256 bytes of `mark`, comes back through `with_cleared_stack` into this frame,
+/// Where the last call of [`cleared_result`] or [`cleared_capture`] held its 256 bytes.
+static PLACE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn placed(held: &[u32; 64]) {
+    let place = std::hint::black_box(std::ptr::from_ref(held)) as u32;
+    PLACE.store(place, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The address `run.mjs` compares the marks it finds with.
+#[unsafe(no_mangle)]
+pub extern "C" fn place() -> u32 {
+    PLACE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Work whose result, 256 bytes of `mark`, comes back through `with_cleared_stack` to [`place`],
 /// the one place where `run.mjs` may find it.
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub extern "C" fn cleared_result(mark: u32) -> u32 {
     let given = with_cleared_stack(move || std::hint::black_box([mark; 64]));
-    std::hint::black_box(&given);
+    placed(&given);
     given[7] & 1
 }
 
-/// Work that captures 256 bytes of `mark` by value, which this frame holds, the one place where
-/// `run.mjs` may find them.
+/// Work that captures 256 bytes of `mark` by value, which this frame holds at [`place`]; the
+/// closure holds the one other copy that `run.mjs` may find.
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub extern "C" fn cleared_capture(mark: u32) -> u32 {
     let mut captured = [mark; 64];
     std::hint::black_box(&mut captured);
+    placed(&captured);
     with_cleared_stack(move || std::hint::black_box(&captured)[7] & 1)
 }
 

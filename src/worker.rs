@@ -812,6 +812,73 @@ mod tests {
         assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
+    /// A channel in memory: the requests to read and the answers written.
+    struct Channel<'a>(&'a [u8], Vec<u8>);
+
+    impl io::Read for Channel<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.0.read(buffer)
+        }
+    }
+
+    impl io::Write for Channel<'_> {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            self.1.extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Every complete request is taken, in turn, and answered in a frame of its own, up to the
+    /// first that is longer than allowed or cut short; the parent takes an answer of the same
+    /// lengths.
+    #[test]
+    fn every_complete_request_is_taken_and_answered() {
+        const MOST: usize = 64;
+        let frame = |bytes: &[u8]| {
+            let length = u32::try_from(bytes.len()).unwrap().to_le_bytes();
+            [&length[..], bytes].concat()
+        };
+        let longest = [7_u8; MOST];
+        let over = frame(&[7; MOST + 1]);
+        let whole = frame(&longest);
+        let cases: [(&[&[u8]], &[u8]); 8] = [
+            (&[], &[]),
+            (&[], &over),
+            (&[], &whole[..MOST]),
+            (&[b""], &[]),
+            (&[&longest], &over),
+            (&[b"a"], &whole[..4]),
+            (&[&longest, b"ab"], &[]),
+            (&[b"ab", &longest], &[1, 0, 0]),
+        ];
+        for (expected, rest) in cases {
+            let mut input: Vec<u8> = expected.iter().flat_map(|bytes| frame(bytes)).collect();
+            input.extend_from_slice(rest);
+            let mut taken: Vec<Vec<u8>> = Vec::new();
+            let mut channel = Channel(&input, Vec::new());
+            requests(&mut channel, MOST, |request| {
+                taken.push(request.to_vec());
+                let mut reply = Secret::with_capacity(request.len() + 1);
+                reply.push(request).unwrap();
+                reply.push(b"!").unwrap();
+                reply
+            });
+            assert_eq!(taken, expected);
+            let answers: Vec<u8> = (expected.iter())
+                .flat_map(|bytes| frame(&[bytes, &b"!"[..]].concat()))
+                .collect();
+            assert_eq!(channel.1, answers);
+            let mut left = &input[..];
+            let answer = read_answer(|buffer| io::Read::read_exact(&mut left, buffer), MOST);
+            let answer = answer.ok().map(|answer| answer.as_bytes().to_vec());
+            assert_eq!(answer.as_deref(), expected.first().copied());
+        }
+    }
+
     /// A roster is a count and as many distinct, nonzero, ascending IDs, or zero for none.
     #[test]
     fn only_complete_ordered_rosters_are_accepted() {

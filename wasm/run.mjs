@@ -33,13 +33,54 @@ for (const [name, expected] of groups) {
 // What a clearing leaves below the caller: the stack is painted, cleared, and searched for any
 // byte that is neither the paint nor zero, such as the address of a frame of the clearing itself,
 // and for paint between the lowest zero and the caller, bytes neither pass wrote. Steps of each
-// size, and work that `with_cleared_stack` clears, whose mark must be gone too. `marks` counts the
-// words of the mark anywhere below the caller.
+// size, and work that `with_cleared_stack` clears, whose mark must be gone too. `marks` are the
+// addresses of the words of the mark, anywhere below the caller.
 const PAINT = 0xa5;
 const PAINTED = 512 * 1024;
 const CLEARED = 128 * 1024;
 const MARK = 0x5ec2e7;
 const exports = instance.exports;
+
+// The addresses from `from` to `to` at which a word of the mark starts, at every byte, as the
+// caller's address is no multiple of 4.
+function marksIn(view, from, to) {
+  const found = [];
+  for (let at = from; at <= to; at += 1) {
+    if (view.getUint32(at, true) === MARK) {
+      found.push(at);
+    }
+  }
+  return found;
+}
+
+// How many of the words at `marks` lie whole in the 64 words from `place` up.
+function heldBy(place, marks) {
+  return marks.filter((at) => at >= place && at + 4 <= place + 256).length;
+}
+
+// What the two tell apart: as many words, in the place and past it.
+{
+  const view = new DataView(new ArrayBuffer(1024));
+  const put = (at) => {
+    for (let word = 0; word < 64; word += 1) {
+      view.setUint32(at + word * 4, MARK, true);
+    }
+    const marks = marksIn(view, 0, 1020);
+    new Uint8Array(view.buffer).fill(0);
+    return [marks.length, heldBy(101, marks)];
+  };
+  for (const [at, held] of [
+    [101, 64],
+    [105, 63],
+    [97, 63],
+    [600, 0],
+  ]) {
+    const [count, within] = put(at);
+    if (count !== 64 || within !== held) {
+      throw new Error(`64 words at ${at}: ${count} found, ${within} in their place`);
+    }
+  }
+}
 
 function leftovers(call) {
   const memory = new Uint8Array(exports.memory.buffer);
@@ -83,12 +124,8 @@ function leftovers(call) {
       break;
     }
   }
-  // At every byte, as the caller's address is no multiple of 4, and up to the end of its 16 bytes.
-  const whole = new DataView(exports.memory.buffer);
-  let marks = 0;
-  for (let at = top - PAINTED; at <= (top | 15) - 3; at += 1) {
-    marks += whole.getUint32(at, true) === MARK ? 1 : 0;
-  }
+  // Up to the end of the caller's 16 bytes.
+  const marks = marksIn(new DataView(exports.memory.buffer), top - PAINTED, (top | 15) - 3);
   return { left, zeros, skipped, gap, depth, marks, result };
 }
 
@@ -123,18 +160,22 @@ if (clean !== clearings.length) {
   process.exitCode = 1;
 }
 
-// The result of cleared work, 64 words of the mark, lies in the caller's frame and nowhere else.
+// The result of cleared work, 64 words of the mark, lies where its caller holds it and nowhere else.
 const { marks, result: given } = leftovers(() => exports.cleared_result(MARK));
-console.log(`a cleared work's result: ${marks} words of it on the stack, 64 its caller's`);
-if (marks !== 64 || given !== (MARK & 1)) {
+const own = heldBy(exports.place(), marks);
+console.log(`a cleared work's result: ${marks.length} words of it on the stack, ${own} its caller's`);
+if (marks.length !== 64 || own !== 64 || given !== (MARK & 1)) {
   process.exitCode = 1;
 }
 
-// What cleared work captures by value, 64 words of the mark, lies in the caller's frame alone: as
-// the array there and in the closure made of it.
+// What cleared work captures by value, 64 words of the mark: once where its caller holds the array,
+// and at most once more, in the closure made of it, whose place the caller does not know.
 const { marks: captured, result: taken } = leftovers(() => exports.cleared_capture(MARK));
-console.log(`a cleared work's captures: ${captured} words of them on the stack`);
-if (captured > 128 || taken !== (MARK & 1)) {
+const array = heldBy(exports.place(), captured);
+console.log(
+  `a cleared work's captures: ${captured.length} words of them on the stack, ${array} its caller's array`,
+);
+if (array !== 64 || captured.length > 128 || taken !== (MARK & 1)) {
   process.exitCode = 1;
 }
 

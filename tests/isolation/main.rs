@@ -79,6 +79,8 @@ fn main() {
         #[cfg(any(unix, windows))]
         Ok(support::FAILING) => support::failing_role(),
         #[cfg(any(unix, windows))]
+        Ok(role) if support::STALLED.contains(&role) => support::stalled_role(role),
+        #[cfg(any(unix, windows))]
         Ok("window") => window::window_role(),
         #[cfg(any(windows, target_os = "macos"))]
         Ok("capture") => capture::capture_role(),
@@ -466,6 +468,16 @@ fn a_role_tells_its_parent() {
             support::a_role_tells_what_it_left_out(start, "idle");
         },
     );
+    run(
+        "a role that stalls is ended, and its check names the step",
+        || {
+            support::a_role_that_stalls_is_ended(|role| {
+                let mut command = Command::new(std::env::current_exe().unwrap());
+                command.env(ROLE, role).stdin(Stdio::null());
+                command
+            });
+        },
+    );
 }
 
 /// Every check, in a process that plays no role.
@@ -728,6 +740,11 @@ fn started_and_terminal_checks() {
     run(
         "a session leader keeps its terminal, and a member of its session gives it up",
         leaving::a_session_leader_keeps_its_terminal_and_a_member_gives_it_up,
+    );
+    #[cfg(unix)]
+    run(
+        "a check asks for no more stack than the system allows",
+        leaving::a_role_asks_no_more_stack_than_the_system_allows,
     );
     #[cfg(not(target_arch = "wasm32"))]
     run(

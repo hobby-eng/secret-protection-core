@@ -2,9 +2,12 @@
 //! could not run. A partially exercised check prints its reason alongside the result.
 #![allow(dead_code, reason = "each test program uses a part of the runner")]
 
-use std::process::ExitStatus;
+use std::io::Read;
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
 
 /// The exit status of a role that cannot make its check on this system.
 pub(crate) const SKIPPED: i32 = 77;
@@ -159,6 +162,154 @@ pub(crate) fn role_ended(role: &str, status: ExitStatus, stderr: &[u8]) {
     }
 }
 
+/// How long a check waits for one step of a role: far longer than any takes on a machine held up,
+/// and far shorter than a whole job of CI.
+const STEP: Duration = Duration::from_secs(120);
+
+/// A role in a process of its own, of which no step is waited for past a limit: the process is
+/// ended and collected then, and the check fails with the name of the step.
+pub(crate) struct Started {
+    role: &'static str,
+    child: Child,
+    /// Each byte of its standard output; the end of the channel is the end of that.
+    said: Receiver<u8>,
+    /// All of its standard error, once that has ended.
+    errors: Receiver<Vec<u8>>,
+    limit: Duration,
+}
+
+impl Started {
+    /// Starts `command`, which plays `role`.
+    pub(crate) fn new(role: &'static str, command: &mut Command) -> Self {
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = child.stdout.take().unwrap();
+        let (say, said) = channel();
+        std::thread::spawn(move || {
+            let mut byte = [0_u8; 1];
+            while output.read_exact(&mut byte).is_ok() {
+                let _ = say.send(byte[0]);
+            }
+        });
+        let mut output = child.stderr.take().unwrap();
+        let (tell, errors) = channel();
+        std::thread::spawn(move || {
+            let mut all = Vec::new();
+            let _ = output.read_to_end(&mut all);
+            let _ = tell.send(all);
+        });
+        Self {
+            role,
+            child,
+            said,
+            errors,
+            limit: STEP,
+        }
+    }
+
+    /// Its standard input, for the check to write to and to close.
+    pub(crate) const fn input(&mut self) -> ChildStdin {
+        self.child.stdin.take().unwrap()
+    }
+
+    /// Waits until the role says with one byte that it has come to `step`; `false` where it ended
+    /// instead, and [`Started::ends`] tells how.
+    pub(crate) fn reaches(&mut self, step: &str) -> bool {
+        match self.said.recv_timeout(self.limit) {
+            Ok(_) => true,
+            Err(RecvTimeoutError::Disconnected) => false,
+            Err(RecvTimeoutError::Timeout) => self.give_up(step),
+        }
+    }
+
+    /// Waits for the role's end, by when `step` is done, and reads how it ended as [`role_ended`].
+    pub(crate) fn ends(mut self, step: &str) {
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > self.limit {
+                self.give_up(step);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let said = self.errors.recv_timeout(self.limit).unwrap();
+        role_ended(self.role, status, &said);
+    }
+
+    fn give_up(&mut self, step: &str) -> ! {
+        let _ = self.child.kill();
+        let status = self.child.wait().unwrap();
+        // A process that the role left may hold its standard error open.
+        let said = (self.errors.recv_timeout(Duration::from_secs(5))).unwrap_or_default();
+        panic!(
+            "{}: {step}: not within {:?}, and ended: {status} {}",
+            self.role,
+            self.limit,
+            String::from_utf8_lossy(&said)
+        );
+    }
+}
+
+/// A check that fails in between leaves no process behind.
+impl Drop for Started {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The role that never says that it is ready, and the one that says so and never ends.
+pub(crate) const STALLED: [&str; 2] = ["never-ready", "never-ends"];
+
+/// The [`STALLED`] roles, which end by themselves only long after their check gave them up.
+pub(crate) fn stalled_role(role: &str) {
+    use std::io::Write;
+    if role == STALLED[1] {
+        std::io::stdout().write_all(b".").unwrap();
+        std::io::stdout().flush().unwrap();
+    }
+    std::thread::sleep(STEP);
+}
+
+/// A role that does not come to a step, or does not end, fails its check within the limit, with the
+/// step's name, and is gone by then. `command` gives what starts a role.
+pub(crate) fn a_role_that_stalls_is_ended(command: fn(&str) -> Command) {
+    let fails = |mut started: Started, wait: fn(Started)| {
+        started.limit = Duration::from_millis(300);
+        let number = started.child.id();
+        let start = Instant::now();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wait(started)));
+        assert!(start.elapsed() < STEP / 2);
+        // Collected too: a process that ended and is not collected still takes signal 0.
+        #[cfg(unix)]
+        {
+            let number = libc::pid_t::try_from(number).unwrap();
+            // SAFETY: kill takes numbers; signal 0 only asks for the process.
+            assert_eq!(unsafe { libc::kill(number, 0) }, -1);
+        }
+        #[cfg(not(unix))]
+        let _ = number;
+        *failed.unwrap_err().downcast::<String>().unwrap()
+    };
+    let start = |role| Started::new(role, &mut command(role));
+    let said = fails(start(STALLED[0]), |mut started| {
+        started.reaches("the readiness");
+    });
+    assert!(
+        said.contains("never-ready: the readiness: not within"),
+        "{said}"
+    );
+    let mut ready = start(STALLED[1]);
+    assert!(ready.reaches("the readiness"));
+    let said = fails(ready, |started| started.ends("the end"));
+    assert!(said.contains("never-ends: the end: not within"), "{said}");
+}
+
 /// The role that leaves parts of its check out, and the one that fails: with
 /// [`a_role_tells_what_it_left_out`].
 pub(crate) const PART_LEFT_OUT: &str = "part-left-out";
@@ -231,7 +382,7 @@ pub(crate) fn first_user_namespace() -> bool {
 }
 
 /// Whether the process is in the first user namespace now; `None` where /proc does not tell.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn in_first_user_namespace() -> Option<bool> {
     let link = std::fs::read_link("/proc/self/ns/user").ok()?;
     Some(link.as_os_str() == "user:[4026531837]")

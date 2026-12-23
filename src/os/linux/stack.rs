@@ -467,24 +467,57 @@ mod tests {
             gap: start,
             limited: 0,
         };
-        // The end: the kernel's rule; apart from it, a page under the lowest page reached, for a
-        // step of a page or less.
-        let rule = start.max(
-            stack_limit()
-                .flatten()
-                .map_or(0, |limit| limited_by(top, Some(limit), page)),
-        );
-        let floor = StackEnd {
-            end: rule,
-            reached: start + 5 * page,
-        };
+        // Without a limit, with one that ends in the hole and with one above it: the end, and, for
+        // a step of a page or less, a page under the lowest page reached that the limit allows.
+        let ends = [(None, 0, 5), (Some(1096), 4, 5), (Some(600), 500, 499)];
+        let ends = ends.into_iter().all(|(limit, end, lowest)| {
+            let limit = limit.map(|limit: usize| limit * page);
+            stack.end_with(here, 1024, Some(limit), page, reached)
+                == StackEnd {
+                    end: start + end * page,
+                    reached: start + lowest * page,
+                }
+        });
         reached(start, here, page) == Some(start + 6 * page)
             && reached(start + 3 * page, here, page) == Some(start + 6 * page)
             && reached(start + 8 * page, here, page) == Some(start + 8 * page)
             && stack.holds(start + 7 * page)
             && !stack.holds(start + 4 * page)
             && !stack.holds(start + page)
-            && stack.end(here, 1024) == floor
+            && ends
+    }
+
+    /// The same mapping with pages of each size Linux has on the crate's targets, under the usual
+    /// limit of 8 MiB and without one: counted in pages from the mapping's start, both the end and
+    /// the page under the lowest one reached follow the limit.
+    #[test]
+    fn the_end_and_what_was_reached_follow_the_limit_at_every_page_size() {
+        for (page, limit, end, lowest) in [
+            (4 << 10, Some(8 << 20), 0, 5),
+            (16 << 10, Some(8 << 20), 588, 587),
+            (64 << 10, Some(8 << 20), 972, 971),
+            (4 << 10, None, 0, 5),
+            (16 << 10, None, 0, 5),
+            (64 << 10, None, 0, 5),
+        ] {
+            let start = 0x1000_0000;
+            let top = start + 1100 * page;
+            let stack = Stack::First {
+                top,
+                bottom: start + 8 * page,
+                gap: start,
+                limited: 0,
+            };
+            let mapped_from = start + 6 * page;
+            let found = stack.end_with(top - page + 100, 1024, Some(limit), page, |end, _, _| {
+                Some(end.max(mapped_from))
+            });
+            let expected = StackEnd {
+                end: start + end * page,
+                reached: start + lowest * page,
+            };
+            assert_eq!(found, expected, "{page} {limit:?}");
+        }
     }
 
     /// Where the lookup fails and no stack is known, a clearing writes nothing.

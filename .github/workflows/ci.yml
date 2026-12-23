@@ -147,10 +147,14 @@ jobs:
           truncate --size=64M "$RUNNER_TEMP/fat.img"
           mkfs.vfat -F 32 "$RUNNER_TEMP/fat.img"
           mkdir "$RUNNER_TEMP/fat"
-          sudo mount -o loop,uid="$(id -u)",gid="$(id -g)" "$RUNNER_TEMP/fat.img" "$RUNNER_TEMP/fat"
-          SECRET_PROTECTION_CORE_OPEN_VOLUME="$RUNNER_TEMP/fat" \
-            cargo test --locked --test open_volume -- --ignored --nocapture
-          sudo umount "$RUNNER_TEMP/fat"
+          # The mask decides what mode the volume shows, for others' eyes or for the user's alone.
+          for mask in 0022 0077; do
+            sudo mount -o loop,uid="$(id -u)",gid="$(id -g)",umask="$mask" \
+              "$RUNNER_TEMP/fat.img" "$RUNNER_TEMP/fat"
+            SECRET_PROTECTION_CORE_OPEN_VOLUME="$RUNNER_TEMP/fat" \
+              cargo test --locked --test open_volume -- --ignored --nocapture
+            sudo umount "$RUNNER_TEMP/fat"
+          done
       # Last, as it changes the runner: while Yama lets any process of the user attach, no worker
       # may start.
       - name: Run the worker tests with Yama's ptrace_scope at 0

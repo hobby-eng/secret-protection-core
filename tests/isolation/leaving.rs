@@ -101,13 +101,66 @@ fn controlling_terminal_opens() -> bool {
 #[cfg(unix)]
 const MAIN_STACK: usize = 32 << 20;
 
+/// The stack limit of a role that starts under the hard limit `hard`: [`MAIN_STACK`], or all that
+/// a lower hard limit allows.
+#[cfg(unix)]
+fn main_stack_under(hard: libc::rlim_t) -> libc::rlim_t {
+    hard.min(MAIN_STACK as libc::rlim_t)
+}
+
+/// Whether a main stack that may grow to `limit` bytes holds work `deep` bytes down, with 1 MiB for
+/// what is above it.
+#[cfg(unix)]
+const fn has_room(limit: usize, deep: usize) -> bool {
+    limit >= deep + (1 << 20)
+}
+
+/// Ends the role where the main stack may not grow far enough for work `deep` bytes down.
+#[cfg(unix)]
+fn need_room(deep: usize) {
+    let limit = stack_limit();
+    if !has_room(limit, deep) {
+        crate::support::skip_role(&format!(
+            "the hard stack limit leaves the main stack {limit} bytes, too few for work {deep} \
+             bytes down"
+        ));
+    }
+}
+
+/// What a role starts with, and which it can make its check with, under a hard limit lower than the
+/// roles ask for, the usual ones and none.
+#[cfg(unix)]
+pub(crate) fn a_role_asks_no_more_stack_than_the_system_allows() {
+    const MIB: usize = 1 << 20;
+    for (hard, stack, clears, marks) in [
+        (2 * MIB, 2 * MIB, false, false),
+        (4 * MIB, 4 * MIB, true, false),
+        (8 * MIB, 8 * MIB, true, true),
+        (32 * MIB, 32 * MIB, true, true),
+        (64 * MIB, 32 * MIB, true, true),
+    ] {
+        let given = main_stack_under(hard as libc::rlim_t);
+        assert_eq!(given, stack as libc::rlim_t, "{hard}");
+        let room = |deep| has_room(usize::try_from(given).unwrap(), deep);
+        assert_eq!((room(CLEARED), room(MARKED)), (clears, marks), "{hard}");
+    }
+    let given = main_stack_under(libc::RLIM_INFINITY);
+    assert_eq!(given, MAIN_STACK as libc::rlim_t);
+}
+
+/// How far down the `deep-clearing` role works at least, and the `stack-marks` role at most.
+#[cfg(unix)]
+const CLEARED: usize = 3 << 20;
+#[cfg(unix)]
+const MARKED: usize = 7 << 20;
+
 /// Starts the `deep-clearing` role, on Unix with a main-thread stack of [`MAIN_STACK`].
 pub(crate) fn a_clearing_of_the_main_stack_stops_above_its_end() {
     role_ends_well("deep-clearing", with_main_stack);
 }
 
-/// Gives the process that `command` starts a main-thread stack of [`MAIN_STACK`] on Unix, where
-/// the hard limit allows it.
+/// Gives the process that `command` starts a main-thread stack of [`MAIN_STACK`] on Unix, or as
+/// much as a lower hard limit allows.
 fn with_main_stack(command: &mut Command) {
     #[cfg(unix)]
     {
@@ -121,11 +174,8 @@ fn with_main_stack(command: &mut Command) {
                     rlim_max: 0,
                 };
                 libc::getrlimit(libc::RLIMIT_STACK, &mut limit);
-                let wanted = MAIN_STACK as libc::rlim_t;
-                if limit.rlim_max == libc::RLIM_INFINITY || limit.rlim_max >= wanted {
-                    limit.rlim_cur = wanted;
-                    libc::setrlimit(libc::RLIMIT_STACK, &limit);
-                }
+                limit.rlim_cur = main_stack_under(limit.rlim_max);
+                libc::setrlimit(libc::RLIMIT_STACK, &limit);
                 Ok(())
             });
         }
@@ -140,6 +190,8 @@ fn with_main_stack(command: &mut Command) {
 /// the stack 1 MiB short of its limit it reaches that far. Elsewhere it is cut short above the
 /// stack's end. AddressSanitizer's larger frames clear less: that build leaves the role out.
 pub(crate) fn deep_clearing_role() {
+    #[cfg(unix)]
+    need_room(CLEARED);
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let _isolation = protect::Isolation::enter();
@@ -220,6 +272,7 @@ pub(crate) fn a_clearing_of_the_main_stack_leaves_none_of_its_work() {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn stack_marks_role() {
     use protect::{CLEARED_STACK_BYTES, CLEARING_CUSHION_BYTES, STACK_END_MARGIN_BYTES};
+    need_room(MARKED);
     let anchor = 0_u8;
     let top = std::hint::black_box(&raw const anchor).addr();
     deepen(4 << 20, MARK);
@@ -273,7 +326,7 @@ pub(crate) fn stack_marks_role() {
         assert_eq!(done, !MARK);
         no_marks_below(here, "2 KiB of work at the deepest point, steps of 8 KiB");
     });
-    at_depth(7 << 20, &|| {
+    at_depth(MARKED, &|| {
         let anchor = 0_u8;
         let top = std::hint::black_box(&raw const anchor).addr();
         let raw = marked::<{ 2 << 10 }>();

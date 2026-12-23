@@ -684,29 +684,66 @@ mod launch_tests {
         Ok(())
     }
 
+    /// Whether the abandoned child was collected within `limit`: only the word of its waiter that
+    /// it was, neither a wait that failed nor none that ended.
+    fn collected(exited: &mpsc::Receiver<bool>, limit: std::time::Duration) -> Result<(), String> {
+        match exited.recv_timeout(limit) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("the wait for the abandoned child failed".to_owned()),
+            Err(error) => Err(format!("the abandoned child was not ended: {error}")),
+        }
+    }
+
+    #[test]
+    fn only_a_child_that_was_waited_for_counts_as_collected() {
+        let limit = std::time::Duration::from_millis(20);
+        let (done, exited) = mpsc::sync_channel(1);
+        done.send(true).unwrap();
+        assert_eq!(collected(&exited, limit), Ok(()));
+        done.send(false).unwrap();
+        assert!(collected(&exited, limit).is_err_and(|said| said.contains("failed")));
+        assert!(collected(&exited, limit).is_err_and(|said| said.contains("not ended")));
+        drop(done);
+        assert!(collected(&exited, limit).is_err());
+    }
+
     /// A child whose start gave up before the launch returned is ended where a stable handle
-    /// allows, and collected; without one it ends when its input closes.
+    /// allows, and collected, by that handle and by its number alone; without a handle it ends when
+    /// its input closes.
     #[test]
     fn an_abandoned_launch_is_ended_and_collected() -> io::Result<()> {
-        let (input, writer) = io::pipe()?;
-        let (reader, output) = io::pipe()?;
-        let streams = [above_streams(input.into())?, above_streams(output.into())?];
-        // cat waits on its input, which `writer` keeps open.
-        let child = spawn(c"/bin/cat", &[], &streams, None, false, None);
-        drop(streams);
-        let stable = matches!(child, Ok(Child::Descriptor(_)));
-        let mut writer = Some(writer);
-        if !stable {
-            writer = None;
+        for private in [false, true] {
+            let (input, writer) = io::pipe()?;
+            let (reader, output) = io::pipe()?;
+            let streams = [above_streams(input.into())?, above_streams(output.into())?];
+            // cat waits on its input, which `writer` keeps open.
+            let child = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        if private {
+                            private_close_on_exec()?;
+                        }
+                        spawn(c"/bin/cat", &[], &streams, None, private, None)
+                    })
+                    .join()
+                    .map_err(|_| io::Error::other("the launcher failed"))
+            })?;
+            drop(streams);
+            let stable = matches!(child, Ok(Child::Descriptor(_)));
+            assert!(!(private && stable), "a private launch gives a number");
+            let mut writer = Some(writer);
+            if !stable {
+                writer = None;
+            }
+            let (ready, started) = mpsc::sync_channel(0);
+            drop(started);
+            let (done, exited) = mpsc::sync_channel(1);
+            let launcher = std::thread::spawn(move || deliver(child, &ready, &done));
+            let ended = collected(&exited, std::time::Duration::from_secs(10));
+            assert_eq!(ended, Ok(()), "private {private}, by a handle {stable}");
+            launcher.join().unwrap();
+            drop((writer, reader));
         }
-        let (ready, started) = mpsc::sync_channel(0);
-        drop(started);
-        let (done, exited) = mpsc::sync_channel(1);
-        let launcher = std::thread::spawn(move || deliver(child, &ready, &done));
-        let collected = exited.recv_timeout(std::time::Duration::from_secs(10));
-        assert!(collected.is_ok(), "the abandoned child was not ended");
-        launcher.join().unwrap();
-        drop((writer, reader));
         Ok(())
     }
 }

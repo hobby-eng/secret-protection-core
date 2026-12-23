@@ -124,6 +124,9 @@ fn waits_when_asked() {
 /// The variable that runs [`a_limit_too_low_asks_for_no_lock`] in a process of its own.
 const LOW_LIMIT: &str = "SPC_TEST_LOW_LOCK_LIMIT";
 
+/// How a line begins that tells of a check left out on this system.
+const NOT_CHECKED: &str = "not checked here:";
+
 /// Runs the ignored test `name` of this module alone in a process of its own, as the lock limit
 /// it lowers is the whole process's.
 fn alone(name: &str) {
@@ -139,11 +142,17 @@ fn alone(name: &str) {
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && said.contains("1 passed"),
-        "{said}{}",
-        String::from_utf8_lossy(&output.stderr)
+        "{said}{errors}"
     );
+    #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
+    for left_out in said.lines().chain(errors.lines()) {
+        if left_out.contains(NOT_CHECKED) {
+            eprintln!("{left_out}");
+        }
+    }
 }
 
 #[test]
@@ -187,7 +196,8 @@ fn a_limit_too_low_asks_for_no_lock() {
     }
 }
 
-/// Under a lock limit of nothing the kernel refuses the lock of a work area of a page.
+/// Under a lock limit of nothing the kernel refuses the lock of a work area of a page, but where no
+/// limit holds what the thread locks, as root's in the first user namespace: there it is locked.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 #[ignore = "run in a process of its own by the check above"]
@@ -197,5 +207,9 @@ fn the_kernel_refuses_a_work_area_under_a_limit_of_nothing() {
     }
     no_lock_limit();
     let area = super::Pages::work_area(super::page_size()).unwrap();
-    assert!(!area.locked);
+    match crate::memory::lock_limit_lifted() {
+        Some(lifted) => assert_eq!(area.locked, lifted),
+        #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
+        None => eprintln!("{NOT_CHECKED} /proc does not tell whether a limit holds the lock"),
+    }
 }
