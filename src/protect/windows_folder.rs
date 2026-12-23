@@ -48,10 +48,12 @@ impl WritableFolder {
         self.folder.is_private()
     }
 
-    /// Whether its path still leads to the folder held, it is empty and, where it was made
-    /// private, its access list and low label read back as made, as isolation requires of each
-    /// folder before it grants it: ask it of each where [`super::Protection::FolderWrites`] is not
-    /// confirmed, to tell which. An answer of this moment.
+    /// Whether its path still leads to the folder held, it is empty and, where it was made private,
+    /// its access list and low label read back as made, as isolation requires of each folder before
+    /// it grants it: ask it of each where [`super::Protection::FolderWrites`] is not confirmed, and
+    /// [`WritableFolder::is_private`] too, which is false of every folder on a drive without access
+    /// lists, a new one as well. Where both are true of all, it was the process, whose
+    /// [`super::Protection::LowIntegrity`] tells (docs/API.md). An answer of this moment.
     pub fn still_new(&self) -> bool {
         self.folder.still_new()
     }

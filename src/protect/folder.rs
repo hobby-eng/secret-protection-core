@@ -145,7 +145,8 @@ impl WritableFolder {
 
     /// Whether its path still leads to the folder held and it is empty, as isolation requires of
     /// each folder before it grants it: ask it of each where [`super::Protection::FolderWrites`]
-    /// was refused, to tell which. An answer of this moment.
+    /// was refused. Where all are, it was the process: isolated before, or with no Landlock layer
+    /// or sandbox (docs/API.md). An answer of this moment.
     pub fn still_new(&self) -> bool {
         self.at_its_path().unwrap_or(false) && empty(self.descriptor.as_raw_fd()).unwrap_or(false)
     }
@@ -169,8 +170,11 @@ impl WritableFolder {
     /// where something of it stays: a removal failed, something else lies at its name, or a folder
     /// it made holds what is not its own. The path is looked at before and after: where it no
     /// longer leads to the folder, `Replaced`, and nothing of what the writer made stays. Filled
-    /// once, it is `Taken`. [`crate::remove_left`] does not know of it.
-    /// A panic goes on to the caller, which hears nothing of what stayed.
+    /// once, it is `Taken`. [`crate::remove_left`] does not know of it, but for one file: before
+    /// the writer runs, an empty file made in the folder and removed shows what the volume keeps,
+    /// and where that one cannot be removed `LeftCopy` names it instead of the folder and
+    /// `remove_left` tries again. Isolation grants no folder it lies in. A panic goes on to the
+    /// caller, which hears nothing of what stayed.
     pub fn fill<T>(
         &mut self,
         write: impl FnOnce(&StagedFolder) -> io::Result<T>,
