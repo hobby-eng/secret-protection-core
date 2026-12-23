@@ -80,7 +80,7 @@ impl fmt::Display for StrictError {
         match self {
             Self::NotGuaranteed(guarantee) => write!(
                 f,
-                "strict work was refused a buffer that is not {guarantee:?}"
+                "strict work was refused: its stack or a buffer is not {guarantee:?}"
             ),
             Self::Stack(error) => write!(f, "strict work got no protected stack: {error}"),
         }

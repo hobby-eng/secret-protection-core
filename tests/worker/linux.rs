@@ -203,7 +203,7 @@ pub(super) fn without_setsid() {
     refuse(&[(libc::SYS_setsid, libc::SECCOMP_RET_KILL_PROCESS)]);
     let error = Worker::start(Options::new(), &[]).unwrap_err();
     let said = error.to_string();
-    assert!(said.starts_with("the worker did not start"), "{said}");
+    assert!(said.starts_with("the start of the worker failed"), "{said}");
     let WorkerError::Start(cause) = error else {
         panic!("{error:?}");
     };

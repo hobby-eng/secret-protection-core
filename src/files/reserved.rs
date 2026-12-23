@@ -57,7 +57,8 @@ impl ReservedFile {
     }
 
     /// The number under which [`crate::open_channels`] lists the file held open, to name among the
-    /// expected channels of [`crate::OpenChannels::only`]: a descriptor, or on Windows a handle.
+    /// expected channels of [`crate::OpenChannels::only`]: a descriptor, or on Windows a handle, for
+    /// [`crate::OpenChannels::only_since`].
     pub fn channel(&self) -> Option<i32> {
         crate::os::number_of(&self.file)
     }
@@ -68,7 +69,8 @@ impl ReservedFile {
     /// file held open keeps its name in place. After any failure, a stop signal that came meanwhile
     /// (`Stopped`) and a panic of `write` too, the file is empty again and can be filled once more;
     /// `LeftCopy` where it could not be emptied, which [`crate::remove_left`] does not try again.
-    /// Filled once, it is `Taken`.
+    /// A panic goes on to the caller, which hears nothing of an emptying that failed. Filled once,
+    /// it is `Taken`.
     pub fn fill(
         &mut self,
         write: impl FnOnce(&mut File) -> io::Result<()>,

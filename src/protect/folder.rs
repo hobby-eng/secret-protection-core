@@ -170,6 +170,7 @@ impl WritableFolder {
     /// it made holds what is not its own. The path is looked at before and after: where it no
     /// longer leads to the folder, `Replaced`, and nothing of what the writer made stays. Filled
     /// once, it is `Taken`. [`crate::remove_left`] does not know of it.
+    /// A panic goes on to the caller, which hears nothing of what stayed.
     pub fn fill<T>(
         &mut self,
         write: impl FnOnce(&StagedFolder) -> io::Result<T>,

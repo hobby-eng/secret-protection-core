@@ -79,7 +79,7 @@ pub enum WorkerError {
 impl fmt::Display for WorkerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Start(error) => write!(f, "the worker did not start: {error}"),
+            Self::Start(error) => write!(f, "the start of the worker failed: {error}"),
             Self::Unclean => f.write_str("the worker's start was not clean"),
             Self::Missing(missing) => write!(f, "the worker is not isolated enough: {missing}"),
         }
@@ -341,11 +341,12 @@ impl Worker {
     }
 
     /// The numbers under which [`crate::open_channels`] lists what this process holds of the
-    /// worker, sorted: the two ends of its channel, and what stands for its process, a handle on
-    /// Windows and a descriptor on Linux with glibc 2.39 or later. They are for
-    /// [`crate::OpenChannels::only`], also while a call waits for the worker. Once the worker was
-    /// given up ([`Worker::given_up`]) its channel is closed, and the process's is left until this
-    /// value is dropped.
+    /// worker, sorted: the two ends of its channel, and what stands for its process where the
+    /// system gave something, a handle on Windows always, a descriptor on Linux where glibc 2.39 or
+    /// later could start the worker with one. They are for [`crate::OpenChannels::only`], on
+    /// Windows [`crate::OpenChannels::only_since`], also while a call waits for the worker. Once
+    /// the worker was given up ([`Worker::given_up`]) its channel is closed, and the process's is
+    /// left until this value is dropped.
     pub fn channels(&self) -> Vec<i32> {
         self.process.channels()
     }
@@ -683,13 +684,13 @@ pub(crate) fn windows_channel(terminal: bool, rest: Option<&str>) -> bool {
             .is_some_and(|(name, nonce)| pipe(name) && hex(nonce, 32))
 }
 
-/// Handles worker requests of at most `most` bytes with `answer`. Call this at the beginning
-/// of `main`, before starting other threads. A recognized worker applies isolation and sends
-/// its report before taking requests. Unix checks descriptors still open above standard error,
-/// and Linux that the worker has no other thread.
-/// Windows does not enumerate handles the worker has opened. Returns true after handling a
-/// worker setting, including a failed worker startup, and false outside worker mode or on a
-/// later invocation after the worker role was claimed.
+/// Handles worker requests of at most `most` bytes with `answer`. Call this first in `main`, before
+/// [`crate::close_inherited`], [`crate::restart_without_swap`] and any other thread. A recognized
+/// worker applies isolation and sends its report before taking requests. Unix checks descriptors
+/// still open above standard error, and Linux that the worker has no other thread. Windows does not
+/// enumerate handles the worker has opened. Returns true after handling a worker setting, including
+/// a failed worker startup, and false outside worker mode or on a later invocation after the worker
+/// role was claimed.
 pub fn serve(most: usize, answer: impl FnMut(&[u8]) -> Secret) -> bool {
     static SERVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let text = std::env::var(WORKER).unwrap_or_default();

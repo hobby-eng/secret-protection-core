@@ -130,7 +130,8 @@ impl PrivateScreen {
     }
 
     /// The number under which [`crate::open_channels`] lists what this screen writes through, for a
-    /// program that checks its channels while the screen is up ([`crate::OpenChannels::only`]): a
+    /// program that checks its channels while the screen is up ([`crate::OpenChannels::only`], on
+    /// Windows [`crate::OpenChannels::only_since`]): a
     /// descriptor, or on Windows a handle, of the screen's own, beside the one
     /// [`PrivateScreen::prepare`] opened. It stays the same through isolation. `None` once the
     /// screen is no longer up.

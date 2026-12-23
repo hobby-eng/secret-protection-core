@@ -18,18 +18,20 @@ use std::path::PathBuf;
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwapError {
-    /// Swap is checked on Linux, Android, macOS and Windows only.
+    /// Swap is checked on Linux, Android, macOS and Windows only, hibernation on the same but
+    /// Android.
     Unsupported,
     /// What the system says of its swap, /proc/swaps, the state macOS reports or the registry's
-    /// settings on Windows, could not be read or has another form, so nothing is known.
+    /// settings on Windows, or of its hibernation, could not be read or has another form, so
+    /// nothing is known.
     Unreadable,
 }
 
 impl std::fmt::Display for SwapError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Unsupported => "swap is not checked on this system",
-            Self::Unreadable => "what the system says of its swap could not be read",
+            Self::Unsupported => "swap or hibernation is not checked on this system",
+            Self::Unreadable => "what the system says of its swap or hibernation could not be read",
         })
     }
 }
@@ -43,8 +45,9 @@ pub enum SwapState {
     /// There is no swap: nothing listed in /proc/swaps, a macOS that says it has none, a Windows
     /// without a page file. An administrator may still turn some on.
     Off,
-    /// There is swap, and all of it is encrypted or stays in memory, as zram without a backing
-    /// device does.
+    /// No swap is unencrypted: what there is, is encrypted or stays in memory, as zram without a
+    /// backing device does. On Windows also where the list of page files could not be read and
+    /// the setting that encrypts them holds: there may be none.
     Safe,
     /// These swap areas may write the memory to a disk unencrypted, named as
     /// [`unencrypted_swap`] names them.
@@ -237,8 +240,9 @@ pub enum NoSwap {
 /// told `--expand-environment=no`, an option of version 254 on: a first scope runs `/bin/echo $$`
 /// with the option, and where that answers `$$` the restart passes it too; where systemd-run does
 /// not know it, a scope without it must answer `$$`, as before version 254. Where neither does, the
-/// program goes on as it is (`NoScope`), as it does where no scope starts. Call it first in
-/// `main`: the process is replaced, and what it held or had not written out goes. It is started
+/// program goes on as it is (`NoScope`), as it does where no scope starts. Call it at the start of
+/// `main`, after [`crate::serve`] and [`crate::close_inherited`] where the program uses them: the
+/// process is replaced, and what it held or had not written out goes. It is started
 /// again by its path, where the file there is the one running, by device and inode: a file put
 /// there since that check, as an update does, starts instead, with the same arguments, which reach
 /// it unchanged and are kept out of the scope's description, which systemd writes to the journal.

@@ -98,7 +98,7 @@ impl OpenChannels {
         if clean { Ok(()) } else { Err(unexpected) }
     }
 
-    /// As [`OpenChannels::only`], for what came since `start`, an inventory taken first in `main`:
+    /// As [`OpenChannels::only`], for what came since `start`, an inventory taken early in `main`:
     /// what `start` lists and is listed here the same, a descriptor with its number, kind and
     /// right to write, a mapping with its place, length and name, is left out. For Windows, which
     /// opens handles and shares memory in a process before `main`.
@@ -210,15 +210,16 @@ impl std::error::Error for InheritedError {}
 
 /// Closes the descriptors from 3 on that the program was started with, but those `keep` keeps,
 /// so that one a launcher leaked carries no writes past isolation; on Windows the handles the
-/// process inherited, but the standard ones. The table is read back after;
-/// the descriptors kept come back sorted, for [`OpenChannels::only`], open and owned by nothing.
+/// process inherited, but the standard ones. The table is read back after; the descriptors kept
+/// come back sorted, as [`open_channels`] lists them, open and owned by nothing.
 ///
 /// # Safety
 ///
-/// Nothing in the process may own, borrow or be about to open a descriptor from 3 on: call it
-/// first in `main`, before any thread starts or anything opens a file, a socket or a pipe. On
-/// Windows nothing may own an inherited handle but the standard ones, and the program must not
-/// have made an inheritable handle of its own yet.
+/// Nothing in the process may own, borrow or be about to open a descriptor from 3 on: call it at
+/// the start of `main`, after [`crate::serve`] where the program starts workers and before
+/// [`crate::restart_without_swap`], any thread and anything that opens a file, a socket or a
+/// pipe. On Windows nothing may own an inherited handle but the standard ones, and the program
+/// must not have made an inheritable handle of its own yet.
 #[expect(
     unsafe_code,
     reason = "an unsafe function: its caller vouches that nothing owns the descriptors it closes"

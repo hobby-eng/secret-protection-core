@@ -36,7 +36,7 @@ impl WritableFolder {
     }
 
     /// The number under which [`crate::open_channels`] lists the handle that holds the folder, to
-    /// name among the expected channels of [`crate::OpenChannels::only`].
+    /// name among the expected channels of [`crate::OpenChannels::only_since`].
     pub fn channel(&self) -> Option<i32> {
         crate::os::number_of(self.folder.handle())
     }
@@ -69,6 +69,7 @@ impl WritableFolder {
     /// lies at its name, or a folder it made holds what is not its own. The folder is held
     /// meanwhile so that no one can move or remove it; where its path does not lead to it at the
     /// start, `Replaced`. Filled once, it is `Taken`. [`crate::remove_left`] does not know of it.
+    /// A panic goes on to the caller, which hears nothing of what stayed.
     pub fn fill<T>(
         &mut self,
         write: impl FnOnce(&StagedFolder) -> io::Result<T>,
