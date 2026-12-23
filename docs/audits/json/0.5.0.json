@@ -35430,6 +35430,2521 @@
           "conclusion": "success"
         }
       ]
+    },
+    {
+      "schemaVersion": 1,
+      "auditId": "AUD-075",
+      "auditNumber": 75,
+      "date": "2026-12-23",
+      "title": "Release audit of 0.5.0 before its first release is replaced: all sources, documents, targets and the package",
+      "reviewer": {
+        "name": "Claude",
+        "model": "claude-opus-5-6",
+        "reasoningEffort": null
+      },
+      "scope": {
+        "summary": "Release audit of 0.5.0 before its first release is replaced: all sources, documents, targets and the package",
+        "method": "Guide V2, sections 1 to 17, on the clean commit. Five independent readers took a slice each and read every file of it: portable code, fuzz targets and the WebAssembly bench; Unix, Linux and Apple code; Windows code; the API guide with the rustdoc; the other documents, the tests, the workflows and the manifests. Beside them ran the test, lint, sanitizer, fuzz and supply-chain scripts of the harness, and the CI of the same commit. What changed since the released `af9e0ff` was read a second time. Each finding was checked against the code again before it was written down, and run again on Linux where it can show there.",
+        "releaseDecision": "FAIL at the candidate phase. Four Medium findings hold the release until they are fixed, and the AddressSanitizer command that a release audit has to run fails on one check (BLD001). 34 findings: 4 Medium, 30 Low; BLD001 is the only Low that holds the release. No memory protection is weaker than its text says. Where a secret can stay in sight or reach another program (SEC001, SEC002, SEC004), the program itself has to bring it about. The rehearsal of release.yml is due on the release commit. No tag, publication or independent human certification is implied."
+      },
+      "snapshot": {
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+        "workingTree": "clean at the start",
+        "tree": "656c79f1d3e0f5b33545d80f3e9c8f275ea094de",
+        "branch": "main"
+      },
+      "verdict": "FAIL",
+      "auditKind": "release",
+      "releasePhase": "candidate",
+      "procedureHashes": {
+        "AUDIT_STANDARD.md": "0606a61d09f4470cf7d0b1f013ce9d201c40023e3e744aa77f5a59a2fc9aef62",
+        "AUDIT_TEMPLATE.md": "138f95882e06a90355186a5e96b737d66f6639030232ce0df16cf9e3620d3fe0",
+        "FULL_AUDIT_GUIDE_V2.md": "5b91daaecf1ff57904fa4660b7a92a0284ee582e638f6e54f815ebd3f8bf876c",
+        "audit-report-rust.schema.json": "9a3c9114d1d4a2aa0eedb874b73186e583de898d712dcdb009b328287f7c3600",
+        "audit-report.schema.json": "49360df3a7e8e39657e10270f76f47bee5a1801f8e76941536415f35c0376fe5",
+        "audit-version.schema.json": "da21b88a7fba5e9fb51343eda61b2c33c42a123166d4a72f857f07cfe5212290",
+        "docs/audits/TARGETS.md": "cef41f5b7a57610c3506c1712e62dc811abc308edecbc73e45d32e1b8a88bf5e"
+      },
+      "targetMatrix": [
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "debug, optimized stack and register checks",
+          "features": "default",
+          "environment": "checks, image ubuntu-24.04 20261129.29.1",
+          "required": true,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "checks",
+          "checks": "Library 294, description 3, documentation 5, NFKD 6, stack and registers 33 optimized, volumes 6 on FAT32; 579 ok lines, 443 distinct. No failed check. Left out and said so: the user mapped only inside a namespace, a second PID namespace, the hold in logind's list, parts of the lock limits.",
+          "evidence": "GitHub Actions run 51204397411, job 158155133956; clippy-x86_64-unknown-linux-gnu"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-unknown-linux-gnu",
+          "profile": "debug, optimized stack and register checks",
+          "features": "default",
+          "environment": "native (ubuntu-24.04-arm), image ubuntu-24.04-arm 20261213.212.1",
+          "required": true,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (ubuntu-24.04-arm)",
+          "checks": "Library 292, optimized 31; 458 ok lines, 426 distinct. No failed check. Left out and said so: as on x86-64.",
+          "evidence": "GitHub Actions run 51204397411, job 158155133951; clippy-aarch64-unknown-linux-gnu"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "i686-unknown-linux-gnu",
+          "profile": "debug, optimized stack and register checks",
+          "features": "default",
+          "environment": "linux-32, image ubuntu-24.04 20261129.29.1",
+          "required": false,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "linux-32",
+          "checks": "Library 294, optimized 32; 422 ok lines, 389 distinct. No failed check. Left out and said so: secret memory, which this kernel does not give it.",
+          "evidence": "GitHub Actions run 51204397411, job 158155133856; clippy-i686-unknown-linux-gnu"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "armv5te-unknown-linux-gnueabi",
+          "profile": "debug library",
+          "features": "all features",
+          "environment": "Linux host, cross build",
+          "required": false,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "runner": null,
+          "checks": "Clippy only, as TARGETS.md asks.",
+          "evidence": "clippy-armv5te-unknown-linux-gnueabi"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-darwin",
+          "profile": "debug, optimized stack and register checks",
+          "features": "default",
+          "environment": "native (macos-latest), image macos-26-arm64 20261215.0569.1",
+          "required": true,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (macos-latest)",
+          "checks": "Library 246, optimized 22, volumes 6 on FAT32 and 6 on exFAT; 406 ok lines, 321 distinct. No failed check.",
+          "evidence": "GitHub Actions run 51204397411, job 158155133847; clippy-aarch64-apple-darwin"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-apple-darwin",
+          "profile": "debug, optimized stack and register checks",
+          "features": "default",
+          "environment": "native (macos-15-intel), image macos-15 20261215.0925.1",
+          "required": true,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (macos-15-intel)",
+          "checks": "Library 248, optimized 24, volumes 6 on FAT32 and 6 on exFAT; 410 ok lines, 323 distinct. No failed check.",
+          "evidence": "GitHub Actions run 51204397411, job 158155133962; clippy-x86_64-apple-darwin"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-pc-windows-msvc",
+          "profile": "debug, optimized stack and register checks",
+          "features": "default",
+          "environment": "native (windows-latest, /CETCOMPAT), image windows-2025-vs2026 20261213.340.1",
+          "required": true,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (windows-latest, /CETCOMPAT)",
+          "checks": "Library 218, optimized 26, volumes 5 on FAT32 and 5 on exFAT; 311 ok lines, 279 distinct. No failed check.",
+          "evidence": "GitHub Actions run 51204397411, job 158155134039; clippy-x86_64-pc-windows-msvc"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-pc-windows-msvc",
+          "profile": "debug, optimized stack and register checks",
+          "features": "default",
+          "environment": "native (windows-11-arm), image windows-11-vs2026-arm64 20261213.244.1",
+          "required": true,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (windows-11-arm)",
+          "checks": "Library 216, optimized 24, volumes 5 on FAT32 and 5 on exFAT; 307 ok lines, 277 distinct. No failed check.",
+          "evidence": "GitHub Actions run 51204397411, job 158155134144; clippy-aarch64-pc-windows-msvc"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-pc-windows-gnu",
+          "profile": "debug, optimized stack and register checks",
+          "features": "default",
+          "environment": "native (windows-latest, GNU), image windows-2025-vs2026 20261213.340.1",
+          "required": true,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (windows-latest, GNU)",
+          "checks": "Library 218, optimized 26, volumes 5 on FAT32 and 5 on exFAT; 310 ok lines, 278 distinct. No failed check.",
+          "evidence": "GitHub Actions run 51204397411, job 158155134008; clippy-x86_64-pc-windows-gnu"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-linux-android",
+          "profile": "debug library",
+          "features": "all features",
+          "environment": "Linux host, cross build",
+          "required": false,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "runner": null,
+          "checks": "Clippy only: no runner has a device.",
+          "evidence": "clippy-aarch64-linux-android"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-linux-android",
+          "profile": "debug",
+          "features": "default",
+          "environment": "android-emulator, image ubuntu-24.04 20261129.29.1",
+          "required": true,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "android-emulator",
+          "checks": "Library 227; 256 ok lines. No failed check. As the shell user, not in an app's domain.",
+          "evidence": "GitHub Actions run 51204397411, job 158155133560; clippy-x86_64-linux-android"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-ios",
+          "profile": "debug library",
+          "features": "all features",
+          "environment": "Linux host, cross build",
+          "required": false,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "runner": null,
+          "checks": "Clippy only: no runner has a device.",
+          "evidence": "clippy-aarch64-apple-ios"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-ios-sim",
+          "profile": "debug",
+          "features": "default",
+          "environment": "ios-simulator, image macos-26-arm64 20261215.0569.1",
+          "required": true,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "ios-simulator",
+          "checks": "Library 193; 221 ok lines. No failed check. On the Mac's kernel.",
+          "evidence": "GitHub Actions run 51204397411, job 158155134131; clippy-aarch64-apple-ios-sim"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "wasm32-unknown-unknown",
+          "profile": "optimized WebAssembly",
+          "features": "test exports",
+          "environment": "wasm, image ubuntu-24.04 20261129.29.1",
+          "required": true,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "Node",
+          "checks": "Buffers 9, input 4, fallbacks 13, stack 3, leftovers 6, and the floor walk. The functions new since the first release are not among them: BLD002.",
+          "evidence": "GitHub Actions run 51204397411, job 158155134017; clippy-wasm32-unknown-unknown, clippy-wasm-harness"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "debug and release test profiles",
+          "features": "default; all features",
+          "environment": "local Linux 7.0.0-48-generic, Rust 1.100.1",
+          "required": true,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "local",
+          "checks": "The whole suite in debug, in release and with all features (300 library tests); the memory checks under seven lock limits of 0 to 64 KiB; the gated role beside another holder of secret memory; programs whose path is not UTF-8. 39 commands, none failed.",
+          "evidence": "test-debug, test-release, test-all-features, memory-limit-*, kept-*, gated-*, non-utf8-*"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "AddressSanitizer",
+          "features": "all features",
+          "environment": "local, nightly-2026-12-19",
+          "required": true,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "not-applicable",
+          "link": "passed",
+          "run": "failed",
+          "runner": "local",
+          "checks": "The command of TARGETS.md exits with 101: 415 checks passed, 19 ignored, 1 failed for a reason of the sanitizer's (BLD001). Run apart without that check, the isolation program passed, 66 ok lines. No memory fault reported in either.",
+          "evidence": "asan, asan-isolation"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "fuzz targets under AddressSanitizer",
+          "features": "all features",
+          "environment": "local, nightly-2026-12-19",
+          "required": true,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "not-applicable",
+          "link": "passed",
+          "run": "passed",
+          "runner": "local",
+          "checks": "15 targets, 90 seconds each, two at a time: 43,765,011 runs, no crash, lockfiles unchanged.",
+          "evidence": "fuzz-build, fuzz-*"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "Miri, strict provenance and tree borrows; i686 and s390x",
+          "features": "all features",
+          "environment": "local, nightly-2026-12-19",
+          "required": false,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "not-applicable",
+          "link": "not-applicable",
+          "run": "passed",
+          "runner": "local",
+          "checks": "Strict provenance on x86-64: 101 tests passed, 190 meet a call Miri does not model, 3 ignored, 4 exhaustive ones in safe code pass the limit of 300 seconds and 1 was stopped before it. Of the tests that can run, passed in the other forms: tree borrows on x86-64 101 of 101; strict provenance on i686 101 of 101 and 1 of its own; strict provenance on s390x 101 of 101. No undefined behaviour.",
+          "evidence": "miri-results.tsv"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "release rehearsal",
+          "features": "as release.yml",
+          "environment": "GitHub Actions",
+          "required": true,
+          "revision": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "runner": null,
+          "checks": "Due on the release commit: CI, the dependency audit, 15 fuzz targets for 90 seconds each, and the package.",
+          "evidence": "release.yml"
+        }
+      ],
+      "checks": [
+        {
+          "id": "CHECK-SEC-001",
+          "status": "passed",
+          "evidence": "Five independent readers went through whom the crate trusts, slice by slice, against SECURITY.md and docs/TECHNICAL.md."
+        },
+        {
+          "id": "CHECK-SEC-002",
+          "status": "failed",
+          "evidence": "`NoFileChanges` on macOS can read `Confirmed` from a folder's own refusal: FUN004. Every other status the readers followed is one the code confirms or reports as unknown."
+        },
+        {
+          "id": "CHECK-SEC-003",
+          "status": "passed",
+          "evidence": "No network access of its own. The filter's socket calls and the empty network namespace compared number by number on Linux, the macOS profile and the Windows container by reading. Its own error texts and `Debug` hold no secret."
+        },
+        {
+          "id": "CHECK-SEC-004",
+          "status": "passed",
+          "evidence": "`getrandom`, `getentropy` and `ProcessPrng` with their error paths; no encryption of its own. `equal_bytes` branches on the length alone in the release assembly of x86-64, i686 and ARM64."
+        },
+        {
+          "id": "CHECK-SEC-005",
+          "status": "failed",
+          "evidence": "Construction, growth, wiping, kept pages and the clearing of stack and registers hold; the wipes and their barriers are in the release assembly of three architectures. Ends that run no code of the crate: SEC001, SEC004. The hold against sleep: FUN002."
+        },
+        {
+          "id": "CHECK-SEC-006",
+          "status": "not-applicable",
+          "evidence": "No web front end; the WebAssembly module is a test bench."
+        },
+        {
+          "id": "CHECK-SEC-007",
+          "status": "passed",
+          "evidence": "What a person, a file or a worker sizes is bounded before pages are reserved; waits end by a deadline, a stop signal or as documented."
+        },
+        {
+          "id": "CHECK-SEC-008",
+          "status": "failed",
+          "evidence": "Every grant walked in its order; see Grants and mechanisms. None is wider than its purpose needs. One window is untold (SEC002), and two mechanisms do not hold on every path (FUN001, FUN002)."
+        },
+        {
+          "id": "CHECK-SEC-009",
+          "status": "passed",
+          "evidence": "The unsafe ledger below: every place outside the tests, compared with the code by script and read for each target that compiles it. No defect of soundness."
+        },
+        {
+          "id": "CHECK-SEC-010",
+          "status": "failed",
+          "evidence": "Every endpoint of a worker with what another process of the user can do to it. The worker's pipes on macOS: SEC002."
+        },
+        {
+          "id": "CHECK-FUN-001",
+          "status": "not-applicable",
+          "evidence": "No mnemonic or seed derivation."
+        },
+        {
+          "id": "CHECK-FUN-002",
+          "status": "not-applicable",
+          "evidence": "No derivation paths or coins."
+        },
+        {
+          "id": "CHECK-FUN-003",
+          "status": "not-applicable",
+          "evidence": "No signing or key formats."
+        },
+        {
+          "id": "CHECK-FUN-004",
+          "status": "not-applicable",
+          "evidence": "No scripts, descriptors or multisig."
+        },
+        {
+          "id": "CHECK-FUN-005",
+          "status": "not-applicable",
+          "evidence": "No transactions."
+        },
+        {
+          "id": "CHECK-FUN-006",
+          "status": "not-applicable",
+          "evidence": "No recovery format."
+        },
+        {
+          "id": "CHECK-FUN-007",
+          "status": "not-applicable",
+          "evidence": "No chain discovery or balances."
+        },
+        {
+          "id": "CHECK-API-001",
+          "status": "failed",
+          "evidence": "What the token's default list does to the standard library's pipes and the crate's own mutex: FUN003, FUN006. SEC003, API004. The other contracts of the calls used hold."
+        },
+        {
+          "id": "CHECK-API-002",
+          "status": "failed",
+          "evidence": "The stop of the job from a second thread: FUN001. Cancellation, deadlines and late starts hold."
+        },
+        {
+          "id": "CHECK-API-003",
+          "status": "not-applicable",
+          "evidence": "No amounts or units; sizes in bytes are covered under API-005."
+        },
+        {
+          "id": "CHECK-API-004",
+          "status": "passed",
+          "evidence": "Surrogate pairs, Alt codes, UTF-16 of odd lengths, names that are no Unicode, device names, line limits and NFKD."
+        },
+        {
+          "id": "CHECK-API-005",
+          "status": "failed",
+          "evidence": "API001, API004, FUN004, FUN005, FUN007, DOC008. Zero, huge and 32-bit sizes, endless waits, partial and interrupted calls, closed streams and an older Windows without a call hold."
+        },
+        {
+          "id": "CHECK-BLD-001",
+          "status": "passed",
+          "evidence": "Rust 1.100.1 and 1.100.0, the locked build, each feature alone; 135 exports and 283 rows of the guide against their `cfg`, no difference."
+        },
+        {
+          "id": "CHECK-BLD-002",
+          "status": "passed",
+          "evidence": "rustfmt on three crates, dprint, Clippy with warnings denied on the host, 13 targets, the fuzz and the WebAssembly crate; rustdoc on the host and 13 targets."
+        },
+        {
+          "id": "CHECK-BLD-003",
+          "status": "passed",
+          "evidence": "cargo-deny and cargo-audit for the three lockfiles against 1,689 advisories of 2026-12-22. No new package since `af9e0ff`; names, versions and licences agree with the notices."
+        },
+        {
+          "id": "CHECK-BLD-004",
+          "status": "not-applicable",
+          "evidence": "No browser binary or container."
+        },
+        {
+          "id": "CHECK-BLD-005",
+          "status": "blocked",
+          "evidence": "The rehearsal of release.yml is due on the release commit. The package made twice from a clean clone has the same bytes; cargo-semver-checks accepts 0.5.0 after 0.4.1; the four workflows read line by line."
+        },
+        {
+          "id": "CHECK-BLD-006",
+          "status": "passed",
+          "evidence": "Every required row of TARGETS.md ran on this commit in CI, 11 of 11 jobs. Gaps in what they show: BLD002, BLD004. Android and iOS devices have no runner."
+        },
+        {
+          "id": "CHECK-BLD-007",
+          "status": "failed",
+          "evidence": "AddressSanitizer's documented command fails on one check: BLD001. 15 targets, 90 seconds each, two at a time: 43,765,011 runs, no crash, lockfiles unchanged. Two targets cannot see a wrong result: ARC001. Miri found no undefined behaviour in its four forms."
+        },
+        {
+          "id": "CHECK-UI-001",
+          "status": "not-applicable",
+          "evidence": "No graphical front end."
+        },
+        {
+          "id": "CHECK-UI-002",
+          "status": "failed",
+          "evidence": "The terminal comes back on every way out that runs code of the crate, read, and run on pseudo-terminals here and on the Windows console in CI; not after SEC001 and SEC004. Ctrl+Z on a second thread: FUN001."
+        },
+        {
+          "id": "CHECK-UI-003",
+          "status": "failed",
+          "evidence": "The echo is off before the first key and every handler leaves the private screen. After SEC001 and SEC004 a secret stays shown."
+        },
+        {
+          "id": "CHECK-ARC-001",
+          "status": "passed",
+          "evidence": "Portable code, backends, test bench and fuzz adapters apart."
+        },
+        {
+          "id": "CHECK-ARC-002",
+          "status": "passed",
+          "evidence": "`#[cfg]` branches and fallbacks compared across targets; no public item is missing from the guide."
+        },
+        {
+          "id": "CHECK-ARC-003",
+          "status": "failed",
+          "evidence": "BLD003, ARC001. No test reaches a second thread, a pipe after `enter_for_window` or a folder named with a separator: FUN001, FUN003, API004."
+        },
+        {
+          "id": "CHECK-ARC-004",
+          "status": "failed",
+          "evidence": "The workspace's coding rules on the whole snapshot: ARC002, ARC003, and the rules on targets, fallbacks and fuzz targets in API001, BLD002, BLD004, ARC001."
+        },
+        {
+          "id": "CHECK-DOC-001",
+          "status": "failed",
+          "evidence": "README, SECURITY, the guides, the changelog and the rustdoc read against the code: SEC001, SEC004, SEC005, DOC001 to DOC004, DOC006, DOC008 to DOC011."
+        },
+        {
+          "id": "CHECK-DOC-002",
+          "status": "failed",
+          "evidence": "286 relative links and anchors resolve. Of the guide's 29 examples, checked for six systems, one does not compile on Windows: DOC007."
+        },
+        {
+          "id": "CHECK-DOC-003",
+          "status": "passed",
+          "evidence": "The register against its JSON twin by script, 186 rows, no difference; the rows of R3 and R4 read against the code, see Earlier findings."
+        },
+        {
+          "id": "CHECK-DOC-004",
+          "status": "failed",
+          "evidence": "The claims for each system: API001, API003, DOC003, DOC005 to DOC007."
+        }
+      ],
+      "findings": [
+        {
+          "id": "AUD-075-SEC001",
+          "category": "SEC",
+          "kind": "finding",
+          "title": "An overflow of a protected stack leaves the private screen up and the echo off, against the guide and the changelog",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "docs/API.md:1028. CHANGELOG.md:36. src/os/unix.rs:606-616.",
+          "reproduction": "Run on Linux on a pseudo-terminal, with controls: a refused allocation, an overflow of the main thread and one of a `std::thread` end by SIGABRT with the screen left and the echo back; on `run_on_protected_stack` of 256 KiB the process ends by SIGSEGV with the screen up and the echo off. macOS by reading.",
+          "expected": "The two sentences, or an exception named beside them (CORE-56, DOC-07).",
+          "observed": "The guide says that an overflowed stack raises SIGABRT, whose handler puts the terminal back and leaves the private screen. That SIGABRT is the work of the standard library's handler for SIGSEGV, which knows the guard pages of the threads the standard library started. A thread of `run_on_protected_stack`, `run_on_protected_stack_with`, `spawn_on_protected_stack` or `strict` lies on pages of the crate's own: its overflow ends the process with SIGSEGV, and no handler runs. On Android and iOS the library has no such handler for any thread.",
+          "impact": "A program whose secret work outgrows the stack it asked for ends with the phrase still on the terminal, or with a shell that shows nothing typed. It needs a mistake of the program, no memory protection is lost and nothing is written to a disk.",
+          "recommendedFix": "Name the exception at the two places and in the section on protected stacks.",
+          "requiredVerification": "The probe again after a change of the code; a reading after a change of the texts."
+        },
+        {
+          "id": "AUD-075-SEC002",
+          "category": "SEC",
+          "kind": "finding",
+          "title": "On macOS a program that another thread starts while a worker starts can inherit the worker's channel, and no text says so",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/os/unix/worker.rs:295-301, called at 76 and 79.",
+          "reproduction": "By reading. Not run on macOS.",
+          "expected": "The window is told, as it is for the pipe of `on_stop_signal` (src/signals.rs:306-308, after AUD-048-SEC003).",
+          "observed": "macOS has no `pipe2`, so the two pipes of a worker are marked close-on-exec a moment after they are made. A program started from another thread in between inherits both ends.",
+          "impact": "The program so started could read what the parent and the worker send each other, a secret among it. It has to be started by the same program, in that moment.",
+          "recommendedFix": "Say at `Worker::start` and in docs/TECHNICAL.md that a program that starts programs from other threads starts its worker before them.",
+          "requiredVerification": "A reading of the two texts."
+        },
+        {
+          "id": "AUD-075-SEC003",
+          "category": "SEC",
+          "kind": "finding",
+          "title": "The Windows inventory asks one handle for the name of its whole type, so a handle that changes meanwhile can hide every file",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/os/windows/census.rs:529-532.",
+          "reproduction": "By reading. Not run on Windows.",
+          "expected": "An entry that could not be told makes the inventory incomplete.",
+          "observed": "The list of handles gives each a type number. The census asks the first handle of a number for the type's name and takes the answer for all of them. Where another thread closes that handle and Windows gives its number to an object of another type in between, all files of the process can be passed over as events, say.",
+          "impact": "`OpenChannels::only_since` could pass with a file or a pipe open. It needs a thread of the program itself that opens and closes handles during the check, so no other process can bring it about.",
+          "recommendedFix": "Ask each handle for its own type. A second name for a type number already seen makes the inventory incomplete.",
+          "requiredVerification": "A unit test of the walk with a stand-in whose first handle answers another name."
+        },
+        {
+          "id": "AUD-075-SEC004",
+          "category": "SEC",
+          "kind": "finding",
+          "title": "A panic hook that the program sets after the crate's own replaces it for good, and no text says so",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "docs/API.md:986. src/screen.rs:144-145, 509-525. src/input/hidden.rs:52-53. src/input.rs:351-352.",
+          "reproduction": "Run on Linux with the crate's own function and controls: the program's hook set first, both run; set after, the program's hook alone.",
+          "expected": "The promise holds in every order of calls, or the text names the order (CORE-56).",
+          "observed": "In a build that aborts on a panic the first `PrivateScreen`, `HiddenInput` or `read_hidden_line` puts a hook ahead of the program's own, once. `HiddenEcho::hide` and `ControlSequences::enable` do so too, which the guide does not say. A later `std::panic::set_hook` removes it, and no later call puts it back.",
+          "impact": "A program that sets its own hook after its first hidden reading, then shows a secret and panics, ends with the secret on the screen or with the echo off. On Unix the SIGABRT handler of `StopHandling` still covers it where installed; on Windows nothing does.",
+          "recommendedFix": "Say in the four texts which five calls install the hook, and that a program sets its own before them or calls the one it replaces.",
+          "requiredVerification": "A reading; a further mode of examples/abort_on_panic.rs for the chained order."
+        },
+        {
+          "id": "AUD-075-SEC005",
+          "category": "SEC",
+          "kind": "finding",
+          "title": "The texts promise that `ZeroingAllocator` wipes the copies made by dependencies, and do not leave out memory that C code takes",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "docs/API.md:240, 254. README.md:38. docs/TECHNICAL.md:63. SECURITY.md:13.",
+          "reproduction": "Run on Linux with a control: of a freed block of 4,096 bytes, read from byte 64 on, 0 of 4,032 bytes are left after Rust's free and all 4,032 after C's.",
+          "expected": "The limit is told where the wipe is promised (DOC-07, DOC-10).",
+          "observed": "A Rust global allocator sees the blocks that Rust code takes and frees. C or C++ code in the process calls `malloc` and `free` itself. None of the lists of what stays names it.",
+          "impact": "A program with a dependency that binds a C library takes the copies on that heap for wiped. The crate's own buffers are not concerned.",
+          "recommendedFix": "One sentence at the three lists, and \"its Rust dependencies\" in the README.",
+          "requiredVerification": "A reading."
+        },
+        {
+          "id": "AUD-075-FUN001",
+          "category": "FUN",
+          "kind": "finding",
+          "title": "`suspend_now` on a thread other than the main one does not stop the program on Linux, nor does a command's own stop while such a thread waits for it",
+          "severity": "medium",
+          "status": "verified",
+          "releaseBlocking": true,
+          "evidence": "src/os/unix/signals.rs:574-592 (`stop_job`), called from src/signals.rs:289-297 and src/os/unix/signals.rs:667.",
+          "reproduction": "Run with the library: 200 calls on the main thread gave 200 stops, 200 calls on a second thread 0 stops and 200 runs of the handler. 40 presses of Ctrl+Z in a loop that reads keys as the guide says led to 1,946 calls. tests/isolation/suspending.rs calls it on the main thread alone.",
+          "expected": "src/signals.rs:289-292: the call stops the program's whole job, as Ctrl+Z would, and returns once it is continued.",
+          "observed": "`stop_job` sets SIGTSTP to its default, calls `kill(0, SIGTSTP)` and puts the earlier action back. Linux gives such a signal to the main thread. A caller on another thread returns from `kill` at once and puts the handler back before the main thread takes the signal, so the handler runs in place of the stop. 0.4.0 and 0.4.1 have it too.",
+          "impact": "A person's Ctrl+Z is answered many times over or not at all, and keys typed meanwhile are dropped. With `Suspend::AsInterrupt` a command that stops itself is killed and the program finds itself cancelled, although nobody asked. The terminal was put back before, so no secret shows.",
+          "recommendedFix": "SIGTSTP ignored and `kill(0, SIGTSTP)` for the rest of the job, then its default action and `raise(SIGTSTP)`, then the earlier action. This order gave 100 stops for 100 calls on both threads.",
+          "requiredVerification": "The steps of tests/isolation/suspending.rs and a command that stops itself, each on a second thread and on a protected stack, in all three modes."
+        },
+        {
+          "id": "AUD-075-FUN002",
+          "category": "FUN",
+          "kind": "finding",
+          "title": "A Ctrl+C that the program answers itself ends the Linux hold of `KeepAwake` while its value lives",
+          "severity": "medium",
+          "status": "verified",
+          "releaseBlocking": true,
+          "evidence": "src/os/linux/awake.rs:39-52.",
+          "reproduction": "Run on systemd 259 on a pseudo-terminal: logind listed the hold before the key and not after it. With the helpers in a process group of their own it stayed.",
+          "expected": "docs/API.md:578-580: the system is kept awake until the value is dropped or the process ends.",
+          "observed": "`systemd-inhibit` and its `cat` stay in the program's own process group, so the terminal's SIGINT and SIGQUIT reach and end them too. logind lets the hold go; the program goes on, and the value tells nothing. 0.4.0 and 0.4.1 have it too.",
+          "impact": "A program that answers Ctrl+C itself goes on with a secret in memory and without the hold, and the computer may go to sleep or hibernate with it, which the type is there to prevent.",
+          "recommendedFix": "`.process_group(0)` for the helper.",
+          "requiredVerification": "A role that takes the hold, sends SIGINT to its own group with a handler installed and finds the hold still listed."
+        },
+        {
+          "id": "AUD-075-FUN003",
+          "category": "FUN",
+          "kind": "finding",
+          "title": "After `Isolation::enter_for_window` a program on Windows cannot open the second end of a pipe, so `Command::output()`, `Stdio::piped()` and `std::io::pipe()` fail, and no text says so",
+          "severity": "medium",
+          "status": "verified",
+          "releaseBlocking": true,
+          "evidence": "src/os/windows.rs:331, 426-429, 468-481, 1122. docs/API.md:317. src/protect.rs:606-636.",
+          "reproduction": "Derived from the code, the standard library's source and Microsoft's pages. Not run on Windows: `std::io::pipe()` and `Command::output()` once before and once after the call in the window role show it.",
+          "expected": "A program with a window goes on working after the call: the test itself says that a program started still works (tests/isolation/window.rs:83). The guide names the effect on the user's other programs only.",
+          "observed": "The call sets the token's default access list for good to READ_CONTROL, SYNCHRONIZE and one right of threads. Every object made later without a list of its own gets it. The standard library makes its pipes without one and opens the other end with rights to read or write, which that list does not give.",
+          "impact": "Such a program gets \"Access is denied\" and no process from `Command::output()`. No protection is weakened, and the failure comes every time.",
+          "recommendedFix": "Run the probe first. Then either put the earlier default list back once the threads have theirs, with new threads covered another way, or say in the guide and the rustdoc that pipes fail and how to give one a list.",
+          "requiredVerification": "The probe on the three Windows runners."
+        },
+        {
+          "id": "AUD-075-FUN004",
+          "category": "FUN",
+          "kind": "finding",
+          "title": "The macOS file probe counts a folder's own refusal as the sandbox's",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/os/apple.rs:628.",
+          "reproduction": "By reading. Not run on macOS.",
+          "expected": "Only the sandbox's refusal confirms it, as the probe of sockets does since AUD-073-API002.",
+          "observed": "The probe that confirms `NoFileChanges` tries to make a file and takes EACCES as well as EPERM for the sandbox's answer. EACCES is what a folder's own mode gives.",
+          "impact": "With `TMPDIR` at a folder the user may not write to, `NoFileChanges` can read `Confirmed` without proof. The sandbox itself is in force all the same.",
+          "recommendedFix": "Count EPERM alone, and call the check not made for EACCES.",
+          "requiredVerification": "A role on macOS with `TMPDIR` at a folder of mode 0500, before and after the isolation."
+        },
+        {
+          "id": "AUD-075-FUN005",
+          "category": "FUN",
+          "kind": "finding",
+          "title": "On Windows a folder save that fails while one of its files vanishes forgets the private folder it left",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/os/windows/place.rs:172-182. src/files.rs:509-517.",
+          "reproduction": "By reading. Not run on Windows.",
+          "expected": "What a failed save leaves is told (docs/API.md, `PublishError::LeftCopy`).",
+          "observed": "The cleanup walks the staged folder. A file that vanishes between the listing and its removal gives `NotFound`, which the caller takes for the whole folder being gone, so the folder is neither told by `LeftCopy` nor kept for `remove_left`.",
+          "impact": "A half-written copy, private to the user, can stay on the disk unnoticed. It needs another program, such as a virus scanner, that removes a file at that moment.",
+          "recommendedFix": "Pass over `NotFound` for an entry of the folder, and take it for the end only where the folder itself is asked.",
+          "requiredVerification": "A unit test that removes a staged file between the listing and the removal."
+        },
+        {
+          "id": "AUD-075-FUN006",
+          "category": "FUN",
+          "kind": "finding",
+          "title": "Worker starts no longer take turns on Windows once the program has called `enter_for_window`",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/os/windows/worker.rs:696-747.",
+          "reproduction": "By reading. Not run on Windows.",
+          "expected": "docs/TECHNICAL.md:155: starts of one program take turns. It names a mutex that cannot be opened, not that the crate's own call brings this about.",
+          "observed": "The mutex that lets starts take turns is made without an access list, so after `enter_for_window` it gets the token's default list, which lacks the right to change a mutex. The start that makes it holds it; every other start that comes meanwhile is refused and goes on without a turn.",
+          "impact": "Two starts at the same moment can meet at the container's profile, and one of them fails with an error; a second try helps. No protection is weaker.",
+          "recommendedFix": "Give the mutex a list of its own.",
+          "requiredVerification": "Two starts at once after `enter_for_window`, on Windows."
+        },
+        {
+          "id": "AUD-075-FUN007",
+          "category": "FUN",
+          "kind": "finding",
+          "title": "On Windows saves and writable folders refuse a folder whose path has 260 characters or more, and no text names the limit",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/os/windows/place.rs:212-215.",
+          "reproduction": "By reading. Not run on Windows.",
+          "expected": "Such a folder is taken, or the guide names the limit (CHECK-API-005).",
+          "observed": "The folder of a save is first opened by the path as given, which Windows holds to 260 characters unless the program's manifest and the system allow more. What follows goes through the `\\\\?\\` form and is free of the limit.",
+          "impact": "A save into a deep folder is refused, although the folder is there. Nothing is written elsewhere.",
+          "recommendedFix": "Open an absolute path in its `\\\\?\\` form, or name the limit in docs/API.md.",
+          "requiredVerification": "A save into a folder of more than 260 characters, on Windows."
+        },
+        {
+          "id": "AUD-075-API001",
+          "category": "API",
+          "kind": "finding",
+          "title": "`SaveOptions::try_folder` traps on WebAssembly instead of answering `Unsupported`",
+          "severity": "medium",
+          "status": "verified",
+          "releaseBlocking": true,
+          "evidence": "src/files.rs:522-526. src/files/options.rs:150-152.",
+          "reproduction": "Run in Node with the crate built for WebAssembly: `try_folder` traps; the probe's seven other groups, with the other new functions that can be reached there, pass.",
+          "expected": "docs/API.md:1477 gives the function for all platforms, and a public function that cannot work on one answers `Unsupported` before it touches a clock, a thread, a process or a file (RUST-17).",
+          "observed": "`try_folder` makes the name of a trial file first, which asks for the process number. `std::process::id()` panics on `wasm32-unknown-unknown`. The question whether a save works there comes one line later. The function is new since the released `af9e0ff`.",
+          "impact": "A portable program that asks before a save ends in a trap: no error to handle, no drop runs and nothing is wiped. No secret is given out.",
+          "recommendedFix": "Ask whether a save works there first, or leave the process number out where there is none.",
+          "requiredVerification": "The call in the WebAssembly checks (BLD002)."
+        },
+        {
+          "id": "AUD-075-API002",
+          "category": "API",
+          "kind": "finding",
+          "title": "Two variants added in the middle of public enums change the numbers of those after them",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/signals.rs:77. src/swap.rs:225.",
+          "reproduction": "Compare the two enums with 0.4.1.",
+          "expected": "A new variant leaves the numbers of the old ones alone.",
+          "observed": "`Suspend::RequestWhileHidden` and `NoSwap::MemoryLimited` stand before older variants, so a cast such as `as i32` gives another number than in 0.4.1. cargo-semver-checks reports both when 0.5.0 is judged as a minor step.",
+          "impact": "Only a program that stores or passes on the number is concerned. Both enums are `#[non_exhaustive]`, 0.5.0 counts as a breaking step, and no text promises the numbers.",
+          "recommendedFix": "Put the two variants last.",
+          "requiredVerification": "`supply.sh`: `semver-as-minor` without that lint."
+        },
+        {
+          "id": "AUD-075-API003",
+          "category": "API",
+          "kind": "finding",
+          "title": "The list of the crate's own channels leaves out the terminal copies of four types and the pipe of `on_stop_signal`",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "docs/API.md:468. src/channels.rs:75-78. src/os/unix/signals.rs:713-749.",
+          "reproduction": "Run on Linux on a pseudo-terminal: the check passes, is refused with a terminal at descriptor 3 while one of the three types lives, and passes after it. macOS and Windows by reading.",
+          "expected": "The list is complete, or says what to do about the rest (CORE-56).",
+          "observed": "The guide names what the crate holds open for the program, to be given to `OpenChannels::only`. `TerminalState`, `HiddenEcho` and `HiddenInput` keep a copy of the terminal's descriptor while they live, `ControlSequences` one of the console's handles on Windows, and on macOS and iOS `on_stop_signal` keeps both ends of a pipe until the process ends. Nothing tells their numbers.",
+          "impact": "A program on macOS that registers its cleanup before the check is always refused, and may widen `expected` by numbers it guesses. It fails closed.",
+          "recommendedFix": "Name them in both texts with the order that works: these calls first, then the inventory at the start, then `only_since`. Or give them a `channel()`.",
+          "requiredVerification": "The check after `on_stop_signal`, on macOS."
+        },
+        {
+          "id": "AUD-075-API004",
+          "category": "API",
+          "kind": "finding",
+          "title": "On Windows `open_regular_file` answers \"not found\" for a folder named with a separator at its end, and for every drive root",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/files/opened.rs:72-89.",
+          "reproduction": "Derived from the code and from Wine's table of answers checked against Windows. Not run on Windows.",
+          "expected": "docs/API.md:1097: `NotAFile` says that a folder is there.",
+          "observed": "A folder is told as `NotAFile` only where the refused open answers \"access denied\". For a name that ends with a separator Windows answers \"path not found\", which comes back as `Io`.",
+          "impact": "A person who types `C:\\Users\\` is told that nothing is there. Nothing is opened.",
+          "recommendedFix": "Ask `is_dir` after `NotFound` too.",
+          "requiredVerification": "A folder with a separator at its end and a drive root in `an_ordinary_file_opens_and_a_folder_does_not`."
+        },
+        {
+          "id": "AUD-075-BLD001",
+          "category": "BLD",
+          "kind": "finding",
+          "title": "The AddressSanitizer command of docs/audits/TARGETS.md fails on one check",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": true,
+          "evidence": "docs/audits/TARGETS.md, \"Tests\". tests/isolation/linux/roles.rs:161-162.",
+          "reproduction": "The command of TARGETS.md; 5 of 5 runs of the check.",
+          "expected": "The command that a release audit has to run passes.",
+          "observed": "The check \"a memory limit past 64 GiB reaches the system whole\", new since the last audit, sets a limit of 1 TiB. AddressSanitizer maps about 14 TiB for itself, so the kernel refuses the limit. The command exits with 101.",
+          "impact": "No defect of the library: without this check the isolation program passes, and no memory fault was reported anywhere. A required check cannot pass until it is settled, which is why it holds the release.",
+          "recommendedFix": "A limit of 16 TiB in the role, or an 18th exclusion with its reason.",
+          "requiredVerification": "The command exits with 0."
+        },
+        {
+          "id": "AUD-075-BLD002",
+          "category": "BLD",
+          "kind": "finding",
+          "title": "The functions new since the first release have no check on WebAssembly",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "wasm/src/lib.rs:71-103. wasm/run.mjs:16. docs/audits/TARGETS.md.",
+          "reproduction": "Compare the guide's new rows with wasm/src/lib.rs.",
+          "expected": "Every target runs the checks of what it offers (RUST-16).",
+          "observed": "docs/API.md gives 50 new functions for all platforms. 38 of them can be reached on WebAssembly, and `wasm/` calls none.",
+          "impact": "API001 went unseen through every green run.",
+          "recommendedFix": "Take the calls into `fallbacks` and `buffers` and raise the counts in wasm/run.mjs.",
+          "requiredVerification": "`node wasm/run.mjs` prints the new counts."
+        },
+        {
+          "id": "AUD-075-BLD003",
+          "category": "BLD",
+          "kind": "finding",
+          "title": "Two isolation checks fail instead of being skipped where the kernel has no Landlock",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "tests/isolation/folders.rs:72-84.",
+          "reproduction": "Run under a filter that answers the first Landlock call with ENOSYS: both checks FAILED, every other one passed or was skipped with its reason.",
+          "expected": "The skip with its reason, as the other folder checks report it.",
+          "observed": "The roles behind \"a file reserved before isolation is filled after it\" and \"a granted folder is filled after isolation, which refuses to remove an empty one\" end as skipped without Landlock, but the check then looks for what they would have written.",
+          "impact": "`cargo test` fails for no defect of the library on such a kernel or in a container that refuses Landlock, and leaves folders in the temporary directory.",
+          "recommendedFix": "Look at what the role left only where it made its check, and remove the folder either way.",
+          "requiredVerification": "The same run: both lines say `ignored`."
+        },
+        {
+          "id": "AUD-075-BLD004",
+          "category": "BLD",
+          "kind": "finding",
+          "title": "`detach_from_terminal` has no test on Windows",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/os/windows/worker.rs:1218-1227. src/session.rs:92-125.",
+          "reproduction": "Search src/ and tests/ for the name.",
+          "expected": "Every target runs the checks of what it offers (RUST-16).",
+          "observed": "The only test is for Unix. The guide promises the Windows form too: no console, null streams, the creation flags replaced.",
+          "impact": "A regression there would pass CI. By reading, the call is right.",
+          "recommendedFix": "A role that starts the test program detached and reports through a pipe.",
+          "requiredVerification": "The role on the three Windows runners."
+        },
+        {
+          "id": "AUD-075-ARC001",
+          "category": "ARC",
+          "kind": "finding",
+          "title": "Two fuzz targets cannot see the wrong result their parser exists to prevent",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/terminal_filter.rs:362-370. fuzz/fuzz_targets/editor.rs:36-48.",
+          "reproduction": "Six defects planted in each parser, 200,000 inputs a run: the bodies of the targets failed for none, the independent model saw all twelve. Two of the filter's six pass its unit tests too.",
+          "expected": "A target fails for the defect it is there to find (RUST-18).",
+          "observed": "`terminal_filter` judges the filter by the same filter: what it wrongly lets through once, it lets through again. `editor` never compares the line with what was typed.",
+          "impact": "A sequence that a worker could send to the user's terminal, or a line that is not what was typed, would pass every fuzz run. The code itself agreed with an independent model on 200,000 inputs each.",
+          "recommendedFix": "Compare with an independent list of what may pass and with a simple model of the line.",
+          "requiredVerification": "The planted defects fail the targets."
+        },
+        {
+          "id": "AUD-075-ARC002",
+          "category": "ARC",
+          "kind": "finding",
+          "title": "src/os/unix.rs has 905 lines of code without a written reason",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/os/unix.rs:1.",
+          "reproduction": "Count the lines outside the tests that are neither blank nor comments.",
+          "expected": "CORE-15.",
+          "observed": "The limit is 800, or a first-line comment `long: <reason>`. The other eleven files over it have one.",
+          "impact": "Readability alone. R2-ARC006 was the same.",
+          "recommendedFix": "Move one of its three jobs out, or give the reason. A script in CI would hold the limit.",
+          "requiredVerification": "The count."
+        },
+        {
+          "id": "AUD-075-ARC003",
+          "category": "ARC",
+          "kind": "finding",
+          "title": "The list of places with unsafe code in AGENTS.md lacks two",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "AGENTS.md:7. src/stack.rs:283, 294. src/protect/text.rs:120.",
+          "reproduction": "Search for `unsafe` outside src/os and the tests.",
+          "expected": "The rule and the code agree.",
+          "observed": "`with_cleared_stack_steps` and `SecretText::deref` hold unsafe production code outside the OS modules, each with its lint exception and its `SAFETY` comment. The list does not name them.",
+          "impact": "A reviewer who follows the list misses two places.",
+          "recommendedFix": "Add both with their reason.",
+          "requiredVerification": "The search."
+        },
+        {
+          "id": "AUD-075-DOC001",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "The changelog leaves out two repairs of the inventory of open channels on Windows",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "CHANGELOG.md:27-36.",
+          "reproduction": "Compare \"Unreleased\" with the two rows of the register.",
+          "expected": "docs/API.md:31: the changelog names what changed since 0.4.1.",
+          "observed": "While a worker ran, `open_channels` always called its list incomplete, and once `StopHandling` was installed it listed memory that Windows shares for reading alone, so a strict check failed (R3-API001, R4-API002). Both are fixed; \"Fixed\" names neither.",
+          "impact": "Someone who gave the check up does not learn that it works now.",
+          "recommendedFix": "One entry for both.",
+          "requiredVerification": "A reading."
+        },
+        {
+          "id": "AUD-075-DOC002",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "docs/TECHNICAL.md describes three mechanisms as they were before their repair",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "docs/TECHNICAL.md:195, 199, 243.",
+          "reproduction": "Compare with src/os/windows/place.rs:76-88, src/os/unix/terminal.rs:1054-1061 and src/signals.rs:174-179.",
+          "expected": "The guide and the code agree (DOC-06).",
+          "observed": "It names `FileAttributeTagInfo` for the check of a staged folder, where the code asks `GetFileInformationByHandle` for the sake of FAT32; says that a handler which comes while another restores the terminal leaves at once, where it puts the settings back itself; and says that the first signal is recorded, where the first two are.",
+          "impact": "A reviewer checks the wrong call and reads a repaired race as still there.",
+          "recommendedFix": "Three clauses.",
+          "requiredVerification": "A reading."
+        },
+        {
+          "id": "AUD-075-DOC003",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "Two texts promise that Ctrl+Z never stops the program with the echo off; the technical guide says it can",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "docs/API.md:1033. src/signals.rs:68-77. docs/TECHNICAL.md:195.",
+          "reproduction": "Compare the three texts.",
+          "expected": "The promise names its exception (CORE-56).",
+          "observed": "The technical guide names an instant in a Linux program of several threads in which a stop still finds the terminal hidden.",
+          "impact": "Rarely, a shell without echo until `fg` or `stty echo`.",
+          "recommendedFix": "Add the exception to both.",
+          "requiredVerification": "A reading."
+        },
+        {
+          "id": "AUD-075-DOC004",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "The module table of docs/TECHNICAL.md leaves out fifteen modules",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "docs/TECHNICAL.md:256-272.",
+          "reproduction": "Compare `git ls-files src` with the links of the table.",
+          "expected": "The table names the modules (DOC-06). R2-DOC011 was the same.",
+          "observed": "Twelve are new since the first release, among them those of saves, reserved files and `StandardInput`; three are older. The paragraph on `detach_from_terminal` tells the Unix way alone.",
+          "impact": "A reader who enters by the table misses half of the new code.",
+          "recommendedFix": "Add them, and a small test that compares the two.",
+          "requiredVerification": "The comparison."
+        },
+        {
+          "id": "AUD-075-DOC005",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "docs/audits/TARGETS.md and AGENTS.md do not know the tests on FAT32 and exFAT volumes",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "docs/audits/TARGETS.md. AGENTS.md:17-24. .github/workflows/ci.yml:144-153, 225-268.",
+          "reproduction": "Search both files for `open_volume`.",
+          "expected": "The inventory agrees with the workflows (guide, 17.3).",
+          "observed": "CI mounts such volumes and runs tests/open_volume.rs there. Neither text names the file, its variable or the steps, nor that exFAT is not run on Linux.",
+          "impact": "An auditor sees six ignored tests and has no command for them.",
+          "recommendedFix": "Add the command, the systems and the gap.",
+          "requiredVerification": "The command runs as written."
+        },
+        {
+          "id": "AUD-075-DOC006",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "Five sentences on files and the hidden echo do not hold for every system or caller",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/files/reserved.rs:65-70. docs/API.md:952, 1091. docs/TECHNICAL.md:203. src/files.rs:42-65, 91-93. src/files/opened.rs:34-37.",
+          "reproduction": "Compare with src/os/windows/place.rs:184-192, src/protect/windows_folder.rs:79-81, src/files.rs:396-415 and src/os/windows/console.rs:1352-1361, 1418-1425.",
+          "expected": "The text of an item holds for every function and system that gives it (DOC-06, CORE-20).",
+          "observed": "`ReservedFile::fill` is said to look at the name before and after, which it does on Unix alone; on Windows the open handle keeps the name in place. `PublishError::Replaced` is said to be for Unix, but `WritableFolder::fill` gives it on Windows too, where nothing was saved. `LeftCopy` sends the reader to `remove_left` for a reserved file, which that call does not know. `HiddenEcho::restore` is said to put the settings back whatever happened; on Windows it refuses while a private screen is up. `open_regular_file` is said to look at the path first; on Windows it opens first.",
+          "impact": "A reader leaves out an answer that comes, or waits for one that never does. The code is right in each case.",
+          "recommendedFix": "One clause each.",
+          "requiredVerification": "A reading."
+        },
+        {
+          "id": "AUD-075-DOC007",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "Two examples of the guide ask Windows programs for a check that always refuses there, and one of them does not compile there",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "docs/API.md:366-388, 514-527.",
+          "reproduction": "Each Rust block of the guide type-checked for six systems: this one fails for Windows with E0432 and E0599. The refusal at run time is by reading.",
+          "expected": "An example follows the text beside it (DOC-06).",
+          "observed": "Both call `OpenChannels::only`, which on Windows refuses every process, as the guide says 44 lines before the second. The first imports `std::os::fd`, which Windows does not have. Neither is marked as an example for Unix.",
+          "impact": "The author of a Windows program gets one that refuses to start, and may drop the check.",
+          "recommendedFix": "Use `only_since` with an inventory of the start on Windows, and mark the folder example as one for Unix.",
+          "requiredVerification": "Type-check for Windows and run the first there."
+        },
+        {
+          "id": "AUD-075-DOC008",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "The rustdoc of `StandardInput` promises an error for a closed input, and that a stop signal loses nothing",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/input/whole.rs:13-14, 28-29.",
+          "reproduction": "Run on Linux: with the input closed `open` is `Ok` and 0 bytes are read, as from `/dev/null`; three bytes on a pipe give 3.",
+          "expected": "The rustdoc and the code agree (CHECK-API-005).",
+          "observed": "Rust's runtime opens the null device in place of a standard input that is closed at the start, so on Unix `open` succeeds and the input reads as empty. After a stop signal the reader itself has lost nothing, but `Secret::read_from`, which the type is made for, wipes what it had read; docs/API.md:943 says so.",
+          "impact": "A program started without an input takes an empty secret for the one it should have been given.",
+          "recommendedFix": "Two clauses: check that something came, and `read_from` starts anew.",
+          "requiredVerification": "The probe; a reading."
+        },
+        {
+          "id": "AUD-075-DOC009",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "The lists of constructors behind `SecretError` leave out those new in this version",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "docs/API.md:234-235. src/protect.rs:83-87.",
+          "reproduction": "Compare with src/protect/closed.rs:66-78 and src/protect/text.rs:27-32.",
+          "expected": "The lists are complete (DOC-06).",
+          "observed": "`ClosedSecret::try_with_capacity`, `ClosedSecret::try_preferring_lock`, `SecretText::try_with_capacity` and `SecretText::locked` give `NoMemory` or `NotLocked`; the guide names none of them there, the rustdoc not all.",
+          "impact": "A reader does not learn which calls to check.",
+          "recommendedFix": "Add them.",
+          "requiredVerification": "A reading."
+        },
+        {
+          "id": "AUD-075-DOC010",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "`OpenFileError` and `TerminalKept` are missing in the guide's lists of types and traits",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "docs/API.md:3, 1152, 1697, 1705-1707.",
+          "reproduction": "Compare the lists with the source by script: these are the only gaps.",
+          "expected": "The lists are complete (DOC-06).",
+          "observed": "`OpenFileError` is `#[non_exhaustive]` and implements `Debug`, `Display`, `Error` and `From<io::Error>`; none of the lists names it. `TerminalKept` implements `Display` and `Error`, which the sentence at 1152 leaves out.",
+          "impact": "A `match` written from the guide does not compile outside the crate.",
+          "recommendedFix": "Add them, and let tests/api_description.rs compare the first list.",
+          "requiredVerification": "The comparison."
+        },
+        {
+          "id": "AUD-075-DOC011",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "Nothing says that `StopHandling::install` also takes a signal that was ignored at the start, so `nohup` loses its effect",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/os/unix/signals.rs:348-369. docs/API.md:1028, 1037. src/signals.rs:116-154.",
+          "reproduction": "Run on Linux with a control: under `nohup` the program with the install recorded Hangup after 506 ms, the one without it ran to its end.",
+          "expected": "A change of what the person asked for is told where the call is described (DOC-10).",
+          "observed": "`nohup` starts a program with SIGHUP ignored. The install puts its handler in place without looking at what was there, and the texts speak of blocked signals alone.",
+          "impact": "A long run started with `nohup` ends with `Hangup` when the terminal closes. The program cleans up and no secret is at risk.",
+          "recommendedFix": "One sentence in both texts; or leave such a signal alone in a later version.",
+          "requiredVerification": "The probe, where the behaviour is changed."
+        }
+      ],
+      "remediation": [
+        {
+          "id": "AUD-075-SEC001",
+          "title": "An overflow of a protected stack leaves the private screen up and the echo off, against the guide and the changelog",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "docs/API.md at the two places and in the section on protected stacks, the rustdoc of `run_on_protected_stack` and the changelog say that such an overflow ends the process by SIGSEGV, on macOS and iOS by SIGBUS, which no hook and no handler sees. Read against src/os/unix/stack.rs; the probe's result stands."
+        },
+        {
+          "id": "AUD-075-SEC002",
+          "title": "On macOS a program that another thread starts while a worker starts can inherit the worker's channel, and no text says so",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "docs/TECHNICAL.md, the rustdoc of `Worker::start` and the comment at `channel` name the moment on macOS and say to start the workers before other threads start programs. Read against `channel` in src/os/unix/worker.rs."
+        },
+        {
+          "id": "AUD-075-SEC003",
+          "title": "The Windows inventory asks one handle for the name of its whole type, so a handle that changes meanwhile can hide every file",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "61558b08593e57573bf16837f79eaf46f06197b0",
+          "fixCommits": [
+            "61558b08593e57573bf16837f79eaf46f06197b0"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "`Types::name` in src/os/windows/census.rs asks every handle for its own type; where two answers for one index differ, the type is unknown, the handle is listed and the inventory incomplete. `a_handle_that_changed_does_not_answer_for_its_type`, which fails with the old rule put back."
+        },
+        {
+          "id": "AUD-075-SEC004",
+          "title": "A panic hook that the program sets after the crate's own replaces it for good, and no text says so",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "docs/API.md and the rustdoc of the five calls that install the hook say to set the program's own hook first, as one set later replaces it. Read against `restore_on_abort` in src/screen.rs."
+        },
+        {
+          "id": "AUD-075-SEC005",
+          "title": "The texts promise that `ZeroingAllocator` wipes the copies made by dependencies, and do not leave out memory that C code takes",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "docs/API.md, docs/TECHNICAL.md, README and the rustdoc speak of Rust dependencies and leave out what C code takes with its own `malloc`. Read against src/os/allocator.rs."
+        },
+        {
+          "id": "AUD-075-FUN001",
+          "title": "`suspend_now` on a thread other than the main one does not stop the program on Linux, nor does a command's own stop while such a thread waits for it",
+          "severity": "medium",
+          "status": "verified",
+          "fixCommit": "d42508db5ed6a26d604f869085c8d8bba7c88d9d",
+          "fixCommits": [
+            "d42508db5ed6a26d604f869085c8d8bba7c88d9d"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "`stop_job` in src/os/unix/signals.rs ignores the group's signal in this process and stops it by one of its own on the calling thread, let through there, before the old action is back. The `suspend-steps` role now also runs on a second thread, with the main thread blocking the signal, and on a protected stack, and stops with each mode of `Suspend` and by a command's own stop; it failed on the old code."
+        },
+        {
+          "id": "AUD-075-FUN002",
+          "title": "A Ctrl+C that the program answers itself ends the Linux hold of `KeepAwake` while its value lives",
+          "severity": "medium",
+          "status": "verified",
+          "fixCommit": "d42508db5ed6a26d604f869085c8d8bba7c88d9d",
+          "fixCommits": [
+            "d42508db5ed6a26d604f869085c8d8bba7c88d9d"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "The helper that holds the system awake starts in a process group of its own, src/os/linux/awake.rs. The `awake` role, which failed on the old code on a machine with logind; the hosted runners refuse the hold and leave it out with a printed reason."
+        },
+        {
+          "id": "AUD-075-FUN003",
+          "title": "After `Isolation::enter_for_window` a program on Windows cannot open the second end of a pipe, so `Command::output()`, `Stdio::piped()` and `std::io::pipe()` fail, and no text says so",
+          "severity": "medium",
+          "status": "verified",
+          "fixCommit": "61558b08593e57573bf16837f79eaf46f06197b0",
+          "fixCommits": [
+            "61558b08593e57573bf16837f79eaf46f06197b0"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "The entry for a window closes the process and the threads there now, and leaves the token's default list as it is (`Closed::Now` in src/os/windows.rs). The texts say what stays open: threads started later, and objects made later, have the ordinary list. The `window` role opens a pipe and reads a program's output through one after the entry; `limited` holds that the full isolation still refuses a pipe's second end."
+        },
+        {
+          "id": "AUD-075-FUN004",
+          "title": "The macOS file probe counts a folder's own refusal as the sandbox's",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "49eab4b8067b736197f0eafad45341dab065ff22",
+          "fixCommits": [
+            "49eab4b8067b736197f0eafad45341dab065ff22"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "Only `EPERM`, the sandbox's own refusal, counts for a file as it did for a socket; any other failure tries the next place (`refusal` in src/os/apple.rs). `only_the_sandbox_s_refusal_of_a_file_counts` on macOS."
+        },
+        {
+          "id": "AUD-075-FUN005",
+          "title": "On Windows a folder save that fails while one of its files vanishes forgets the private folder it left",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "61558b08593e57573bf16837f79eaf46f06197b0",
+          "fixCommits": [
+            "61558b08593e57573bf16837f79eaf46f06197b0"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "In src/os/windows/place.rs an entry gone since the listing counts as removed, so its `NotFound` no longer reads as the folder's own. The Unix twin had the same gap in a subfolder and is repaired with it. `an_entry_gone_since_the_listing_does_not_end_a_cleanup`, which fails with the old code put back. The Unix race has no test: nothing makes it happen at will."
+        },
+        {
+          "id": "AUD-075-FUN006",
+          "title": "Worker starts no longer take turns on Windows once the program has called `enter_for_window`",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "61558b08593e57573bf16837f79eaf46f06197b0",
+          "fixCommits": [
+            "61558b08593e57573bf16837f79eaf46f06197b0"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "Gone with FUN003: the mutex of the turn gets the ordinary list again. The `window-turn` role of tests/worker.rs: a start waits for the turn another holds, and starts once it is free."
+        },
+        {
+          "id": "AUD-075-FUN007",
+          "title": "On Windows saves and writable folders refuse a folder whose path has 260 characters or more, and no text names the limit",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "61558b08593e57573bf16837f79eaf46f06197b0",
+          "fixCommits": [
+            "61558b08593e57573bf16837f79eaf46f06197b0"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "`wide_path` in src/os/windows/folder.rs gives a path of a drive or a share in its `\\\\?\\` form once it nears the limit. `a_long_path_is_given_in_its_verbatim_form`, and `a_folder_deeper_than_windows_takes_a_path_is_taken` on every system."
+        },
+        {
+          "id": "AUD-075-API001",
+          "title": "`SaveOptions::try_folder` traps on WebAssembly instead of answering `Unsupported`",
+          "severity": "medium",
+          "status": "verified",
+          "fixCommit": "49eab4b8067b736197f0eafad45341dab065ff22",
+          "fixCommits": [
+            "49eab4b8067b736197f0eafad45341dab065ff22"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "`try_folder` answers `Unsupported` before it asks for the process's number. The group of the WebAssembly checks on folders, which trapped on the old code."
+        },
+        {
+          "id": "AUD-075-API002",
+          "title": "Two variants added in the middle of public enums change the numbers of those after them",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "d42508db5ed6a26d604f869085c8d8bba7c88d9d",
+          "fixCommits": [
+            "d42508db5ed6a26d604f869085c8d8bba7c88d9d"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "`Suspend::RequestWhileHidden` and `NoSwap::MemoryLimited` stand last in their enums. cargo-semver-checks against 0.4.1 names no changed number."
+        },
+        {
+          "id": "AUD-075-API003",
+          "title": "The list of the crate's own channels leaves out the terminal copies of four types and the pipe of `on_stop_signal`",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "docs/API.md and the rustdoc of `OpenChannels` name the four types and the pipe, and when to check. Read against src/channels.rs and src/os/unix/signals.rs."
+        },
+        {
+          "id": "AUD-075-API004",
+          "title": "On Windows `open_regular_file` answers \"not found\" for a folder named with a separator at its end, and for every drive root",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "61558b08593e57573bf16837f79eaf46f06197b0",
+          "fixCommits": [
+            "61558b08593e57573bf16837f79eaf46f06197b0"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "`open` in src/files/opened.rs looks for a folder after `NotFound` too, by an open with the identification limit, which closes the observation SEC006 as well. `an_ordinary_file_opens_and_a_folder_does_not` with a separator at the end and with the root; it fails with the old code put back."
+        },
+        {
+          "id": "AUD-075-BLD001",
+          "title": "The AddressSanitizer command of docs/audits/TARGETS.md fails on one check",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "49eab4b8067b736197f0eafad45341dab065ff22",
+          "fixCommits": [
+            "49eab4b8067b736197f0eafad45341dab065ff22"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "The second step of the `wide-limited` role limits to 16 TiB, above what AddressSanitizer maps. The command of docs/audits/TARGETS.md, with its 17 exclusions, exits with 0."
+        },
+        {
+          "id": "AUD-075-BLD002",
+          "title": "The functions new since the first release have no check on WebAssembly",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "49eab4b8067b736197f0eafad45341dab065ff22",
+          "fixCommits": [
+            "49eab4b8067b736197f0eafad45341dab065ff22"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "Four new groups in wasm/src/lib.rs, 24 checks, call the functions the release added, and wasm/run.mjs counts them. The WebAssembly job; docs/audits/TARGETS.md names the groups."
+        },
+        {
+          "id": "AUD-075-BLD003",
+          "title": "Two isolation checks fail instead of being skipped where the kernel has no Landlock",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "49eab4b8067b736197f0eafad45341dab065ff22",
+          "fixCommits": [
+            "49eab4b8067b736197f0eafad45341dab065ff22"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "`role_leaves` looks at the folder only where the role made its check. The isolation program with Landlock taken away by a filter: three checks are left out with a printed reason, none fails."
+        },
+        {
+          "id": "AUD-075-BLD004",
+          "title": "`detach_from_terminal` has no test on Windows",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "61558b08593e57573bf16837f79eaf46f06197b0",
+          "fixCommits": [
+            "61558b08593e57573bf16837f79eaf46f06197b0"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "`a_detached_program_has_no_console` in src/session.rs starts itself detached and asks for a console, with a control that has one. The test on Windows."
+        },
+        {
+          "id": "AUD-075-ARC001",
+          "title": "Two fuzz targets cannot see the wrong result their parser exists to prevent",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "49eab4b8067b736197f0eafad45341dab065ff22",
+          "fixCommits": [
+            "49eab4b8067b736197f0eafad45341dab065ff22"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "The filter's rule is asserted a second way in `only_listed`, and the target `editor` holds a model of its own to the editor's result. All twelve planted defects now fail the two targets; before, none did. One of them shows in 1 of 200,000 inputs, so a unit test holds it too."
+        },
+        {
+          "id": "AUD-075-ARC002",
+          "title": "src/os/unix.rs has 905 lines of code without a written reason",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "edadf1e2bcf0bc89f83eba9ca67ec640e81b8b25",
+          "fixCommits": [
+            "edadf1e2bcf0bc89f83eba9ca67ec640e81b8b25"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "The stacks moved to src/os/unix/stack.rs; src/os/unix.rs has 735 lines of code. The suite; the move changes nothing."
+        },
+        {
+          "id": "AUD-075-ARC003",
+          "title": "The list of places with unsafe code in AGENTS.md lacks two",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "AGENTS.md lists both. Read against a search for `unsafe` in src/."
+        },
+        {
+          "id": "AUD-075-DOC001",
+          "title": "The changelog leaves out two repairs of the inventory of open channels on Windows",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "61558b08593e57573bf16837f79eaf46f06197b0",
+          "fixCommits": [
+            "61558b08593e57573bf16837f79eaf46f06197b0"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "The changelog names the repairs of the inventory on Windows. Read against `3e45fa3`."
+        },
+        {
+          "id": "AUD-075-DOC002",
+          "title": "docs/TECHNICAL.md describes three mechanisms as they were before their repair",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "docs/TECHNICAL.md describes the three as they are. Read against the code."
+        },
+        {
+          "id": "AUD-075-DOC003",
+          "title": "Two texts promise that Ctrl+Z never stops the program with the echo off; the technical guide says it can",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "d42508db5ed6a26d604f869085c8d8bba7c88d9d",
+          "fixCommits": [
+            "d42508db5ed6a26d604f869085c8d8bba7c88d9d"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "Both texts name the one instant on Linux with several threads. Read against src/os/unix/signals.rs."
+        },
+        {
+          "id": "AUD-075-DOC004",
+          "title": "The module table of docs/TECHNICAL.md leaves out fifteen modules",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "The table links every source file. `the_module_table_links_every_source_file` in tests/api_description.rs, which found one more, src/os/registers.rs."
+        },
+        {
+          "id": "AUD-075-DOC005",
+          "title": "docs/audits/TARGETS.md and AGENTS.md do not know the tests on FAT32 and exFAT volumes",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "Both name the tests on FAT32 and exFAT volumes and their commands. Read against .github/workflows/ci.yml."
+        },
+        {
+          "id": "AUD-075-DOC006",
+          "title": "Five sentences on files and the hidden echo do not hold for every system or caller",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "The five sentences tell the systems and the callers apart. Read against src/files.rs, src/files/reserved.rs and src/screen.rs."
+        },
+        {
+          "id": "AUD-075-DOC007",
+          "title": "Two examples of the guide ask Windows programs for a check that always refuses there, and one of them does not compile there",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "The guide marks the first as an example for Unix, and beside both it says that `only` refuses every process on Windows and names `only_since` with an inventory in its place. Read against the inventory's rules in src/os/windows/census.rs."
+        },
+        {
+          "id": "AUD-075-DOC008",
+          "title": "The rustdoc of `StandardInput` promises an error for a closed input, and that a stop signal loses nothing",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "The rustdoc says that a missing input reads as empty, and what `Secret::read_from` loses at a stop signal. Read against src/os/unix/input.rs and `read_from`; the probe's result stands."
+        },
+        {
+          "id": "AUD-075-DOC009",
+          "title": "The lists of constructors behind `SecretError` leave out those new in this version",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "The lists name them. Read against src/."
+        },
+        {
+          "id": "AUD-075-DOC010",
+          "title": "`OpenFileError` and `TerminalKept` are missing in the guide's lists of types and traits",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "Both types are in the lists. `the_types_that_may_grow_are_listed` in tests/api_description.rs."
+        },
+        {
+          "id": "AUD-075-DOC011",
+          "title": "Nothing says that `StopHandling::install` also takes a signal that was ignored at the start, so `nohup` loses its effect",
+          "severity": "low",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "docs/API.md and the rustdoc of `StopHandling` say so. Read against `install`; the probe's result stands."
+        },
+        {
+          "id": "AUD-075-API005",
+          "title": "On Linux `open_regular_file` answers `WouldBlock` for a file under another program's write lease",
+          "severity": "info",
+          "status": "verified",
+          "fixCommit": "8f879eacb6d6dd57d1323dddf35b8642adc1be69",
+          "fixCommits": [
+            "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "docs/API.md names the case. Read against src/files/opened.rs."
+        },
+        {
+          "id": "AUD-075-SEC006",
+          "title": "On Windows the second look of `open_regular_file` at a refused path goes without the identification limit",
+          "severity": "info",
+          "status": "verified",
+          "fixCommit": "61558b08593e57573bf16837f79eaf46f06197b0",
+          "fixCommits": [
+            "61558b08593e57573bf16837f79eaf46f06197b0"
+          ],
+          "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+          "evidence": "The second look is an open of its own with the identification limit, `is_a_folder` in src/files/opened.rs."
+        }
+      ],
+      "observations": [
+        {
+          "id": "AUD-075-DOC012",
+          "category": "DOC",
+          "kind": "observation",
+          "title": "SECURITY.md names no way to report a vulnerability",
+          "severity": "info",
+          "status": "open",
+          "releaseBlocking": false,
+          "evidence": "SECURITY.md. The repository's settings.",
+          "reproduction": "Read the file; private vulnerability reporting is off for the repository.",
+          "expected": "A finder knows where to write.",
+          "observed": "Neither the file nor the repository gives a private way.",
+          "impact": "A defect may be reported in public, or not at all.",
+          "recommendedFix": "Private vulnerability reporting, turned on and named in the file, would serve.",
+          "requiredVerification": "A reading."
+        },
+        {
+          "id": "AUD-075-BLD005",
+          "category": "BLD",
+          "kind": "observation",
+          "title": "No ruleset protects tags named `v*`",
+          "severity": "info",
+          "status": "open",
+          "releaseBlocking": false,
+          "evidence": "The repository's settings.",
+          "reproduction": "Ask GitHub for its rulesets: there are none.",
+          "expected": "Only the owner can move a release's tag.",
+          "observed": "Whoever may push can move one.",
+          "impact": "A release rests on the tag's signature, which a person checks.",
+          "recommendedFix": "A ruleset for `v*` would hold it, set after the release is replaced.",
+          "requiredVerification": "A reading."
+        },
+        {
+          "id": "AUD-075-API005",
+          "category": "API",
+          "kind": "observation",
+          "title": "On Linux `open_regular_file` answers `WouldBlock` for a file under another program's write lease",
+          "severity": "info",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/files/opened.rs:62-69.",
+          "reproduction": "Run: under a lease held for 3 seconds the call was refused at once, and `File::open` waited 2 seconds and succeeded.",
+          "expected": "The guide names the case.",
+          "observed": "The open does not wait, for the sake of pipes, and so does not wait for a lease either.",
+          "impact": "Rare: a file server such as Samba can hold one. Trying again works.",
+          "recommendedFix": "A clause in the guide would name it.",
+          "requiredVerification": "A reading."
+        },
+        {
+          "id": "AUD-075-SEC006",
+          "category": "SEC",
+          "kind": "observation",
+          "title": "On Windows the second look of `open_regular_file` at a refused path goes without the identification limit",
+          "severity": "info",
+          "status": "verified",
+          "releaseBlocking": false,
+          "evidence": "src/files/opened.rs:84.",
+          "reproduction": "By reading.",
+          "expected": "Both looks go with the same limit.",
+          "observed": "Only the first open names it.",
+          "impact": "No way to use it was found, as the second look asks for attributes alone.",
+          "recommendedFix": "Asking with the same flag would cost nothing.",
+          "requiredVerification": "A reading."
+        },
+        {
+          "id": "AUD-075-SEC007",
+          "category": "SEC",
+          "kind": "observation",
+          "title": "With a hidden reading open, an overflow of a thread's stack leaves 24 of the 8,192 bytes of its alternate stack unused",
+          "severity": "info",
+          "status": "open",
+          "releaseBlocking": false,
+          "evidence": "src/os/unix/signals.rs:216-242.",
+          "reproduction": "Measured on Linux in a release build: 8,168 bytes used; 8,072 in a debug build.",
+          "expected": "Room to spare.",
+          "observed": "The standard library's handler and the crate's run on that stack together.",
+          "impact": "Harmless now; a little more would end the promise that an overflow puts the terminal back.",
+          "recommendedFix": "A test that overflows with a hidden reading open would hold it.",
+          "requiredVerification": "A reading."
+        }
+      ],
+      "limitations": [
+        "Nothing was run by the audit itself on Windows, macOS, Android or iOS. SEC002, SEC003, FUN003 to FUN007 and API004 rest on the code and on public sources; each names the run that would show it.",
+        "Miri: tests that make secret memory are out of its reach.",
+        "A second, shorter pass of the fuzz targets was started and left out; the record is the first, of 90 seconds each. The laptop's heat guard paused it 174 times, which counts into the 90 seconds.",
+        "The latest long campaign of fuzz.yml, run 50965392218, passed on `af9e0ff`, not on this commit.",
+        "No Android or iOS device: the emulator runs as the shell user, the simulator on the Mac's kernel.",
+        "On the hosted Linux runners four parts were left out with a printed reason; the local run on kernel 7.0 made them.",
+        "The tests on FAT32 and exFAT volumes ran in CI alone.",
+        "Coverage is measured once, on the release's final source, and belongs to the release commit.",
+        "The review was done by AI readers. There has been no independent human audit."
+      ],
+      "localCommands": {
+        "asan-isolation": {
+          "command": "env ASAN_OPTIONS=detect_leaks=0 RUSTFLAGS=-Zsanitizer=address RUSTDOCFLAGS=-Zsanitizer=address cargo +nightly-2026-12-19 test -Zbuild-std --target x86_64-unknown-linux-gnu --locked --all-features --no-fail-fast --test isolation -- --skip a\\ reading\\ counts\\ as\\ unlocked\\ only\\ what\\ its\\ reader\\ may\\ have\\ written --skip the_kernel_refuses_a_work_area_under_a_limit_of_nothing --skip a\\ lock\\ of\\ a\\ work\\ area\\ or\\ a\\ stack\\ refused\\ while\\ kept\\ pages\\ fill\\ the\\ limit\\ holds\\ once\\ they\\ go\\ back\\,\\ none\\ otherwise --skip locking\\ all\\ memory\\ is\\ reported\\ as\\ the\\ kernel\\ answered --skip a\\ secret\\ works\\ under\\ every\\ lock\\ limit\\ and\\ says\\ whether\\ it\\ is\\ locked --skip the\\ room\\ to\\ lock\\ falls\\ by\\ what\\ a\\ locked\\ work\\ area\\ takes --skip the\\ work\\ area\\ lies\\ on\\ pages\\ of\\ its\\ own\\,\\ locked\\ where\\ the\\ limit\\ allows --skip work_runs_on_a_protected_stack_and_panics_come_back --skip the\\ memory\\ limit\\ and\\ the\\ controlling\\ terminal\\ are\\ given\\ up\\ as\\ asked --skip the\\ memory\\ available\\ counts\\ the\\ soft\\ data\\ limit --skip a_cleared_stack_holds_none_of_the_work --skip clear_stack_alone_clears_what_the_work_left --skip locals_of_the_closure_itself_are_cleared_too --skip a_panic_unwinding_out_of_the_work_clears_the_stack_too --skip a\\ clearing\\ of\\ the\\ main\\ thread\\ deeper\\ than\\ its\\ stack\\ stops\\ above\\ its\\ end --skip a\\ clearing\\ of\\ the\\ main\\ stack\\ leaves\\ none\\ of\\ its\\ work --skip no_upper_half_of_a_vector_register_holds_the_work_after_a_clearing --skip a\\ memory\\ limit\\ past\\ 64\\ GiB\\ reaches\\ the\\ system\\ whole",
+          "start": "2026-12-23T12:10:21Z",
+          "end": "2026-12-23T12:11:35Z",
+          "exit": 0,
+          "sha256": "90708aa022fc59d1cc8909e01c781be58dcc1c253143a500048217c38bf12f7a"
+        },
+        "asan": {
+          "command": "env ASAN_OPTIONS=detect_leaks=0 RUSTFLAGS=-Zsanitizer=address RUSTDOCFLAGS=-Zsanitizer=address cargo +nightly-2026-12-19 test -Zbuild-std --target x86_64-unknown-linux-gnu --locked --all-features --no-fail-fast -- --skip a\\ reading\\ counts\\ as\\ unlocked\\ only\\ what\\ its\\ reader\\ may\\ have\\ written --skip the_kernel_refuses_a_work_area_under_a_limit_of_nothing --skip a\\ lock\\ of\\ a\\ work\\ area\\ or\\ a\\ stack\\ refused\\ while\\ kept\\ pages\\ fill\\ the\\ limit\\ holds\\ once\\ they\\ go\\ back\\,\\ none\\ otherwise --skip locking\\ all\\ memory\\ is\\ reported\\ as\\ the\\ kernel\\ answered --skip a\\ secret\\ works\\ under\\ every\\ lock\\ limit\\ and\\ says\\ whether\\ it\\ is\\ locked --skip the\\ room\\ to\\ lock\\ falls\\ by\\ what\\ a\\ locked\\ work\\ area\\ takes --skip the\\ work\\ area\\ lies\\ on\\ pages\\ of\\ its\\ own\\,\\ locked\\ where\\ the\\ limit\\ allows --skip work_runs_on_a_protected_stack_and_panics_come_back --skip the\\ memory\\ limit\\ and\\ the\\ controlling\\ terminal\\ are\\ given\\ up\\ as\\ asked --skip the\\ memory\\ available\\ counts\\ the\\ soft\\ data\\ limit --skip a_cleared_stack_holds_none_of_the_work --skip clear_stack_alone_clears_what_the_work_left --skip locals_of_the_closure_itself_are_cleared_too --skip a_panic_unwinding_out_of_the_work_clears_the_stack_too --skip a\\ clearing\\ of\\ the\\ main\\ thread\\ deeper\\ than\\ its\\ stack\\ stops\\ above\\ its\\ end --skip a\\ clearing\\ of\\ the\\ main\\ stack\\ leaves\\ none\\ of\\ its\\ work --skip no_upper_half_of_a_vector_register_holds_the_work_after_a_clearing",
+          "start": "2026-12-23T11:32:48Z",
+          "end": "2026-12-23T11:35:16Z",
+          "exit": 101,
+          "sha256": "c2dfeff39b6c493f6f871569bfdd4503e323824b274e32d47cc182a3cf02b26f"
+        },
+        "asm-aarch64-unknown-linux-gnu": {
+          "command": "cargo rustc --locked --release --lib --all-features --target aarch64-unknown-linux-gnu -- --emit asm=/home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/asm/aarch64-unknown-linux-gnu.s -C lto=off",
+          "start": "2026-12-23T12:09:47Z",
+          "end": "2026-12-23T12:10:02Z",
+          "exit": 0,
+          "sha256": "5a2f9bc25ff95361bd8dcc9564517dbe041a088ccfd845b42094d66ef655b622"
+        },
+        "asm-i686-unknown-linux-gnu": {
+          "command": "cargo rustc --locked --release --lib --all-features --target i686-unknown-linux-gnu -- --emit asm=/home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/asm/i686-unknown-linux-gnu.s -C lto=off",
+          "start": "2026-12-23T12:09:34Z",
+          "end": "2026-12-23T12:09:47Z",
+          "exit": 0,
+          "sha256": "4c9cb8bec4daf742e3ccc59e7b5b404630d0cdc2a4044e2c750c3ae0e6c7759d"
+        },
+        "asm-read-aarch64-unknown-linux-gnu": {
+          "command": "python3 -I docs/audits/harnesses/0.5.0/AUD-075/asm-read.py /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/asm/aarch64-unknown-linux-gnu.s",
+          "start": "2026-12-23T12:10:02Z",
+          "end": "2026-12-23T12:10:02Z",
+          "exit": 0,
+          "sha256": "0e3f875553bd8ef81a4b5fe630246a4c48cc19914174c582c72189a297ca2dd9"
+        },
+        "asm-read-i686-unknown-linux-gnu": {
+          "command": "python3 -I docs/audits/harnesses/0.5.0/AUD-075/asm-read.py /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/asm/i686-unknown-linux-gnu.s",
+          "start": "2026-12-23T12:09:47Z",
+          "end": "2026-12-23T12:09:47Z",
+          "exit": 0,
+          "sha256": "5a0921f31feea1a35b8e9c37eabc3f95585e86d85523f3130b905fefe84eeef6"
+        },
+        "asm-read-x86_64-unknown-linux-gnu": {
+          "command": "python3 -I docs/audits/harnesses/0.5.0/AUD-075/asm-read.py /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/asm/x86_64-unknown-linux-gnu.s",
+          "start": "2026-12-23T12:09:33Z",
+          "end": "2026-12-23T12:09:34Z",
+          "exit": 0,
+          "sha256": "cddbb8a01ae7efc8e2dba5a1adea63f44359f92e3d73d44b28e19da046e3d91b"
+        },
+        "asm-x86_64-unknown-linux-gnu": {
+          "command": "cargo rustc --locked --release --lib --all-features --target x86_64-unknown-linux-gnu -- --emit asm=/home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/asm/x86_64-unknown-linux-gnu.s -C lto=off",
+          "start": "2026-12-23T12:09:20Z",
+          "end": "2026-12-23T12:09:33Z",
+          "exit": 0,
+          "sha256": "cf8475032bd3908fe0f32fed1a47425e9ee6cafd975977aaf2b201adc6a6e8f2"
+        },
+        "audit-fuzz": {
+          "command": "cargo audit --file fuzz/Cargo.lock",
+          "start": "2026-12-23T11:22:45Z",
+          "end": "2026-12-23T11:22:46Z",
+          "exit": 0,
+          "sha256": "8fa195d4a35b71a74adc5eef0305e4d4c6e56a48ae09a3c0040e4367b99cee0f"
+        },
+        "audit-root": {
+          "command": "cargo audit --file ./Cargo.lock",
+          "start": "2026-12-23T11:22:42Z",
+          "end": "2026-12-23T11:22:44Z",
+          "exit": 0,
+          "sha256": "c5cf9452425c28f5750f9544fce90fe5c1acd287e64b5a1f7e9965a80f783c03"
+        },
+        "audit-wasm": {
+          "command": "cargo audit --file wasm/Cargo.lock",
+          "start": "2026-12-23T11:22:47Z",
+          "end": "2026-12-23T11:22:48Z",
+          "exit": 0,
+          "sha256": "0896816f5b9e335929476925badd5f1796a4a14bfe2068390fc247579f0cfd24"
+        },
+        "build-abort-example": {
+          "command": "cargo build --locked --release --example abort_on_panic",
+          "start": "2026-12-23T11:30:34Z",
+          "end": "2026-12-23T11:30:49Z",
+          "exit": 0,
+          "sha256": "530d1e27f9b44a7e67f0ddd61e437503ba32c226ef992222873e461c6bfce0cc"
+        },
+        "clippy-aarch64-apple-darwin": {
+          "command": "cargo clippy --locked --all-targets --all-features --target aarch64-apple-darwin -- -D warnings",
+          "start": "2026-12-23T11:21:06Z",
+          "end": "2026-12-23T11:21:07Z",
+          "exit": 0,
+          "sha256": "fd6c8b7fe7e24aaf9cb7e4c92d1aeb6de745ffc7ed2b2a48906ce61d40a51555"
+        },
+        "clippy-aarch64-apple-ios-sim": {
+          "command": "cargo clippy --locked --all-targets --all-features --target aarch64-apple-ios-sim -- -D warnings",
+          "start": "2026-12-23T11:21:15Z",
+          "end": "2026-12-23T11:21:17Z",
+          "exit": 0,
+          "sha256": "0ac7bad8f7629fd29be42c195d66d7561c5aa34ed411c5e0b74a18899593a67a"
+        },
+        "clippy-aarch64-apple-ios": {
+          "command": "cargo clippy --locked --all-targets --all-features --target aarch64-apple-ios -- -D warnings",
+          "start": "2026-12-23T11:21:07Z",
+          "end": "2026-12-23T11:21:15Z",
+          "exit": 0,
+          "sha256": "cb7bc309b8d57d6a4ada6d594eb779f9f53bc44592dba495b1152fadfc86772a"
+        },
+        "clippy-aarch64-linux-android": {
+          "command": "cargo clippy --locked --all-targets --all-features --target aarch64-linux-android -- -D warnings",
+          "start": "2026-12-23T11:21:01Z",
+          "end": "2026-12-23T11:21:04Z",
+          "exit": 0,
+          "sha256": "a4edfb5ac33bccc0138223d0c25b5b652284789a34f9900b753611083adae917"
+        },
+        "clippy-aarch64-pc-windows-msvc": {
+          "command": "cargo clippy --locked --all-targets --all-features --target aarch64-pc-windows-msvc -- -D warnings",
+          "start": "2026-12-23T11:21:19Z",
+          "end": "2026-12-23T11:21:20Z",
+          "exit": 0,
+          "sha256": "a13905646e2aed93ec6ea9ed6ac91490a4e01f91af0215c3965279a910612149"
+        },
+        "clippy-aarch64-unknown-linux-gnu": {
+          "command": "cargo clippy --locked --all-targets --all-features --target aarch64-unknown-linux-gnu -- -D warnings",
+          "start": "2026-12-23T11:20:52Z",
+          "end": "2026-12-23T11:20:56Z",
+          "exit": 0,
+          "sha256": "0c043884ec618f7d54b1474855e819feddf059052065744c2a736a763fac359b"
+        },
+        "clippy-armv5te-unknown-linux-gnueabi": {
+          "command": "cargo clippy --locked --all-targets --all-features --target armv5te-unknown-linux-gnueabi -- -D warnings",
+          "start": "2026-12-23T11:20:56Z",
+          "end": "2026-12-23T11:21:01Z",
+          "exit": 0,
+          "sha256": "bf66da6d302bcfd389f4baae9daa7c084a6ef7f58952106c5046c3eb223d4d90"
+        },
+        "clippy-fuzz": {
+          "command": "env RUSTFLAGS=--cfg\\ fuzzing cargo clippy --locked --manifest-path fuzz/Cargo.toml --bins -- -D warnings",
+          "start": "2026-12-23T11:21:40Z",
+          "end": "2026-12-23T11:21:43Z",
+          "exit": 0,
+          "sha256": "764627226baf70b7163d529779c95a519e4b55c682244ae1e5b1047d32618dd8"
+        },
+        "clippy-host-all-features": {
+          "command": "cargo clippy --locked --all-targets --all-features -- -D warnings",
+          "start": "2026-12-23T11:20:40Z",
+          "end": "2026-12-23T11:20:41Z",
+          "exit": 0,
+          "sha256": "d2158bdcc5ad20f7e4d45ae58c2c06b3ee866590aa530644f192f273197c5741"
+        },
+        "clippy-host-default": {
+          "command": "cargo clippy --locked --all-targets -- -D warnings",
+          "start": "2026-12-23T11:20:36Z",
+          "end": "2026-12-23T11:20:40Z",
+          "exit": 0,
+          "sha256": "24477ef8b0291e17e72ecba73c6fb0389048ff7d27c5e170cf42a3e503ce2417"
+        },
+        "clippy-i686-unknown-linux-gnu": {
+          "command": "cargo clippy --locked --all-targets --all-features --target i686-unknown-linux-gnu -- -D warnings",
+          "start": "2026-12-23T11:20:46Z",
+          "end": "2026-12-23T11:20:52Z",
+          "exit": 0,
+          "sha256": "86dd8324ef5e3435d9540734a11c0effc52fd8ef5791c05a4b13681c32dde7e4"
+        },
+        "clippy-wasm-harness": {
+          "command": "cargo clippy --locked --manifest-path wasm/Cargo.toml --target wasm32-unknown-unknown -- -D warnings",
+          "start": "2026-12-23T11:21:43Z",
+          "end": "2026-12-23T11:21:43Z",
+          "exit": 0,
+          "sha256": "a6f97e08ea3e1b4ebaece9e79bef79de92f36917a4a1e11c573eca8640f45e09"
+        },
+        "clippy-wasm32-unknown-unknown": {
+          "command": "cargo clippy --locked --all-targets --all-features --target wasm32-unknown-unknown -- -D warnings",
+          "start": "2026-12-23T11:21:20Z",
+          "end": "2026-12-23T11:21:40Z",
+          "exit": 0,
+          "sha256": "59de89762e94559ae23409c29a3748a0ae392e62cfa014c60bb3d920226df0b0"
+        },
+        "clippy-x86_64-apple-darwin": {
+          "command": "cargo clippy --locked --all-targets --all-features --target x86_64-apple-darwin -- -D warnings",
+          "start": "2026-12-23T11:21:07Z",
+          "end": "2026-12-23T11:21:07Z",
+          "exit": 0,
+          "sha256": "a13905646e2aed93ec6ea9ed6ac91490a4e01f91af0215c3965279a910612149"
+        },
+        "clippy-x86_64-linux-android": {
+          "command": "cargo clippy --locked --all-targets --all-features --target x86_64-linux-android -- -D warnings",
+          "start": "2026-12-23T11:21:05Z",
+          "end": "2026-12-23T11:21:06Z",
+          "exit": 0,
+          "sha256": "3e34fbeb79a4cb231c6f7e7176eb96e82ed39cc31942dff9b0e99916bb6c8b6c"
+        },
+        "clippy-x86_64-pc-windows-gnu": {
+          "command": "cargo clippy --locked --all-targets --all-features --target x86_64-pc-windows-gnu -- -D warnings",
+          "start": "2026-12-23T11:21:20Z",
+          "end": "2026-12-23T11:21:20Z",
+          "exit": 0,
+          "sha256": "736e2582f563605dd272e5fb977840b0c0767377d27b6940c440caf75eec7157"
+        },
+        "clippy-x86_64-pc-windows-msvc": {
+          "command": "cargo clippy --locked --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings",
+          "start": "2026-12-23T11:21:17Z",
+          "end": "2026-12-23T11:21:19Z",
+          "exit": 0,
+          "sha256": "14f998e1fc59ae70cc1a2aded2987787179a6ec193f711ef1694fb4ed6d7d3e4"
+        },
+        "deny-fuzz": {
+          "command": "cargo deny --manifest-path fuzz/Cargo.toml --locked check advisories bans sources",
+          "start": "2026-12-23T11:22:44Z",
+          "end": "2026-12-23T11:22:45Z",
+          "exit": 0,
+          "sha256": "8431cc6f87910c89dbb97f12cf8a884d652e2a36fca9f274a90c42007489134d"
+        },
+        "deny-root": {
+          "command": "cargo deny --manifest-path Cargo.toml --locked check advisories bans sources",
+          "start": "2026-12-23T11:22:41Z",
+          "end": "2026-12-23T11:22:42Z",
+          "exit": 0,
+          "sha256": "0f243e7156c4bedce314a3be18f641ebd56d00f68077fb13086f69890ff2bbd7"
+        },
+        "deny-wasm": {
+          "command": "cargo deny --manifest-path wasm/Cargo.toml --locked check advisories bans sources",
+          "start": "2026-12-23T11:22:46Z",
+          "end": "2026-12-23T11:22:47Z",
+          "exit": 0,
+          "sha256": "603768ea5145247ef668fbac2d4438424d085f4e61f2fea200c7ddd326b7098c"
+        },
+        "dprint": {
+          "command": "/home/user/Documents/bip_tools/workingspace/dprint/0.63.0/dprint check",
+          "start": "2026-12-23T11:20:36Z",
+          "end": "2026-12-23T11:20:36Z",
+          "exit": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "features-fault-injection": {
+          "command": "cargo check --locked --lib --features fault-injection",
+          "start": "2026-12-23T11:22:23Z",
+          "end": "2026-12-23T11:22:26Z",
+          "exit": 0,
+          "sha256": "a0455c6de5f9c4643c061dec8c2e0346502d1f49f7c87585871ce4191db733e7"
+        },
+        "features-nfkd": {
+          "command": "cargo check --locked --lib --features nfkd",
+          "start": "2026-12-23T11:22:22Z",
+          "end": "2026-12-23T11:22:23Z",
+          "exit": 0,
+          "sha256": "b8e334f98071f95e683c4610c916c102cc2fcdad1f2f42cd29ef197f9199246e"
+        },
+        "features-none": {
+          "command": "cargo check --locked --lib",
+          "start": "2026-12-23T11:22:22Z",
+          "end": "2026-12-23T11:22:22Z",
+          "exit": 0,
+          "sha256": "f93ce585bc99820d70ebfad5f82566927f21b66dacc59c3a187355b775c22d7b"
+        },
+        "fmt-fuzz": {
+          "command": "cargo fmt --manifest-path fuzz/Cargo.toml --check",
+          "start": "2026-12-23T11:20:36Z",
+          "end": "2026-12-23T11:20:36Z",
+          "exit": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "fmt-wasm": {
+          "command": "cargo fmt --manifest-path wasm/Cargo.toml --check",
+          "start": "2026-12-23T11:20:36Z",
+          "end": "2026-12-23T11:20:36Z",
+          "exit": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "fmt": {
+          "command": "cargo fmt --check",
+          "start": "2026-12-23T11:20:35Z",
+          "end": "2026-12-23T11:20:36Z",
+          "exit": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "fuzz-build": {
+          "command": "cargo +nightly-2026-12-19 fuzz build --fuzz-dir fuzz --target x86_64-unknown-linux-gnu",
+          "start": "2026-12-23T11:35:16Z",
+          "end": "2026-12-23T11:35:42Z",
+          "exit": 0,
+          "sha256": "7d8981669cd80c5ed3d7f523151dd807b0610fdb86edd2e7dfc9babb7cbf78b1"
+        },
+        "fuzz-cgroup": {
+          "command": "cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu cgroup /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/corpus/cgroup -- -max_total_time=90 -print_final_stats=1",
+          "start": "2026-12-23T11:40:21Z",
+          "end": "2026-12-23T11:41:53Z",
+          "exit": 0,
+          "sha256": "bbced9f8d3de863698d3864e05c60bb5f8bf79ae5055f34e232b505cfbf7e883"
+        },
+        "fuzz-display": {
+          "command": "cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu display /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/corpus/display -- -max_total_time=90 -print_final_stats=1",
+          "start": "2026-12-23T11:41:53Z",
+          "end": "2026-12-23T11:43:27Z",
+          "exit": 0,
+          "sha256": "b1a507ff082095f4f9e2cc33ea06189198a4315d33552979133ee5125dad6f9f"
+        },
+        "fuzz-editor": {
+          "command": "cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu editor /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/corpus/editor -- -max_total_time=90 -print_final_stats=1",
+          "start": "2026-12-23T11:38:49Z",
+          "end": "2026-12-23T11:40:20Z",
+          "exit": 0,
+          "sha256": "d89b998f9c9447b508ef824d4c858aeba5fc73f4ee902d7e11f734b2762f058d"
+        },
+        "fuzz-frames": {
+          "command": "cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu frames /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/corpus/frames -- -max_total_time=90 -print_final_stats=1",
+          "start": "2026-12-23T11:37:15Z",
+          "end": "2026-12-23T11:38:48Z",
+          "exit": 0,
+          "sha256": "5f82b135b9fca971141f653438c18720a91fcd8e818bb25e6ef9a1b7e84727be"
+        },
+        "fuzz-keystrokes": {
+          "command": "cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu keystrokes /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/corpus/keystrokes -- -max_total_time=90 -print_final_stats=1",
+          "start": "2026-12-23T11:37:15Z",
+          "end": "2026-12-23T11:38:48Z",
+          "exit": 0,
+          "sha256": "cb49f5d9ef139e7d22137fb30c53dc135d95e8cbbaeb941b8ca87d24bf588426"
+        },
+        "fuzz-lines": {
+          "command": "cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu lines /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/corpus/lines -- -max_total_time=90 -print_final_stats=1",
+          "start": "2026-12-23T11:40:20Z",
+          "end": "2026-12-23T11:41:51Z",
+          "exit": 0,
+          "sha256": "2918ef792a251a540fa03bbd7999cd5e984792fb7928421978773c59059a3618"
+        },
+        "fuzz-mappings": {
+          "command": "cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu mappings /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/corpus/mappings -- -max_total_time=90 -print_final_stats=1",
+          "start": "2026-12-23T11:46:34Z",
+          "end": "2026-12-23T11:48:07Z",
+          "exit": 0,
+          "sha256": "58d60f09d1f18d3c9dc38aa086a2bc6caa9ddc39c5f90a64399c9eb261c4f925"
+        },
+        "fuzz-nfkd": {
+          "command": "cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu nfkd /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/corpus/nfkd -- -max_total_time=90 -print_final_stats=1",
+          "start": "2026-12-23T11:43:27Z",
+          "end": "2026-12-23T11:45:00Z",
+          "exit": 0,
+          "sha256": "9fc843dd4d1e2d35d78ca6f19d9214c3b6f1e688f65a986aad691889a448e1d0"
+        },
+        "fuzz-page_files": {
+          "command": "cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu page_files /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/corpus/page_files -- -max_total_time=90 -print_final_stats=1",
+          "start": "2026-12-23T11:45:00Z",
+          "end": "2026-12-23T11:46:34Z",
+          "exit": 0,
+          "sha256": "77199c60d49a746a7cfab8a6b9e834c031d67135a4c429662484609cd4aba2c8"
+        },
+        "fuzz-reader": {
+          "command": "cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu reader /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/corpus/reader -- -max_total_time=90 -print_final_stats=1",
+          "start": "2026-12-23T11:41:53Z",
+          "end": "2026-12-23T11:43:24Z",
+          "exit": 0,
+          "sha256": "e62c18c942282d7996ae6d5a14341754af5f2da72f5d9a313e3d7b824a8ce38b"
+        },
+        "fuzz-report": {
+          "command": "cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu report /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/corpus/report -- -max_total_time=90 -print_final_stats=1",
+          "start": "2026-12-23T11:35:42Z",
+          "end": "2026-12-23T11:37:15Z",
+          "exit": 0,
+          "sha256": "595845bfaad2a2a0efec4e702195553c5bf1fd2569090131295111e15a916ddd"
+        },
+        "fuzz-roster": {
+          "command": "cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu roster /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/corpus/roster -- -max_total_time=90 -print_final_stats=1",
+          "start": "2026-12-23T11:38:48Z",
+          "end": "2026-12-23T11:40:20Z",
+          "exit": 0,
+          "sha256": "af5899111f1db5cb89fc1b1c72fea118c063dd3980ea10b8253e51428bc588c0"
+        },
+        "fuzz-setting": {
+          "command": "cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu setting /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/corpus/setting -- -max_total_time=90 -print_final_stats=1",
+          "start": "2026-12-23T11:35:42Z",
+          "end": "2026-12-23T11:37:15Z",
+          "exit": 0,
+          "sha256": "69770cefa0358e6b525417850fd2fd7e17f7564a6348c284346f305c7a7665da"
+        },
+        "fuzz-terminal_filter": {
+          "command": "cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu terminal_filter /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/corpus/terminal_filter -- -max_total_time=90 -print_final_stats=1",
+          "start": "2026-12-23T11:43:27Z",
+          "end": "2026-12-23T11:45:00Z",
+          "exit": 0,
+          "sha256": "0948c09cc7d8181d53015f2078c6abd2a2aebd966738233b0c4363c95d890956"
+        },
+        "fuzz-uid_map": {
+          "command": "cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu uid_map /home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/corpus/uid_map -- -max_total_time=90 -print_final_stats=1",
+          "start": "2026-12-23T11:45:00Z",
+          "end": "2026-12-23T11:46:33Z",
+          "exit": 0,
+          "sha256": "b835de51248f61eb54534d2d545b1da6253680161fc444ab01581c638e28287e"
+        },
+        "gated-12288-again": {
+          "command": "env SECRET_PROTECTION_CORE_TEST_LOCK_LIMITS=gated prlimit --memlock=12288:12288 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/71cc5449e957f24d/out/secret_memory-71cc5449e957f24d",
+          "start": "2026-12-23T11:32:09Z",
+          "end": "2026-12-23T11:32:11Z",
+          "exit": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "gated-12288-quiet": {
+          "command": "env SECRET_PROTECTION_CORE_TEST_LOCK_LIMITS=gated prlimit --memlock=12288:12288 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/71cc5449e957f24d/out/secret_memory-71cc5449e957f24d",
+          "start": "2026-12-23T11:32:08Z",
+          "end": "2026-12-23T11:32:08Z",
+          "exit": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "gated-12288-shared": {
+          "command": "env SECRET_PROTECTION_CORE_TEST_LOCK_LIMITS=gated prlimit --memlock=12288:12288 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/71cc5449e957f24d/out/secret_memory-71cc5449e957f24d",
+          "start": "2026-12-23T11:32:08Z",
+          "end": "2026-12-23T11:32:09Z",
+          "exit": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "gated-8192-again": {
+          "command": "env SECRET_PROTECTION_CORE_TEST_LOCK_LIMITS=gated prlimit --memlock=8192:8192 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/71cc5449e957f24d/out/secret_memory-71cc5449e957f24d",
+          "start": "2026-12-23T11:32:07Z",
+          "end": "2026-12-23T11:32:08Z",
+          "exit": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "gated-8192-quiet": {
+          "command": "env SECRET_PROTECTION_CORE_TEST_LOCK_LIMITS=gated prlimit --memlock=8192:8192 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/71cc5449e957f24d/out/secret_memory-71cc5449e957f24d",
+          "start": "2026-12-23T11:32:04Z",
+          "end": "2026-12-23T11:32:07Z",
+          "exit": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "gated-8192-shared": {
+          "command": "env SECRET_PROTECTION_CORE_TEST_LOCK_LIMITS=gated prlimit --memlock=8192:8192 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/71cc5449e957f24d/out/secret_memory-71cc5449e957f24d",
+          "start": "2026-12-23T11:32:07Z",
+          "end": "2026-12-23T11:32:07Z",
+          "exit": 0,
+          "sha256": "30741737aee1be9c5c6d14ba47ead0e74cf5ba39e3304bd282d99a597246858c"
+        },
+        "kept-child-limit-0": {
+          "command": "env SECRET_PROTECTION_CORE_KEPT_ALONE=1 prlimit --memlock=0:0 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/9fe35dd61482ca5a/out/secret_protection_core-9fe35dd61482ca5a --exact os::kept::tests::a_full_cache_gives_its_pages_back_for_a_refused_lock --ignored --nocapture",
+          "start": "2026-12-23T11:31:36Z",
+          "end": "2026-12-23T11:31:36Z",
+          "exit": 0,
+          "sha256": "292693b2a1bc2069f953d25346f4d101791a776209964dd195b9c90cb5208f7e"
+        },
+        "kept-child-limit-12288": {
+          "command": "env SECRET_PROTECTION_CORE_KEPT_ALONE=1 prlimit --memlock=12288:12288 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/9fe35dd61482ca5a/out/secret_protection_core-9fe35dd61482ca5a --exact os::kept::tests::a_full_cache_gives_its_pages_back_for_a_refused_lock --ignored --nocapture",
+          "start": "2026-12-23T11:31:48Z",
+          "end": "2026-12-23T11:31:48Z",
+          "exit": 0,
+          "sha256": "d089eacec975ee99c2dff572ca597b31303698c461770c6e0ac32d72f39550bc"
+        },
+        "kept-child-limit-16384": {
+          "command": "env SECRET_PROTECTION_CORE_KEPT_ALONE=1 prlimit --memlock=16384:16384 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/9fe35dd61482ca5a/out/secret_protection_core-9fe35dd61482ca5a --exact os::kept::tests::a_full_cache_gives_its_pages_back_for_a_refused_lock --ignored --nocapture",
+          "start": "2026-12-23T11:31:51Z",
+          "end": "2026-12-23T11:31:51Z",
+          "exit": 0,
+          "sha256": "1f58dbe96ac801d786c967f23760bde0b14b76626f6884effe204190a1442f33"
+        },
+        "kept-child-limit-32768": {
+          "command": "env SECRET_PROTECTION_CORE_KEPT_ALONE=1 prlimit --memlock=32768:32768 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/9fe35dd61482ca5a/out/secret_protection_core-9fe35dd61482ca5a --exact os::kept::tests::a_full_cache_gives_its_pages_back_for_a_refused_lock --ignored --nocapture",
+          "start": "2026-12-23T11:32:01Z",
+          "end": "2026-12-23T11:32:01Z",
+          "exit": 0,
+          "sha256": "9b50efe21bea4cdeaca2932263cc5b40e3a0aa16be6164fd8029bae608c69526"
+        },
+        "kept-child-limit-4096": {
+          "command": "env SECRET_PROTECTION_CORE_KEPT_ALONE=1 prlimit --memlock=4096:4096 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/9fe35dd61482ca5a/out/secret_protection_core-9fe35dd61482ca5a --exact os::kept::tests::a_full_cache_gives_its_pages_back_for_a_refused_lock --ignored --nocapture",
+          "start": "2026-12-23T11:31:39Z",
+          "end": "2026-12-23T11:31:39Z",
+          "exit": 0,
+          "sha256": "cb80e143efb10124e61ebcba9d116db312a4d3a485d9326aabbb7efb5efaaf2d"
+        },
+        "kept-child-limit-65536": {
+          "command": "env SECRET_PROTECTION_CORE_KEPT_ALONE=1 prlimit --memlock=65536:65536 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/9fe35dd61482ca5a/out/secret_protection_core-9fe35dd61482ca5a --exact os::kept::tests::a_full_cache_gives_its_pages_back_for_a_refused_lock --ignored --nocapture",
+          "start": "2026-12-23T11:32:04Z",
+          "end": "2026-12-23T11:32:04Z",
+          "exit": 0,
+          "sha256": "6c616ec4153cf869d41e8f31181352ee0c049293b636e82ab032377fa1af722d"
+        },
+        "kept-child-limit-8192": {
+          "command": "env SECRET_PROTECTION_CORE_KEPT_ALONE=1 prlimit --memlock=8192:8192 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/9fe35dd61482ca5a/out/secret_protection_core-9fe35dd61482ca5a --exact os::kept::tests::a_full_cache_gives_its_pages_back_for_a_refused_lock --ignored --nocapture",
+          "start": "2026-12-23T11:31:44Z",
+          "end": "2026-12-23T11:31:44Z",
+          "exit": 0,
+          "sha256": "fd02826d33ac4d9bf3c35c6c3e7a5acab2ee531d47523f7624d9cc32cd83f71e"
+        },
+        "kept-limit-0": {
+          "command": "prlimit --memlock=0:0 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/9fe35dd61482ca5a/out/secret_protection_core-9fe35dd61482ca5a --exact os::kept::tests::a_full_cache_gives_its_pages_back_in_a_process_of_its_own",
+          "start": "2026-12-23T11:31:36Z",
+          "end": "2026-12-23T11:31:36Z",
+          "exit": 0,
+          "sha256": "88b0336c5bc17dc37cae26a7f573d6127d3bd4ede26068ad7a0ff660c0eccbd4"
+        },
+        "kept-limit-12288": {
+          "command": "prlimit --memlock=12288:12288 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/9fe35dd61482ca5a/out/secret_protection_core-9fe35dd61482ca5a --exact os::kept::tests::a_full_cache_gives_its_pages_back_in_a_process_of_its_own",
+          "start": "2026-12-23T11:31:48Z",
+          "end": "2026-12-23T11:31:48Z",
+          "exit": 0,
+          "sha256": "33cad4686d2e90362802d1c3abf232e10f171938a5df11aba0b3546692cd53a3"
+        },
+        "kept-limit-16384": {
+          "command": "prlimit --memlock=16384:16384 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/9fe35dd61482ca5a/out/secret_protection_core-9fe35dd61482ca5a --exact os::kept::tests::a_full_cache_gives_its_pages_back_in_a_process_of_its_own",
+          "start": "2026-12-23T11:31:51Z",
+          "end": "2026-12-23T11:31:51Z",
+          "exit": 0,
+          "sha256": "4e289c0ea2bbba4fea501d61411c55d363949be93bb4c5fc377a1c33732dbe56"
+        },
+        "kept-limit-32768": {
+          "command": "prlimit --memlock=32768:32768 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/9fe35dd61482ca5a/out/secret_protection_core-9fe35dd61482ca5a --exact os::kept::tests::a_full_cache_gives_its_pages_back_in_a_process_of_its_own",
+          "start": "2026-12-23T11:32:01Z",
+          "end": "2026-12-23T11:32:01Z",
+          "exit": 0,
+          "sha256": "4e2fedc516f8bc22b8b3f7be8a71894600082860810863324f8cac1766ae2e0e"
+        },
+        "kept-limit-4096": {
+          "command": "prlimit --memlock=4096:4096 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/9fe35dd61482ca5a/out/secret_protection_core-9fe35dd61482ca5a --exact os::kept::tests::a_full_cache_gives_its_pages_back_in_a_process_of_its_own",
+          "start": "2026-12-23T11:31:39Z",
+          "end": "2026-12-23T11:31:39Z",
+          "exit": 0,
+          "sha256": "9d6d8b84ef627d69e0030acfb34027db909cb1d367817e1f9f5ad18540618b3a"
+        },
+        "kept-limit-65536": {
+          "command": "prlimit --memlock=65536:65536 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/9fe35dd61482ca5a/out/secret_protection_core-9fe35dd61482ca5a --exact os::kept::tests::a_full_cache_gives_its_pages_back_in_a_process_of_its_own",
+          "start": "2026-12-23T11:32:04Z",
+          "end": "2026-12-23T11:32:04Z",
+          "exit": 0,
+          "sha256": "b74ae2c6e0cad97984751b3cde1ba933128f11190f5d03253e0b2f1a5b463bec"
+        },
+        "kept-limit-8192": {
+          "command": "prlimit --memlock=8192:8192 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/9fe35dd61482ca5a/out/secret_protection_core-9fe35dd61482ca5a --exact os::kept::tests::a_full_cache_gives_its_pages_back_in_a_process_of_its_own",
+          "start": "2026-12-23T11:31:44Z",
+          "end": "2026-12-23T11:31:44Z",
+          "exit": 0,
+          "sha256": "01f7d04f2ee4e2137e4c8cd4f5cc40f200d263fa8329650e4ce4dfccd1f0b4fd"
+        },
+        "lints-beyond-aarch64-apple-darwin": {
+          "command": "cargo clippy --locked --lib --all-features --target aarch64-apple-darwin -- -W clippy::arithmetic_side_effects -W clippy::cast_possible_truncation -W clippy::cast_sign_loss -W clippy::cast_possible_wrap -W clippy::indexing_slicing -W clippy::string_slice -W clippy::mem_forget -W clippy::multiple_unsafe_ops_per_block -W unsafe_op_in_unsafe_fn",
+          "start": "2026-12-23T11:22:30Z",
+          "end": "2026-12-23T11:22:31Z",
+          "exit": 0,
+          "sha256": "1c326a3e0578c9b1d34bc76a4324ba618d7831741a53dd4105decc654cda2ef4"
+        },
+        "lints-beyond-i686-unknown-linux-gnu": {
+          "command": "cargo clippy --locked --lib --all-features --target i686-unknown-linux-gnu -- -W clippy::arithmetic_side_effects -W clippy::cast_possible_truncation -W clippy::cast_sign_loss -W clippy::cast_possible_wrap -W clippy::indexing_slicing -W clippy::string_slice -W clippy::mem_forget -W clippy::multiple_unsafe_ops_per_block -W unsafe_op_in_unsafe_fn",
+          "start": "2026-12-23T11:22:31Z",
+          "end": "2026-12-23T11:22:35Z",
+          "exit": 0,
+          "sha256": "803de3ce1cfe2b1fe7e27978e50935a5d6737640ffc87dbfec686c554426eb0e"
+        },
+        "lints-beyond-x86_64-pc-windows-msvc": {
+          "command": "cargo clippy --locked --lib --all-features --target x86_64-pc-windows-msvc -- -W clippy::arithmetic_side_effects -W clippy::cast_possible_truncation -W clippy::cast_sign_loss -W clippy::cast_possible_wrap -W clippy::indexing_slicing -W clippy::string_slice -W clippy::mem_forget -W clippy::multiple_unsafe_ops_per_block -W unsafe_op_in_unsafe_fn",
+          "start": "2026-12-23T11:22:27Z",
+          "end": "2026-12-23T11:22:30Z",
+          "exit": 0,
+          "sha256": "4db378d6ff80c96539d43840f6534b9d76afa3c3b1995020ede4b8425d75b1ca"
+        },
+        "lints-beyond-x86_64-unknown-linux-gnu": {
+          "command": "cargo clippy --locked --lib --all-features --target x86_64-unknown-linux-gnu -- -W clippy::arithmetic_side_effects -W clippy::cast_possible_truncation -W clippy::cast_sign_loss -W clippy::cast_possible_wrap -W clippy::indexing_slicing -W clippy::string_slice -W clippy::mem_forget -W clippy::multiple_unsafe_ops_per_block -W unsafe_op_in_unsafe_fn",
+          "start": "2026-12-23T11:22:26Z",
+          "end": "2026-12-23T11:22:27Z",
+          "exit": 0,
+          "sha256": "43624ee4b4485e0c0e02b9295904ef373cf43215f70409956a12e3e84405a3d4"
+        },
+        "memory-limit-0": {
+          "command": "prlimit --memlock=0:0 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/71cc5449e957f24d/out/secret_memory-71cc5449e957f24d",
+          "start": "2026-12-23T11:31:33Z",
+          "end": "2026-12-23T11:31:36Z",
+          "exit": 0,
+          "sha256": "93ac69b678b8c24be9ccf1cf93ac6021c365877c24a9907722cea32976854d00"
+        },
+        "memory-limit-12288": {
+          "command": "prlimit --memlock=12288:12288 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/71cc5449e957f24d/out/secret_memory-71cc5449e957f24d",
+          "start": "2026-12-23T11:31:44Z",
+          "end": "2026-12-23T11:31:48Z",
+          "exit": 0,
+          "sha256": "f790a824c7031dcb64e3b737598fda995fab4228e94d64b81e36817f9f0d8b21"
+        },
+        "memory-limit-16384": {
+          "command": "prlimit --memlock=16384:16384 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/71cc5449e957f24d/out/secret_memory-71cc5449e957f24d",
+          "start": "2026-12-23T11:31:48Z",
+          "end": "2026-12-23T11:31:51Z",
+          "exit": 0,
+          "sha256": "d0d28813105b78244d0c1bfcdfa034d2fa7e5e3220cc6cfac193f15bd14cfd78"
+        },
+        "memory-limit-32768": {
+          "command": "prlimit --memlock=32768:32768 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/71cc5449e957f24d/out/secret_memory-71cc5449e957f24d",
+          "start": "2026-12-23T11:31:51Z",
+          "end": "2026-12-23T11:32:01Z",
+          "exit": 0,
+          "sha256": "76b9411b6260cf237f2a0e03b7ee9651de77de96c930470f1956fa352413fb17"
+        },
+        "memory-limit-4096": {
+          "command": "prlimit --memlock=4096:4096 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/71cc5449e957f24d/out/secret_memory-71cc5449e957f24d",
+          "start": "2026-12-23T11:31:36Z",
+          "end": "2026-12-23T11:31:39Z",
+          "exit": 0,
+          "sha256": "9dc148ebc6243c8bcbd6c401c51c31f594e7a6c8acb356c44727eba6514baa7c"
+        },
+        "memory-limit-65536": {
+          "command": "prlimit --memlock=65536:65536 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/71cc5449e957f24d/out/secret_memory-71cc5449e957f24d",
+          "start": "2026-12-23T11:32:01Z",
+          "end": "2026-12-23T11:32:04Z",
+          "exit": 0,
+          "sha256": "3f3181dc24717a065f95e7d9dae545a7ca614fd02800859cf647e55c3ba1b7da"
+        },
+        "memory-limit-8192": {
+          "command": "prlimit --memlock=8192:8192 /home/user/Documents/bip_tools/secret-protection-core/target/debug/build/secret-protection-core/71cc5449e957f24d/out/secret_memory-71cc5449e957f24d",
+          "start": "2026-12-23T11:31:39Z",
+          "end": "2026-12-23T11:31:44Z",
+          "exit": 0,
+          "sha256": "9dc181f71ae00bed80714adc9f2d5973b1d03a35ec786f8dc5495fbe1089ed15"
+        },
+        "msrv-1.100.0": {
+          "command": "cargo +1.100.0 check --locked --all-targets --all-features",
+          "start": "2026-12-23T11:22:17Z",
+          "end": "2026-12-23T11:22:22Z",
+          "exit": 0,
+          "sha256": "a089feddf293726f7af30d288118abd0870bc222e3f428483b368d43a23d276b"
+        },
+        "non-utf8-is": {
+          "command": "bash -c cd\\ \\'/home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/links\\'\\ \\&\\&\\ exec\\ -a\\ is\\ ./is\\$\\(printf\\ \\'\\\\xff\\'\\)",
+          "start": "2026-12-23T11:32:11Z",
+          "end": "2026-12-23T11:32:23Z",
+          "exit": 0,
+          "sha256": "832b3c0b3afa5816491512b9e46c84b1f643ad4a794bc3c824a602d7a6431555"
+        },
+        "non-utf8-lb": {
+          "command": "bash -c cd\\ \\'/home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/links\\'\\ \\&\\&\\ exec\\ -a\\ lb\\ ./lb\\$\\(printf\\ \\'\\\\xff\\'\\)\\ protect::tests::guard_pages_lie_on_both_sides\\ stack::tests::work_runs_on_a_protected_stack_and_panics_come_back",
+          "start": "2026-12-23T11:32:11Z",
+          "end": "2026-12-23T11:32:11Z",
+          "exit": 0,
+          "sha256": "357b7a2c9805eebd2d92234c56bd538e4a18d405aa5c56ce6fababbcc8911532"
+        },
+        "non-utf8-sm": {
+          "command": "bash -c cd\\ \\'/home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/links\\'\\ \\&\\&\\ exec\\ -a\\ sm\\ ./sm\\$\\(printf\\ \\'\\\\xff\\'\\)",
+          "start": "2026-12-23T11:32:23Z",
+          "end": "2026-12-23T11:32:24Z",
+          "exit": 0,
+          "sha256": "444ad7e96a395dfe514af236a993628c55118c00bf2a0e20beaed8f91ba31ec0"
+        },
+        "non-utf8-wk": {
+          "command": "bash -c cd\\ \\'/home/user/Documents/bip_tools/secret-protection-core/../tmp/spc-aud075/links\\'\\ \\&\\&\\ exec\\ -a\\ wk\\ ./wk\\$\\(printf\\ \\'\\\\xff\\'\\)",
+          "start": "2026-12-23T11:32:24Z",
+          "end": "2026-12-23T11:32:46Z",
+          "exit": 0,
+          "sha256": "d7d47755564014692d0cec26d5ab88fa394e8cfcb69dc28e4dc4c7ee4b41539c"
+        },
+        "package-again": {
+          "command": "cargo package --locked --no-verify",
+          "start": "2026-12-23T12:10:21Z",
+          "end": "2026-12-23T12:10:21Z",
+          "exit": 0,
+          "sha256": "fecb5d64a6d093c691a2a6ff4a9a0d566d4eb9368b82b5e49c0fe2ddc6b8aeba"
+        },
+        "package-list": {
+          "command": "cargo package --locked --list",
+          "start": "2026-12-23T11:22:48Z",
+          "end": "2026-12-23T11:22:48Z",
+          "exit": 0,
+          "sha256": "ee93a51834a2d1da53c1cb57088d7c1855ec36abf5f66058c520b589183f9841"
+        },
+        "package-verified": {
+          "command": "cargo package --locked",
+          "start": "2026-12-23T12:10:09Z",
+          "end": "2026-12-23T12:10:21Z",
+          "exit": 0,
+          "sha256": "29f8a5900d7dde3ee76b58a6b0c6529d77b3acd502dfd9ce781cd125fe9cbe16"
+        },
+        "rustdoc-aarch64-apple-darwin": {
+          "command": "env RUSTDOCFLAGS=-D\\ warnings cargo doc --locked --no-deps --all-features --target aarch64-apple-darwin",
+          "start": "2026-12-23T11:21:47Z",
+          "end": "2026-12-23T11:21:47Z",
+          "exit": 0,
+          "sha256": "647c033ec3624a418c9f256b99f0940dff94a7c328e0130058013be7da5670f8"
+        },
+        "rustdoc-aarch64-apple-ios-sim": {
+          "command": "env RUSTDOCFLAGS=-D\\ warnings cargo doc --locked --no-deps --all-features --target aarch64-apple-ios-sim",
+          "start": "2026-12-23T11:21:52Z",
+          "end": "2026-12-23T11:21:53Z",
+          "exit": 0,
+          "sha256": "26f4e47324102b37b409b28109858765f2c7215f4ab300b940580ff88967084e"
+        },
+        "rustdoc-aarch64-apple-ios": {
+          "command": "env RUSTDOCFLAGS=-D\\ warnings cargo doc --locked --no-deps --all-features --target aarch64-apple-ios",
+          "start": "2026-12-23T11:21:48Z",
+          "end": "2026-12-23T11:21:52Z",
+          "exit": 0,
+          "sha256": "6ba9ad014552e7b71f9858e6e4e7d44dadf8b3f22ce01f364e9eaf5d89ab18d3"
+        },
+        "rustdoc-aarch64-linux-android": {
+          "command": "env RUSTDOCFLAGS=-D\\ warnings cargo doc --locked --no-deps --all-features --target aarch64-linux-android",
+          "start": "2026-12-23T11:21:46Z",
+          "end": "2026-12-23T11:21:46Z",
+          "exit": 0,
+          "sha256": "6de6ff3a0c27e1160c83f0a357c3a68c1f752badb241cd09e7c170e137f649a6"
+        },
+        "rustdoc-aarch64-pc-windows-msvc": {
+          "command": "env RUSTDOCFLAGS=-D\\ warnings cargo doc --locked --no-deps --all-features --target aarch64-pc-windows-msvc",
+          "start": "2026-12-23T11:21:54Z",
+          "end": "2026-12-23T11:22:09Z",
+          "exit": 0,
+          "sha256": "7f3c3202b15cc483ab028cff3fd2806d05285e4ce76a5f1cf86ef787b3ddd63f"
+        },
+        "rustdoc-aarch64-unknown-linux-gnu": {
+          "command": "env RUSTDOCFLAGS=-D\\ warnings cargo doc --locked --no-deps --all-features --target aarch64-unknown-linux-gnu",
+          "start": "2026-12-23T11:21:45Z",
+          "end": "2026-12-23T11:21:45Z",
+          "exit": 0,
+          "sha256": "dfaaab69ca7776c904c4d39c16e29a674933e1a48e5a376e6423ba7e02332594"
+        },
+        "rustdoc-armv5te-unknown-linux-gnueabi": {
+          "command": "env RUSTDOCFLAGS=-D\\ warnings cargo doc --locked --no-deps --all-features --target armv5te-unknown-linux-gnueabi",
+          "start": "2026-12-23T11:21:45Z",
+          "end": "2026-12-23T11:21:46Z",
+          "exit": 0,
+          "sha256": "bfedc985dcffc2a43651e5ba5c003c0d1f44f487d58f5bdfeccd99d756fc5c09"
+        },
+        "rustdoc-i686-unknown-linux-gnu": {
+          "command": "env RUSTDOCFLAGS=-D\\ warnings cargo doc --locked --no-deps --all-features --target i686-unknown-linux-gnu",
+          "start": "2026-12-23T11:21:44Z",
+          "end": "2026-12-23T11:21:45Z",
+          "exit": 0,
+          "sha256": "96b625e9a02c857599879bdef9ed40495762a8093debf240d0f7a1cfef4d677d"
+        },
+        "rustdoc-wasm32-unknown-unknown": {
+          "command": "env RUSTDOCFLAGS=-D\\ warnings cargo doc --locked --no-deps --all-features --target wasm32-unknown-unknown",
+          "start": "2026-12-23T11:22:15Z",
+          "end": "2026-12-23T11:22:17Z",
+          "exit": 0,
+          "sha256": "0854eecd971a684a07d2b35bbeaf5fffed27902b56c9b7d36552ec3ba139fe3a"
+        },
+        "rustdoc-x86_64-apple-darwin": {
+          "command": "env RUSTDOCFLAGS=-D\\ warnings cargo doc --locked --no-deps --all-features --target x86_64-apple-darwin",
+          "start": "2026-12-23T11:21:47Z",
+          "end": "2026-12-23T11:21:48Z",
+          "exit": 0,
+          "sha256": "3259aef12619d53157e805553f35455f3c25f59e7661e1897ea926634ff78211"
+        },
+        "rustdoc-x86_64-linux-android": {
+          "command": "env RUSTDOCFLAGS=-D\\ warnings cargo doc --locked --no-deps --all-features --target x86_64-linux-android",
+          "start": "2026-12-23T11:21:46Z",
+          "end": "2026-12-23T11:21:47Z",
+          "exit": 0,
+          "sha256": "db0ebf97ddbd02fd4c9c3b2f3f2a66f483429a0c871edf72d409bd986579c2e0"
+        },
+        "rustdoc-x86_64-pc-windows-gnu": {
+          "command": "env RUSTDOCFLAGS=-D\\ warnings cargo doc --locked --no-deps --all-features --target x86_64-pc-windows-gnu",
+          "start": "2026-12-23T11:22:10Z",
+          "end": "2026-12-23T11:22:15Z",
+          "exit": 0,
+          "sha256": "410c25e482189800a3d82fd50a23c8a0118dab3873087c64cad142b43ec3437f"
+        },
+        "rustdoc-x86_64-pc-windows-msvc": {
+          "command": "env RUSTDOCFLAGS=-D\\ warnings cargo doc --locked --no-deps --all-features --target x86_64-pc-windows-msvc",
+          "start": "2026-12-23T11:21:53Z",
+          "end": "2026-12-23T11:21:54Z",
+          "exit": 0,
+          "sha256": "727f6bde1d76d627ef9a7ef1a856809eea9e83b17ed84908d7385a856e805f2d"
+        },
+        "rustdoc-x86_64-unknown-linux-gnu": {
+          "command": "env RUSTDOCFLAGS=-D\\ warnings cargo doc --locked --no-deps --all-features --target x86_64-unknown-linux-gnu",
+          "start": "2026-12-23T11:21:43Z",
+          "end": "2026-12-23T11:21:44Z",
+          "exit": 0,
+          "sha256": "529da97ced18d48c278bac91445d761c2457d4115ba03cd553558ab9ce8f6703"
+        },
+        "semver-as-minor": {
+          "command": "cargo semver-checks check-release --baseline-version 0.4.1 --release-type minor --all-features",
+          "start": "2026-12-23T11:33:31Z",
+          "end": "2026-12-23T11:33:32Z",
+          "exit": 100,
+          "sha256": "b66fb944d0181fa7fc0808dc4b9be96b1f4534463721dace4fd145e8f0bac7e6"
+        },
+        "semver-checks": {
+          "command": "cargo semver-checks check-release --baseline-version 0.4.1 --all-features",
+          "start": "2026-12-23T11:33:30Z",
+          "end": "2026-12-23T11:33:31Z",
+          "exit": 0,
+          "sha256": "38c74bdd0054fe7a62eb07a37ccd5e5ca3fbd6dac9c24075e049c9866d9f1f34"
+        },
+        "test-abort-example": {
+          "command": "env SECRET_PROTECTION_CORE_ABORT_EXAMPLE=/home/user/Documents/bip_tools/secret-protection-core/target/release/examples/abort_on_panic cargo test --locked --test isolation",
+          "start": "2026-12-23T11:30:49Z",
+          "end": "2026-12-23T11:31:33Z",
+          "exit": 0,
+          "sha256": "70479f72416d238f03f38849dddc5e570b9f8cdab2f63380ca76270a59cd8e5e"
+        },
+        "test-all-features": {
+          "command": "cargo test --locked --all-features --no-fail-fast",
+          "start": "2026-12-23T11:28:36Z",
+          "end": "2026-12-23T11:30:19Z",
+          "exit": 0,
+          "sha256": "1db9d042ed3bf6134543d7e791f387437828205daea3fc3c7793a95385652f7b"
+        },
+        "test-awake-uncaptured": {
+          "command": "cargo test --locked --lib -- --nocapture awake::tests",
+          "start": "2026-12-23T11:30:34Z",
+          "end": "2026-12-23T11:30:34Z",
+          "exit": 0,
+          "sha256": "5e2be8d61d4370515bbf7db9921f073f3144c32e64233aea594c6542ca2d29e1"
+        },
+        "test-debug": {
+          "command": "cargo test --locked --no-fail-fast",
+          "start": "2026-12-23T11:24:01Z",
+          "end": "2026-12-23T11:26:09Z",
+          "exit": 0,
+          "sha256": "799e3fbb4c2861dd607d2d8ab5a6de98c17dde21cf87bff4bd310528eee39b0d"
+        },
+        "test-fault-injection-doc": {
+          "command": "cargo test --locked --features fault-injection --doc fault_injection",
+          "start": "2026-12-23T11:30:19Z",
+          "end": "2026-12-23T11:30:34Z",
+          "exit": 0,
+          "sha256": "67271f58d96bd346b039236fc5e232948ede766c3f2148ea9fb023b6a7bdeb0f"
+        },
+        "test-own-folder-uncaptured": {
+          "command": "cargo test --locked --lib limits_come_only_from_the_process_own_folder -- --nocapture",
+          "start": "2026-12-23T12:10:07Z",
+          "end": "2026-12-23T12:10:08Z",
+          "exit": 0,
+          "sha256": "58e63e4aedf42dacc69268521b02a8808ec6364c37a4c2b8d22b89f80d3c6140"
+        },
+        "test-release-stack-registers": {
+          "command": "cargo test --locked --release --lib -- --nocapture stack:: os::registers",
+          "start": "2026-12-23T11:30:34Z",
+          "end": "2026-12-23T11:30:34Z",
+          "exit": 0,
+          "sha256": "aa311c0f54171a9793041d6dc740959034c5d3450a7f202b3bcd1a8d523c4c11"
+        },
+        "test-release": {
+          "command": "cargo test --locked --release --no-fail-fast",
+          "start": "2026-12-23T11:26:09Z",
+          "end": "2026-12-23T11:28:36Z",
+          "exit": 0,
+          "sha256": "23c5ffa86b464219bd9658b27e135e47c49ba3130228ae29f1b183d1aff57cce"
+        }
+      },
+      "hostedChecks": [
+        {
+          "id": 158155133560,
+          "run": 51204397411,
+          "name": "android-emulator",
+          "sha": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "branch": "main",
+          "conclusion": "success"
+        },
+        {
+          "id": 158155133847,
+          "run": 51204397411,
+          "name": "native (macos-latest)",
+          "sha": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "branch": "main",
+          "conclusion": "success"
+        },
+        {
+          "id": 158155133856,
+          "run": 51204397411,
+          "name": "linux-32",
+          "sha": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "branch": "main",
+          "conclusion": "success"
+        },
+        {
+          "id": 158155133951,
+          "run": 51204397411,
+          "name": "native (ubuntu-24.04-arm, true)",
+          "sha": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "branch": "main",
+          "conclusion": "success"
+        },
+        {
+          "id": 158155133956,
+          "run": 51204397411,
+          "name": "checks",
+          "sha": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "branch": "main",
+          "conclusion": "success"
+        },
+        {
+          "id": 158155133962,
+          "run": 51204397411,
+          "name": "native (macos-15-intel)",
+          "sha": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "branch": "main",
+          "conclusion": "success"
+        },
+        {
+          "id": 158155134008,
+          "run": 51204397411,
+          "name": "native (windows-latest, x86_64-pc-windows-gnu)",
+          "sha": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "branch": "main",
+          "conclusion": "success"
+        },
+        {
+          "id": 158155134017,
+          "run": 51204397411,
+          "name": "wasm",
+          "sha": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "branch": "main",
+          "conclusion": "success"
+        },
+        {
+          "id": 158155134039,
+          "run": 51204397411,
+          "name": "native (windows-latest, true, -D warnings -C link-arg=/CETCOMPAT)",
+          "sha": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "branch": "main",
+          "conclusion": "success"
+        },
+        {
+          "id": 158155134131,
+          "run": 51204397411,
+          "name": "ios-simulator",
+          "sha": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "branch": "main",
+          "conclusion": "success"
+        },
+        {
+          "id": 158155134144,
+          "run": 51204397411,
+          "name": "native (windows-11-arm, true)",
+          "sha": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63",
+          "branch": "main",
+          "conclusion": "success"
+        }
+      ]
     }
   ],
   "register": [
@@ -37528,6 +40043,516 @@
       "fixCommits": ["3e129d57a9a5d2c80c61a5101a3fc93597c9db20"],
       "verificationCommit": "3e129d57a9a5d2c80c61a5101a3fc93597c9db20",
       "evidence": "Found at docs/API.md:33. src/os/windows.rs:53,279. Fixed in `3e129d5`: docs/API.md names Windows 10 version 1703 and Windows Server 2016 as the least. Verified there: CI run 50960123884 and the review of the fixes."
+    },
+    {
+      "id": "AUD-075-SEC001",
+      "title": "An overflow of a protected stack leaves the private screen up and the echo off, against the guide and the changelog",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at docs/API.md:1028. CHANGELOG.md:36. src/os/unix.rs:606-616. Fixed in `8f879ea`: docs/API.md at the two places and in the section on protected stacks, the rustdoc of `run_on_protected_stack` and the changelog say that such an overflow ends the process by SIGSEGV, on macOS and iOS by SIGBUS, which no hook and no handler sees. Shown by: Read against src/os/unix/stack.rs; the probe's result stands."
+    },
+    {
+      "id": "AUD-075-SEC002",
+      "title": "On macOS a program that another thread starts while a worker starts can inherit the worker's channel, and no text says so",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/os/unix/worker.rs:295-301, called at 76 and 79. Fixed in `8f879ea`: docs/TECHNICAL.md, the rustdoc of `Worker::start` and the comment at `channel` name the moment on macOS and say to start the workers before other threads start programs. Shown by: Read against `channel` in src/os/unix/worker.rs."
+    },
+    {
+      "id": "AUD-075-SEC003",
+      "title": "The Windows inventory asks one handle for the name of its whole type, so a handle that changes meanwhile can hide every file",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "61558b08593e57573bf16837f79eaf46f06197b0"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/os/windows/census.rs:529-532. Fixed in `61558b0`: `Types::name` in src/os/windows/census.rs asks every handle for its own type; where two answers for one index differ, the type is unknown, the handle is listed and the inventory incomplete. Shown by: `a_handle_that_changed_does_not_answer_for_its_type`, which fails with the old rule put back."
+    },
+    {
+      "id": "AUD-075-SEC004",
+      "title": "A panic hook that the program sets after the crate's own replaces it for good, and no text says so",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at docs/API.md:986. src/screen.rs:144-145, 509-525. src/input/hidden.rs:52-53. src/input.rs:351-352. Fixed in `8f879ea`: docs/API.md and the rustdoc of the five calls that install the hook say to set the program's own hook first, as one set later replaces it. Shown by: Read against `restore_on_abort` in src/screen.rs."
+    },
+    {
+      "id": "AUD-075-SEC005",
+      "title": "The texts promise that `ZeroingAllocator` wipes the copies made by dependencies, and do not leave out memory that C code takes",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at docs/API.md:240, 254. README.md:38. docs/TECHNICAL.md:63. SECURITY.md:13. Fixed in `8f879ea`: docs/API.md, docs/TECHNICAL.md, README and the rustdoc speak of Rust dependencies and leave out what C code takes with its own `malloc`. Shown by: Read against src/os/allocator.rs."
+    },
+    {
+      "id": "AUD-075-FUN001",
+      "title": "`suspend_now` on a thread other than the main one does not stop the program on Linux, nor does a command's own stop while such a thread waits for it",
+      "severity": "medium",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "d42508db5ed6a26d604f869085c8d8bba7c88d9d"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/os/unix/signals.rs:574-592 (`stop_job`), called from src/signals.rs:289-297 and src/os/unix/signals.rs:667. Fixed in `d42508d`: `stop_job` in src/os/unix/signals.rs ignores the group's signal in this process and stops it by one of its own on the calling thread, let through there, before the old action is back. Shown by: The `suspend-steps` role now also runs on a second thread, with the main thread blocking the signal, and on a protected stack, and stops with each mode of `Suspend` and by a command's own stop; it failed on the old code."
+    },
+    {
+      "id": "AUD-075-FUN002",
+      "title": "A Ctrl+C that the program answers itself ends the Linux hold of `KeepAwake` while its value lives",
+      "severity": "medium",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "d42508db5ed6a26d604f869085c8d8bba7c88d9d"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/os/linux/awake.rs:39-52. Fixed in `d42508d`: The helper that holds the system awake starts in a process group of its own, src/os/linux/awake.rs. Shown by: The `awake` role, which failed on the old code on a machine with logind; the hosted runners refuse the hold and leave it out with a printed reason."
+    },
+    {
+      "id": "AUD-075-FUN003",
+      "title": "After `Isolation::enter_for_window` a program on Windows cannot open the second end of a pipe, so `Command::output()`, `Stdio::piped()` and `std::io::pipe()` fail, and no text says so",
+      "severity": "medium",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "61558b08593e57573bf16837f79eaf46f06197b0"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/os/windows.rs:331, 426-429, 468-481, 1122. docs/API.md:317. src/protect.rs:606-636. Fixed in `61558b0`: The entry for a window closes the process and the threads there now, and leaves the token's default list as it is (`Closed::Now` in src/os/windows.rs). The texts say what stays open: threads started later, and objects made later, have the ordinary list. Shown by: The `window` role opens a pipe and reads a program's output through one after the entry; `limited` holds that the full isolation still refuses a pipe's second end."
+    },
+    {
+      "id": "AUD-075-FUN004",
+      "title": "The macOS file probe counts a folder's own refusal as the sandbox's",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "49eab4b8067b736197f0eafad45341dab065ff22"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/os/apple.rs:628. Fixed in `49eab4b`: Only `EPERM`, the sandbox's own refusal, counts for a file as it did for a socket; any other failure tries the next place (`refusal` in src/os/apple.rs). Shown by: `only_the_sandbox_s_refusal_of_a_file_counts` on macOS."
+    },
+    {
+      "id": "AUD-075-FUN005",
+      "title": "On Windows a folder save that fails while one of its files vanishes forgets the private folder it left",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "61558b08593e57573bf16837f79eaf46f06197b0"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/os/windows/place.rs:172-182. src/files.rs:509-517. Fixed in `61558b0`: In src/os/windows/place.rs an entry gone since the listing counts as removed, so its `NotFound` no longer reads as the folder's own. The Unix twin had the same gap in a subfolder and is repaired with it. Shown by: `an_entry_gone_since_the_listing_does_not_end_a_cleanup`, which fails with the old code put back. The Unix race has no test: nothing makes it happen at will."
+    },
+    {
+      "id": "AUD-075-FUN006",
+      "title": "Worker starts no longer take turns on Windows once the program has called `enter_for_window`",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "61558b08593e57573bf16837f79eaf46f06197b0"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/os/windows/worker.rs:696-747. Fixed in `61558b0`: Gone with FUN003: the mutex of the turn gets the ordinary list again. Shown by: The `window-turn` role of tests/worker.rs: a start waits for the turn another holds, and starts once it is free."
+    },
+    {
+      "id": "AUD-075-FUN007",
+      "title": "On Windows saves and writable folders refuse a folder whose path has 260 characters or more, and no text names the limit",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "61558b08593e57573bf16837f79eaf46f06197b0"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/os/windows/place.rs:212-215. Fixed in `61558b0`: `wide_path` in src/os/windows/folder.rs gives a path of a drive or a share in its `\\\\?\\` form once it nears the limit. Shown by: `a_long_path_is_given_in_its_verbatim_form`, and `a_folder_deeper_than_windows_takes_a_path_is_taken` on every system."
+    },
+    {
+      "id": "AUD-075-API001",
+      "title": "`SaveOptions::try_folder` traps on WebAssembly instead of answering `Unsupported`",
+      "severity": "medium",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "49eab4b8067b736197f0eafad45341dab065ff22"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/files.rs:522-526. src/files/options.rs:150-152. Fixed in `49eab4b`: `try_folder` answers `Unsupported` before it asks for the process's number. Shown by: The group of the WebAssembly checks on folders, which trapped on the old code."
+    },
+    {
+      "id": "AUD-075-API002",
+      "title": "Two variants added in the middle of public enums change the numbers of those after them",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "d42508db5ed6a26d604f869085c8d8bba7c88d9d"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/signals.rs:77. src/swap.rs:225. Fixed in `d42508d`: `Suspend::RequestWhileHidden` and `NoSwap::MemoryLimited` stand last in their enums. Shown by: cargo-semver-checks against 0.4.1 names no changed number."
+    },
+    {
+      "id": "AUD-075-API003",
+      "title": "The list of the crate's own channels leaves out the terminal copies of four types and the pipe of `on_stop_signal`",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at docs/API.md:468. src/channels.rs:75-78. src/os/unix/signals.rs:713-749. Fixed in `8f879ea`: docs/API.md and the rustdoc of `OpenChannels` name the four types and the pipe, and when to check. Shown by: Read against src/channels.rs and src/os/unix/signals.rs."
+    },
+    {
+      "id": "AUD-075-API004",
+      "title": "On Windows `open_regular_file` answers \"not found\" for a folder named with a separator at its end, and for every drive root",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "61558b08593e57573bf16837f79eaf46f06197b0"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/files/opened.rs:72-89. Fixed in `61558b0`: `open` in src/files/opened.rs looks for a folder after `NotFound` too, by an open with the identification limit, which closes the observation SEC006 as well. Shown by: `an_ordinary_file_opens_and_a_folder_does_not` with a separator at the end and with the root; it fails with the old code put back."
+    },
+    {
+      "id": "AUD-075-BLD001",
+      "title": "The AddressSanitizer command of docs/audits/TARGETS.md fails on one check",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "49eab4b8067b736197f0eafad45341dab065ff22"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at docs/audits/TARGETS.md, \"Tests\". tests/isolation/linux/roles.rs:161-162. Fixed in `49eab4b`: The second step of the `wide-limited` role limits to 16 TiB, above what AddressSanitizer maps. Shown by: The command of docs/audits/TARGETS.md, with its 17 exclusions, exits with 0."
+    },
+    {
+      "id": "AUD-075-BLD002",
+      "title": "The functions new since the first release have no check on WebAssembly",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "49eab4b8067b736197f0eafad45341dab065ff22"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at wasm/src/lib.rs:71-103. wasm/run.mjs:16. docs/audits/TARGETS.md. Fixed in `49eab4b`: Four new groups in wasm/src/lib.rs, 24 checks, call the functions the release added, and wasm/run.mjs counts them. Shown by: The WebAssembly job; docs/audits/TARGETS.md names the groups."
+    },
+    {
+      "id": "AUD-075-BLD003",
+      "title": "Two isolation checks fail instead of being skipped where the kernel has no Landlock",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "49eab4b8067b736197f0eafad45341dab065ff22"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at tests/isolation/folders.rs:72-84. Fixed in `49eab4b`: `role_leaves` looks at the folder only where the role made its check. Shown by: The isolation program with Landlock taken away by a filter: three checks are left out with a printed reason, none fails."
+    },
+    {
+      "id": "AUD-075-BLD004",
+      "title": "`detach_from_terminal` has no test on Windows",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "61558b08593e57573bf16837f79eaf46f06197b0"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/os/windows/worker.rs:1218-1227. src/session.rs:92-125. Fixed in `61558b0`: `a_detached_program_has_no_console` in src/session.rs starts itself detached and asks for a console, with a control that has one. Shown by: The test on Windows."
+    },
+    {
+      "id": "AUD-075-ARC001",
+      "title": "Two fuzz targets cannot see the wrong result their parser exists to prevent",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "49eab4b8067b736197f0eafad45341dab065ff22"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/terminal_filter.rs:362-370. fuzz/fuzz_targets/editor.rs:36-48. Fixed in `49eab4b`: The filter's rule is asserted a second way in `only_listed`, and the target `editor` holds a model of its own to the editor's result. Shown by: All twelve planted defects now fail the two targets; before, none did. One of them shows in 1 of 200,000 inputs, so a unit test holds it too."
+    },
+    {
+      "id": "AUD-075-ARC002",
+      "title": "src/os/unix.rs has 905 lines of code without a written reason",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "edadf1e2bcf0bc89f83eba9ca67ec640e81b8b25"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/os/unix.rs:1. Fixed in `edadf1e`: The stacks moved to src/os/unix/stack.rs; src/os/unix.rs has 735 lines of code. Shown by: The suite; the move changes nothing."
+    },
+    {
+      "id": "AUD-075-ARC003",
+      "title": "The list of places with unsafe code in AGENTS.md lacks two",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at AGENTS.md:7. src/stack.rs:283, 294. src/protect/text.rs:120. Fixed in `8f879ea`: AGENTS.md lists both. Shown by: Read against a search for `unsafe` in src/."
+    },
+    {
+      "id": "AUD-075-DOC001",
+      "title": "The changelog leaves out two repairs of the inventory of open channels on Windows",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "61558b08593e57573bf16837f79eaf46f06197b0"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at CHANGELOG.md:27-36. Fixed in `61558b0`: The changelog names the repairs of the inventory on Windows. Shown by: Read against `3e45fa3`."
+    },
+    {
+      "id": "AUD-075-DOC002",
+      "title": "docs/TECHNICAL.md describes three mechanisms as they were before their repair",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at docs/TECHNICAL.md:195, 199, 243. Fixed in `8f879ea`: docs/TECHNICAL.md describes the three as they are. Shown by: Read against the code."
+    },
+    {
+      "id": "AUD-075-DOC003",
+      "title": "Two texts promise that Ctrl+Z never stops the program with the echo off; the technical guide says it can",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "d42508db5ed6a26d604f869085c8d8bba7c88d9d"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at docs/API.md:1033. src/signals.rs:68-77. docs/TECHNICAL.md:195. Fixed in `d42508d`: Both texts name the one instant on Linux with several threads. Shown by: Read against src/os/unix/signals.rs."
+    },
+    {
+      "id": "AUD-075-DOC004",
+      "title": "The module table of docs/TECHNICAL.md leaves out fifteen modules",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at docs/TECHNICAL.md:256-272. Fixed in `8f879ea`: The table links every source file. Shown by: `the_module_table_links_every_source_file` in tests/api_description.rs, which found one more, src/os/registers.rs."
+    },
+    {
+      "id": "AUD-075-DOC005",
+      "title": "docs/audits/TARGETS.md and AGENTS.md do not know the tests on FAT32 and exFAT volumes",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at docs/audits/TARGETS.md. AGENTS.md:17-24. .github/workflows/ci.yml:144-153, 225-268. Fixed in `8f879ea`: Both name the tests on FAT32 and exFAT volumes and their commands. Shown by: Read against .github/workflows/ci.yml."
+    },
+    {
+      "id": "AUD-075-DOC006",
+      "title": "Five sentences on files and the hidden echo do not hold for every system or caller",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/files/reserved.rs:65-70. docs/API.md:952, 1091. docs/TECHNICAL.md:203. src/files.rs:42-65, 91-93. src/files/opened.rs:34-37. Fixed in `8f879ea`: The five sentences tell the systems and the callers apart. Shown by: Read against src/files.rs, src/files/reserved.rs and src/screen.rs."
+    },
+    {
+      "id": "AUD-075-DOC007",
+      "title": "Two examples of the guide ask Windows programs for a check that always refuses there, and one of them does not compile there",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at docs/API.md:366-388, 514-527. Fixed in `8f879ea`: The guide marks the first as an example for Unix, and beside both it says that `only` refuses every process on Windows and names `only_since` with an inventory in its place. Shown by: Read against the inventory's rules in src/os/windows/census.rs."
+    },
+    {
+      "id": "AUD-075-DOC008",
+      "title": "The rustdoc of `StandardInput` promises an error for a closed input, and that a stop signal loses nothing",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/input/whole.rs:13-14, 28-29. Fixed in `8f879ea`: The rustdoc says that a missing input reads as empty, and what `Secret::read_from` loses at a stop signal. Shown by: Read against src/os/unix/input.rs and `read_from`; the probe's result stands."
+    },
+    {
+      "id": "AUD-075-DOC009",
+      "title": "The lists of constructors behind `SecretError` leave out those new in this version",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at docs/API.md:234-235. src/protect.rs:83-87. Fixed in `8f879ea`: The lists name them. Shown by: Read against src/."
+    },
+    {
+      "id": "AUD-075-DOC010",
+      "title": "`OpenFileError` and `TerminalKept` are missing in the guide's lists of types and traits",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at docs/API.md:3, 1152, 1697, 1705-1707. Fixed in `8f879ea`: Both types are in the lists. Shown by: `the_types_that_may_grow_are_listed` in tests/api_description.rs."
+    },
+    {
+      "id": "AUD-075-DOC011",
+      "title": "Nothing says that `StopHandling::install` also takes a signal that was ignored at the start, so `nohup` loses its effect",
+      "severity": "low",
+      "status": "verified",
+      "foundIn": {
+        "auditId": "AUD-075",
+        "commit": "f80b51f5e5b9a6c83a5829c771ada18e0c815b63"
+      },
+      "fixCommits": [
+        "8f879eacb6d6dd57d1323dddf35b8642adc1be69"
+      ],
+      "verificationCommit": "1aac7b5a47639bd712ae5ceddf96940d77910697",
+      "evidence": "Found at src/os/unix/signals.rs:348-369. docs/API.md:1028, 1037. src/signals.rs:116-154. Fixed in `8f879ea`: docs/API.md and the rustdoc of `StopHandling` say so. Shown by: Read against `install`; the probe's result stands."
     }
   ],
   "developmentReviews": [

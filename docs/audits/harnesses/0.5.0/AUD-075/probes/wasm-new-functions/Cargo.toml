@@ -1,0 +1,18 @@
+# The functions new since af9e0ff that docs/API.md gives for all platforms and no check of wasm/
+# calls: AUD-075-API001 and BLD002. A sound function returns 1; at f80b51f `a_folder_tried` traps.
+#   cargo build --release --target wasm32-unknown-unknown --target-dir FOLDER
+#   node ../wasm_run.mjs FOLDER/wasm32-unknown-unknown/release/wasm_new_functions.wasm \
+#     isolation_and_session files_refuse folders_refuse buffers text stacks_and_swap signals a_folder_tried
+[package]
+name = "wasm-new-functions"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+secret-protection-core = { path = "../../../../../../.." }
+
+[lib]
+crate-type = ["cdylib"]
+
+[workspace]
