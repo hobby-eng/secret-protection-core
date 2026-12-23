@@ -1097,38 +1097,46 @@ const ACTS: CONSOLE_MODE = ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PRO
 /// handle.
 struct Asked {
     output: OwnedHandle,
-    /// The mode to put back; `None` for a buffer that carried them out already, and goes on.
-    found: Option<CONSOLE_MODE>,
+    /// Those of [`ACTS`] that the buffer's mode held before it was asked, whatever is put back
+    /// meanwhile.
+    before: CONSOLE_MODE,
+    /// The mode to put back; `None` where there is nothing to put back.
+    end: Option<CONSOLE_MODE>,
 }
 
 impl Asked {
     /// Asks the screen buffer behind the standard handle `which`; `None` where it carries out no
-    /// control sequences.
-    fn ask(which: STD_HANDLE) -> io::Result<Option<Self>> {
+    /// control sequences. `first` is the one asked before it, whose buffer this may be too.
+    fn ask(which: STD_HANDLE, first: Option<&Self>) -> io::Result<Option<Self>> {
         let handle = standard(which);
         if !screen_buffer(handle) {
             return Ok(None);
         }
         let output = owned_handle(handle)?;
         let copy = output.as_raw_handle();
+        // Asked already: what it held before is what the first found, and the first puts it back.
+        if let Some(first) = first.filter(|first| one_buffer(copy, first.output.as_raw_handle())) {
+            return Ok(Some(Self {
+                output,
+                before: first.before,
+                end: None,
+            }));
+        }
         let Some(found) = mode(copy) else {
             return Ok(None);
         };
         // A private screen up on the buffer has asked for them, and must leave them on at its end.
-        if let Some(before) = screen_keeps(copy) {
-            let found = (before & ACTS != ACTS).then_some(before);
-            SCREEN_MODE.store(HELD | u64::from(before | ACTS), Ordering::Release);
-            return Ok(Some(Self { output, found }));
+        if let Some(kept) = screen_keeps(copy) {
+            SCREEN_MODE.store(HELD | u64::from(kept | ACTS), Ordering::Release);
+            return Ok(Some(Self::of(output, kept)));
+        }
+        let asked = Self::of(output, found);
+        if asked.end.is_none() {
+            return Ok(Some(asked));
         }
         let wanted = found | ACTS;
-        if found == wanted {
-            let found = None;
-            return Ok(Some(Self { output, found }));
-        }
         // SAFETY: the copy just made, and a mode.
         let set = unsafe { SetConsoleMode(copy, wanted) } != 0;
-        let found = Some(found);
-        let asked = Self { output, found };
         if set && mode(copy).is_some_and(|now| now & wanted == wanted) {
             return Ok(Some(asked));
         }
@@ -1137,31 +1145,42 @@ impl Asked {
         Ok(None)
     }
 
+    /// A buffer whose mode is `found` before it is asked: one that carries out control sequences
+    /// already goes on, with nothing to put back.
+    fn of(output: OwnedHandle, found: CONSOLE_MODE) -> Self {
+        let before = found & ACTS;
+        Self {
+            output,
+            before,
+            end: (before != ACTS).then_some(found),
+        }
+    }
+
     /// Puts the mode back, in the turn of the private screen's writes, and whether it reads back:
     /// a screen up on the same buffer, whose clearing needs the sequences, puts it back at its end.
     fn put_back(&self) -> bool {
-        let Some(found) = self.found else {
+        let Some(end) = self.end else {
             return true;
         };
         let output = self.output.as_raw_handle();
         if screen_keeps(output).is_some() {
-            SCREEN_MODE.store(HELD | u64::from(found), Ordering::Release);
+            SCREEN_MODE.store(HELD | u64::from(end), Ordering::Release);
             return true;
         }
         // SAFETY: the copy this value holds, and the mode read before.
-        let set = unsafe { SetConsoleMode(output, found) } != 0;
-        set && mode(output) == Some(found)
+        let set = unsafe { SetConsoleMode(output, end) } != 0;
+        set && mode(output) == Some(end)
     }
+}
 
-    /// Has the buffer end with the mode `saved`, put back while the sequences are still asked for.
-    /// A mode saved since they were asked for has them on: they go all the same, where they were
-    /// off before.
-    fn end_with(&mut self, saved: CONSOLE_MODE) {
-        self.found = if saved & ACTS == ACTS {
-            self.found.map(|found| saved & (found | !ACTS))
-        } else {
-            Some(saved)
-        };
+/// The mode a buffer ends with once `saved` was put back while its sequences were still asked for,
+/// where its mode held `before` of [`ACTS`] before they were. A mode saved since then has them on:
+/// they go all the same, where they were off before. Only the last mode put back counts.
+const fn ends_with(saved: CONSOLE_MODE, before: CONSOLE_MODE) -> CONSOLE_MODE {
+    if saved & ACTS == ACTS {
+        saved & (before | !ACTS)
+    } else {
+        saved
     }
 }
 
@@ -1173,7 +1192,7 @@ fn saved_beside_sequences(output: HANDLE, saved: CONSOLE_MODE) -> CONSOLE_MODE {
     let mut wanted = saved;
     for asked in asked.iter_mut().flatten() {
         if one_buffer(output, asked.output.as_raw_handle()) {
-            asked.end_with(saved);
+            asked.end = Some(ends_with(saved, asked.before));
             wanted |= ACTS;
         }
     }
@@ -1239,17 +1258,12 @@ impl ConsoleModes {
             return Err(crate::screen::ending());
         }
         let mut asked = SEQUENCES.lock().unwrap_or_else(PoisonError::into_inner);
-        // Standard error second: on the same buffer it finds the mode asked for already, and
-        // nothing of its own to put back.
-        for (which, (acts, kept)) in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].into_iter().zip(
-            [&mut modes.stdout, &mut modes.stderr]
-                .into_iter()
-                .zip(asked.iter_mut()),
-        ) {
-            // A handle that cannot be copied is no console asked: the drop puts the other back.
-            *kept = Asked::ask(which)?;
-            *acts = kept.is_some();
-        }
+        // A handle that cannot be copied is no console asked: the drop puts the other back.
+        let [output, error] = &mut *asked;
+        *output = Asked::ask(STD_OUTPUT_HANDLE, None)?;
+        modes.stdout = output.is_some();
+        *error = Asked::ask(STD_ERROR_HANDLE, output.as_ref())?;
+        modes.stderr = error.is_some();
         drop(asked);
         Ok(modes)
     }
@@ -1545,6 +1559,33 @@ fn write_wide(output: HANDLE, wide: &[u16]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A buffer ends with the mode put back last, whichever came before it: one saved before the
+    /// sequences were asked for as it is, one saved since without those that were off before.
+    #[test]
+    fn a_buffer_ends_with_the_mode_put_back_last() {
+        const PROCESSED: CONSOLE_MODE = ENABLE_PROCESSED_OUTPUT;
+        const TERMINAL: CONSOLE_MODE = ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+        const OTHER: CONSOLE_MODE = 0x8;
+        for (saved, before, end) in [
+            // Saved before they were asked for, and since, where both were off.
+            (OTHER, 0, OTHER),
+            (OTHER | ACTS, 0, OTHER),
+            // Where one of the two was on: that one stays, whichever state is put back.
+            (OTHER | PROCESSED, PROCESSED, OTHER | PROCESSED),
+            (OTHER | ACTS, PROCESSED, OTHER | PROCESSED),
+            (OTHER | TERMINAL, TERMINAL, OTHER | TERMINAL),
+            (OTHER | ACTS, TERMINAL, OTHER | TERMINAL),
+            // Where both were on they stay on.
+            (OTHER | ACTS, ACTS, OTHER | ACTS),
+            (ACTS, ACTS, ACTS),
+            // A mode of the caller's own, with neither or one, is taken as it is.
+            (0, ACTS, 0),
+            (PROCESSED, ACTS, PROCESSED),
+        ] {
+            assert_eq!(ends_with(saved, before), end, "{saved:#x} {before:#x}");
+        }
+    }
 
     /// A press that has a character types it, and so does the release of Alt after a code typed
     /// on the numeric keypad; other releases and keys without a character type none.

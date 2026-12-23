@@ -595,6 +595,25 @@ pub(crate) fn console_modes_role() {
             assert!(acts());
             sequences.restore().unwrap();
             assert_eq!(mode(output), plain, "found {found:#x}");
+            // Of several put back while they are on, the last counts, whichever came before it.
+            for (states, ends) in [
+                ([&before, &since], found),
+                ([&since, &before], plain),
+                ([&since, &since], found),
+            ] {
+                set(output, found);
+                let sequences = enabled();
+                for state in states {
+                    state.restore().unwrap();
+                    assert!(acts() && mode(input) == keys);
+                }
+                sequences.restore().unwrap();
+                assert_eq!(mode(output), ends, "found {found:#x}");
+                // SAFETY: asks for a standard handle of this process.
+                let error = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+                assert_eq!(mode(error), ends, "found {found:#x}");
+            }
+            set(output, plain);
         }
     }
     // Let go under a private screen, they stay on until the screen, which needs them, is left.

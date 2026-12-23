@@ -243,8 +243,8 @@ pub(crate) fn untold_suspend(told: &mut Option<usize>) -> bool {
     std::mem::replace(told, asked) != asked
 }
 
-/// Forgets a Ctrl+Z that a command waited for took for itself.
-#[cfg(any(unix, windows))]
+/// Forgets the requests to stop that came by now, as the program stops for them.
+#[cfg(unix)]
 pub(crate) fn clear_suspend() {
     SUSPEND.store(false, Ordering::SeqCst);
 }
@@ -283,20 +283,21 @@ pub fn forget_cancel() {
     });
 }
 
-/// Whether Ctrl+Z asked the program to stop ([`Suspend::Request`],
-/// [`Suspend::RequestWhileHidden`]): it puts its terminal back first, then calls [`suspend_now`].
+/// Whether Ctrl+Z asked the program to stop ([`Suspend::Request`], [`Suspend::RequestWhileHidden`])
+/// and it has not stopped since: it puts its terminal back first, then calls [`suspend_now`]. A
+/// stop with a command it waits for ([`crate::run_passing_stop_signals`]) answers the request too.
 pub fn suspend_requested() -> bool {
     SUSPEND.load(Ordering::SeqCst)
 }
 
 /// Stops the program's whole job, as Ctrl+Z would by default, so that the shell takes the
-/// terminal back, and returns once it is continued, SIGTSTP doing again what it did; the request
-/// is cleared. Calls from other threads, and installs, wait their turn meanwhile, as each sets
+/// terminal back, and returns once it is continued, SIGTSTP doing again what it did. One stop
+/// answers every request that came before it, however many; one that comes once the program goes on
+/// is a new one. Calls from other threads, and installs, wait their turn meanwhile, as each sets
 /// what SIGTSTP does for the whole process. A program that another thread starts just as the call
 /// begins may ignore Ctrl+Z from then on: start programs on the thread that makes the call, or wait
 /// for those starts first. Nothing on Windows.
 pub fn suspend_now() {
-    SUSPEND.store(false, Ordering::SeqCst);
     #[cfg(unix)]
     crate::os::stop_job();
 }

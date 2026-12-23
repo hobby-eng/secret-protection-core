@@ -28,7 +28,8 @@ impl TerminalState {
     /// that starts meanwhile is refused and no restore turns the echo back on under it. On Windows
     /// also `ResourceBusy` while a private screen of this process is up, until it is left; control
     /// sequences that a living [`crate::ControlSequences`] asked for stay on, and the saved mode,
-    /// without them where they were off before it, holds once it is let go.
+    /// without them where they were off before it, holds once it is let go; of several put back
+    /// meanwhile, the last.
     pub fn restore(&self) -> io::Result<()> {
         self.0.restore()
     }

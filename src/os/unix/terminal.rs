@@ -347,9 +347,11 @@ impl HiddenTerminal {
                 }
                 // Waits of 100 ms, so that a handler on another thread ends the reading soon.
                 match wait_readable(input, Some(Duration::from_millis(100)), Some(&blocked))? {
-                    // Asked on another thread meanwhile: the key stays for the next reading.
+                    // Put back or asked on another thread meanwhile: the key stays for the next
+                    // reader, or for the next reading.
                     Waited::Key
-                        if first && interruptible && crate::signals::untold_suspend(told) =>
+                        if cancelled()
+                            || (first && interruptible && crate::signals::untold_suspend(told)) =>
                     {
                         return Err(io::ErrorKind::Interrupted.into());
                     }
@@ -2288,6 +2290,72 @@ mod tests {
         Ok(())
     }
 
+    /// A line typed once another thread has put the terminal back is the next reader's, whole,
+    /// whichever call waited meanwhile: for a key, for a character or for the rest of one.
+    #[test]
+    fn a_line_typed_after_a_restore_on_another_thread_is_the_next_readers() -> io::Result<()> {
+        type Waiting = fn(&mut HiddenTerminal) -> io::Result<()>;
+        let _one = one_reading();
+        let waits: [(&str, &[u8], Waiting); 3] = [
+            ("a key", b"", |hidden| {
+                hidden.key_within(Duration::from_secs(20)).map(drop)
+            }),
+            ("a character", b"", |hidden| {
+                hidden.next_char(true).map(drop)
+            }),
+            ("the rest of a character", &"ü".as_bytes()[..1], |hidden| {
+                hidden.next_char(true).map(drop)
+            }),
+        ];
+        for (what, started, wait) in waits {
+            for line in ["k", "word", "über"] {
+                let (controller, terminal) = pseudo_terminal();
+                let mut hidden = holding_the_slot(terminal.as_raw_fd())?;
+                type_keys(&controller, started);
+                // It lies at the terminal before the wait begins, which takes it.
+                let start = Instant::now();
+                while !started.is_empty() && waiting(&terminal) <= 0 {
+                    assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+                    std::thread::yield_now();
+                }
+                let ended = std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        std::thread::sleep(Duration::from_millis(20));
+                        // The wait has taken what there is of the character by then.
+                        let start = Instant::now();
+                        while waiting(&terminal) > 0 && start.elapsed() < Duration::from_secs(20) {
+                            std::thread::yield_now();
+                        }
+                        restore_on_signal();
+                        type_keys(&controller, format!("{line}\r").as_bytes());
+                    });
+                    wait(&mut hidden)
+                });
+                assert_eq!(
+                    ended.map_err(|error| error.kind()),
+                    Err(io::ErrorKind::Interrupted),
+                    "{what}, {line}"
+                );
+                hidden.restore()?;
+                let come = wait_readable(terminal.as_raw_fd(), Some(Duration::from_secs(5)), None);
+                assert!(matches!(come?, Waited::Key), "{what}, {line}: no line left");
+                let mut read = [0_u8; 16];
+                // SAFETY: read writes at most the buffer's length into it, which lives for the
+                // call; the terminal has its line, or the end of one, to give.
+                let count = unsafe {
+                    libc::read(terminal.as_raw_fd(), read.as_mut_ptr().cast(), read.len())
+                };
+                let read = &read[..usize::try_from(count).unwrap_or(0)];
+                assert_eq!(
+                    std::str::from_utf8(read),
+                    Ok(format!("{line}\n").as_str()),
+                    "{what}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Runs `wait` while another thread asks the program to stop and then types `keys`, as a
     /// handler that runs there does, and gives back what the wait ended with, with whether it was
     /// asked before `within` had passed since the wait began.
@@ -2328,7 +2396,7 @@ mod tests {
     /// reading.
     #[test]
     fn a_request_to_stop_comes_before_a_key_and_the_end_of_the_time() -> io::Result<()> {
-        // A command waited for elsewhere in the process would forget the request.
+        // A command that stopped elsewhere in the process would forget the request.
         let _relay = crate::os::unix::relay_turn();
         let _one = one_reading();
         let (controller, terminal) = pseudo_terminal();

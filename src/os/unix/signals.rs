@@ -568,9 +568,9 @@ fn still_blocked(signals: &[(libc::c_int, &'static str)]) -> Option<&'static str
 }
 
 /// Stops the process group as SIGTSTP's default would, so that a shell sees its job stopped, and
-/// puts back what SIGTSTP did before once continued. A process limited to signalling itself stops
-/// alone. One at a time, in [`SUSPENSION`]'s turn: two at once could each put back the other's
-/// setting.
+/// puts back what SIGTSTP did before once continued. The stop answers the requests to stop that
+/// came before it. A process limited to signalling itself stops alone. One at a time, in
+/// [`SUSPENSION`]'s turn: two at once could each put back the other's setting.
 ///
 /// The group's signal is for the other programs of the job, and this process, which ignores it
 /// meanwhile, stops by one to the calling thread. Linux gives a signal of the group to the main
@@ -599,7 +599,11 @@ pub(crate) fn stop_job() {
     // and raise a signal number, which stops the process until SIGCONT.
     unsafe {
         let mut before: libc::sigaction = std::mem::zeroed();
-        if libc::sigaction(libc::SIGTSTP, &raw const ignored, &raw mut before) != 0 {
+        let taken = libc::sigaction(libc::SIGTSTP, &raw const ignored, &raw mut before) == 0;
+        // SIGTSTP brings no request from here until the job goes on: this stop answers those that
+        // came before, and one that comes after it stays.
+        crate::signals::clear_suspend();
+        if !taken {
             return;
         }
         libc::kill(0, libc::SIGTSTP);

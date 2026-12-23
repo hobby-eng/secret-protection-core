@@ -89,22 +89,23 @@ pub fn own_program() -> io::Result<PathBuf> {
 /// and is the error, and where the system refuses to end it, as for a command that changed its
 /// user, waits for it to end by itself first; a signal the kernel refuses later is not sent another
 /// way, and [`CommandEnd::signal_refused`] tells of it. `Unsupported` where SIGCHLD is ignored or
-/// `SA_NOCLDWAIT` set, so that the system would reap the command by itself; a thread that reaps
-/// any child is the program's to avoid, as wherever the signals go by number it could let that
-/// number pass to another process. An abort on the thread starting the command, before the
-/// signals go to it, hangs it up by its number while the start holds that number: not during the
-/// spawn itself, before it, nor once a failed start has let it go. On Unix a stop of the command,
-/// which an isolated command can make only for itself, stops this job too, so that the shell
-/// takes the terminal back;
-/// once continued the program sends the command SIGCONT, as one in a group of its own needs, and
-/// waits again, its own Ctrl+Z request cleared. On Windows the console's events reach the command
-/// by themselves as they come, where it shares the program's console, and nothing recorded before
-/// is sent again: one started with `CREATE_NEW_CONSOLE` or `DETACHED_PROCESS` gets none of them;
-/// one with `CREATE_NEW_PROCESS_GROUP` starts with Ctrl+C ignored, which it may take again
-/// (`SetConsoleCtrlHandler(NULL, FALSE)`), and gets Ctrl+Break and the console's closing either
-/// way; whether a process ignores Ctrl+C passes on to the processes it starts, so a program that
-/// ignores it, as one started in a new process group does until it takes it again, starts its
-/// commands ignoring it too.
+/// `SA_NOCLDWAIT` set, so that the system would reap the command by itself; a thread that reaps any
+/// child is the program's to avoid, as wherever the signals go by number it could let that number
+/// pass to another process. An abort on the thread starting the command, before the signals go to
+/// it, hangs it up by its number while the start holds that number: not during the spawn itself,
+/// before it, nor once a failed start has let it go. On Unix a stop of the command, which an
+/// isolated command can make only for itself, stops this job too, so that the shell takes the
+/// terminal back; once continued the program sends the command SIGCONT, as one in a group of its
+/// own needs, and waits again. That stop answers every Ctrl+Z request the program had by then, as
+/// [`crate::suspend_now`] would; one that comes after it stays, and so does every request where the
+/// command does not stop: look at [`crate::suspend_requested`] after the call. On Windows the
+/// console's events reach the command by themselves as they come, where it shares the program's
+/// console, and nothing recorded before is sent again: one started with `CREATE_NEW_CONSOLE` or
+/// `DETACHED_PROCESS` gets none of them; one with `CREATE_NEW_PROCESS_GROUP` starts with Ctrl+C
+/// ignored, which it may take again (`SetConsoleCtrlHandler(NULL, FALSE)`), and gets Ctrl+Break and
+/// the console's closing either way; whether a process ignores Ctrl+C passes on to the processes it
+/// starts, so a program that ignores it, as one started in a new process group does until it takes
+/// it again, starts its commands ignoring it too.
 ///
 /// A piped standard input is closed at once, so the command finds its input ended. Its output
 /// is not drained: give it inherited, null or file output, as a command that fills a pipe never
@@ -141,7 +142,6 @@ pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd>
     let refused = crate::os::passing_refused();
     #[cfg(not(unix))]
     let refused = false;
-    crate::signals::clear_suspend();
     #[cfg(unix)]
     if let Err(error) = waited {
         collect_failed(&mut child);

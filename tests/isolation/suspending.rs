@@ -34,7 +34,7 @@ pub(crate) const ROLES: [&str; 5] = [
     RACE,
 ];
 /// How often each of the first four stops: counted by its parent, which continues it.
-const STOPS: usize = 13 + 2 * STOPS_WHILE_TAKEN + 3;
+const STOPS: usize = 13 + 2 * STOPS_WHILE_TAKEN + 3 + 4;
 /// How often [`stops_while_taken`] stops in one mode, every second time on a thread that blocks the
 /// signal.
 const STOPS_WHILE_TAKEN: usize = 8;
@@ -389,6 +389,7 @@ fn steps() {
 fn steps_with_programs() {
     stops_while_taken();
     commands_that_stop_themselves();
+    requests_around_commands();
 }
 
 fn all_steps() {
@@ -467,6 +468,51 @@ fn commands_that_stop_themselves() {
         assert!(!suspend_requested(), "{mode:?}");
         assert_eq!(stop_signal(), None, "{mode:?}");
     }
+}
+
+/// A request stays through a command that does not stop, whether it came before the command or
+/// while the command ran. The stop of a command answers the request the program had by then, and a
+/// request that comes after that stop is a new one.
+fn requests_around_commands() {
+    install(Suspend::Request);
+    let ends = |command: &mut Command| {
+        let end = run_passing_stop_signals(command).unwrap();
+        assert_eq!((end.code(), end.killed()), (7, false), "{end:?}");
+    };
+    let shell = |script: &str| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]).stdin(Stdio::null());
+        command
+    };
+    // `script` goes on to its end only once the program was asked to stop, after its first line.
+    let asked_meanwhile = |script: &str| {
+        let (input, gate) = std::io::pipe().unwrap();
+        let (mut said, output) = std::io::pipe().unwrap();
+        let mut command = shell(script);
+        command.stdin(input).stdout(output);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                said.read_exact(&mut [0]).unwrap();
+                assert!(!suspend_requested());
+                asks();
+                drop(gate);
+            });
+            ends(&mut command);
+        });
+    };
+    asks();
+    ends(&mut shell("exit 7"));
+    assert!(suspend_requested(), "asked before the command");
+    suspend_now();
+    assert!(!suspend_requested());
+    asked_meanwhile("echo; read line; exit 7");
+    assert!(suspend_requested(), "asked while the command ran");
+    ends(&mut shell("kill -TSTP $$; exit 7"));
+    assert!(!suspend_requested(), "answered by the command's stop");
+    asked_meanwhile("kill -TSTP $$; echo; read line; exit 7");
+    assert!(suspend_requested(), "asked after the command's stop");
+    suspend_now();
+    assert!(!suspend_requested());
 }
 
 /// Each request ends one wait for a key, and the next reads one that this role's parent types: a
