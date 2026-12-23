@@ -62,12 +62,13 @@ impl ReservedFile {
         crate::os::number_of(&self.file)
     }
 
-    /// Has `write` fill the file, empty, and flushes it to the disk. The name is looked at before
-    /// and after: where it no longer leads to the file, as when another program removed or replaced
-    /// it, `Replaced`, and nothing of what was written stays in the file. After any failure, a
-    /// stop signal that came meanwhile (`Stopped`) and a panic of `write` too, the file is empty
-    /// again and can be filled once more; `LeftCopy` where it could not be emptied. Filled once,
-    /// it is `Taken`.
+    /// Has `write` fill the file, empty, and flushes it to the disk. On Unix the name is looked at
+    /// before and after: where it no longer leads to the file, as when another program removed or
+    /// replaced it, `Replaced`, and nothing of what was written stays in the file; on Windows the
+    /// file held open keeps its name in place. After any failure, a stop signal that came meanwhile
+    /// (`Stopped`) and a panic of `write` too, the file is empty again and can be filled once more;
+    /// `LeftCopy` where it could not be emptied, which [`crate::remove_left`] does not try again.
+    /// Filled once, it is `Taken`.
     pub fn fill(
         &mut self,
         write: impl FnOnce(&mut File) -> io::Result<()>,

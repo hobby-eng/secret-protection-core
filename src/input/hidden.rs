@@ -48,10 +48,11 @@ pub struct HiddenInput(
 impl HiddenInput {
     /// Switches the terminal of standard input, on Unix else of standard error, and refuses
     /// unless the switch reads back: `ResourceBusy` while another hidden reading of the process is
-    /// open or a [`crate::TerminalState`] goes back, an error on Unix for an input set not to wait, `Interrupted` where a signal handler
-    /// puts it back meanwhile. While it is open a signal handler can put it back. In a build that aborts on a
-    /// panic, the first call installs a panic hook that puts the terminal back. The short form of
-    /// [`HiddenInput::open_with`] with the least sizes.
+    /// open or a [`crate::TerminalState`] goes back, an error on Unix for an input set not to wait,
+    /// `Interrupted` where a signal handler puts it back meanwhile. While it is open a signal
+    /// handler can put it back. In a build that aborts on a panic, the first call installs a panic
+    /// hook that puts the terminal back: set the program's own hook before it, as one set later
+    /// replaces it. The short form of [`HiddenInput::open_with`] with the least sizes.
     pub fn open(ctrl_c: CtrlC) -> io::Result<Self> {
         Self::open_with(ctrl_c, crate::Reading::new())
     }

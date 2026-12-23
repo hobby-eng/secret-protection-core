@@ -222,7 +222,9 @@ impl Worker {
     /// clean and whole-process isolation and `required` are confirmed; no deadline. On Linux it
     /// fails first with `PermissionDenied` unless Yama's `ptrace_scope` is 1 or more and the
     /// program is in the first user namespace: else any process of the user could take the
-    /// worker (docs/API.md, "When a worker cannot be started safely").
+    /// worker (docs/API.md, "When a worker cannot be started safely"). On macOS start it before
+    /// other threads start programs: one started in the moment in which the worker's pipes are made
+    /// inherits them, and could read what the two send each other.
     pub fn start(options: Options, required: &[Protection]) -> Result<Self, WorkerError> {
         Self::starting(options, required, false, None)
     }

@@ -1,5 +1,5 @@
 //! [`ZeroingAllocator`]: the system's allocator, wiping every block before it frees it, so that
-//! the copies a program and its dependencies make of a secret in ordinary memory, such as a
+//! the copies a program and its Rust dependencies make of a secret in ordinary memory, such as a
 //! normalized text or a library's own work area, are wiped too. `realloc` and `alloc_zeroed` are
 //! never handed to the system allocator: a grown or shrunk block is a new block, the bytes copied
 //! and the old block wiped and freed.
@@ -16,8 +16,9 @@ use zeroize::Zeroize;
 
 /// The system's allocator, wiping every block before it frees it. A program registers it as its
 /// global allocator: `#[global_allocator] static ALLOCATOR: ZeroingAllocator = ZeroingAllocator;`.
-/// It wipes what is freed in the ordinary way; memory still held at an abort, and copies in
-/// registers or on stacks, stay as they are (docs/TECHNICAL.md).
+/// It wipes what Rust code frees in the ordinary way; memory that C code takes with its own
+/// `malloc`, memory still held at an abort, and copies in registers or on stacks, stay as they are
+/// (docs/TECHNICAL.md).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ZeroingAllocator;
 

@@ -40,12 +40,12 @@ pub enum PublishError {
     /// The system refused, or the writing failed; nothing was published.
     Io(io::Error),
     /// The save failed, and its staged copy, which may hold what was written, could not be
-    /// removed: it lies in the private folder at `staging`, which [`remove_left`] tries again, or
-    /// at `staging` itself where it was staged beside the name
-    /// ([`SaveOptions::stage_beside`]), written into a [`ReservedFile`] or saved, empty, by
-    /// [`SaveOptions::try_folder`], which [`remove_left`] tries again too. Of a `WritableFolder`
-    /// that was being filled, `staging` is the folder, in which something of what the writer made
-    /// stays, or something else lies at a name it gave.
+    /// removed: it lies in the private folder at `staging`, or at `staging` itself where it was
+    /// staged beside the name ([`SaveOptions::stage_beside`]) or saved, empty, by
+    /// [`SaveOptions::try_folder`], and [`remove_left`] tries again. It does not know of the other
+    /// two: `staging` is a [`ReservedFile`] that could not be emptied, to be filled again or
+    /// removed, or a `WritableFolder` that was being filled, in which something of what the writer
+    /// made stays, or something else lies at a name it gave.
     LeftCopy {
         /// Where the copy lies.
         staging: PathBuf,
@@ -60,8 +60,9 @@ pub enum PublishError {
     /// at the name or elsewhere in the folder. Its private staging folder is removed, as on
     /// success, where it can be, on Unix by its name, so that an empty folder someone put at that
     /// name just then goes instead where the place's permissions allow, a limit accepted; else it
-    /// stays for [`remove_left`]. Unix only: on Windows the save holds what it named until then and
-    /// reads no name back.
+    /// stays for [`remove_left`]. A save gives this on Unix only: on Windows it holds what it named
+    /// until then and reads no name back. A `WritableFolder` filled gives it on Windows too, where
+    /// its path does not lead to the folder at the start, and nothing was written.
     Replaced(PathBuf),
     /// The file or folder was published, whole, but the private folder it was staged in, which
     /// may hold a second name of the same file, could not be removed: [`remove_left`] tries again.

@@ -349,8 +349,9 @@ pub enum LineEnd {
 /// signal keys are off while it reads, as the terminal reports back, and restored after, a failed
 /// restore being an error. A Unix input set not to wait is refused, as is a terminal that a
 /// [`HiddenInput`] has switched. In a build that aborts on a panic, the first call installs a
-/// panic hook that puts the terminal back. Keys, errors and which terminal: docs/API.md. The
-/// short form of [`read_hidden_line_with`] with the least sizes.
+/// panic hook that puts the terminal back: set the program's own hook before it, as one set later
+/// replaces it. Keys, errors and which terminal: docs/API.md. The short form of
+/// [`read_hidden_line_with`] with the least sizes.
 #[cfg(any(unix, windows))]
 pub fn read_hidden_line(prompt: &str, line: &mut SecretLine) -> io::Result<LineEnd> {
     read_hidden_line_with(prompt, line, Reading::new())

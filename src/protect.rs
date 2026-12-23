@@ -82,8 +82,8 @@ pub enum SecretError {
     NotLocked,
     /// The system gave no pages for a work area, or for a buffer made with
     /// [`Secret::try_with_capacity`], [`Secret::try_zeroed`], [`SecretVec::try_with_capacity`],
-    /// [`ClosedSecret::try_with_capacity`], [`ClosedSecret::try_preferring_lock`] or
-    /// `Nfkd::write`.
+    /// [`ClosedSecret::try_with_capacity`], [`ClosedSecret::try_preferring_lock`],
+    /// [`SecretText::try_with_capacity`] or `Nfkd::write`.
     NoMemory,
     /// The pages lack this guarantee, which `require` or strict work asked for.
     NotGuaranteed(Guarantee),

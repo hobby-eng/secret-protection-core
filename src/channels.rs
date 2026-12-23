@@ -75,7 +75,11 @@ impl OpenChannels {
     /// still receive a descriptor after the check. What this crate holds for the program counts
     /// too: `PrivateScreen::channel`, `StandardInput::channel`, `WritableFolder::channel`,
     /// [`crate::ReservedFile::channel`], [`crate::Worker::channels`] and
-    /// [`crate::KeepAwake::channel`] tell its numbers.
+    /// [`crate::KeepAwake::channel`] tell its numbers. Nothing tells those of the terminal's copy
+    /// that a `TerminalState`, a `HiddenEcho`, a `HiddenInput` or, on Windows, a `ControlSequences`
+    /// holds while it lives, nor on macOS and iOS those of the pipe that [`crate::on_stop_signal`]
+    /// keeps: check while none of them lives and before that call, or take them before the
+    /// inventory that [`OpenChannels::only_since`] starts from.
     ///
     /// Windows opens some handles in each process and shares some memory with it by itself, which
     /// this refuses: [`OpenChannels::only_since`] leaves them out.

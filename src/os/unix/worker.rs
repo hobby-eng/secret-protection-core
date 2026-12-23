@@ -291,7 +291,9 @@ fn no_sigpipe(to: &OwnedFd) -> io::Result<()> {
 /// A one-way channel between the parent and its worker: the end that reads and the end that
 /// writes, both closed on exec. On Linux a pair of connected sockets: another process of the same
 /// user may open a pipe of this process again through `/proc/PID/fd`, but not a socket.
-/// Elsewhere a pipe, as no other process can open this one's descriptors.
+/// Elsewhere a pipe, as no other process can open this one's descriptors. macOS marks it closed on
+/// exec only after it is made: a program another thread starts in between inherits it, which
+/// [`crate::Worker::start`] tells.
 fn channel() -> io::Result<(OwnedFd, OwnedFd)> {
     #[cfg(target_os = "linux")]
     let (reads, writes) = std::os::unix::net::UnixStream::pair()?;

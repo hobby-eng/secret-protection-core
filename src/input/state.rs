@@ -55,7 +55,9 @@ pub struct HiddenEcho(crate::os::QuietTerminal);
 impl HiddenEcho {
     /// Turns the echo off and reads it back. `NotFound` where no stream is a terminal, as
     /// [`TerminalState::save`]; `ResourceBusy` while a hidden reading or another hidden echo of
-    /// this process has it.
+    /// this process has it. In a build that aborts on a panic, the first call installs a panic hook
+    /// that puts the terminal back: set the program's own hook before it, as one set later replaces
+    /// it.
     pub fn hide() -> io::Result<Self> {
         crate::screen::restore_on_abort();
         crate::os::QuietTerminal::hide().map(Self)

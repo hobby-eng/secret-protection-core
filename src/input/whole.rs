@@ -10,10 +10,11 @@ use std::io;
 /// A read waits for input and ends with an error of the kind `Other` once a stop signal is
 /// recorded ([`crate::stop_signal`]) or Ctrl+Z asks the program to stop
 /// ([`crate::suspend_requested`]), before the read or while it waits: `Interrupted`, which the
-/// readers of the standard library repeat, would go round for ever. Nothing is lost by it: after
-/// [`crate::forget_cancel`] or [`crate::suspend_now`] the next read goes on. It should be the only
-/// reader of the input: where another takes what it saw, it waits for the next byte with no look
-/// at the signals. On Unix an input set not to wait gives `WouldBlock` at once.
+/// readers of the standard library repeat, would go round for ever. The reader loses nothing by it:
+/// after [`crate::forget_cancel`] or [`crate::suspend_now`] the next read goes on, but
+/// [`crate::Secret::read_from`] has wiped what it had read by then and starts anew. It should be
+/// the only reader of the input: where another takes what it saw, it waits for the next byte with
+/// no look at the signals. On Unix an input set not to wait gives `WouldBlock` at once.
 ///
 /// A terminal is read as it is set, by lines that it shows: [`crate::read_hidden_line`] hides one.
 /// A Windows console gives UTF-16, which comes as UTF-8, a character at a time; the bytes of one
@@ -25,8 +26,9 @@ pub struct StandardInput {
 }
 
 impl StandardInput {
-    /// Takes a copy of standard input as it is now; an error where the program was started with it
-    /// closed. On Windows no standard input reads as an empty one.
+    /// Takes a copy of standard input as it is now. Where the program was started without one it
+    /// reads as empty, on Unix as Rust's runtime opens the null device in its place: check that
+    /// something came.
     pub fn open() -> io::Result<Self> {
         crate::os::InputSource::open().map(|source| Self { source })
     }

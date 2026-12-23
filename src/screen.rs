@@ -142,7 +142,8 @@ impl PrivateScreen {
     /// `TERM` is `dumb` or where the terminal is neither prepared nor can be opened again, as after
     /// isolation without [`PrivateScreen::prepare`], on Windows where the console does not read
     /// back as carrying out control sequences, and while one is up already. In a build that aborts
-    /// on a panic, the first call installs a panic hook that leaves the screen.
+    /// on a panic, the first call installs a panic hook that leaves the screen: set the program's
+    /// own hook before it, as one set later replaces it.
     pub fn enter() -> io::Result<Self> {
         restore_on_abort();
         #[cfg(unix)]
@@ -442,7 +443,9 @@ pub struct ControlSequences {
 impl ControlSequences {
     /// Asks both streams; one that is a file or a pipe, or a console too old, does not carry them
     /// out ([`ControlSequences::on_stdout`], [`ControlSequences::on_stderr`]). `ResourceBusy` on
-    /// Windows while another value of this process lives.
+    /// Windows while another value of this process lives. In a build that aborts on a panic, the
+    /// first call installs a panic hook that puts the mode back: set the program's own hook before
+    /// it, as one set later replaces it.
     pub fn enable() -> io::Result<Self> {
         restore_on_abort();
         #[cfg(unix)]
@@ -503,9 +506,10 @@ impl std::fmt::Debug for ControlSequences {
 
 /// In a build that aborts on a panic, where no drop runs, a panic hook put ahead of the program's
 /// own puts the terminal back and leaves the private screen, giving up after a second: a clearing
-/// not taken by then was tried, not confirmed. The first private screen or hidden reading installs
-/// it, once. A build that unwinds needs none: the drops do it, and a hook would act on a panic
-/// another thread survives.
+/// not taken by then was tried, not confirmed. The first private screen, hidden reading, hidden
+/// echo or `ControlSequences` installs it, once: a hook the program sets later replaces it. A build
+/// that unwinds needs none: the drops do it, and a hook would act on a panic another thread
+/// survives.
 pub(crate) fn restore_on_abort() {
     // A condition rather than a cfg attribute, so that every build type-checks the hook.
     if !cfg!(panic = "abort") {

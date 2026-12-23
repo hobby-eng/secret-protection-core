@@ -37,14 +37,14 @@ impl fmt::Debug for Item {
 #[test]
 fn every_public_item_is_named_in_the_api_description() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let description = Description::of(&std::fs::read_to_string(root.join("docs/API.md")).unwrap());
+    let description = Description::of(&text_of(&root.join("docs/API.md")));
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
     let items: BTreeSet<Item> = files
         .iter()
         .filter(|file| !file.ends_with(FUZZ_ONLY))
         .flat_map(|file| {
-            let text = std::fs::read_to_string(file).unwrap();
+            let text = text_of(file);
             let shown = file.strip_prefix(root).unwrap().display().to_string();
             public_items(&text, &shown)
         })
@@ -79,6 +79,62 @@ fn every_public_item_is_named_in_the_api_description() {
         missing.is_empty(),
         "docs/API.md names none of these public items in its inline code: {missing:#?}"
     );
+}
+
+/// A file's text with one kind of line end: Git gives a checkout on Windows the other.
+fn text_of(path: &Path) -> String {
+    let text = std::fs::read_to_string(path).unwrap();
+    text.replace("\r\n", "\n")
+}
+
+/// The description's first paragraph lists each public type that is `#[non_exhaustive]`, and no
+/// other: a `match` written from it must compile outside the crate.
+#[test]
+fn the_types_that_may_grow_are_listed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = text_of(&root.join("docs/API.md"));
+    let (before, _) = text.split_once(" are `#[non_exhaustive]`").unwrap();
+    let sentence = before.rsplit_once(". ").unwrap().1;
+    let listed: BTreeSet<&str> = sentence.split('`').skip(1).step_by(2).collect();
+    let mut files = Vec::new();
+    rust_files(&root.join("src"), &mut files);
+    let mut marked = BTreeSet::new();
+    for file in files {
+        let source = text_of(&file);
+        for after in source.split("#[non_exhaustive]\n").skip(1) {
+            let declared = after.lines().find_map(|line| {
+                line.strip_prefix("pub enum ")
+                    .or_else(|| line.strip_prefix("pub struct "))
+            });
+            let name = declared.unwrap().split([' ', '<', '(', '{']).next();
+            marked.insert(name.unwrap().to_owned());
+        }
+    }
+    assert!(marked.contains("SecretError"), "{marked:?}");
+    assert_eq!(listed, marked.iter().map(String::as_str).collect());
+}
+
+/// The module table of docs/TECHNICAL.md links every source file, but the crate's root and the
+/// helpers of the tests.
+#[test]
+fn the_module_table_links_every_source_file() {
+    const LEFT_OUT: [&str; 2] = ["src/lib.rs", "src/os/unix/test_support.rs"];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = text_of(&root.join("docs/TECHNICAL.md"));
+    let table = text.split_once("\n## Source modules\n").unwrap().1;
+    let mut files = Vec::new();
+    rust_files(&root.join("src"), &mut files);
+    let missing: Vec<String> = files
+        .iter()
+        .map(|file| {
+            let path = file.strip_prefix(root).unwrap();
+            let names: Vec<_> = path.iter().map(|name| name.to_str().unwrap()).collect();
+            names.join("/")
+        })
+        .filter(|path| !LEFT_OUT.contains(&path.as_str()))
+        .filter(|path| !table.contains(&format!("](../{path})")))
+        .collect();
+    assert!(missing.is_empty(), "the table links none of {missing:?}");
 }
 
 /// The reading of a source finds each kind of public item with its owner, and the description

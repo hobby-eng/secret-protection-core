@@ -72,9 +72,11 @@ pub struct StackRun<R> {
 /// tells which it gave. On Unix the stack is pages of the crate's own, wiped after the thread
 /// exits. On Windows, which makes every stack itself, the thread commits, locks and keeps its own
 /// out of error reports before the work, and overwrites it after, but for the margin a clearing
-/// leaves above its end. With unwinding enabled, a panic propagates to the caller. A panic-abort build
-/// exits immediately. Avoid `fork` anywhere in the process while this stack is active. Registers
-/// and heap copies have separate lifetimes.
+/// leaves above its end. Ask for room enough: on Unix an overflow of the stack ends the process by
+/// SIGSEGV, on macOS and iOS by SIGBUS, for which no hook and no handler puts the terminal back.
+/// With unwinding enabled, a panic propagates to the caller. A panic-abort build exits immediately.
+/// Avoid `fork` anywhere in the process while this stack is active. Registers and heap copies have
+/// separate lifetimes.
 pub fn run_on_protected_stack<R: Send>(
     stack_bytes: usize,
     required: StackProperties,

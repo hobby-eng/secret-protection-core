@@ -151,7 +151,9 @@ impl StopHandling {
     /// back with its flags, and an error names the first that did not take, after all were tried;
     /// Windows lists no console handlers, so there its call's answer is all that is confirmed. An
     /// install that leaves Ctrl+Z alone ([`Suspend::Unhandled`]) leaves what an earlier one set for
-    /// it.
+    /// it. A signal ignored at the start is taken too, such as the SIGHUP that `nohup` has a
+    /// program ignore: it is then told of the closed terminal, and goes on only if it does so by
+    /// itself.
     pub fn install(self) -> io::Result<()> {
         #[cfg(any(unix, windows))]
         return crate::os::handle_stop_signals(self.suspend, self.restart_calls, self.unblock);

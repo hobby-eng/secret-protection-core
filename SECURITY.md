@@ -10,7 +10,7 @@ On Linux the kernel can copy a work area's pages when it joins them into a huge 
 
 On normal destruction in the owning process, the library wipes its buffers. A `Secret` or `ClosedSecret` never written to nor lent for writing, a work area never lent for writing, and on Unix and Windows a `SecretVec` that never held a value still hold only the zeros they were given, and are released as they are, but for a single locked page kept for the next secret, which is wiped when it is kept; on WebAssembly a `SecretVec` wipes its whole heap allocation. A fatal signal, an abort or `std::process::exit` can skip that wipe. Copies made by the caller, an input widget, the clipboard, a terminal recorder or a virtual-machine snapshot have their own lifetimes. In WebAssembly, the library can wipe the buffer it owns. Paging, crash reports and copies in the host remain under the host's control.
 
-`ZeroingAllocator` wipes the blocks a program frees. Memory that is never freed, such as the standard library's static buffer behind `io::stdin()`, and blocks still held at an abort stay as they are; `read_secret_line` reads standard input without that buffer.
+`ZeroingAllocator` wipes the blocks that Rust code frees. Memory that C or C++ code takes with its own `malloc` does not pass through it and is not wiped. Memory that is never freed, such as the standard library's static buffer behind `io::stdin()`, and blocks still held at an abort stay as they are; `read_secret_line` reads standard input without that buffer.
 
 `equal_bytes` compares a typed code, a tag or a checksum with the one expected in a time that does not tell where they differ, a best effort of the `subtle` crate's; the lengths it compares are no secret, and what the program does with the answer is its own.
 
