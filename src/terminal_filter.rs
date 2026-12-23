@@ -335,9 +335,44 @@ fn allowed(body: &[u8], last: u8) -> bool {
             .all(|byte| byte.is_ascii_digit() || *byte == b';')
 }
 
+/// Whether `output` holds only what [`TerminalFilter`] is documented to let through, read by a list
+/// of its own that shares no rule with the filter: a filter that lets more through finds nothing
+/// wrong with it when it reads it again.
+#[cfg(any(test, fuzzing))]
+fn only_listed(output: &[u8]) -> bool {
+    let Ok(mut rest) = std::str::from_utf8(output) else {
+        return false;
+    };
+    while let Some(character) = rest.chars().next() {
+        let length = if character == '\u{1b}' {
+            let end = rest.find(|character: char| matches!(character, '@'..='Z' | '\\'..='~'));
+            let Some(sequence) = end.and_then(|end| rest.get(2..=end)) else {
+                return false;
+            };
+            let drawn = sequence.trim_start_matches(|part: char| matches!(part, '0'..='9' | ';'));
+            let passes = matches!(
+                drawn,
+                "m" | "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H" | "f" | "J" | "K"
+            );
+            if !(rest.starts_with("\u{1b}[") && (passes || matches!(sequence, "?1049h" | "?1049l")))
+            {
+                return false;
+            }
+            sequence.len() + 2
+        } else if matches!(character, '\t' | '\n' | '\r' | '\u{8}') || !character.is_control() {
+            character.len_utf8()
+        } else {
+            return false;
+        };
+        rest = &rest[length..];
+    }
+    true
+}
+
 /// Filters `data` as a worker's writes, cut and sent to the two streams as its first byte says,
-/// and checks that what passes passes a new filter unchanged and that a screen given back is
-/// down. For the fuzz target `terminal_filter` and the test below.
+/// and checks that what passes is only what may ([`only_listed`]), that it passes a new filter
+/// unchanged, and that a screen given back is down. For the fuzz target `terminal_filter` and the
+/// test below.
 #[cfg(any(test, fuzzing))]
 pub(crate) fn filter_any(data: &[u8]) {
     let Some((&first, rest)) = data.split_first() else {
@@ -364,6 +399,10 @@ pub(crate) fn filter_any(data: &[u8]) {
         .into_iter()
         .zip(&passed)
     {
+        assert!(
+            only_listed(all),
+            "the filter let through what is not listed"
+        );
         let mut again = Vec::new();
         TerminalFilter::new().filter(stream, all, |piece| again.extend_from_slice(piece));
         assert!(again == *all, "the filter let through what it drops");
@@ -452,6 +491,8 @@ mod tests {
         assert_eq!(shown(b"a\x1bP1$qm\x1b\\b"), b"ab");
         assert_eq!(shown(b"a\x1b[6nb\x1b[cc\x1b[21td"), b"abcd");
         assert_eq!(shown(b"a\x1b[?2004hb\x1b[20hc\x1b[?25ld"), b"abcd");
+        // A space makes the cursor's A another command, which moves the screen to the side.
+        assert_eq!(shown(b"a\x1b[1 Ab"), b"ab");
         assert_eq!(shown("a\u{9d}52;c;x\u{7}b\u{9b}6nc".as_bytes()), b"abc");
         assert_eq!(shown(b"a\x07b\x00c\x7fd"), b"abcd");
         // A lead byte cut short, then a lone continuation byte, make no C1 control.

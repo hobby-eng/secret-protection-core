@@ -429,7 +429,7 @@ fn roles_of_0_5_0() {
     );
 }
 
-/// In a child process, which may limit its memory to 1 TiB.
+/// In a child process, which may limit its memory to 1 TiB, on Linux to 16 TiB.
 #[cfg(any(target_os = "linux", windows))]
 fn a_memory_limit_past_64_gib_reaches_the_system_whole() {
     let role = if cfg!(windows) {

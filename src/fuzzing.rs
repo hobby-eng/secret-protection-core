@@ -10,8 +10,9 @@ use crate::SecretLine;
 use crate::{Isolation, Options, Secret};
 
 /// What a worker writes to the terminal, cut into writes to its two streams as the first byte
-/// says, through a [`crate::TerminalFilter`]: what passes passes a new filter unchanged, and a
-/// screen given back is down. Panics where either fails.
+/// says, through a [`crate::TerminalFilter`]: what passes is only what the filter is documented to
+/// let through, it passes a new filter unchanged, and a screen given back is down. Panics where one
+/// of the three fails.
 pub fn terminal_filter(data: &[u8]) {
     crate::terminal_filter::filter_any(data);
 }

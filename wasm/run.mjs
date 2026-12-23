@@ -12,8 +12,12 @@ const digest = createHash("sha256").update(bytes).digest("hex");
 const { instance } = await WebAssembly.instantiate(bytes);
 const groups = [
   ["buffers", 9],
+  ["fallible", 3],
+  ["text", 7],
   ["input", 4],
   ["fallbacks", 13],
+  ["files", 7],
+  ["system", 7],
   ["stack", 3],
 ];
 

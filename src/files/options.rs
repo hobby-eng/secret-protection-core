@@ -148,6 +148,11 @@ impl SaveOptions {
     /// file system refuses. The answer is what a save there would give; `LeftCopy` where the empty
     /// file could not be removed, which [`crate::remove_left`] tries again.
     pub fn try_folder(self, folder: &Path) -> Result<Saved, PublishError> {
+        // Asked before the name is made, which takes the process's number: WebAssembly has none,
+        // and the standard library ends the program there rather than say so.
+        if !cfg!(any(unix, windows)) {
+            return Err(PublishError::Io(io::ErrorKind::Unsupported.into()));
+        }
         let path = folder.join(staged_name());
         let saved = self.publish_file(&path, |_| Ok(()))?;
         match fs::remove_file(&path) {

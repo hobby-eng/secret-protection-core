@@ -176,9 +176,10 @@ pub(crate) fn awake_role() {
 }
 
 /// The `wide-limited` role: limits past the 64 GiB that 16 bits of MiB held reach `RLIMIT_DATA`
-/// whole, both bounds, unless one was lower already: the largest, `u32::MAX` MiB, then 1 TiB.
-/// Where `rlim_t` has 32 bits, as on 32-bit Linux with glibc, 4,096 MiB cannot be held and reads
-/// as refused, the limit as it was, and 4,095 MiB, the most it holds, is set.
+/// whole, both bounds, unless one was lower already: the largest, `u32::MAX` MiB, then 16 TiB, as
+/// AddressSanitizer maps some 14 TiB for itself. Where `rlim_t` has 32 bits, as on 32-bit Linux
+/// with glibc, 4,096 MiB cannot be held and reads as refused, the limit as it was, and 4,095 MiB,
+/// the most it holds, is set.
 pub(crate) fn wide_limited_role() {
     use secret_protection_core::{Options, Outcome, Protection};
     let data = || {
@@ -192,7 +193,7 @@ pub(crate) fn wide_limited_role() {
     };
     // Each limit asked, in MiB, and whether the system's limit type holds it.
     let steps: &[(u32, bool)] = if libc::rlim_t::try_from(1_u64 << 40).is_ok() {
-        &[(u32::MAX, true), (1 << 20, true)]
+        &[(u32::MAX, true), (1 << 24, true)]
     } else {
         &[(4096, false), (4095, true)]
     };

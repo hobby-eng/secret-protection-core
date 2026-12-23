@@ -586,9 +586,9 @@ mod macos {
     }
 
     /// Probes exclusive creation in the temporary directory, then /private/tmp, each where it
-    /// exists outside the granted folders; a refusal that is not the sandbox's tries the next, and
-    /// `None` is none left. An existing file is never opened or truncated. After successful
-    /// creation, cleanup attempts to unlink the probe path.
+    /// exists outside the granted folders; a refusal that is not the sandbox's, as of a folder this
+    /// user may not write to, tries the next, and `None` is none left. An existing file is never
+    /// opened or truncated. After successful creation, cleanup attempts to unlink the probe path.
     fn file_writes_refused(folders: &[String]) -> Option<bool> {
         // As the sandbox may compare names: without regard to letter case.
         let granted = |place: &std::path::Path| {
@@ -620,17 +620,24 @@ mod macos {
                 .write(true)
                 .create_new(true)
                 .open(&path);
-            match made {
-                Ok(_) => {
-                    let _ = std::fs::remove_file(&path);
-                    return Some(false);
-                }
-                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Some(true),
-                // A name taken first, or a refusal that is not the sandbox's: the next place.
-                Err(_) => {}
+            if made.is_ok() {
+                let _ = std::fs::remove_file(&path);
+            }
+            // Untold by a name taken first, or a refusal that is not the sandbox's: the next place.
+            if let Some(refused) = refusal(&made) {
+                return Some(refused);
             }
         }
         None
+    }
+
+    /// Whether `made` met the sandbox's refusal, `EPERM`; `None` where it failed for another
+    /// reason, which tells nothing of the sandbox, such as `EACCES`, a folder's own mode.
+    fn refusal<T>(made: &io::Result<T>) -> Option<bool> {
+        match made {
+            Ok(_) => Some(false),
+            Err(error) => (error.raw_os_error() == Some(libc::EPERM)).then_some(true),
+        }
     }
 
     /// Whether the sandbox refuses to bind or connect a UDP socket on the loopback address, which
@@ -646,16 +653,28 @@ mod macos {
     /// refusal, `EPERM`. Not met by a success, nor by a failure for another reason, such as a system
     /// out of sockets, after which no connection is even tried.
     fn refuses<S>(bound: io::Result<S>, connect: impl FnOnce(S) -> io::Result<()>) -> bool {
-        let refused = |error: io::Error| error.raw_os_error() == Some(libc::EPERM);
-        match bound {
-            Err(error) => refused(error),
-            Ok(socket) => connect(socket).is_err_and(refused),
-        }
+        refusal(&bound.and_then(connect)) == Some(true)
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// A file made shows that nothing refuses it, and only `EPERM` that the sandbox does: a
+        /// folder's mode, a name taken or a volume that only reads says nothing of it.
+        #[test]
+        fn only_the_sandbox_s_refusal_of_a_file_counts() {
+            assert_eq!(refusal(&Ok(())), Some(false));
+            for (code, told) in [
+                (libc::EPERM, Some(true)),
+                (libc::EACCES, None),
+                (libc::EEXIST, None),
+                (libc::EROFS, None),
+            ] {
+                let made: io::Result<()> = Err(io::Error::from_raw_os_error(code));
+                assert_eq!(refusal(&made), told, "{code}");
+            }
+        }
 
         /// Only `EPERM` counts, from the bind or the connection; a socket never bound is never
         /// connected, and what the report then says claims neither call went through.

@@ -68,7 +68,8 @@ fn role_ends_well(role: &str) {
     role_leaves(role, |_| {});
 }
 
-/// As [`role_ends_well`], with a look at what the role left in the folder.
+/// As [`role_ends_well`], with a look at what the role left in the folder, but where it could not
+/// make its check and so left nothing.
 fn role_leaves(role: &str, left: impl FnOnce(&Path)) {
     let place = std::env::temp_dir().join(format!("spc-folders-{}-{role}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&place).unwrap();
@@ -79,7 +80,9 @@ fn role_leaves(role: &str, left: impl FnOnce(&Path)) {
         .output()
         .unwrap();
     support::role_ended(role, output.status, &output.stderr);
-    left(&place);
+    if output.status.code() != Some(support::SKIPPED) {
+        left(&place);
+    }
     fs::remove_dir_all(&place).unwrap();
 }
 

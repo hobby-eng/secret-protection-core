@@ -38,6 +38,7 @@
 - **Keeping the computer awake.** On Linux, a Ctrl+C that the program handled itself still ended the hold of `KeepAwake`. The hold now lasts until the program lets it go.
 - **Pipes in Windows programs with a window.** After `Isolation::enter_for_window` a program could no longer make a pipe or read the output of a command it started. Both work again. The threads, pipes and programs that it makes later have the usual access rights. The user's other programs still cannot open the process, or the threads it has at the call, to read or change them, but as before one of them can get in through a window hook.
 - **Open handles on Windows.** `open_channels` called its list incomplete while a worker ran, and listed memory that Windows shares for reading only once `StopHandling` was installed, so strict checks failed. It also could overlook files if a handle was closed while the list was read. All three are fixed.
+- **Sandbox check on macOS.** `NoFileChanges` could read as confirmed because the temporary folder was not writable anyway. Only a refusal by the sandbox counts now.
 - **Files on Windows.** Saves work in folders whose path is longer than 260 characters. A failed save removes its private folder even if another program, such as a virus scanner, removed a file from it first.
 
 ## 0.5.0 (2026-12-22)
