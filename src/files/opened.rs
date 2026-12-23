@@ -33,8 +33,9 @@ impl From<io::Error> for OpenFileError {
 
 /// Opens the ordinary file at `path` to read, through a link too, for a path that a person or
 /// another program named. A plain open of a named pipe waits until someone writes to it, and one
-/// of a device may act on the device: this one never waits for a pipe, looks at the path first and
-/// answers by what it opened, so that a path changed between the two gives nothing else either.
+/// of a device may act on the device: this one never waits for a pipe and answers by what it
+/// opened, on Unix after a look at the path, so that a path changed between the two gives nothing
+/// else either.
 ///
 /// On Unix a terminal opened so does not become the program's own. On Windows a pipe's server
 /// cannot act as the user who opened it; whether the path leads to a share or a device tells
@@ -68,7 +69,9 @@ fn open_at_once(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// Windows is asked nothing before the open: a look at a pipe's name connects to the pipe.
+/// Windows is asked nothing before the open: a look at a pipe's name connects to the pipe. An open
+/// for reading alone finds no folder: refused by its name, and with a separator at its end, as a
+/// drive's root has, not found.
 #[cfg(windows)]
 fn open(path: &Path) -> Result<File, OpenFileError> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -80,12 +83,33 @@ fn open(path: &Path) -> Result<File, OpenFileError> {
     match opened {
         Ok(file) if crate::os::on_a_disk(&file) => Ok(file),
         Ok(_) => Err(OpenFileError::NotAFile),
-        // An open for reading alone refuses a folder.
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied && path.is_dir() => {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
+            ) && is_a_folder(path) =>
+        {
             Err(OpenFileError::NotAFile)
         }
         Err(error) => Err(error.into()),
     }
+}
+
+/// Whether a folder is at `path`, by an open that asks for no right to it, as [`Path::is_dir`]
+/// looks too, but in which the server of a pipe put there meanwhile cannot act as the user either.
+#[cfg(windows)]
+fn is_a_folder(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, SECURITY_IDENTIFICATION,
+    };
+    File::options()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
+        .open(path)
+        .and_then(|opened| opened.metadata())
+        .is_ok_and(|found| found.is_dir())
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -103,7 +127,8 @@ mod tests {
         matches!(open_regular_file(path), Err(OpenFileError::NotAFile))
     }
 
-    /// An ordinary file opens and reads; a folder is told from a path with nothing at it.
+    /// An ordinary file opens and reads; a folder, with a separator at its end or as the root too,
+    /// is told from a path with nothing at it.
     #[test]
     fn an_ordinary_file_opens_and_a_folder_does_not() {
         let folder = crate::fixture_root("opened");
@@ -113,7 +138,8 @@ mod tests {
         let mut file = open_regular_file(&path).unwrap();
         file.read_to_end(&mut read).unwrap();
         assert_eq!(read, b"public words");
-        assert!(refused(&folder));
+        assert!(refused(&folder) && refused(folder.join("")));
+        assert!(refused(folder.ancestors().last().unwrap()));
         let missing = open_regular_file(folder.join("none"));
         assert!(
             matches!(&missing, Err(OpenFileError::Io(error)) if error.kind() == io::ErrorKind::NotFound),

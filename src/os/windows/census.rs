@@ -296,6 +296,25 @@ struct UnicodeString {
     text: *const u16,
 }
 
+/// The names of the types of objects, by the numbers that the list of handles gives them.
+#[derive(Default)]
+struct Types(HashMap<u32, String>);
+
+impl Types {
+    /// The name of the type numbered `index`, as a handle of it answers with `asked`, or where it
+    /// no longer does, closed since the list was made, as another handle of that number answered.
+    /// `None` where none did, and where two answers differ: a handle closed meanwhile whose value
+    /// went to an object of another type is not what the list says, and its answer, taken for all
+    /// of its number, would pass over every file as an event, say.
+    fn name(&mut self, index: u32, asked: Option<String>) -> Option<String> {
+        let Some(asked) = asked else {
+            return self.0.get(&index).cloned();
+        };
+        let known = self.0.entry(index).or_insert_with(|| asked.clone());
+        (*known == asked).then_some(asked)
+    }
+}
+
 /// The name of the type of the object behind `handle`, such as "File" or "Section".
 fn type_name(handle: HANDLE) -> Option<String> {
     object_text(handle, OBJECT_TYPE_INFORMATION)
@@ -509,7 +528,7 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
     // good at, so that it is in the first inventory and not new in the second: a map asks for
     // random bits, and the text of a system error (2, a file not found) opens the file with
     // Windows' messages.
-    let mut types: HashMap<u32, Option<String>> = HashMap::new();
+    let mut types = Types::default();
     drop(io::Error::from_raw_os_error(2).to_string());
     let Some(entries) = handles() else {
         return Err(io::Error::new(
@@ -526,10 +545,7 @@ pub(crate) fn open_channels() -> io::Result<OpenChannels> {
     let mut file_rights: HashMap<usize, u32> = HashMap::new();
     let mut complete = true;
     for entry in entries {
-        let name = types
-            .entry(entry.object_type_index)
-            .or_insert_with(|| type_name(entry.handle))
-            .clone();
+        let name = types.name(entry.object_type_index, type_name(entry.handle));
         let access = entry.granted_access;
         let handle = entry.handle.addr();
         let listed = match name.as_deref() {
@@ -624,7 +640,7 @@ pub(crate) unsafe fn close_inherited(keep: Keep) -> Result<Vec<i32>, InheritedEr
     let Some(entries) = handles() else {
         return Err(InheritedError::NoTable);
     };
-    let mut types: HashMap<u32, Option<String>> = HashMap::new();
+    let mut types = Types::default();
     let mut kept = Vec::new();
     let mut maybe_pipes = Vec::new();
     let mut unknown = Vec::new();
@@ -642,10 +658,7 @@ pub(crate) unsafe fn close_inherited(keep: Keep) -> Result<Vec<i32>, InheritedEr
             }
             Some(true) => {}
         }
-        let name = types
-            .entry(entry.object_type_index)
-            .or_insert_with(|| type_name(entry.handle))
-            .clone();
+        let name = types.name(entry.object_type_index, type_name(entry.handle));
         // A file open with no right to write stays where only those are closed; one with a
         // right to change it but not its data stays only where Windows tells it is a pipe.
         let access = entry.granted_access;
@@ -876,6 +889,20 @@ mod tests {
         assert_eq!((0x800 | SYNCHRONIZE) & THREAD_WRITES, 0);
         assert_eq!((0x2_0019 | SYNCHRONIZE) & KEY_WRITES, 0);
         assert_eq!((0x1 | 0x4 | SYNCHRONIZE) & SECTION_WRITES, 0);
+    }
+
+    /// Each handle answers for itself: the first of a type, changed since the list was made, hides
+    /// none of the others, whose answers then differ from its own and count as unknown.
+    #[test]
+    fn a_handle_that_changed_does_not_answer_for_its_type() {
+        let named = |name: &str| Some(name.to_owned());
+        let mut types = Types::default();
+        assert_eq!(types.name(37, named("Event")), named("Event"));
+        assert_eq!(types.name(37, named("File")), None);
+        assert_eq!(types.name(40, None), None);
+        assert_eq!(types.name(40, named("File")), named("File"));
+        // One closed since is of its number's type.
+        assert_eq!(types.name(40, None), named("File"));
     }
 
     /// The census lists a file this test opens for writing, as a writable file.

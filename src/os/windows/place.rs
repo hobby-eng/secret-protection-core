@@ -167,16 +167,25 @@ pub(super) fn delete(handle: &OwnedHandle) -> io::Result<()> {
     Ok(())
 }
 
-/// Removes what the folder at `path` holds, by name: beneath a folder held, whose entries only
-/// this user may change.
-fn empty_out(path: &Path) -> io::Result<()> {
-    for entry in std::fs::read_dir(path)? {
+/// `NotFound` counts as done.
+fn gone(removed: io::Result<()>) -> io::Result<()> {
+    match removed {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}
+
+/// Removes the `entries` listed of a folder held, which only this user may change, by name. One
+/// that is gone since, as a virus scanner may remove a file, counts as removed: its `NotFound`
+/// would tell the caller that the folder is gone, and what stays in it would be forgotten.
+fn empty_out(entries: impl Iterator<Item = io::Result<std::fs::DirEntry>>) -> io::Result<()> {
+    for entry in entries {
         let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            std::fs::remove_dir_all(entry.path())?;
+        gone(if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())
         } else {
-            std::fs::remove_file(entry.path())?;
-        }
+            std::fs::remove_file(entry.path())
+        })?;
     }
     Ok(())
 }
@@ -390,7 +399,9 @@ impl Place {
         let path = self.path_of(staged).join(&staged.name);
         match staged.held.take() {
             Some(held) => {
-                let emptied = empty_out(&path).and_then(|()| mark_deleted(&held));
+                let emptied = std::fs::read_dir(&path)
+                    .and_then(empty_out)
+                    .and_then(|()| mark_deleted(&held));
                 if emptied.is_err() {
                     staged.held.set(Some(held));
                     return emptied;
@@ -401,7 +412,7 @@ impl Place {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
                 Ok(found) if found != staged.identity => return Err(moved()),
-                Ok(_) => std::fs::remove_file(&path)?,
+                Ok(_) => gone(std::fs::remove_file(&path))?,
             },
         }
         match staged.container.take() {
@@ -440,7 +451,7 @@ fn open_held(name: &[u16], access: u32, flags: u32) -> io::Result<OwnedHandle> {
 }
 
 /// `path`, absolute, as a verbatim path, which Windows takes as it is: `\\?\C:\…`, `\\?\UNC\…`.
-fn verbatim(path: &Path) -> io::Result<Vec<u16>> {
+pub(super) fn verbatim(path: &Path) -> io::Result<Vec<u16>> {
     let full: Vec<u16> = std::path::absolute(path)?
         .as_os_str()
         .encode_wide()
@@ -608,10 +619,7 @@ impl Within {
     /// it: a file, or a folder that is empty by now, through the handle that was checked. What is
     /// gone counts as removed.
     pub(crate) fn take_away(&self, name: &Path, made: MadeAs, _folder: bool) -> io::Result<()> {
-        match remove_made(&self.path.join(name), made) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            removed => removed,
-        }
+        gone(remove_made(&self.path.join(name), made))
     }
 }
 
@@ -632,9 +640,9 @@ impl Left {
             Err(error) => return Err(error),
             Ok(found) if found != self.identity => return Ok(false),
             Ok(_) if std::fs::symlink_metadata(&path)?.is_dir() => {
-                std::fs::remove_dir_all(&path)?;
+                gone(std::fs::remove_dir_all(&path))?;
             }
-            Ok(_) => std::fs::remove_file(&path)?,
+            Ok(_) => gone(std::fs::remove_file(&path))?,
         }
         // Something else lies in it too: the folder and what it holds are left alone.
         if holds_any(std::fs::read_dir(&self.path)?)? {
@@ -773,6 +781,24 @@ fn alone(handle: std::os::windows::io::RawHandle, folder: bool) -> io::Result<bo
 #[cfg(test)]
 mod tests {
     use std::io;
+
+    /// A file and a folder that go between the listing and their removal count as removed, and
+    /// the rest goes all the same.
+    #[test]
+    fn an_entry_gone_since_the_listing_does_not_end_a_cleanup() {
+        let folder = crate::fixture_root("emptied");
+        for name in ["first", "middle", "last"] {
+            std::fs::write(folder.join(name), b"public").unwrap();
+            std::fs::create_dir_all(folder.join(name.to_uppercase() + " folder/inner")).unwrap();
+        }
+        let listed: Vec<_> = std::fs::read_dir(&folder).unwrap().collect();
+        assert_eq!(listed.len(), 6);
+        std::fs::remove_file(folder.join("middle")).unwrap();
+        std::fs::remove_dir_all(folder.join("MIDDLE folder")).unwrap();
+        super::empty_out(listed.into_iter()).unwrap();
+        // Empty, or this fails.
+        std::fs::remove_dir(folder).unwrap();
+    }
 
     /// An empty folder holds nothing, an entry is something, and an error of the reading is the
     /// cleanup's error, not an entry that would make it give up its record.

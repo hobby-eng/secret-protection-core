@@ -360,6 +360,23 @@ impl Drop for HeldTurn {
     }
 }
 
+/// The `window-turn` role: after the entry for a program with a window, a start still waits for the
+/// turn another holds, whose mutex this process made, and starts a worker once it has it.
+pub(super) fn window_turn_role() {
+    use secret_protection_core::{Isolation, Options, Worker, WorkerError};
+    let _isolation = Isolation::enter_for_window();
+    let held = hold_turn();
+    match Worker::start_within(Options::new(), &[], std::time::Duration::from_millis(1500)) {
+        Err(WorkerError::Start(error)) => {
+            assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
+        }
+        other => panic!("{other:?}"),
+    }
+    drop(held);
+    let mut worker = Worker::start(Options::new(), &[]).unwrap();
+    assert_eq!(worker.call(b"public", 100).unwrap().as_bytes(), b"cilbup");
+}
+
 /// An event under the name of this program's turn, so that no start can open the turn's mutex;
 /// closed when dropped.
 pub(super) fn turn_name_taken() -> std::os::windows::io::OwnedHandle {

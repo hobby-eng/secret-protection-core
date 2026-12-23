@@ -123,4 +123,83 @@ mod tests {
         assert_eq!(rest, "", "it has a controlling terminal");
         assert!(child.wait().unwrap().success());
     }
+
+    /// A program started detached has no console, whatever creation flags were set before the call,
+    /// and its streams are the null device; a stream set after the call stays as set. It is this
+    /// test again, which tells what it finds by its exit code.
+    #[cfg(windows)]
+    #[test]
+    #[expect(unsafe_code, reason = "the questions to Windows are foreign functions")]
+    fn a_detached_program_has_no_console() {
+        use std::os::windows::io::AsRawHandle;
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_CHAR, GetFileType};
+        use windows_sys::Win32::System::Console::{GetConsoleMode, GetConsoleProcessList};
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        const ASKED: &str = "SECRET_PROTECTION_CORE_TEST_DETACHED";
+        /// Added to every answer, which no failure of the program gives.
+        const TOLD: i32 = 64;
+        const CONSOLE: i32 = 1;
+        const NULL_STREAMS: [i32; 3] = [2, 4, 8];
+        if std::env::var_os(ASKED).is_some() {
+            let mut found = TOLD;
+            let mut first = 0;
+            // SAFETY: writes at most the one number there is room for.
+            if unsafe { GetConsoleProcessList(&raw mut first, 1) } != 0 {
+                found += CONSOLE;
+            }
+            let streams = [
+                std::io::stdin().as_raw_handle(),
+                std::io::stdout().as_raw_handle(),
+                std::io::stderr().as_raw_handle(),
+            ];
+            for (stream, null) in streams.into_iter().zip(NULL_STREAMS) {
+                let mut mode = 0;
+                // SAFETY: both only ask about a handle of this process; a console has a mode, which
+                // the null device, a character device too, has not.
+                let is_null = unsafe {
+                    GetFileType(stream) == FILE_TYPE_CHAR
+                        && GetConsoleMode(stream, &raw mut mode) == 0
+                };
+                if is_null {
+                    found += null;
+                }
+            }
+            std::process::exit(found);
+        }
+        let again = || {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "session::tests::a_detached_program_has_no_console",
+                ])
+                .env(ASKED, "1")
+                // A console of its own, without a window: what the call takes away.
+                .creation_flags(CREATE_NO_WINDOW);
+            command
+        };
+        let null: i32 = NULL_STREAMS.iter().sum();
+        let mut own = again();
+        own.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        assert_eq!(own.status().unwrap().code(), Some(TOLD + CONSOLE + null));
+        let mut detached = again();
+        // Asked twice, as by a program and a library it uses, it starts all the same.
+        detach_from_terminal(detach_from_terminal(&mut detached));
+        assert_eq!(detached.status().unwrap().code(), Some(TOLD + null));
+        let mut heard = again();
+        let output = detach_from_terminal(&mut heard)
+            .stdout(Stdio::piped())
+            .spawn()
+            .and_then(std::process::Child::wait_with_output)
+            .unwrap();
+        assert_eq!(output.status.code(), Some(TOLD + null - NULL_STREAMS[1]));
+        assert!(
+            !output.stdout.is_empty(),
+            "the pipe is the program's output"
+        );
+    }
 }

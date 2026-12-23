@@ -387,6 +387,10 @@ pub(super) fn limited_role() {
         available.is_some_and(|bytes| bytes > 0 && bytes <= 192 << 20),
         "{available:?}"
     );
+    // The default access list, which a pipe without a name made now gets, lets nobody open the
+    // other end: docs/TECHNICAL.md says so, and why the entry for a window leaves the list alone.
+    let refused = std::io::pipe().map(|_| ()).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
     // Not asked again, it is not reported as asked.
     let again = Isolation::enter();
     assert_eq!(

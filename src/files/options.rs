@@ -231,6 +231,29 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// A folder deeper than the 260 units to which Windows holds a path as given is taken by every
+    /// call: made, tried, saved in, reserved in, made writable in and opened from.
+    #[test]
+    fn a_folder_deeper_than_windows_takes_a_path_is_taken() {
+        let folder = scratch("deep");
+        let mut deep = folder.clone();
+        while deep.as_os_str().len() < 300 {
+            deep.push("a folder with a long name");
+        }
+        let options = SaveOptions::new();
+        assert_eq!(options.make_folders(&deep).unwrap().last(), Some(&deep));
+        assert!(options.try_folder(&deep).unwrap().is_private());
+        for saved in save_both(options, &deep) {
+            assert!(saved.unwrap().is_private());
+        }
+        saved_whole(&deep);
+        assert!(crate::open_regular_file(deep.join("saved")).is_ok());
+        let reserved = options.reserve_file(&deep.join("reserved")).unwrap();
+        reserved.remove().unwrap();
+        crate::WritableFolder::create(deep.join("granted")).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
     /// Missing folders are made private, the outermost first, and one that is there is taken as it
     /// is; where one cannot be made, those made for it go again.
     #[test]

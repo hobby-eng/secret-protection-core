@@ -368,6 +368,8 @@ fn main() {
         Ok("unserved") => return unserved(),
         #[cfg(windows)]
         Ok("channels") => return channels_told(),
+        #[cfg(windows)]
+        Ok("window-turn") => return windows::window_turn_role(),
         #[cfg(unix)]
         Ok("pipes-control") => {
             let pipes = answer(b"pipes before main");
@@ -592,6 +594,17 @@ fn main() {
                 begun.elapsed()
             );
             drop(taken);
+        },
+    );
+    #[cfg(windows)]
+    run(
+        "a start after the entry for a window waits for its turn as before it",
+        || {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env(ROLE, "window-turn")
+                .output()
+                .unwrap();
+            support::role_ended("window-turn", output.status, &output.stderr);
         },
     );
     #[cfg(unix)]

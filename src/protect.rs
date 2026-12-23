@@ -613,11 +613,11 @@ impl Isolation {
     /// The protections a program with a window keeps, for a program that cannot enter the full
     /// isolation, which would shut its window's file dialogs, drops and clipboard: each read
     /// back. On Windows error reports without the heap ([`Protection::NoHeapInReports`]), and the
-    /// access lists of the process, of its threads and of the token's default, with a debugger
-    /// check; [`Protection::NoMemoryReading`] reads refused all the same, as a program of the user
-    /// on the same desktop loads a DLL into a process with a window through a window hook, which
-    /// no access list stops; a program the process starts afterwards copies the restricted default
-    /// access list, so the user's other programs can neither end nor query it. On macOS no core
+    /// access lists of the process and of the threads it has at the call, with a debugger check;
+    /// [`Protection::NoMemoryReading`] reads refused all the same, as a program of the user on the
+    /// same desktop loads a DLL into a process with a window through a window hook, which no
+    /// access list stops. What the process makes after the call, its threads, pipes and the
+    /// programs it starts, has the ordinary access lists. On macOS no core
     /// dumps ([`Protection::NoCoreDumps`]) and `PT_DENY_ATTACH`, confirmed under the hardened
     /// runtime with library validation, which keeps other programs' plug-ins out. On iOS the
     /// core-dump limit at 0.

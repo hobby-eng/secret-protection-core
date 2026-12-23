@@ -46,16 +46,32 @@ pub(crate) struct Folder {
     private: bool,
 }
 
+/// From how many units on, its NUL included, a path is given in its `\\?\` form: Windows holds one
+/// given otherwise to 248 for a folder to be made and to 260 for the rest, but where the program's
+/// manifest and a setting of the system both allow more.
+const LONG_PATH: usize = 248;
+
 /// `path` as Windows takes it, NUL-terminated; refused where it holds a NUL, which would cut it.
 pub(crate) fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
-    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     if wide.contains(&0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "a path with a NUL in it",
         ));
     }
-    Ok(wide.into_iter().chain([0]).collect())
+    // Counted whole, as Windows counts it, from the root of its drive or share. A path that begins
+    // an NT path opens as it is, and would read here as one on the current drive.
+    if !path.as_os_str().as_encoded_bytes().starts_with(br"\??\")
+        && let Ok(full) = std::path::absolute(path)
+        && full.as_os_str().encode_wide().count() >= LONG_PATH - 1
+        && let Some(Component::Prefix(start)) = full.components().next()
+        && matches!(start.kind(), Prefix::Disk(_) | Prefix::UNC(..))
+    {
+        wide = super::place::verbatim(&full)?;
+    }
+    wide.push(0);
+    Ok(wide)
 }
 
 impl Folder {
@@ -749,6 +765,45 @@ pub(super) fn device_name(name: &OsStr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A path of 247 units is given as it is, and a longer one, relative or on a share too, by its
+    /// whole path in the form that Windows holds to no such length; a device's, an NT path and one
+    /// that has the form already stay as they are.
+    #[test]
+    fn a_long_path_is_given_in_its_verbatim_form() {
+        let wide = |path: &str| {
+            let units = wide_path(Path::new(path)).unwrap();
+            assert_eq!(units.last(), Some(&0));
+            String::from_utf16(&units[..units.len() - 1]).unwrap()
+        };
+        let named = |start: &str, units: usize| {
+            let mut path = start.to_owned();
+            while path.len() < units {
+                path.push(if path.len().is_multiple_of(50) {
+                    '\\'
+                } else {
+                    'n'
+                });
+            }
+            path
+        };
+        for (start, long) in [
+            (r"C:\", r"\\?\C:\"),
+            (r"\\host\share\", r"\\?\UNC\host\share\"),
+        ] {
+            let (short, past) = (named(start, 246), named(start, 247));
+            assert_eq!(wide(&short), short);
+            assert_eq!(wide(&past), past.replacen(start, long, 1));
+        }
+        for start in [r"\\?\C:\", r"\\.\pipe\", r"\??\C:\"] {
+            let as_it_is = named(start, 300);
+            assert_eq!(wide(&as_it_is), as_it_is);
+        }
+        let relative = named("folder", 247);
+        let whole = std::path::absolute(&relative).unwrap();
+        assert_eq!(wide(&relative), format!(r"\\?\{}", whole.display()));
+        assert!(wide_path(Path::new("a\0b")).is_err());
+    }
 
     /// Shares, devices, NT paths and streams are no local drive.
     #[test]

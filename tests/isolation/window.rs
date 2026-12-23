@@ -80,8 +80,8 @@ pub(crate) fn window_role() {
     sibling.join().unwrap();
 }
 
-/// A new socket, a new file and a program started, which a window's dialogs, drops and services
-/// need, all still work.
+/// A new socket, a new file, a new pipe and a program started, its output read through one, which a
+/// window's dialogs, drops and services need, all still work.
 fn keeps_its_reach() {
     let socket = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0));
     assert!(socket.is_ok(), "{socket:?}");
@@ -91,13 +91,21 @@ fn keeps_its_reach() {
     ));
     std::io::Write::write_all(&mut std::fs::File::create_new(&path).unwrap(), b"public").unwrap();
     std::fs::remove_file(&path).unwrap();
+    // On Windows both ends of these pipes are opened by the access list that a new object gets.
+    let (mut from, mut into) = std::io::pipe().unwrap();
+    std::io::Write::write_all(&mut into, b"public").unwrap();
+    drop(into);
+    let mut read = String::new();
+    std::io::Read::read_to_string(&mut from, &mut read).unwrap();
+    assert_eq!(read, "public");
     #[cfg(unix)]
-    let status = std::process::Command::new("/bin/sh")
-        .args(["-c", "exit 0"])
-        .status();
+    let (shell, run) = ("/bin/sh", "-c");
     #[cfg(windows)]
-    let status = std::process::Command::new("cmd")
-        .args(["/c", "exit 0"])
-        .status();
-    assert!(status.is_ok_and(|status| status.success()));
+    let (shell, run) = ("cmd", "/c");
+    let output = std::process::Command::new(shell)
+        .args([run, "echo public"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout.trim_ascii(), b"public");
 }

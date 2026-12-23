@@ -302,31 +302,32 @@ fn entries(folder: &File) -> io::Result<Vec<CString>> {
 }
 
 /// Removes what the folder `folder` holds, each step relative to it and no link followed: a link
-/// in it is removed, not what it leads to.
+/// in it is removed, not what it leads to. An entry that is gone since it was listed counts as
+/// removed: its `NotFound` would tell the caller that the folder itself is gone.
 fn empty_out(folder: &File) -> io::Result<()> {
     for entry in entries(folder)? {
-        // SAFETY: C strings that live for the call; flags 0 remove a file or a link.
-        if unsafe { libc::unlinkat(folder.as_raw_fd(), entry.as_ptr(), 0) } == 0 {
-            continue;
+        match remove_entry(folder, &entry) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            removed => removed?,
         }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            // A folder: Linux says EISDIR, macOS EPERM.
-            Some(libc::EISDIR | libc::EPERM) => {
-                let inner = open_at(folder.as_raw_fd(), &entry, FOLDER)?;
-                empty_out(&inner)?;
-                drop(inner);
-                // SAFETY: as above; the folder, emptied.
-                let removed = unsafe {
-                    libc::unlinkat(folder.as_raw_fd(), entry.as_ptr(), libc::AT_REMOVEDIR)
-                };
-                if removed != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-            Some(libc::ENOENT) => {}
-            _ => return Err(error),
-        }
+    }
+    Ok(())
+}
+
+fn remove_entry(folder: &File, entry: &CStr) -> io::Result<()> {
+    // SAFETY: C strings that live for the call; flags 0 remove a file or a link.
+    if unsafe { libc::unlinkat(folder.as_raw_fd(), entry.as_ptr(), 0) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    // A folder: Linux says EISDIR, macOS EPERM.
+    if !matches!(error.raw_os_error(), Some(libc::EISDIR | libc::EPERM)) {
+        return Err(error);
+    }
+    empty_out(&open_at(folder.as_raw_fd(), entry, FOLDER)?)?;
+    // SAFETY: as above; the folder, emptied.
+    if unsafe { libc::unlinkat(folder.as_raw_fd(), entry.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }

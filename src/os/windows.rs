@@ -324,10 +324,10 @@ fn move_working_set(change: isize) -> bool {
 /// PROCESS_QUERY_LIMITED_INFORMATION, with which another process of the user would open the
 /// process's token and change the default list of the threads it starts later.
 const PROCESS_ACCESS: PCWSTR = w!("D:P(A;;0x100001;;;OW)");
-/// The access list of every thread, and outside a worker the default list of the token, which the
-/// threads started later get: one entry for the owner, as above, granting only READ_CONTROL,
-/// SYNCHRONIZE and THREAD_QUERY_LIMITED_INFORMATION (0x0012_0800). READ_CONTROL lets a later call
-/// read the lists back, which it can no longer change.
+/// The access list of every thread, and after the full isolation, outside a worker, the default
+/// list of the token, which the threads started later get: one entry for the owner, as above,
+/// granting only READ_CONTROL, SYNCHRONIZE and THREAD_QUERY_LIMITED_INFORMATION (0x0012_0800).
+/// READ_CONTROL lets a later call read the lists back, which it can no longer change.
 const THREAD_ACCESS: PCWSTR = w!("D:P(A;;0x120800;;;OW)");
 
 /// The default list a worker's token has from its start (`worker::Container`) and keeps:
@@ -393,12 +393,26 @@ struct Guard {
     every_one_pinned: bool,
 }
 
-/// Keeps the other processes of the user from the memory: the process's access list, the token's
-/// default list, which the threads started later get, and every thread's list, from the census of
-/// [`threads::Phase::Access`], each read back; then a debugger looked for. The access lists are
-/// set while the token still has its own integrity level, and the default one before the threads
-/// are listed, so that a thread started meanwhile gets it.
+/// Which objects [`guard_memory`] closes to the user's other processes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Closed {
+    /// The process, its threads and, through the token's default list, what it makes later without
+    /// a list of its own that takes none from elsewhere, as a file does from its folder: threads,
+    /// mutexes, events, and pipes without a name, whose other end then opens to nobody.
+    AndLater,
+    /// The process and the threads there now. What it makes later gets the ordinary list, as the
+    /// other end of its pipes, those of a program it starts among them, must open.
+    Now,
+}
+
+/// Keeps the other processes of the user from the memory: the process's access list, with
+/// [`Closed::AndLater`] the token's default list, which the threads started later get, and every
+/// thread's list, from the census of [`threads::Phase::Access`], each read back; then a debugger
+/// looked for. The access lists are set while the token still has its own integrity level, and the
+/// default one before the threads are listed, so that a thread started meanwhile gets it. Without
+/// the default list the memory reads refused, as a thread started later is open.
 fn guard_memory<E>(
+    closed: Closed,
     census: &mut impl FnMut(threads::Phase) -> Result<Option<Vec<u32>>, E>,
 ) -> Result<Guard, E> {
     let mut token = ptr::null_mut();
@@ -426,7 +440,8 @@ fn guard_memory<E>(
     let default_access = start_up_text
         .as_ref()
         .map_or(THREAD_ACCESS, |text| text.as_ptr());
-    let default_list = opened && restrict_default(token, default_access);
+    let default_list =
+        opened && closed == Closed::AndLater && restrict_default(token, default_access);
     // SAFETY: only a successful token open transfers ownership. Keep the token owned
     // across protocol errors so an interrupted startup cannot leak it.
     let token = opened.then(|| unsafe { OwnedHandle::from_raw_handle(token.cast()) });
@@ -464,10 +479,14 @@ fn guard_memory<E>(
 /// desktop, at the same integrity level, can still load a DLL of its own into a process with a
 /// window through a window hook (`SetWindowsHookEx`) or a WinEvent hook in its context, which no
 /// access list stops. The policy that turns those off, as `enter` sets it, would also turn off the
-/// legacy input methods and the hooks of accessibility tools, so the window keeps them.
+/// legacy input methods and the hooks of accessibility tools, so the window keeps them. As the
+/// lists cannot confirm it either way, the token's default list stays the ordinary one: with the
+/// restricted one the program could open no pipe, and so read the output of no program it starts.
 pub(crate) fn enter_for_window() -> Isolation {
     let reports = reports_without_heap();
-    let Ok(guard) = guard_memory(&mut |phase| Ok::<_, std::convert::Infallible>(own_census(phase)));
+    let Ok(guard) = guard_memory(Closed::Now, &mut |phase| {
+        Ok::<_, std::convert::Infallible>(own_census(phase))
+    });
     let unprivileged = (guard.token.as_ref()).map_or(Outcome::Unknown, |token| {
         not_administrator(token.as_raw_handle().cast())
     });
@@ -509,7 +528,7 @@ fn enter_with_census<E>(
     );
     let speculation_limited = mitigate(ProcessSideChannelIsolationPolicy, SIDE_CHANNELS, 0);
     let (desktop_restricted, memory_limited) = enter_jobs(options.memory_limit());
-    let mut guard = guard_memory(&mut census)?;
+    let mut guard = guard_memory(Closed::AndLater, &mut census)?;
     let token = guard
         .token
         .as_ref()
@@ -1117,8 +1136,8 @@ fn access_reads_back(object: HANDLE, wanted: *const ACL) -> bool {
     same
 }
 
-/// Makes the access list of `access` the default list of `token`, which every object the process
-/// makes afterwards without a list of its own gets, and returns whether it reads back so.
+/// Makes the access list of `access` the default list of `token`, for what the process makes
+/// afterwards ([`Closed::AndLater`]), and returns whether it reads back so.
 fn restrict_default(token: HANDLE, access: PCWSTR) -> bool {
     with_access_list(access, |wanted| {
         let default = TOKEN_DEFAULT_DACL {
