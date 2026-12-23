@@ -3,6 +3,7 @@
 
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -49,6 +50,9 @@ impl Awake {
             .stdin(waiting)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
+            // A group of its own: Ctrl+C and Ctrl+\ of the terminal go to this program's whole job,
+            // and the hold would end with them where the program takes them and goes on.
+            .process_group(0)
             .spawn()?;
         // A refusal drops the hold, which ends the child.
         let mut awake = Self {

@@ -218,16 +218,16 @@ pub enum NoSwap {
     /// lingering, in a container or WSL, or no `/usr/bin/systemd-run` or `/bin/echo`; or no first
     /// scope answered `/bin/echo $$` with `$$`, so the arguments could not be passed unchanged.
     NoScope,
-    /// The process's group, or one above it, limits its memory (cgroup v2's `memory.max` or
-    /// `memory.high`, or cgroup v1's memory controller), or that could not be read for sure, as in
-    /// a cgroup namespace of its own. The scope would lie outside that group, and the limit would
-    /// be lost: the program is not started again.
-    MemoryLimited,
     /// The program was not started again: `marker` is no variable name, its file at its path is
     /// not the one running, replaced or deleted since its start, or systemd-run did not start.
     NotStarted,
     /// Swap is kept off on Linux only.
     Unsupported,
+    /// The process's group, or one above it, limits its memory (cgroup v2's `memory.max` or
+    /// `memory.high`, or cgroup v1's memory controller), or that could not be read for sure, as in
+    /// a cgroup namespace of its own. The scope would lie outside that group, and the limit would
+    /// be lost: the program is not started again.
+    MemoryLimited,
 }
 
 /// On Linux, where the process's group lets it use swap, starts this program again with its

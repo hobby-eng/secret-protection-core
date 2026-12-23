@@ -119,7 +119,7 @@ fn main() {
         #[cfg(unix)]
         Ok(role @ ("stop-signals" | "stop-waiter" | "stop-blocked")) => stopping::role(role),
         #[cfg(unix)]
-        Ok(role @ (suspending::STEPS | suspending::RACE)) => suspending::role(role),
+        Ok(role) if suspending::ROLES.contains(&role) => suspending::role(role),
         #[cfg(target_os = "linux")]
         Ok("traced") => linux::traced_role(false),
         #[cfg(target_os = "linux")]
@@ -130,6 +130,8 @@ fn main() {
         Ok("limited") => linux::limited_role(),
         #[cfg(target_os = "linux")]
         Ok("wide-limited") => linux::wide_limited_role(),
+        #[cfg(target_os = "linux")]
+        Ok("awake") => linux::awake_role(),
         #[cfg(target_os = "linux")]
         Ok("mapped-root") => linux::mapped_root_role(),
         #[cfg(target_os = "linux")]
@@ -549,6 +551,11 @@ fn checks() {
     run(
         "the memory limit and the controlling terminal are given up as asked",
         linux::the_memory_limit_and_the_terminal_are_reported,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "the hold of the system awake outlasts a Ctrl+C that the program takes",
+        || role_ends_well("awake"),
     );
     #[cfg(target_os = "linux")]
     run(

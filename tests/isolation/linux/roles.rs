@@ -142,6 +142,39 @@ pub(crate) fn mapped_root_role() {
     );
 }
 
+/// The `awake` role: the hold of the system awake outlasts Ctrl+C and Ctrl+\ that the program
+/// takes, which a terminal sends to every program of the job.
+pub(crate) fn awake_role() {
+    use secret_protection_core::{KeepAwake, StopHandling, StopSignal, stop_signal};
+    // SAFETY: setpgid takes numbers, 0 for this process: a group of its own, so that the signals
+    // sent below reach no other program of the tests.
+    assert_eq!(unsafe { libc::setpgid(0, 0) }, 0);
+    StopHandling::new().install().unwrap();
+    let reason = format!("secret-protection-core test group {}", std::process::id());
+    let listed = || {
+        let listing = std::process::Command::new("/usr/bin/systemd-inhibit")
+            .args(["--list", "--no-pager", "--no-legend"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&listing.stdout).contains(&reason)
+    };
+    let hold = match KeepAwake::new(&reason) {
+        Ok(hold) => hold,
+        Err(refused) => crate::support::skip_role(&format!("no hold: {refused}")),
+    };
+    assert!(listed());
+    for signal in [libc::SIGINT, libc::SIGQUIT] {
+        // SAFETY: kill takes a process group, 0 for this one, and a signal number, whose handler
+        // is the crate's here.
+        assert_eq!(unsafe { libc::kill(0, signal) }, 0);
+    }
+    // logind drops a hold a moment after its holder ends.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
+    assert!(listed(), "the hold went with the signals of the job");
+    drop(hold);
+}
+
 /// The `wide-limited` role: limits past the 64 GiB that 16 bits of MiB held reach `RLIMIT_DATA`
 /// whole, both bounds, unless one was lower already: the largest, `u32::MAX` MiB, then 1 TiB.
 /// Where `rlim_t` has 32 bits, as on 32-bit Linux with glibc, 4,096 MiB cannot be held and reads

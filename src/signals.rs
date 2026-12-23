@@ -65,20 +65,21 @@ pub enum Suspend {
     /// terminal back, calls [`suspend_now`] and takes the terminal again once continued.
     #[default]
     Request,
+    /// It ends the program as Ctrl+C does, recorded as [`StopSignal::Interrupt`].
+    AsInterrupt,
+    /// Left as it was: by default it stops the program with its terminal as it is.
+    Unhandled,
     /// As [`Suspend::Request`] while a `HiddenInput`, a `read_hidden_line` or a
     /// `HiddenEcho` has the terminal switched; the rest of the time it does what it did
     /// before this crate took it, by default stop the program at once, which a program that
     /// computes for long between two readings would otherwise do only at its next look. It is
     /// taken before the terminal is switched and given back once the settings are back, so that no
-    /// stop leaves the shell without echo. A request that comes too late for the reading to see
-    /// stays: look at [`suspend_requested`] after it too. A `PrivateScreen` that is up
-    /// does not count: a stop leaves it, with its text, on the terminal, so leave the screen
-    /// before a long computation, or take [`Suspend::Request`].
+    /// stop leaves the shell without echo, but for one instant on Linux in a program of several
+    /// threads: a stop under way on another thread as the reading begins. A request that comes too
+    /// late for the reading to see stays: look at [`suspend_requested`] after it too. A
+    /// `PrivateScreen` that is up does not count: a stop leaves it, with its text, on the terminal,
+    /// so leave the screen before a long computation, or take [`Suspend::Request`].
     RequestWhileHidden,
-    /// It ends the program as Ctrl+C does, recorded as [`StopSignal::Interrupt`].
-    AsInterrupt,
-    /// Left as it was: by default it stops the program with its terminal as it is.
-    Unhandled,
 }
 
 /// How [`StopHandling::install`] takes the signals.
@@ -289,7 +290,9 @@ pub fn suspend_requested() -> bool {
 /// Stops the program's whole job, as Ctrl+Z would by default, so that the shell takes the
 /// terminal back, and returns once it is continued, SIGTSTP doing again what it did; the request
 /// is cleared. Calls from other threads, and installs, wait their turn meanwhile, as each sets
-/// what SIGTSTP does for the whole process. Nothing on Windows.
+/// what SIGTSTP does for the whole process. A program that another thread starts just as the call
+/// begins may ignore Ctrl+Z from then on: start programs on the thread that makes the call, or wait
+/// for those starts first. Nothing on Windows.
 pub fn suspend_now() {
     SUSPEND.store(false, Ordering::SeqCst);
     #[cfg(unix)]

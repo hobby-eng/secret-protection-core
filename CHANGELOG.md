@@ -34,6 +34,8 @@
 - **Registry key left open.** On Windows, `unencrypted_swap` and `WritableFolder::create` could leave a registry key open for writing, which `OpenChannels::only` then refused.
 - **Results of cleared work.** `with_cleared_stack` and `with_cleared_stack_steps` left a second copy of what the work captured by value and of what it returned on the stack. Now only the caller has them in an optimized build. A debug build still leaves copies, so capture secrets by reference.
 - **Private screen after an abort.** On Unix, a program that installs `StopHandling` now leaves its [private screen](docs/API.md#the-private-screen) when it aborts without a panic, for example after a failed memory allocation or a stack overflow. In 0.5.0 the screen stayed up and the secret on it stayed visible.
+- **Ctrl+Z on Linux.** `suspend_now` called from a thread other than the main one sometimes did not stop the program, and asked it to stop again or, where Ctrl+Z stands for Ctrl+C, ended it. It now stops the program once each time.
+- **Keeping the computer awake.** On Linux, a Ctrl+C that the program handled itself still ended the hold of `KeepAwake`. The hold now lasts until the program lets it go.
 
 ## 0.5.0 (2026-12-22)
 

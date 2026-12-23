@@ -14,26 +14,40 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use secret_protection_core::{
-    CtrlC, HiddenEcho, HiddenInput, LineEnd, SecretLine, StopHandling, Suspend, read_hidden_line,
-    restore_terminal_on_signal, suspend_now, suspend_requested,
+    CtrlC, HiddenEcho, HiddenInput, LineEnd, SecretLine, StackProperties, StopHandling, Suspend,
+    read_hidden_line, restore_terminal_on_signal, run_on_protected_stack, run_passing_stop_signals,
+    stop_signal, suspend_now, suspend_requested,
 };
 
 use crate::terminal::{pseudo_terminal, settings};
 
-/// The role that goes through every way to switch the terminal and back, and the one that goes on
-/// switching it while signals come at any moment.
-pub(crate) const STEPS: &str = "suspend-steps";
-pub(crate) const RACE: &str = "suspend-race";
-/// How often the first stops: counted by its parent, which continues it.
-const STOPS: usize = 13;
+/// The role that goes on switching the terminal while signals come at any moment.
+const RACE: &str = "suspend-race";
+/// The roles of this file: every way to switch the terminal and back and to stop, on the main
+/// thread, on a second one, on a second one while the main thread blocks SIGTSTP, and on a
+/// protected stack; then [`RACE`].
+pub(crate) const ROLES: [&str; 5] = [
+    "suspend-steps",
+    "suspend-steps-thread",
+    "suspend-steps-main-blocked",
+    "suspend-steps-stack",
+    RACE,
+];
+/// How often each of the first four stops: counted by its parent, which continues it.
+const STOPS: usize = 13 + 2 * STOPS_WHILE_TAKEN + 3;
+/// How often [`stops_while_taken`] stops in one mode, every second time on a thread that blocks the
+/// signal.
+const STOPS_WHILE_TAKEN: usize = 8;
 
-/// The steps, each stop found with the terminal as it was.
+/// The steps, each stop found with the terminal as it was, whichever thread takes them.
 pub(crate) fn ctrl_z_is_taken_only_while_the_terminal_is_switched() {
-    let Some((status, stops, said)) = continued(STEPS) else {
-        return crate::support::skip("no pseudo-terminal");
-    };
-    crate::support::role_ended(STEPS, status, said.as_bytes());
-    assert_eq!(stops, STOPS);
+    for role in ROLES.into_iter().filter(|role| *role != RACE) {
+        let Some((status, stops, said)) = continued(role) else {
+            return crate::support::skip("no pseudo-terminal");
+        };
+        crate::support::role_ended(role, status, said.as_bytes());
+        assert_eq!(stops, STOPS, "{role}");
+    }
 }
 
 /// The same with SIGTSTP sent again and again, whatever the role is at.
@@ -118,9 +132,50 @@ fn continued(role: &str) -> Option<(ExitStatus, usize, String)> {
     Some((status, stops, said))
 }
 
-/// The roles of this file.
+/// Plays one of [`ROLES`].
 pub(crate) fn role(role: &str) {
-    if role == RACE { race() } else { steps() }
+    match role {
+        "suspend-steps" => steps(),
+        "suspend-steps-stack" => {
+            run_on_protected_stack(1 << 20, StackProperties::default(), steps).unwrap();
+        }
+        RACE => race(),
+        _ => {
+            let (sender, ready) = std::sync::mpsc::channel::<()>();
+            let second = std::thread::spawn(move || {
+                ready.recv().unwrap();
+                steps();
+            });
+            // After the start, as a thread takes over its starter's mask.
+            if role == "suspend-steps-main-blocked" {
+                block(true);
+            }
+            sender.send(()).unwrap();
+            second.join().unwrap();
+        }
+    }
+}
+
+/// Blocks SIGTSTP for this thread, or lets it through, and gives whether it was blocked before.
+fn block(blocked: bool) -> bool {
+    let how = if blocked {
+        libc::SIG_BLOCK
+    } else {
+        libc::SIG_UNBLOCK
+    };
+    // SAFETY: all-zero sets are valid; the calls fill one, read it and write the mask from before
+    // into the other, both living for them.
+    unsafe {
+        let mut one: libc::sigset_t = std::mem::zeroed();
+        let mut before: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut one);
+        libc::sigaddset(&raw mut one, libc::SIGTSTP);
+        assert_eq!(
+            libc::pthread_sigmask(how, &raw const one, &raw mut before),
+            0
+        );
+        libc::sigismember(&raw const before, libc::SIGTSTP) == 1
+    }
 }
 
 fn raise() {
@@ -238,6 +293,68 @@ fn steps() {
     assert_ne!(action(), libc::SIG_DFL);
     drop(input);
     assert_eq!(action(), libc::SIG_DFL);
+    stops_while_taken();
+    commands_that_stop_themselves();
+}
+
+/// Where the crate takes SIGTSTP all the time, `suspend_now` stops the program all the same, and
+/// the other programs of its job: the signal is no new request, and no Ctrl+C where Ctrl+Z stands
+/// for one. So it does on a thread that blocks the signal, which it blocks again after.
+fn stops_while_taken() {
+    let mut other = Command::new(std::env::current_exe().unwrap())
+        .env(crate::ROLE, "idle")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let id = libc::pid_t::try_from(other.id()).unwrap();
+    for mode in [Suspend::Request, Suspend::AsInterrupt] {
+        install(mode);
+        let taken = action();
+        assert_ne!(taken, libc::SIG_DFL);
+        for turn in 0..STOPS_WHILE_TAKEN {
+            let blocked = turn % 2 == 1;
+            block(blocked);
+            suspend_now();
+            assert_eq!(block(false), blocked);
+            assert_eq!(action(), taken);
+            assert!(!suspend_requested(), "{mode:?}, stop {turn}");
+            assert_eq!(stop_signal(), None, "{mode:?}, stop {turn}");
+            let mut status = 0;
+            // SAFETY: waits for the stop of the child just made, writing its status, and continues
+            // the child, which is not reaped yet.
+            let waited = unsafe { libc::waitpid(id, &raw mut status, libc::WUNTRACED) };
+            assert_eq!(waited, id);
+            assert!(
+                libc::WIFSTOPPED(status) && libc::WSTOPSIG(status) == libc::SIGTSTP,
+                "{status:#x}"
+            );
+            // SAFETY: as above.
+            assert_eq!(unsafe { libc::kill(id, libc::SIGCONT) }, 0);
+        }
+    }
+    // The end of its input ends it.
+    assert!(other.wait().unwrap().success());
+}
+
+/// A command that stops itself stops the job in each mode, and goes on once that is continued: its
+/// stop is no request to this program, and no Ctrl+C, which would end the command.
+fn commands_that_stop_themselves() {
+    for mode in [
+        Suspend::Request,
+        Suspend::AsInterrupt,
+        Suspend::RequestWhileHidden,
+    ] {
+        install(mode);
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "kill -TSTP $$; exit 7"])
+            .stdin(Stdio::null());
+        let end = run_passing_stop_signals(&mut command).unwrap();
+        assert_eq!((end.code(), end.killed()), (7, false), "{mode:?}: {end:?}");
+        assert!(!suspend_requested(), "{mode:?}");
+        assert_eq!(stop_signal(), None, "{mode:?}");
+    }
 }
 
 /// Each request ends one wait for a key, and the next reads one that this role's parent types: a

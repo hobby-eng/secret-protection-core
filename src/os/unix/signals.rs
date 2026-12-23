@@ -571,22 +571,51 @@ fn still_blocked(signals: &[(libc::c_int, &'static str)]) -> Option<&'static str
 /// puts back what SIGTSTP did before once continued. A process limited to signalling itself stops
 /// alone. One at a time, in [`SUSPENSION`]'s turn: two at once could each put back the other's
 /// setting.
+///
+/// The group's signal is for the other programs of the job, and this process, which ignores it
+/// meanwhile, stops by one to the calling thread. Linux gives a signal of the group to the main
+/// thread, which takes it whenever it next runs: called on another thread, this call could put a
+/// handler back before that, and the handler would take the signal as a new request to stop, or as
+/// Ctrl+C where Ctrl+Z stands for it, instead of the stop.
+///
+/// A program that another thread starts in the instant between the two settings below begins with
+/// the signal ignored, as `exec` keeps that, and Ctrl+Z does not stop it. A handler that does
+/// nothing would not be inherited, but the signal still has to be ignored once to drop one that
+/// waits, so that the instant would only be shorter.
 pub(crate) fn stop_job() {
     let _turn = suspension();
-    // SAFETY: zeroed sigactions are valid; sigaction reads and writes them during the call; kill
-    // takes a process group, 0 for this one, and raise a signal number: either stops the process
-    // until SIGCONT.
+    let action = |handler| {
+        // SAFETY: a zeroed sigaction is valid; sigemptyset fills its mask.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = handler;
+            libc::sigemptyset(&raw mut action.sa_mask);
+            action
+        }
+    };
+    let (ignored, stopping) = (action(libc::SIG_IGN), action(libc::SIG_DFL));
+    // SAFETY: zeroed sigactions and sets are valid; sigaction and pthread_sigmask read and write
+    // them during the calls, and sigaddset fills one; kill takes a process group, 0 for this one,
+    // and raise a signal number, which stops the process until SIGCONT.
     unsafe {
-        let mut stopping: libc::sigaction = std::mem::zeroed();
-        stopping.sa_sigaction = libc::SIG_DFL;
-        libc::sigemptyset(&raw mut stopping.sa_mask);
         let mut before: libc::sigaction = std::mem::zeroed();
-        if libc::sigaction(libc::SIGTSTP, &raw const stopping, &raw mut before) != 0 {
+        if libc::sigaction(libc::SIGTSTP, &raw const ignored, &raw mut before) != 0 {
             return;
         }
-        if libc::kill(0, libc::SIGTSTP) != 0 {
-            libc::raise(libc::SIGTSTP);
-        }
+        libc::kill(0, libc::SIGTSTP);
+        // Where the main thread blocks the signal it waits, though ignored, and would stop the
+        // process a second time: ignoring it again drops what waits.
+        libc::sigaction(libc::SIGTSTP, &raw const ignored, std::ptr::null_mut());
+        libc::sigaction(libc::SIGTSTP, &raw const stopping, std::ptr::null_mut());
+        // Let through on this thread, which may block it, so that it takes the signal here, before
+        // the old action is back.
+        let mut open: libc::sigset_t = std::mem::zeroed();
+        let mut mask: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut open);
+        libc::sigaddset(&raw mut open, libc::SIGTSTP);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const open, &raw mut mask);
+        libc::raise(libc::SIGTSTP);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const mask, std::ptr::null_mut());
         libc::sigaction(libc::SIGTSTP, &raw const before, std::ptr::null_mut());
     }
 }
