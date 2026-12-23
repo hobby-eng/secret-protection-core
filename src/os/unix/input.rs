@@ -44,7 +44,8 @@ impl InputSource {
     }
 
     /// Reads what has come into `buffer`, 0 bytes at the end; `None` once `stopped` says so, which
-    /// is asked before each wait.
+    /// is asked before each wait and after it: what came once the program was asked to stop stays
+    /// for the next read.
     pub(crate) fn read(
         &mut self,
         buffer: &mut [u8],
@@ -55,8 +56,13 @@ impl InputSource {
             if stopped() {
                 return Ok(None);
             }
-            if waits(input)? && !matches!(wait_readable(input, Some(LOOK), None)?, Waited::Key) {
-                continue;
+            if waits(input)? {
+                if !matches!(wait_readable(input, Some(LOOK), None)?, Waited::Key) {
+                    continue;
+                }
+                if stopped() {
+                    return Ok(None);
+                }
             }
             // SAFETY: read writes at most `buffer.len()` bytes into `buffer`, which lives for the
             // call.

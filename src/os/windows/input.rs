@@ -57,6 +57,7 @@ impl InputSource {
                 line_begins: true,
                 rest: Zeroizing::new([0; 4]),
                 left: 0,
+                ended: false,
             }));
         }
         // SAFETY: reads the type of a handle this process holds open.
@@ -77,7 +78,9 @@ impl InputSource {
     }
 
     /// Reads what has come into `buffer`, which has room, 0 bytes at the end; `None` once `stopped`
-    /// says so, which is asked before each wait.
+    /// says so, which is asked before each wait and after it: what came once the program was asked
+    /// to stop stays for the next read. A device that is no console is asked before its read alone,
+    /// which gives what it has straight to the caller.
     pub(crate) fn read(
         &mut self,
         buffer: &mut [u8],
@@ -90,11 +93,15 @@ impl InputSource {
             Self::Nothing => Ok(Some(0)),
             Self::File(copy) => copy.read(buffer).map(Some),
             Self::Pipe(copy) => {
-                while pipe_is_empty(copy.as_raw_handle()) {
-                    std::thread::sleep(LOOK);
+                loop {
+                    let empty = pipe_is_empty(copy.as_raw_handle());
                     if stopped() {
                         return Ok(None);
                     }
+                    if !empty {
+                        break;
+                    }
+                    std::thread::sleep(LOOK);
                 }
                 // std reads a closed pipe as its end.
                 copy.read(buffer).map(Some)
@@ -131,23 +138,32 @@ pub(crate) struct Console {
     /// What is left of a character the caller's buffer had no room for: the last `left` bytes.
     rest: Zeroizing<[u8; 4]>,
     left: usize,
+    /// The input ended in a read that a stop ended: the next one tells of it.
+    ended: bool,
 }
 
 impl Console {
     fn read(&mut self, buffer: &mut [u8], stopped: impl Fn() -> bool) -> io::Result<Option<usize>> {
-        if self.left == 0 {
+        if self.left == 0 && !self.ended {
             // The character passes through the stack on its way: wiped after.
             let taken = crate::stack::with_cleared(
                 crate::Reading::LEAST_CLEARED_STACK_BYTES,
                 crate::STACK_END_MARGIN_BYTES,
-                || self.take_char(stopped),
+                || self.take_char(&stopped),
             );
             match taken {
                 Ok(true) => {}
-                Ok(false) => return Ok(Some(0)),
+                Ok(false) => self.ended = true,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(None),
                 Err(error) => return Err(error),
             }
+            // A stop recorded during the wait comes before what ended it.
+            if stopped() {
+                return Ok(None);
+            }
+        }
+        if std::mem::take(&mut self.ended) {
+            return Ok(Some(0));
         }
         let start = 4 - self.left;
         let count = self.left.min(buffer.len());

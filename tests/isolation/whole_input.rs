@@ -11,9 +11,13 @@ use secret_protection_core::{
 };
 
 /// The roles of this file.
-pub(crate) const PIPE: &str = "whole-input-pipe";
-pub(crate) const FILE: &str = "whole-input-file";
-pub(crate) const EMPTY: &str = "whole-input-empty";
+pub(crate) const ROLES: [&str; 5] = [PIPE, FILE, EMPTY, BYTE_AFTER_A_STOP, END_AFTER_A_STOP];
+const PIPE: &str = "whole-input-pipe";
+const FILE: &str = "whole-input-file";
+const EMPTY: &str = "whole-input-empty";
+/// A stop recorded while the reading waits, then a byte or the end of the input.
+const BYTE_AFTER_A_STOP: &str = "whole-input-stop-byte";
+const END_AFTER_A_STOP: &str = "whole-input-stop-end";
 
 /// What the file holds: longer than the first buffer of [`Secret::read_from`].
 fn found() -> Vec<u8> {
@@ -45,6 +49,25 @@ pub(crate) fn a_stop_ends_a_reading_which_goes_on_after() {
     crate::support::role_ended(PIPE, output.status, &output.stderr);
 }
 
+/// Starts [`BYTE_AFTER_A_STOP`] and [`END_AFTER_A_STOP`] and sends each its input only once it says
+/// that the stop is recorded, by when it waits for the input but on a machine held up.
+pub(crate) fn a_stop_comes_before_input_that_came_after_it() {
+    for (role, sent) in [(BYTE_AFTER_A_STOP, &b"x"[..]), (END_AFTER_A_STOP, b"")] {
+        for _ in 0..3 {
+            let mut child = command(role, Stdio::piped()).spawn().unwrap();
+            let mut input = child.stdin.take().unwrap();
+            let mut recorded = [0_u8; 1];
+            let said = child.stdout.as_mut().unwrap().read_exact(&mut recorded);
+            if said.is_ok() {
+                input.write_all(sent).unwrap();
+            }
+            drop(input);
+            let output = child.wait_with_output().unwrap();
+            crate::support::role_ended(role, output.status, &output.stderr);
+        }
+    }
+}
+
 /// Starts [`FILE`] and [`EMPTY`].
 pub(crate) fn a_file_and_an_empty_input_are_read_to_their_end() {
     let path = std::env::temp_dir().join(format!("spc-whole-input-{}", std::process::id()));
@@ -60,6 +83,27 @@ pub(crate) fn a_file_and_an_empty_input_are_read_to_their_end() {
 pub(crate) fn role(role: &str) {
     match role {
         PIPE => pipe(),
+        BYTE_AFTER_A_STOP | END_AFTER_A_STOP => {
+            let mut input = StandardInput::open().unwrap();
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    // The reading is in its wait by then; one that begins later ends all the same.
+                    std::thread::sleep(Duration::from_millis(12));
+                    record_cancel();
+                    std::io::stdout().write_all(b".").unwrap();
+                    std::io::stdout().flush().unwrap();
+                });
+                start.wait();
+                stopped(&mut input);
+            });
+            // What came after the stop is there for the next readings.
+            let mut rest = Vec::new();
+            input.read_to_end(&mut rest).unwrap();
+            let expected: &[u8] = if role == BYTE_AFTER_A_STOP { b"x" } else { b"" };
+            assert_eq!(rest, expected);
+        }
         FILE | EMPTY => {
             let expected = if role == FILE { found() } else { Vec::new() };
             let input = StandardInput::open().unwrap();
@@ -124,8 +168,9 @@ fn pipe() {
     assert_eq!(input.read(&mut rest).unwrap(), 0);
 }
 
-/// A SIGINT ends the wait of a thread that its handler does not run on; one that a handler of the
-/// program's own takes does not.
+/// A SIGINT ends the wait of a thread that its handler does not run on; a signal that a handler of
+/// the program's own takes does not, neither on that thread nor on the waiting one, whose wait it
+/// cuts short.
 #[cfg(unix)]
 fn interrupted(input: &mut StandardInput) {
     use secret_protection_core::StopHandling;
@@ -135,13 +180,26 @@ fn interrupted(input: &mut StandardInput) {
     let before = unsafe { libc::signal(libc::SIGUSR1, own as libc::sighandler_t) };
     assert_ne!(before, libc::SIG_ERR);
     StopHandling::new().install().unwrap();
+    let (say, reader) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
-        let reading = scope.spawn(|| stopped(input));
-        for signal in [libc::SIGUSR1, libc::SIGINT] {
+        let reading = scope.spawn(move || {
+            // SAFETY: pthread_self takes nothing.
+            say.send(unsafe { libc::pthread_self() }).unwrap();
+            stopped(input);
+        });
+        let reader = reader.recv().unwrap();
+        // SAFETY: pthread_self takes nothing.
+        let this = unsafe { libc::pthread_self() };
+        for (thread, signal) in [
+            (reader, libc::SIGUSR1),
+            (this, libc::SIGUSR1),
+            (this, libc::SIGINT),
+        ] {
             std::thread::sleep(Duration::from_millis(200));
             assert!(!reading.is_finished(), "ended before signal {signal}");
-            // SAFETY: sends a signal that is handled to this process.
-            assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+            // SAFETY: sends a signal that is handled to this thread, or to the reading one, which
+            // is not joined yet.
+            assert_eq!(unsafe { libc::pthread_kill(thread, signal) }, 0);
         }
         reading.join().unwrap();
     });

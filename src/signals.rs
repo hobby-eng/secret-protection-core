@@ -231,9 +231,9 @@ pub(crate) fn request_suspend() {
     SUSPEND.store(true, Ordering::SeqCst);
 }
 
-/// Whether Ctrl+Z asks the program to stop and `told`, the count of the request that a wait ended
-/// for last, is not this one, which it then becomes: each request ends one wait, whenever it came,
-/// and a program that takes no notice of it reads on.
+/// Whether Ctrl+Z asks the program to stop and a request came since `told`, the count of them when
+/// a wait last ended for one, which it then becomes: the requests that came since end one wait
+/// together, whenever they came, and a program that takes no notice of them reads on.
 #[cfg(unix)]
 pub(crate) fn untold_suspend(told: &mut Option<usize>) -> bool {
     if !suspend_requested() {

@@ -109,13 +109,13 @@ fn main() {
         #[cfg(windows)]
         Ok("console-whole") => console::console_whole_role(),
         #[cfg(windows)]
+        Ok("console-stop") => console::console_stop_role(),
+        #[cfg(windows)]
         Ok("console-closing") => console::console_closing_role(),
         #[cfg(windows)]
         Ok("console-unlockable") => console::console_unlockable_role(),
         #[cfg(any(unix, windows))]
-        Ok(role @ (whole_input::PIPE | whole_input::FILE | whole_input::EMPTY)) => {
-            whole_input::role(role);
-        }
+        Ok(role) if whole_input::ROLES.contains(&role) => whole_input::role(role),
         #[cfg(unix)]
         Ok(role @ ("stop-signals" | "stop-waiter" | "stop-blocked")) => stopping::role(role),
         #[cfg(unix)]
@@ -404,6 +404,11 @@ fn roles_of_0_5_0() {
     );
     #[cfg(any(unix, windows))]
     run(
+        "a stop recorded during a wait for input comes before what came after it",
+        whole_input::a_stop_comes_before_input_that_came_after_it,
+    );
+    #[cfg(any(unix, windows))]
+    run(
         "a file and an empty input are read whole to their end",
         whole_input::a_file_and_an_empty_input_are_read_to_their_end,
     );
@@ -411,6 +416,11 @@ fn roles_of_0_5_0() {
     run(
         "a console is read whole as UTF-8, and Ctrl+C ends the reading",
         console::a_console_is_read_whole,
+    );
+    #[cfg(windows)]
+    run(
+        "a stop recorded during a wait at a console comes before the line typed after it",
+        console::a_stop_comes_before_a_line_typed_after_it,
     );
     #[cfg(windows)]
     run(

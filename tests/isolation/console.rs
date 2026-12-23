@@ -497,6 +497,44 @@ pub(crate) fn console_whole_role() {
     assert_eq!(&after, b"third\r\n");
 }
 
+/// A stop that no key of the console gave, recorded while a reading waits there, comes before the
+/// line or the end typed after it, which the next readings give.
+pub(crate) fn a_stop_comes_before_a_line_typed_after_it() {
+    let mut console = OnConsole::start("console-stop");
+    console.type_after("[first]", "line\r");
+    console.type_after("[second]", "\x1a\r");
+    let (code, shown) = console.end();
+    assert_eq!(code, 0, "the role failed; the console showed:\n{shown}");
+}
+
+/// The `console-stop` role, on the pseudo console its parent made.
+pub(crate) fn console_stop_role() {
+    take_the_console();
+    let mut input = StandardInput::open().unwrap();
+    for (told, expected) in [("[first]", &b"line\r\n"[..]), ("[second]", b"")] {
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // The reading waits by then; one that begins later ends all the same.
+                std::thread::sleep(Duration::from_millis(300));
+                secret_protection_core::record_cancel();
+                std::io::stderr().write_all(told.as_bytes()).unwrap();
+            });
+            let error = input.read(&mut [0; 64]).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::Other, "{error}");
+        });
+        secret_protection_core::forget_cancel();
+        let mut rest = Vec::new();
+        while !rest.ends_with(b"\n") {
+            let mut byte = [0; 1];
+            if input.read(&mut byte).unwrap() == 0 {
+                break;
+            }
+            rest.push(byte[0]);
+        }
+        assert_eq!(rest, expected);
+    }
+}
+
 /// The console's modes come back after each way this crate switches them.
 pub(crate) fn the_modes_of_a_console_come_back() {
     let (code, shown) = OnConsole::start("console-modes").end();

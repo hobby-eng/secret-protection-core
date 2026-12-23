@@ -322,8 +322,9 @@ impl HiddenTerminal {
 
     /// The next character typed, or `None` at the end of the input. Its bytes come one at a time
     /// into a buffer that is wiped when the character is whole. A signal that cuts the wait for a
-    /// character short is `Interrupted` where `interruptible`, and so is a request to stop that came
-    /// before the wait or on another thread, once; within a character the read goes on.
+    /// character short is `Interrupted` where `interruptible`, and so are the requests to stop that
+    /// came before the wait or on another thread, once for all of them and before a key that came
+    /// meanwhile; within a character the read goes on.
     /// Once a signal handler has put the settings back, every reading is `Interrupted`. A handler
     /// of this thread runs only while the reading waits, never between a look at its mark and a read.
     pub(crate) fn next_char(&mut self, interruptible: bool) -> io::Result<Option<char>> {
@@ -346,6 +347,12 @@ impl HiddenTerminal {
                 }
                 // Waits of 100 ms, so that a handler on another thread ends the reading soon.
                 match wait_readable(input, Some(Duration::from_millis(100)), Some(&blocked))? {
+                    // Asked on another thread meanwhile: the key stays for the next reading.
+                    Waited::Key
+                        if first && interruptible && crate::signals::untold_suspend(told) =>
+                    {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
                     Waited::Key => {}
                     Waited::Signal if cancelled() || (first && interruptible) => {
                         crate::signals::untold_suspend(told);
@@ -377,7 +384,8 @@ impl HiddenTerminal {
 
     /// Whether a key waits, or comes within `wait`, in waits of 100 ms. A signal cuts the wait
     /// short as `Interrupted`; after a restore by a signal handler, and for a request to stop, it
-    /// ends `Interrupted` too, at once on the handler's thread, else within 100 ms.
+    /// ends `Interrupted` too, at once on the handler's thread, else within 100 ms, also where a key
+    /// came or the time ran out meanwhile.
     pub(crate) fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
         if self.ctrl_c_kept && !self.cancelled_by_signal() {
             return Ok(true);
@@ -396,12 +404,12 @@ impl HiddenTerminal {
                 Some(&blocked),
             )?;
             drop(blocked);
+            let asked = crate::signals::untold_suspend(&mut self.suspend_told);
             match waited {
-                _ if self.cancelled_by_signal() => return Err(io::ErrorKind::Interrupted.into()),
-                Waited::Signal => {
-                    crate::signals::untold_suspend(&mut self.suspend_told);
+                _ if asked || self.cancelled_by_signal() => {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
+                Waited::Signal => return Err(io::ErrorKind::Interrupted.into()),
                 Waited::Time if deadline.is_none_or(|end| Instant::now() < end) => {}
                 Waited::Time => return Ok(false),
                 Waited::Key => return Ok(true),
@@ -2263,6 +2271,113 @@ mod tests {
             waited.map_err(|error| error.kind()),
             Err(io::ErrorKind::Interrupted)
         );
+        Ok(())
+    }
+
+    /// Runs `wait` while another thread asks the program to stop and then types `keys`, as a
+    /// handler that runs there does, and gives back what the wait ended with, with whether it was
+    /// asked before `within` had passed since the wait began.
+    fn asked_meanwhile<R>(
+        (controller, terminal): (&OwnedFd, &OwnedFd),
+        keys: &[u8],
+        within: Duration,
+        wait: impl FnOnce() -> R,
+    ) -> (R, bool) {
+        std::thread::scope(|scope| {
+            let start = Instant::now();
+            let asking = scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                // A byte that waited before the call is taken by then.
+                while waiting(terminal) > 0 && start.elapsed() < Duration::from_secs(20) {
+                    std::thread::yield_now();
+                }
+                crate::signals::request_suspend();
+                let asked = start.elapsed() < within;
+                if !keys.is_empty() {
+                    type_keys(controller, keys);
+                }
+                asked
+            });
+            let ended = wait();
+            (
+                ended,
+                asking
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            )
+        })
+    }
+
+    /// A request to stop recorded on another thread during a wait ends it `Interrupted` although a
+    /// key came with it, or the time ran out before the next look; the key stays for the next
+    /// reading, and requests that came together end one wait. Within a character nothing ends the
+    /// reading.
+    #[test]
+    fn a_request_to_stop_comes_before_a_key_and_the_end_of_the_time() -> io::Result<()> {
+        // A command waited for elsewhere in the process would forget the request.
+        let _relay = crate::os::unix::relay_turn();
+        let _one = one_reading();
+        let (controller, terminal) = pseudo_terminal();
+        let interrupted = Err(io::ErrorKind::Interrupted);
+        let long = Duration::from_secs(60);
+        let mut hidden = hidden(&terminal)?;
+        let both = (&controller, &terminal);
+        let (waited, _) = asked_meanwhile(both, b"a", long, || hidden.key_within(long));
+        assert_eq!(waited.map_err(|error| error.kind()), interrupted);
+        assert_eq!(hidden.next_char(true)?, Some('a'));
+        let (read, _) = asked_meanwhile(both, b"b", long, || hidden.next_char(true));
+        assert_eq!(
+            read.map_err(|error| error.kind()),
+            Err(io::ErrorKind::Interrupted)
+        );
+        assert_eq!(hidden.next_char(true)?, Some('b'));
+        // Shorter than a look at the requests; a thread that came late to ask shows nothing.
+        let short = Duration::from_millis(60);
+        let ended = (0..50).find_map(|_| {
+            let (waited, asked) = asked_meanwhile(both, b"", short, || hidden.key_within(short));
+            asked.then_some(waited)
+        });
+        let ended = ended.expect("no request came in time");
+        assert_eq!(ended.map_err(|error| error.kind()), interrupted);
+        // Two requests before a wait end that one alone.
+        crate::signals::clear_suspend();
+        crate::signals::request_suspend();
+        crate::signals::request_suspend();
+        let mut told = || {
+            hidden
+                .key_within(Duration::ZERO)
+                .map_err(|error| error.kind())
+        };
+        assert_eq!((told(), told()), (interrupted, Ok(false)));
+        crate::signals::request_suspend();
+        assert_eq!((told(), told()), (interrupted, Ok(false)));
+        crate::signals::request_suspend();
+        crate::signals::clear_suspend();
+        assert_eq!(told(), Ok(false));
+        // The first byte of a character is there; the request that comes before the second waits
+        // for the next call.
+        type_keys(&controller, &"ü".as_bytes()[..1]);
+        while waiting(&terminal) == 0 {
+            std::thread::yield_now();
+        }
+        let (read, _) =
+            asked_meanwhile(both, &"ü".as_bytes()[1..], long, || hidden.next_char(true));
+        assert_eq!(read?, Some('ü'));
+        // The next reader hears of a request that stands, though this one was told of it, and of
+        // one that was answered no more.
+        let now = |hidden: &mut HiddenTerminal| {
+            (hidden.key_within(Duration::ZERO)).map_err(|error| error.kind())
+        };
+        assert_eq!(
+            (now(&mut hidden), now(&mut hidden)),
+            (interrupted, Ok(false))
+        );
+        drop(hidden);
+        let mut next = self::hidden(&terminal)?;
+        assert_eq!((now(&mut next), now(&mut next)), (interrupted, Ok(false)));
+        drop(next);
+        crate::signals::clear_suspend();
+        assert_eq!(now(&mut self::hidden(&terminal)?), Ok(false));
         Ok(())
     }
 

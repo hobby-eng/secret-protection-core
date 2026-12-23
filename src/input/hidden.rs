@@ -74,7 +74,9 @@ impl HiddenInput {
     /// that is wiped. Invalid UTF-8 is an error. On Unix a signal handled on this thread
     /// while waiting for the first byte gives `Interrupted` even with `SA_RESTART` set, and so does
     /// a request to stop ([`crate::suspend_requested`]) that came just before or on another
-    /// thread, once for each.
+    /// thread, once for all that came since the last wait of this reader that ended so, and once
+    /// for a request that stood when it was opened: a key that came meanwhile stays for the next
+    /// call.
     /// On Windows Ctrl+Break can interrupt the wait for the first UTF-16 unit.
     /// After that the read finishes the character unless a handler restores the terminal,
     /// which interrupts every reading as [`CtrlC::Signal`] describes.
