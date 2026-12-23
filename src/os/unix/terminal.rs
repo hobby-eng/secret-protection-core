@@ -2164,33 +2164,47 @@ mod tests {
     }
 
     /// A handler waits for a call of the reading's own that is at work on the settings: it looked
-    /// at the claim before the handler marked it, and hides the terminal once more.
+    /// at the claim before the handler marked it, and hides the terminal once more. A round whose
+    /// call a busy machine drew out past the handler's wait shows nothing.
     #[test]
     fn a_handler_waits_for_a_switch_at_work() -> io::Result<()> {
         let _one = one_reading();
         let (_controller, terminal) = pseudo_terminal();
         let descriptor = terminal.as_raw_fd();
         let before = settings(descriptor)?;
-        let mut hidden = holding_the_slot(descriptor)?;
-        let switched = settings(descriptor)?;
-        let mark = HANDLER.cancelled.load(Ordering::SeqCst);
-        std::thread::scope(|scope| {
-            let turn = SwitchTurn::take(hidden.lease).unwrap();
-            let handler = scope.spawn(restore_on_signal);
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while HANDLER.cancelled.load(Ordering::SeqCst) == mark && Instant::now() < deadline {
-                std::thread::yield_now();
+        let whole = Duration::from_millis(10) * SWITCH_STEPS;
+        for _ in 0..50 {
+            let mut hidden = holding_the_slot(descriptor)?;
+            let switched = settings(descriptor)?;
+            let mark = HANDLER.cancelled.load(Ordering::SeqCst);
+            let held = std::thread::scope(|scope| {
+                let turn = SwitchTurn::take(hidden.lease).unwrap();
+                // Before the handler begins its wait.
+                let start = Instant::now();
+                let handler = scope.spawn(restore_on_signal);
+                let deadline = start + Duration::from_secs(5);
+                while HANDLER.cancelled.load(Ordering::SeqCst) == mark && Instant::now() < deadline
+                {
+                    std::thread::yield_now();
+                }
+                // Long enough for a handler that does not wait to be done, far less than the wait.
+                std::thread::sleep(Duration::from_millis(20));
+                set(descriptor, &switched).unwrap();
+                drop(turn);
+                let held = start.elapsed();
+                handler.join().unwrap();
+                held
+            });
+            let back = same(&settings(descriptor)?, &before);
+            // The next call finds the claim marked.
+            assert!(SwitchTurn::take(hidden.lease).is_none());
+            hidden.restore()?;
+            if held < whole {
+                assert!(back, "hidden after a call of {held:?}");
+                return Ok(());
             }
-            // Long enough for a handler that does not wait to be done, far less than the wait.
-            std::thread::sleep(Duration::from_millis(20));
-            set(descriptor, &switched).unwrap();
-            drop(turn);
-            handler.join().unwrap();
-        });
-        assert!(same(&settings(descriptor)?, &before));
-        // The next call finds the claim marked.
-        assert!(SwitchTurn::take(hidden.lease).is_none());
-        hidden.restore()
+        }
+        panic!("every call took longer than the handler waits");
     }
 
     /// A second handler that comes while the first is at work puts the settings back too, and

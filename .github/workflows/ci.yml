@@ -292,6 +292,9 @@ jobs:
           for path in glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/*.ips")):
               body = json.loads(open(path).read().split("\n", 1)[1])
               print(body.get("procName"), body.get("exception"), body.get("termination"), body.get("asi"))
+              # A report of a program of the system's may name no thread.
+              if "faultingThread" not in body:
+                  continue
               images = body["usedImages"]
               for frame in body["threads"][body["faultingThread"]]["frames"]:
                   print("  ", images[frame["imageIndex"]].get("name"), frame.get("symbol"), frame["imageOffset"])
