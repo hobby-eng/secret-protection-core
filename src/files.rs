@@ -252,12 +252,18 @@ fn one_name(name: &OsStr) -> io::Result<&OsStr> {
 /// and the file returned holds it there, so that a standard stream the caller closed stays closed
 /// and nothing written there after goes into the file. Until the move it can hold a closed
 /// stream's number: a program that closed one and writes to it from another thread meanwhile
-/// opens `/dev/null` in its place first.
+/// opens `/dev/null` in its place first. A file that does not read back as this user's alone is
+/// refused (`PermissionDenied`) and removed again, on Unix only while `path` still leads to it: what
+/// someone who may change the folder's entries puts there between that look and the removal, which
+/// Unix does by name alone, goes instead. Where the removal fails, it stays, empty, and the error
+/// does not say so.
 pub fn new_private_file(path: &Path) -> io::Result<File> {
     crate::os::private_file(path)
 }
 
-/// A new folder at `path` that only this user may open, as [`new_private_file`].
+/// A new folder at `path` that only this user may open, as [`new_private_file`]; one refused is
+/// removed only where it is empty. On Unix an empty one that someone puts at `path` in the instant
+/// after the making is taken for it.
 pub fn new_private_folder(path: &Path) -> io::Result<()> {
     crate::os::private_folder(path)
 }
@@ -300,7 +306,7 @@ fn save_file(
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> Result<Saved, PublishError> {
     file_shaped(path)?;
-    if fs::symlink_metadata(path).is_ok() {
+    if is_taken(path) {
         return Err(PublishError::Taken(path.to_owned()));
     }
     let (place, name) = Place::of(path, allowed)?;
@@ -329,12 +335,19 @@ fn save_file(
     }
 }
 
+/// Whether something is at the name that a save at `path` gives, a link included: the name as
+/// [`Place::of`] takes it, without the separator or `.` that a folder's path may end with, after
+/// which a look finds no file and follows a link.
+fn is_taken(path: &Path) -> bool {
+    fs::symlink_metadata(path.components().as_path()).is_ok()
+}
+
 /// Refuses a name that is taken, on Unix, before anything is made in its folder: where that takes
 /// no new file, the empty one that shows what the volume keeps would be refused first, and the
 /// answer for a taken name would turn on the options. What makes the name new refuses a taken one
 /// all the same.
 fn not_there(path: &Path) -> io::Result<()> {
-    if cfg!(unix) && fs::symlink_metadata(path).is_ok() {
+    if cfg!(unix) && is_taken(path) {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     Ok(())
@@ -361,7 +374,8 @@ fn file_shaped(path: &Path) -> io::Result<()> {
 /// `write` fills a [`StagedFolder`] staged in a private folder of the save beside it, made new and
 /// private, on Unix through the folder itself and on Windows in the path Windows gives the folder
 /// held; the staged folder then takes the name in one step that replaces nothing, or the save is
-/// refused, as is on Windows a name [`publish_new_file`] refuses. Its folders are held as
+/// refused, as is on Windows a name [`publish_new_file`] refuses. `target` may end as a folder's
+/// path may, with a separator or `.`: the name is the one before it. Its folders are held as
 /// [`publish_new_file`] says, and on Windows the folder that took the name stays held until the
 /// private folder is marked for removal. On Windows, which renames no folder while a
 /// file in it is open, `T` holds no file or [`StagedFolder`] the writer made: the save then
@@ -380,7 +394,7 @@ fn save_folder<T>(
     allowed: Allowed,
     write: impl FnOnce(&StagedFolder) -> io::Result<T>,
 ) -> Result<(T, Saved), PublishError> {
-    if fs::symlink_metadata(target).is_ok() {
+    if is_taken(target) {
         return Err(PublishError::Taken(target.to_owned()));
     }
     let (place, name) = Place::of(target, allowed)?;

@@ -213,23 +213,19 @@ pub(crate) fn rename_new(_from: &Path, _to: &Path) -> io::Result<()> {
 #[cfg(unix)]
 pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
+    let name = c_path(path)?;
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)?;
-    let file = match super::above_streams(file.into()) {
-        Ok(above) => std::fs::File::from(above),
-        Err(error) => {
-            let _ = std::fs::remove_file(path);
-            return Err(error);
-        }
-    };
+    let file = place::above_or_taken_back(file, libc::AT_FDCWD, &name)?;
+    #[cfg(test)]
+    place::as_mounted(&file);
     match file.metadata() {
         Ok(made) if own_alone(&made, 0o600) && !past_the_mode(&file) => Ok(file),
         made => {
-            drop(file);
-            let _ = std::fs::remove_file(path);
+            place::take_back(libc::AT_FDCWD, &name, place::made_as_file(&file), false);
             Err(made.err().unwrap_or_else(not_private))
         }
     }
@@ -239,9 +235,13 @@ pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
 #[cfg(unix)]
 pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
+    let name = c_path(path)?;
     std::fs::DirBuilder::new().mode(0o700).create(path)?;
+    let listed = place::identity_at(libc::AT_FDCWD, &name).ok();
     let opened = std::fs::File::open(path)
         .and_then(|folder| super::above_streams(folder.into()).map(std::fs::File::from));
+    #[cfg(test)]
+    let opened = opened.inspect(place::as_mounted);
     let past = match &opened {
         Ok(folder) => past_the_mode(folder),
         Err(_) => true,
@@ -249,7 +249,7 @@ pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(made) if made.is_dir() && own_alone(&made, 0o700) && !past => Ok(()),
         made => {
-            let _ = std::fs::remove_dir(path);
+            place::take_back(libc::AT_FDCWD, &name, listed, true);
             Err(made.err().unwrap_or_else(not_private))
         }
     }
@@ -391,7 +391,11 @@ impl Place {
         match *self {}
     }
 
-    pub(crate) fn make_folder(&self, _name: &std::ffi::OsStr) -> io::Result<()> {
+    pub(crate) fn make_folder(&self, _name: &std::ffi::OsStr) -> io::Result<MadeAs> {
+        match *self {}
+    }
+
+    pub(crate) fn unmake_folder(&self, _name: &std::ffi::OsStr, _made: MadeAs) -> io::Result<()> {
         match *self {}
     }
 

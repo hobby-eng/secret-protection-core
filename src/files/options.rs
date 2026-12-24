@@ -1,12 +1,12 @@
 //! [`SaveOptions`]: a save where [`publish_new_file`](super::publish_new_file) would refuse, on
 //! what its caller allows, and what a program makes or tries before it saves.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{PublishError, ReservedFile, StagedFolder, save_file, save_folder, staged_name};
-use crate::os::{Allowed, Place};
+use crate::os::{Allowed, MadeAs, Place};
 
 /// How a program saves where a plain save is refused. Each option allows one thing that
 /// [`crate::publish_new_file`] and [`crate::publish_new_folder`] do not do; without any, a save is
@@ -111,30 +111,32 @@ impl SaveOptions {
     /// Makes the folder `path` with every missing folder above it, each new one private as
     /// [`crate::new_private_folder`] makes one, and gives those it made, the outermost first. A
     /// folder that is there is taken as it is, whoever may open it. On an error those it made are
-    /// removed again, where they are still empty.
+    /// removed again, where they are still empty and, on a volume that keeps access rights, where
+    /// their names still lead to them.
     pub fn make_folders(self, path: &Path) -> io::Result<Vec<PathBuf>> {
         let missing: Vec<&Path> = path
             .ancestors()
             .take_while(|folder| !folder.as_os_str().is_empty() && !folder.is_dir())
             .collect();
-        let mut made: Vec<PathBuf> = Vec::new();
+        let mut made: Vec<(PathBuf, MadeAs)> = Vec::new();
         for folder in missing.into_iter().rev() {
             match self.make_folder(folder) {
-                Ok(()) => made.push(folder.to_owned()),
+                Ok(as_made) => made.push((folder.to_owned(), as_made)),
                 // Made meanwhile by someone else, or a path that goes back up (`..`).
                 Err(_) if folder.is_dir() => {}
                 Err(error) => {
-                    for folder in made.iter().rev() {
-                        let _ = fs::remove_dir(folder);
+                    for (folder, as_made) in made.iter().rev() {
+                        let _ = Place::of(folder, Allowed::default())
+                            .and_then(|(place, name)| place.unmake_folder(&name, *as_made));
                     }
                     return Err(error);
                 }
             }
         }
-        Ok(made)
+        Ok(made.into_iter().map(|(folder, _)| folder).collect())
     }
 
-    fn make_folder(self, path: &Path) -> io::Result<()> {
+    fn make_folder(self, path: &Path) -> io::Result<MadeAs> {
         super::not_there(path)?;
         // Nothing is staged, so nothing lies beside the name.
         let allowed = Allowed {
@@ -215,6 +217,7 @@ fn without_the_name(error: PublishError) -> PublishError {
 #[cfg(any(unix, windows))]
 mod tests {
     use super::*;
+    use std::fs;
     use std::io::Write;
 
     fn scratch(name: &str) -> PathBuf {
@@ -604,8 +607,98 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// A name longer than the file system takes is refused, before the writer runs where it is
+    /// staged under that name, and leaves nothing, no private folder either; the longest one is
+    /// saved.
+    #[test]
+    fn a_name_too_long_leaves_nothing() {
+        let folder = scratch("long-name");
+        // 255 on most file systems, fewer on some.
+        let longest = (1..=300).rev().find(|&length| {
+            let path = folder.join("n".repeat(length));
+            fs::write(&path, b"").is_ok_and(|()| fs::remove_file(&path).is_ok())
+        });
+        let longest = longest.unwrap();
+        let plain = SaveOptions::new();
+        for options in [plain, plain.stage_beside(), plain.allow_open_volume()] {
+            for (length, taken) in [(longest, true), (longest + 1, false)] {
+                let path = folder.join("n".repeat(length));
+                let wrote = std::cell::Cell::new(0);
+                let writes = || {
+                    wrote.set(wrote.get() + 1);
+                    Ok(())
+                };
+                let file = options.publish_file(&path, |_| writes());
+                assert_eq!(file.is_ok(), taken, "{options:?} {length}: {file:?}");
+                if taken {
+                    fs::remove_file(&path).unwrap();
+                }
+                let saved = options.publish_folder(&path, |_| writes());
+                assert_eq!(saved.is_ok(), taken, "{options:?} {length}: {saved:?}");
+                // Beside the name, on Unix, it is staged under a name of its own.
+                let early = !taken && (cfg!(windows) || !options.0.beside);
+                assert_eq!(wrote.get(), if early { 0 } else { 2 }, "{options:?}");
+                if taken {
+                    fs::remove_dir(&path).unwrap();
+                } else {
+                    for failed in [file.map(drop), saved.map(drop)] {
+                        assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+                    }
+                }
+                assert_eq!(entries(&folder), 0, "{options:?} {length}");
+            }
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A folder's path may end with a separator or `.`: the name before it is taken or free all the
+    /// same, by a file, a folder or, on Unix, a link, and nothing there changes.
+    #[test]
+    fn a_folder_is_named_the_same_however_its_path_ends() {
+        let folder = scratch("endings");
+        fs::write(folder.join("file"), b"theirs").unwrap();
+        fs::create_dir(folder.join("folder")).unwrap();
+        #[cfg(unix)]
+        for (link, to) in [("to-folder", "folder"), ("to-nothing", "nowhere")] {
+            std::os::unix::fs::symlink(to, folder.join(link)).unwrap();
+        }
+        let names: &[&str] = if cfg!(unix) {
+            &["file", "folder", "to-folder", "to-nothing"]
+        } else {
+            &["file", "folder"]
+        };
+        let before = entries(&folder);
+        for options in [SaveOptions::new(), SaveOptions::new().allow_open_volume()] {
+            for ending in ["", "/", "/.", "//./"] {
+                for name in names {
+                    let path = folder.join(format!("{name}{ending}"));
+                    let saved = options.publish_folder(&path, |_| -> io::Result<()> {
+                        panic!("the writer runs for a taken name")
+                    });
+                    let case = format!("{options:?} {name}{ending}: {saved:?}");
+                    assert!(matches!(saved, Err(PublishError::Taken(_))), "{case}");
+                    let made = options.make_folders(&path).map_err(|error| error.kind());
+                    // A folder that is there is taken as it is, also through a link.
+                    match *name {
+                        "folder" | "to-folder" => assert_eq!(made, Ok(Vec::new()), "{case}"),
+                        _ => assert_eq!(made, Err(io::ErrorKind::AlreadyExists), "{case}"),
+                    }
+                }
+                let free = folder.join(format!("free{ending}"));
+                options.publish_folder(&free, |_| Ok(())).unwrap();
+                fs::remove_dir(folder.join("free")).unwrap();
+                assert_eq!(options.make_folders(&free).unwrap().len(), 1);
+                fs::remove_dir(folder.join("free")).unwrap();
+                assert_eq!(entries(&folder), before);
+            }
+        }
+        assert_eq!(fs::read(folder.join("file")).unwrap(), b"theirs");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
     /// A taken name is `AlreadyExists` and a new one refused, in a folder that takes no new file,
-    /// whether or not the volume is looked at first; nothing changes there.
+    /// whether or not the volume is looked at first, and however a folder's path ends; nothing
+    /// changes there.
     #[cfg(unix)]
     #[test]
     fn a_taken_name_is_told_in_a_folder_that_takes_no_file() {
@@ -630,8 +723,18 @@ mod tests {
                 let path = folder.join(name);
                 let reserved = options.reserve_file(&path).unwrap_err();
                 assert_eq!(reserved.kind(), kind, "{options:?} {name}");
-                let made = options.make_folders(&path).unwrap_err();
-                assert_eq!(made.kind(), kind, "{options:?} {name}");
+                for ending in ["", "/", "/."] {
+                    let path = folder.join(format!("{name}{ending}"));
+                    let made = options.make_folders(&path).unwrap_err();
+                    assert_eq!(made.kind(), kind, "{options:?} {name}{ending}");
+                    let saved = options.publish_folder(&path, |_| Ok(())).unwrap_err();
+                    let told = match &saved {
+                        PublishError::Taken(_) => io::ErrorKind::AlreadyExists,
+                        PublishError::Io(error) => error.kind(),
+                        _ => panic!("{saved:?}"),
+                    };
+                    assert_eq!(told, kind, "{options:?} {name}{ending}: {saved:?}");
+                }
             }
         }
         mode(0o700);

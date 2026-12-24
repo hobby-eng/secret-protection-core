@@ -39,6 +39,7 @@ pub(crate) fn closed_streams_role(role: &str) {
     }
     saves(&folder, closed);
     still_closed(closed);
+    nothing_stays_without_a_descriptor(&folder.join("none left"), closed);
     fs::remove_dir_all(&folder).unwrap();
 }
 
@@ -109,6 +110,33 @@ fn saves(folder: &Path, closed: &[i32]) {
     assert_eq!(left, ["folder", "private", "published"]);
     let inside: Vec<_> = fs::read_dir(folder.join("folder")).unwrap().collect();
     assert_eq!(inside.len(), 1);
+}
+
+/// With no number allowed above standard error, a new private file gets that of a closed stream and
+/// cannot move from there: it is refused, and what was made of it is gone.
+fn nothing_stays_without_a_descriptor(path: &Path, closed: &[i32]) {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes the struct, which lives for the call.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
+    assert_eq!(read, 0);
+    let before = limit;
+    limit.rlim_cur = 3;
+    // SAFETY: setrlimit reads the struct, which lives for the call.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    let refused = new_private_file(path).map(drop);
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &before) }, 0);
+    let code = refused.map_err(|error| error.raw_os_error());
+    // The copy is asked for from 3, which the limit no longer reaches.
+    assert!(
+        matches!(code, Err(Some(libc::EINVAL | libc::EMFILE))),
+        "{code:?}"
+    );
+    assert!(!path.exists());
+    still_closed(closed);
 }
 
 /// The error a failing writer gives, which the save must give back as it is.

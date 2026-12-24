@@ -110,6 +110,20 @@ fn new_held_folder(path: &Path, access: u32, open: bool) -> io::Result<OwnedHand
     held
 }
 
+/// A new private folder at `path`, held with the right to list it, and what it was made as;
+/// removed again where nothing tells that.
+fn new_identified_folder(path: &Path, open: bool) -> io::Result<(OwnedHandle, MadeAs)> {
+    let held = new_held_folder(path, FILE_LIST_DIRECTORY, open)?;
+    match identity_of(held.as_handle()) {
+        Ok(made) => Ok((held, made)),
+        Err(error) => {
+            drop(held);
+            let _ = std::fs::remove_dir(path);
+            Err(error)
+        }
+    }
+}
+
 /// Whether the folder `handle` holds, opened with READ_CONTROL at `path`, is as one this crate just
 /// made: a folder and no link, on a volume that keeps access lists, this user's alone, also for
 /// what is made in it, or on an `open` volume, which keeps none, and empty.
@@ -254,8 +268,14 @@ impl Place {
     }
 
     /// A new folder named `name` in the place itself, private where the volume keeps that.
-    pub(crate) fn make_folder(&self, name: &OsStr) -> io::Result<()> {
-        new_held_folder(&self.path.join(name), FILE_LIST_DIRECTORY, self.open).map(|_| ())
+    pub(crate) fn make_folder(&self, name: &OsStr) -> io::Result<MadeAs> {
+        new_identified_folder(&self.path.join(name), self.open).map(|(_, made)| made)
+    }
+
+    /// Removes the folder that [`Place::make_folder`] made at `name`, where it is empty and the
+    /// name still leads to it.
+    pub(crate) fn unmake_folder(&self, name: &OsStr, made: MadeAs) -> io::Result<()> {
+        remove_made(&self.path.join(name), made)
     }
 
     /// The path of the private folder a save staged in, for messages.
@@ -599,15 +619,7 @@ impl Within {
     /// alone, never one put at its name meanwhile.
     pub(crate) fn new_folder(&self, name: &OsStr) -> io::Result<(Self, MadeAs)> {
         let path = self.path.join(plain(name)?);
-        let held = new_held_folder(&path, FILE_LIST_DIRECTORY, self.open)?;
-        let made = match identity_of(held.as_handle()) {
-            Ok(made) => made,
-            Err(error) => {
-                drop(held);
-                let _ = std::fs::remove_dir(&path);
-                return Err(error);
-            }
-        };
+        let (held, made) = new_identified_folder(&path, self.open)?;
         let within = Self {
             _folder: held,
             path,
@@ -638,7 +650,9 @@ impl Left {
         let path = self.path.join(&self.name);
         match identity_at(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            // Never made, as under a name longer than the file system takes: nothing lies there.
+            Err(error) if holds_any(std::fs::read_dir(&self.path)?)? => return Err(error),
+            Err(_) => {}
             Ok(found) if found != self.identity => return Ok(false),
             Ok(_) if std::fs::symlink_metadata(&path)?.is_dir() => {
                 gone(std::fs::remove_dir_all(&path))?;
