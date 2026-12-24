@@ -60,7 +60,7 @@ impl Awake {
             input: Some(input),
         };
         let output = awake.child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
-        if answered(output)? {
+        if answered(output, ANSWER_WITHIN)? {
             Ok(awake)
         } else {
             Err(io::Error::other(
@@ -97,20 +97,22 @@ impl Drop for Awake {
     }
 }
 
-/// Whether `cat` sent its byte back within [`ANSWER_WITHIN`], which it does once logind holds the
+/// `left` as `poll` takes it, in whole milliseconds, rounded up, so that no wait ends before it.
+fn poll_time(left: Duration) -> libc::c_int {
+    libc::c_int::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(libc::c_int::MAX)
+}
+
+/// Whether `cat` sent its byte back `within` the time given, which it does once logind holds the
 /// lock; `systemd-inhibit` refused ends without starting it.
-fn answered(mut output: ChildStdout) -> io::Result<bool> {
+fn answered(mut output: ChildStdout, within: Duration) -> io::Result<bool> {
     let mut entry = libc::pollfd {
         fd: output.as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
     };
-    let deadline = Instant::now() + ANSWER_WITHIN;
+    let deadline = Instant::now() + within;
     loop {
-        let left = deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis();
-        let wait = libc::c_int::try_from(left).unwrap_or(libc::c_int::MAX);
+        let wait = poll_time(deadline.saturating_duration_since(Instant::now()));
         // SAFETY: poll reads and writes the one entry, which lives for the call.
         let ready = unsafe { libc::poll(&raw mut entry, 1, wait) };
         if ready > 0 {
@@ -145,7 +147,7 @@ mod tests {
         }
         Ok(String::from_utf8_lossy(&listing.stdout)
             .lines()
-            .any(|line| line.contains(reason) && line.contains("block")))
+            .any(|line| line.contains(reason) && line.trim_end().ends_with(" block")))
     }
 
     fn inhibitors() -> Command {
@@ -154,7 +156,54 @@ mod tests {
         list
     }
 
-    /// Only a listing that ended well says that a hold is there or gone.
+    /// What is left of a wait is rounded up to whole milliseconds, and is none only at its end.
+    #[test]
+    fn a_wait_is_no_shorter_than_what_is_left() {
+        for (micros, wait) in [
+            (0, 0),
+            (1, 1),
+            (900, 1),
+            (1000, 1),
+            (1001, 2),
+            (5_000_000, 5000),
+        ] {
+            assert_eq!(poll_time(Duration::from_micros(micros)), wait, "{micros}");
+        }
+        assert_eq!(poll_time(Duration::from_nanos(1)), 1);
+        assert_eq!(poll_time(Duration::MAX), libc::c_int::MAX);
+    }
+
+    /// A byte is the answer, also one that comes late but in time; an end without one is a
+    /// refusal, and silence takes the whole time.
+    #[test]
+    fn an_answer_counts_until_the_time_is_up() {
+        let said = |script: &str, within| {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let start = Instant::now();
+            let answer = answered(child.stdout.take().unwrap(), within);
+            let took = start.elapsed();
+            // Ends the script that waits on its input.
+            drop(child.stdin.take());
+            child.wait().unwrap();
+            (answer.map_err(|error| error.kind()), took)
+        };
+        let long = Duration::from_secs(20);
+        assert_eq!(said("echo", long).0, Ok(true));
+        assert_eq!(said("sleep 0.1; echo", long).0, Ok(true));
+        assert_eq!(said("exit 1", long).0, Ok(false));
+        let short = Duration::from_micros(20_900);
+        let (answer, took) = said("read _", short);
+        assert_eq!(answer, Err(io::ErrorKind::TimedOut));
+        assert!(took >= short, "{took:?}");
+    }
+
+    /// Only a listing that ended well says that a hold is there or gone, and only of one that
+    /// blocks: a hold that delays a sleep keeps none off.
     #[test]
     fn a_failed_listing_is_no_answer() {
         let shell = |script: &str| {
@@ -165,6 +214,8 @@ mod tests {
         let held = "echo 'program 0 root 1 program sleep why block'";
         assert!(listed(&mut shell(held), "why").unwrap());
         assert!(!listed(&mut shell(held), "other").unwrap());
+        let delay = "echo 'program 0 root 1 program sleep block-why delay'";
+        assert!(!listed(&mut shell(delay), "block-why").unwrap());
         assert!(!listed(&mut shell("true"), "why").unwrap());
         assert!(listed(&mut shell("exit 1"), "why").is_err());
         assert!(listed(&mut shell(&format!("{held}; exit 1")), "why").is_err());

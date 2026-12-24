@@ -395,18 +395,18 @@ impl HiddenTerminal {
     /// Whether a key that types a character waits, or comes within `wait`; other input, such as
     /// a key let go or the window resized, is read and dropped on the way, 64 records at a time
     /// between looks at the time and at a console handler's restore. The records waiting when it
-    /// is called are all looked at, whatever the time, so that a key typed already is found by a
-    /// first look with no time to wait; those that come after count against the time.
+    /// is called are all looked at, whatever the time, so that a key typed already is found with
+    /// no time to wait, and with no time none that comes after is; once a time given is up, so are
+    /// those waiting then.
     pub(crate) fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
         let lease = self.lease;
         if self.ctrl_c_kept && !cancelled(lease) {
             return Ok(true);
         }
         let input = self.input.as_raw_handle();
-        let waiting = records_waiting(input);
         looks_within(
             wait,
-            waiting,
+            || records_waiting(input),
             || cancelled(lease),
             |budget| self.key_waiting(budget),
             |slice| {
@@ -624,10 +624,10 @@ fn ctrl_c_waiting(input: HANDLE) -> bool {
     let mut seen = false;
     let mut looked_at = 0_u32;
     while looked_at < RECORDS_LOOKED_AT {
-        let count = records_waiting(input);
-        if count == 0 {
-            break;
-        }
+        let count = match records_waiting(input) {
+            Err(_) | Ok(0) => break,
+            Ok(count) => count,
+        };
         let asked = count
             .min(RECORDS_AT_A_TIME)
             .min(RECORDS_LOOKED_AT - looked_at);
@@ -676,43 +676,55 @@ fn types_a_character(key: &KEY_EVENT_RECORD) -> bool {
     has_one && (key.bKeyDown != 0 || key.wVirtualKeyCode == VK_MENU)
 }
 
-/// The looks of [`HiddenTerminal::key_within`], with the console's calls given: `waiting` records
-/// waited when it was called, `cancelled` tells a console handler's restore, `look` looks at the
-/// records waiting, 64 at most, as `key_waiting` does, and `wait_for_input` waits up to the time
-/// it is given. The records waiting at the call are all looked at, whatever the time; those that
-/// come after count against it.
+/// The looks of [`HiddenTerminal::key_within`], with the console's calls given: `count` tells how
+/// many records wait now, `cancelled` a console handler's restore, `look` looks at as many records
+/// as it is given at most, as `key_waiting` does, and `wait_for_input` waits up to the time it is
+/// given. The records waiting at the call are looked at first, by their number, whatever the time;
+/// with no time to wait that is all. Else each wait is followed by a look, and the time's end by
+/// one at what waits then, by its number again: a key that came in time is among it, also where
+/// this thread was held up.
 fn looks_within(
     wait: Duration,
-    waiting: u32,
-    mut cancelled: impl FnMut() -> bool,
+    mut count: impl FnMut() -> io::Result<u32>,
+    cancelled: impl Fn() -> bool,
     mut look: impl FnMut(usize) -> io::Result<Option<bool>>,
     mut wait_for_input: impl FnMut(Duration) -> io::Result<()>,
 ) -> io::Result<bool> {
+    const AT_A_TIME: usize = 64;
     let deadline = Instant::now().checked_add(wait);
-    let mut waiting = waiting;
+    let mut look_at_waiting = |look: &mut dyn FnMut(usize) -> io::Result<Option<bool>>| {
+        let mut waiting = usize::try_from(count()?).unwrap_or(usize::MAX);
+        while waiting > 0 {
+            if cancelled() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let records = waiting.min(AT_A_TIME);
+            match look(records)? {
+                Some(found) => return Ok(found),
+                None => waiting -= records,
+            }
+        }
+        Ok(false)
+    };
+    if look_at_waiting(&mut look)? {
+        return Ok(true);
+    }
     loop {
         if cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        match look(64)? {
-            Some(true) => return Ok(true),
-            // More input to look at: the time and the mark come first, once the records waiting
-            // at the call are looked at.
-            None => {
-                waiting = waiting.saturating_sub(64);
-                if waiting == 0 && deadline.is_some_and(|end| Instant::now() >= end) {
-                    return Ok(false);
-                }
-                continue;
-            }
-            Some(false) => {}
+        if wait.is_zero() {
+            return Ok(false);
         }
         let left = deadline.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
         if left.is_zero() {
-            return Ok(false);
+            return look_at_waiting(&mut look);
         }
         // Waits of 100 ms at most, so that a restore by a console handler ends the wait soon.
         wait_for_input(left.min(Duration::from_millis(100)))?;
+        if look(AT_A_TIME)? == Some(true) {
+            return Ok(true);
+        }
     }
 }
 
@@ -734,12 +746,14 @@ pub(super) fn console_unit(input: HANDLE, unit: &mut u16) -> io::Result<bool> {
     Ok(read == 1)
 }
 
-/// How many input records wait in the console's queue; none where it does not tell.
-fn records_waiting(input: HANDLE) -> u32 {
+/// How many input records wait in the console's queue.
+fn records_waiting(input: HANDLE) -> io::Result<u32> {
     let mut count = 0;
     // SAFETY: writes the number of records waiting into a local.
-    let told = unsafe { GetNumberOfConsoleInputEvents(input, &mut count) } != 0;
-    if told { count } else { 0 }
+    if unsafe { GetNumberOfConsoleInputEvents(input, &mut count) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(count)
 }
 
 /// An input record whose bytes are wiped when it goes: the next key looked at is a secret's.
@@ -1645,18 +1659,26 @@ mod tests {
         assert_eq!(calls, 1);
     }
 
-    /// A look with no time to wait takes the records waiting when it began, 64 at a time, and no
-    /// more, though 64 others come at every turn: it answers after as many looks as those records
-    /// fill, and finds a key among them.
+    /// A look with no time to wait takes the records waiting when it began, 64 at a time, and not
+    /// one more, though others come at every turn: it finds a key among them, and none that came
+    /// after, right behind the last of them.
     #[test]
     fn a_look_without_time_ends_however_many_records_come() {
         use std::cell::Cell;
         for (waiting, key) in [
             (0, None),
+            (0, Some(0)),
             (1, None),
+            (1, Some(0)),
+            (1, Some(1)),
             (63, None),
+            (63, Some(62)),
+            (63, Some(63)),
             (64, None),
+            (64, Some(63)),
+            (64, Some(64)),
             (65, None),
+            (65, Some(65)),
             (130, None),
             (2000, None),
             (65, Some(64)),
@@ -1666,7 +1688,7 @@ mod tests {
             let (looks, taken) = (Cell::new(0_usize), Cell::new(0_usize));
             let found = looks_within(
                 Duration::ZERO,
-                waiting,
+                || Ok(waiting),
                 || false,
                 |budget| {
                     looks.set(looks.get() + 1);
@@ -1681,16 +1703,93 @@ mod tests {
                 |_| panic!("no time to wait"),
             )
             .unwrap();
+            let records = usize::try_from(waiting).unwrap();
+            let key = key.filter(|&at| at < records);
             assert_eq!(found, key.is_some(), "{waiting}, {key:?}");
-            let most = usize::try_from(waiting.div_ceil(64).max(1)).unwrap();
-            let expected = key.map_or(most, |at| at / 64 + 1);
+            let expected = key.map_or(records.div_ceil(64), |at| at / 64 + 1);
             assert_eq!(looks.get(), expected, "{waiting}, {key:?}");
+            if key.is_none() {
+                assert_eq!(taken.get(), records, "{waiting}");
+            }
         }
-        let cancelled = looks_within(Duration::ZERO, 2000, || true, |_| Ok(None), |_| Ok(()));
+        let cancelled = looks_within(
+            Duration::ZERO,
+            || Ok(2000),
+            || true,
+            |_| Ok(None),
+            |_| Ok(()),
+        );
         assert_eq!(
             cancelled.map_err(|error| error.kind()),
             Err(io::ErrorKind::Interrupted)
         );
+    }
+
+    /// A key that ends a wait is found, and so is one that waits once the time is up, though no
+    /// wait saw it come, behind more records than one look takes too; a time without one is waited
+    /// out, and a handler's restore ends the wait.
+    #[test]
+    fn a_key_that_comes_in_time_is_found() {
+        use std::cell::Cell;
+        let (short, long) = (Duration::from_millis(20), Duration::from_mins(1));
+        let comes = Cell::new(false);
+        let found = looks_within(
+            long,
+            || Ok(0),
+            || false,
+            |_| Ok(Some(comes.get())),
+            |_| {
+                comes.set(true);
+                Ok(())
+            },
+        );
+        assert!(found.unwrap());
+
+        let (counts, seen) = (Cell::new(0), Cell::new(0));
+        let start = Instant::now();
+        let held_up = looks_within(
+            short,
+            || {
+                counts.set(counts.get() + 1);
+                Ok(if counts.get() == 1 { 0 } else { 100 })
+            },
+            || false,
+            |records| {
+                // Nothing shows while there is time; then the key is the last of the 100.
+                if start.elapsed() < short {
+                    return Ok(Some(false));
+                }
+                seen.set(seen.get() + records);
+                Ok((seen.get() >= 100).then_some(true))
+            },
+            |slice| {
+                std::thread::sleep(slice.max(short));
+                Ok(())
+            },
+        );
+        assert!(held_up.unwrap());
+
+        let start = Instant::now();
+        let pause = |slice| {
+            std::thread::sleep(slice);
+            Ok(())
+        };
+        let none = looks_within(short, || Ok(1), || false, |_| Ok(Some(false)), pause);
+        assert!(!none.unwrap());
+        assert!(start.elapsed() >= short);
+
+        let restored = Cell::new(false);
+        let ended = looks_within(
+            long,
+            || Ok(0),
+            || restored.get(),
+            |_| Ok(Some(false)),
+            |_| {
+                restored.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::Interrupted);
     }
 
     /// A pipe is no console screen buffer and gives no size.

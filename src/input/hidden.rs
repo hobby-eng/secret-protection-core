@@ -89,8 +89,9 @@ impl HiddenInput {
     /// Whether a key waits, or comes within `wait`, without reading it: what tells the Escape key
     /// from the start of an escape sequence, whose bytes come at once. A key typed before the call
     /// is found with no time to wait too: on Windows every input record waiting at the call is
-    /// looked at first. A signal or a request to stop on Unix, as for [`HiddenInput::next_char`],
-    /// and a restore by a signal handler end the wait with `Interrupted`.
+    /// looked at first, and with no time none that comes after. A signal or a request to stop on
+    /// Unix, as for [`HiddenInput::next_char`], and a restore by a signal handler end the wait with
+    /// `Interrupted`.
     pub fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
         self.0.key_within(wait)
     }

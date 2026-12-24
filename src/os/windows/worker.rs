@@ -237,7 +237,8 @@ impl WorkerProcess {
         use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
         self.close();
         let process = self.process.as_raw_handle().cast();
-        let grace = u32::try_from(grace.as_millis()).unwrap_or(u32::MAX);
+        // Rounded up, so that no wait ends before it.
+        let grace = u32::try_from(grace.as_nanos().div_ceil(1_000_000)).unwrap_or(u32::MAX);
         // SAFETY: waits on, and if need be ends, the process whose handle this value owns. A
         // worker that ended between the wait and the termination refuses it: the second wait
         // decides.
