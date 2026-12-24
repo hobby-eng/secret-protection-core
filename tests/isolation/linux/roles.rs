@@ -169,12 +169,26 @@ pub(crate) fn awake_role() {
     assert_eq!(unsafe { libc::setpgid(0, 0) }, 0);
     StopHandling::new().install().unwrap();
     let reason = format!("secret-protection-core test group ({})", std::process::id());
+    // Only a listing that ended well says so, and only of a hold that blocks.
+    let holds = |listing: &std::process::Output| {
+        listing.status.success()
+            && String::from_utf8_lossy(&listing.stdout)
+                .lines()
+                .any(|line| line.contains(&reason) && line.trim_end().ends_with(" block"))
+    };
+    for (mode, code, said) in [("block", 0, true), ("block", 1, false), ("delay", 0, false)] {
+        let script = format!("echo 'program 0 root 1 program sleep {reason} {mode}'; exit {code}");
+        let listing = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .output();
+        assert_eq!(holds(&listing.unwrap()), said, "{mode} {code}");
+    }
     let listed = || {
         let listing = std::process::Command::new("/usr/bin/systemd-inhibit")
             .args(["--list", "--no-pager", "--no-legend"])
             .output()
             .unwrap();
-        String::from_utf8_lossy(&listing.stdout).contains(&reason)
+        holds(&listing)
     };
     let hold = match KeepAwake::new(&reason) {
         Ok(hold) => hold,

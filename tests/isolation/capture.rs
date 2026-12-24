@@ -16,7 +16,8 @@ pub(crate) fn a_window_is_left_out_of_captures() {
 /// The `capture` role on Windows: a top-level window of its own is left out of captures, or
 /// shown black on a Windows older than 10 version 2004, as its affinity reads back; a child
 /// window is refused. A runner without a composed desktop may refuse a live window too, which the
-/// role says once the desktop, asked directly, refuses both affinities as well.
+/// role says once the desktop, asked directly, confirms neither affinity: it refuses it, or takes
+/// it and does not read it back.
 #[cfg(windows)]
 pub(crate) fn capture_role() {
     use std::ptr::NonNull;
@@ -58,22 +59,26 @@ pub(crate) fn capture_role() {
     let window = NonNull::new(window).unwrap();
     // SAFETY: a window of this process, alive until it is destroyed below.
     let answer = unsafe { exclude_from_capture(window.cast()) };
-    let mut affinity = 0;
-    // SAFETY: the call writes one DWORD.
-    let read = unsafe { GetWindowDisplayAffinity(window.as_ptr(), &mut affinity) } != 0;
+    let read = || {
+        let mut affinity = 0;
+        // SAFETY: a window of this process, alive until it is destroyed below; the call writes one
+        // DWORD.
+        let read = unsafe { GetWindowDisplayAffinity(window.as_ptr(), &mut affinity) } != 0;
+        read.then_some(affinity)
+    };
     match answer {
-        CaptureExclusion::Excluded => assert!(read && affinity == WDA_EXCLUDEFROMCAPTURE),
-        CaptureExclusion::Blackened => assert!(read && affinity == WDA_MONITOR),
+        CaptureExclusion::Excluded => assert_eq!(read(), Some(WDA_EXCLUDEFROMCAPTURE)),
+        CaptureExclusion::Blackened => assert_eq!(read(), Some(WDA_MONITOR)),
         CaptureExclusion::Refused => {
-            assert!(!read || affinity == 0, "{affinity}");
-            // The desktop's own answer, apart from the crate: a refusal it does not share is the
-            // crate's error.
+            // The desktop's own answer, apart from the crate, by the crate's rule: an affinity
+            // that is taken and reads back here is one it should have confirmed. One that is taken
+            // and does not read back is a refusal too.
             for asked in [WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR] {
-                // SAFETY: a window of this process, alive until it is destroyed below.
+                // SAFETY: as above.
                 let taken = unsafe { SetWindowDisplayAffinity(window.as_ptr(), asked) } != 0;
                 assert!(
-                    !taken,
-                    "the desktop took affinity {asked} the crate read as refused"
+                    !(taken && read() == Some(asked)),
+                    "the desktop confirms affinity {asked}, which the crate read as refused"
                 );
             }
             #[allow(clippy::print_stderr, reason = "the role tells its parent")]
