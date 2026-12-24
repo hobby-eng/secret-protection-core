@@ -146,7 +146,9 @@ impl WritableFolder {
     /// Whether its path still leads to the folder held and it is empty, as isolation requires of
     /// each folder before it grants it: ask it of each where [`super::Protection::FolderWrites`]
     /// was refused. Where all are, it was the process: isolated before, or with no Landlock layer
-    /// or sandbox (docs/API.md). An answer of this moment.
+    /// or sandbox; or on macOS a folder's path that the sandbox profile cannot hold: one with a
+    /// quotation mark or a backslash, not in UTF-8, or that the system does not give
+    /// (docs/API.md). An answer of this moment.
     pub fn still_new(&self) -> bool {
         self.at_its_path().unwrap_or(false) && empty(self.descriptor.as_raw_fd()).unwrap_or(false)
     }

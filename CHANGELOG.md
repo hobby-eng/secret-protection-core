@@ -43,6 +43,8 @@
 - **Open handles on Windows.** `open_channels` called its list incomplete while a worker ran, and listed memory that Windows shares for reading only once `StopHandling` was installed, so strict checks failed. It also could overlook files if a handle was closed while the list was read. All three are fixed.
 - **Sandbox check on macOS.** `NoFileChanges` could read as confirmed because the temporary folder was not writable anyway. Only a refusal by the sandbox counts now.
 - **Files on Windows.** Saves work in folders whose path is longer than 260 characters. A failed save removes its private folder even if another program, such as a virus scanner, removed a file from it first.
+- **Refused files on Unix.** When `new_private_file`, `new_private_folder` or a save refuses what it has just made, for example on a drive without access rights, it deletes it again. It did so even if another program had put its own file at that name meanwhile. It now checks first that the name still leads to what it made.
+- **Folder paths that end with a slash.** In a folder without write access, `publish_new_folder("name/")` reported a missing permission even if a file called `name` was already there. It now returns `Taken`, as it does for `name`.
 
 ## 0.5.0 (2026-12-22)
 
