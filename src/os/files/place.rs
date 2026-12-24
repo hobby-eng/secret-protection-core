@@ -336,14 +336,23 @@ fn clear_errno() {
     };
 }
 
-/// The names in the folder `folder` but `.` and `..`, read through a copy of its descriptor; an
-/// error where the reading fails before its end, as an incomplete list would mislead.
+/// The names in the folder `folder` but `.` and `..`, read from the first one on through a copy of
+/// its descriptor, which shares its position: a list read before, as when the folder was made, left
+/// that at the end. An error where the reading fails before its end, as an incomplete list would
+/// mislead.
 fn entries(folder: &File) -> io::Result<Vec<CString>> {
     // SAFETY: fcntl takes integers; the copy, above standard error as every descriptor of a save,
     // is the stream's below, which closes it.
     let copy = unsafe { libc::fcntl(folder.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
     if copy < 0 {
         return Err(io::Error::last_os_error());
+    }
+    // SAFETY: takes a descriptor and integers.
+    if unsafe { libc::lseek(copy, 0, libc::SEEK_SET) } != 0 {
+        let error = io::Error::last_os_error();
+        // SAFETY: the copy, which nothing else owns, closed once.
+        unsafe { libc::close(copy) };
+        return Err(error);
     }
     // SAFETY: a descriptor of a folder, which the stream takes over.
     let stream = unsafe { libc::fdopendir(copy) };
@@ -515,12 +524,27 @@ fn gone(removed: io::Result<()>) -> io::Result<()> {
 
 /// Removes what was staged as `name`, made as `identity`, in the folder `holder`; what is gone
 /// counts as removed, and so does what was never made: the look at its name fails then as the
-/// making did, as at a name longer than the file system takes, and the folder holds nothing.
-fn unstage(holder: &File, name: &CStr, identity: Option<Identity>) -> io::Result<()> {
-    gone(remove_at(holder.as_raw_fd(), name, identity)).or_else(|error| match entries(holder) {
-        Ok(held) if held.is_empty() => Ok(()),
-        _ => Err(error),
-    })
+/// making did, as at a name longer than the file system takes, and the folder lists nothing. That
+/// error comes back, for a caller to tell where the folder turns out to hold something.
+fn unstage(
+    holder: &File,
+    name: &CStr,
+    identity: Option<Identity>,
+) -> io::Result<Option<io::Error>> {
+    match gone(remove_at(holder.as_raw_fd(), name, identity)) {
+        Ok(()) => Ok(None),
+        Err(error) if entries(holder).is_ok_and(|held| held.is_empty()) => Ok(Some(error)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `error` refuses the removal of a folder that holds something: `ENOTEMPTY`, or `EEXIST`
+/// on some systems.
+fn holds_more(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::AlreadyExists
+    )
 }
 
 /// Removes the file or `folder`, empty by now, that was made as `name` in the folder `dir`, where
@@ -690,7 +714,7 @@ impl Place {
                 if gone(self.remove(&staged)).is_ok() {
                     return Err(error);
                 }
-                crate::files::note(self, &staged);
+                crate::files::note(self.left(&staged));
                 Err(Leftover::of(self.path_of(&staged), error))
             }
         }
@@ -979,11 +1003,11 @@ impl Left {
     /// place still leads to it: `Ok(true)` once both are gone, `Ok(false)` where the name leads to
     /// something else now or the folder holds more, an error where a removal failed.
     pub(crate) fn remove(&self) -> io::Result<bool> {
-        match unstage(&self.holder, &self.name, self.identity) {
+        let untold = match unstage(&self.holder, &self.name, self.identity) {
             // Something else lies in it now: the folder and what it holds are left alone.
             Err(error) if is_moved(&error) => return Ok(false),
             removed => removed?,
-        }
+        };
         let Some(container) = &self.container else {
             return Ok(true);
         };
@@ -991,15 +1015,8 @@ impl Left {
             Ok(()) => Ok(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
             Err(error) if is_moved(&error) => Ok(false),
-            // Something else lies in it too (`ENOTEMPTY`, or `EEXIST` on some systems).
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::AlreadyExists
-                ) =>
-            {
-                Ok(false)
-            }
+            // Something else lies in it too, or what was staged itself, whose removal failed.
+            Err(error) if holds_more(&error) => untold.map_or(Ok(false), Err),
             Err(error) => Err(error),
         }
     }
@@ -1142,6 +1159,62 @@ mod tests {
             std::fs::rename(&away, &left).unwrap();
             assert!(record.remove().unwrap());
             assert!(!left.exists());
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A staged file whose removal is refused stays recorded, however often it is tried, and goes
+    /// once it may: each time its folder is listed from the start.
+    #[test]
+    fn a_staged_file_that_cannot_go_yet_stays_recorded() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = scratch("refused-removal");
+        // Root may change a folder whatever its mode, so there the refusal cannot be made.
+        if std::fs::metadata(&folder).unwrap().uid() != 0 {
+            let mode = |of: &Path, mode| {
+                std::fs::set_permissions(of, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            for with_another in [false, true] {
+                let mut left = PathBuf::new();
+                let saved = crate::publish_new_file(&folder.join("saved"), |_| {
+                    left = std::fs::read_dir(&folder)?.next().unwrap()?.path();
+                    if with_another {
+                        std::fs::write(left.join("another"), b"theirs")?;
+                    }
+                    mode(&left, 0o500);
+                    Err(io::ErrorKind::StorageFull.into())
+                });
+                assert!(
+                    matches!(&saved, Err(crate::PublishError::LeftCopy { .. })),
+                    "{saved:?}"
+                );
+                let record = crate::files::noted(&std::fs::canonicalize(&left).unwrap());
+                let record = record.expect("no record");
+                for _ in 0..3 {
+                    let refused = record.remove().unwrap_err();
+                    assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+                    assert!(left.join("saved").exists());
+                }
+                mode(&left, 0o700);
+                assert_eq!(record.remove().unwrap(), !with_another);
+                assert!(!left.join("saved").exists());
+                assert_eq!(left.join("another").exists(), with_another);
+                assert_eq!(left.exists(), with_another);
+                let _ = std::fs::remove_dir_all(&left);
+            }
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Every list of a folder held is a whole one, though each is read through the one descriptor.
+    #[test]
+    fn a_folder_held_lists_the_same_each_time() {
+        let folder = scratch("listed");
+        let held = open_at(libc::AT_FDCWD, &c_path(&folder).unwrap(), FOLDER).unwrap();
+        assert!(entries(&held).unwrap().is_empty());
+        std::fs::write(folder.join("made"), b"").unwrap();
+        for _ in 0..3 {
+            assert_eq!(entries(&held).unwrap(), [c"made".to_owned()]);
         }
         std::fs::remove_dir_all(&folder).unwrap();
     }

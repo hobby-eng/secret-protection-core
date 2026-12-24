@@ -443,6 +443,10 @@ pub(super) fn identity_of(
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
     };
+    #[cfg(test)]
+    if UNTOLD.get() {
+        return Err(io::ErrorKind::Other.into());
+    }
     // SAFETY: an all-zero FILE_ID_INFO is valid; the call fills it.
     let mut information: FILE_ID_INFO = unsafe { std::mem::zeroed() };
     // SAFETY: a live handle and a struct of the size given, which lives for the call.
@@ -459,6 +463,12 @@ pub(super) fn identity_of(
     }
     let id = u128::from_le_bytes(information.FileId.Identifier);
     Ok((information.VolumeSerialNumber, id))
+}
+
+// Set by a test: neither query tells its thread what a handle holds.
+#[cfg(test)]
+thread_local! {
+    pub(super) static UNTOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The serial number of the volume and the index on it of what `handle` holds.

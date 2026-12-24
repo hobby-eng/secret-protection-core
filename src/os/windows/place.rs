@@ -68,12 +68,13 @@ pub(crate) type MadeAs = Identity;
 /// What a save staged, for a cleanup after the save itself has ended: its private folder, held
 /// through the save's own handle, which keeps it in place, so that no record can fail for want of
 /// another, and the name and identity of what lies in it. `container` is `None` for a private
-/// folder that the save had let go of already.
+/// folder that the save had let go of already, and `identity` where nothing told it: only the save
+/// makes anything in its private folder, so there the name tells it.
 pub(crate) struct Left {
     container: Option<Arc<OwnedHandle>>,
     path: PathBuf,
     name: OsString,
-    identity: Identity,
+    identity: Option<Identity>,
 }
 
 /// Whether what `handle` holds is a folder, and no link or junction: asked in a way that FAT32
@@ -319,10 +320,32 @@ impl Place {
             )),
             Err(error) => {
                 let _ = std::fs::remove_file(&path);
-                let _ = mark_deleted(&held);
-                Err(error)
+                Err(self.abandoned(held, container, name, error))
             }
         }
+    }
+
+    /// The `error` of a step that staged nothing in the private folder `held` of the save named
+    /// `container`, which goes, what the step made as `name` there removed before; where it stays,
+    /// it is recorded and the error tells its path.
+    fn abandoned(
+        &self,
+        held: OwnedHandle,
+        container: &OsStr,
+        name: &OsStr,
+        error: io::Error,
+    ) -> io::Error {
+        if mark_deleted(&held).is_ok() {
+            return error;
+        }
+        let path = self.path.join(container);
+        crate::files::note(Left {
+            container: Some(Arc::new(held)),
+            path: path.clone(),
+            name: name.to_owned(),
+            identity: None,
+        });
+        crate::os::Leftover::of(path, error)
     }
 
     /// A new private folder named `name` in a new private folder of the save named `container`,
@@ -334,9 +357,13 @@ impl Place {
             DELETE | FILE_LIST_DIRECTORY,
             self.open,
         )
-        .and_then(|held| {
-            let identity = identity_of(held.as_handle())?;
-            Ok((held, identity))
+        .and_then(|held| match identity_of(held.as_handle()) {
+            Ok(identity) => Ok((held, identity)),
+            Err(error) => {
+                // Gone as its handle closes here, before the folder it lies in.
+                let _ = delete(&held);
+                Err(error)
+            }
         });
         match made {
             Ok((held, identity)) => Ok(Staged {
@@ -346,10 +373,7 @@ impl Place {
                 held: Cell::new(Some(held)),
                 identity,
             }),
-            Err(error) => {
-                let _ = mark_deleted(&held_container);
-                Err(error)
-            }
+            Err(error) => Err(self.abandoned(held_container, container, name, error)),
         }
     }
 
@@ -398,7 +422,7 @@ impl Place {
             container,
             path: self.path_of(staged),
             name: staged.name.clone(),
-            identity: staged.identity,
+            identity: Some(staged.identity),
         }
     }
 
@@ -645,22 +669,28 @@ impl Left {
     /// Removes what lies in its private folder, held in place, where it is still what was staged,
     /// and then the folder through its handle, gone once that is closed: `Ok(true)` once done,
     /// `Ok(false)` where the name in it leads to something else or the folder holds more, an error
-    /// where a removal failed.
+    /// where a removal failed or has yet to take effect.
     pub(crate) fn remove(&self) -> io::Result<bool> {
         let path = self.path.join(&self.name);
-        match identity_at(&path) {
+        let ours = match self.identity {
+            Some(made) => identity_at(&path).map(|found| found == made),
+            None => std::fs::symlink_metadata(&path).map(|_| true),
+        };
+        match ours {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             // Never made, as under a name longer than the file system takes: nothing lies there.
             Err(error) if holds_any(std::fs::read_dir(&self.path)?)? => return Err(error),
             Err(_) => {}
-            Ok(found) if found != self.identity => return Ok(false),
-            Ok(_) if std::fs::symlink_metadata(&path)?.is_dir() => {
+            Ok(false) => return Ok(false),
+            Ok(true) if std::fs::symlink_metadata(&path)?.is_dir() => {
                 gone(std::fs::remove_dir_all(&path))?;
             }
-            Ok(_) => gone(std::fs::remove_file(&path))?,
+            Ok(true) => gone(std::fs::remove_file(&path))?,
         }
+        let names =
+            std::fs::read_dir(&self.path)?.map(|entry| entry.map(|entry| entry.file_name()));
         // Something else lies in it too: the folder and what it holds are left alone.
-        if holds_any(std::fs::read_dir(&self.path)?)? {
+        if holds_more(names, &self.name)? {
             return Ok(false);
         }
         if let Some(container) = &self.container {
@@ -668,6 +698,23 @@ impl Left {
         }
         Ok(true)
     }
+}
+
+/// Whether a private folder lists anything under `names` but what was staged as `own` and just
+/// removed. That name alone is an error, so that the cleanup keeps its record: a file another
+/// program has open goes from a volume such as FAT32, or an older Windows, only once it is closed.
+fn holds_more(names: impl Iterator<Item = io::Result<OsString>>, own: &OsStr) -> io::Result<bool> {
+    let mut stays = false;
+    for name in names {
+        if name? != own {
+            return Ok(true);
+        }
+        stays = true;
+    }
+    if stays {
+        return Err(io::ErrorKind::ResourceBusy.into());
+    }
+    Ok(false)
 }
 
 /// Whether a folder's `entries` hold anything. An error of reading them is returned, never taken
@@ -797,7 +844,85 @@ fn alone(handle: std::os::windows::io::RawHandle, folder: bool) -> io::Result<bo
 
 #[cfg(test)]
 mod tests {
+    use super::super::folder::UNTOLD;
+    use super::{Place, delete};
+    use std::ffi::OsStr;
     use std::io;
+
+    /// A place in a new folder, on a volume without access lists too.
+    fn place(folder: &std::path::Path) -> Place {
+        let allowed = crate::os::Allowed {
+            open_volume: true,
+            ..crate::os::Allowed::default()
+        };
+        Place::of(&folder.join("saved"), allowed).unwrap().0
+    }
+
+    /// Where nothing tells what was just made, a save stages nothing, its writer never runs and
+    /// neither the staged file or folder nor the private folder stays.
+    #[test]
+    fn what_cannot_be_identified_does_not_stay() {
+        let folder = crate::fixture_root("unidentified");
+        let options = crate::SaveOptions::new().allow_open_volume();
+        let ran = std::cell::Cell::new(false);
+        UNTOLD.set(true);
+        let file = options.publish_file(&folder.join("file"), |_| {
+            ran.set(true);
+            Ok(())
+        });
+        let staged = options.publish_folder(&folder.join("folder"), |_| {
+            ran.set(true);
+            Ok(())
+        });
+        UNTOLD.set(false);
+        // The failure asked for, not one of a step before it.
+        let untold = |saved: Result<(), crate::PublishError>| match saved {
+            Err(crate::PublishError::Io(error)) => assert_eq!(error.kind(), io::ErrorKind::Other),
+            other => panic!("{other:?}"),
+        };
+        untold(file.map(drop));
+        untold(staged.map(drop));
+        assert!(!ran.get());
+        // Empty, or this fails.
+        std::fs::remove_dir(folder).unwrap();
+    }
+
+    /// A private folder that cannot go after a step that failed is told by the error and recorded,
+    /// and a later cleanup removes it with what the step made, whose name alone tells it; what
+    /// else lies in it stays, and the folder with it.
+    #[test]
+    fn a_private_folder_that_stays_after_a_failure_is_recorded() {
+        let folder = crate::fixture_root("abandoned");
+        let place = place(&folder);
+        let (container, name) = (OsStr::new(".staging"), OsStr::new("saved"));
+        let left = place.path().join(container);
+        for with_another in [false, true] {
+            let held = place.new_container(container).unwrap();
+            std::fs::write(left.join(name), b"public").unwrap();
+            if with_another {
+                std::fs::write(left.join("another"), b"theirs").unwrap();
+            }
+            let full = io::ErrorKind::StorageFull;
+            let failed = place.abandoned(held, container, name, full.into());
+            assert_eq!(failed.kind(), full);
+            assert!(failed.to_string().contains(&*left.to_string_lossy()));
+            let record = crate::files::noted(&left).expect("no record");
+            // Its name alone tells it: nothing asks for an identity here.
+            UNTOLD.set(true);
+            let removed = record.remove();
+            UNTOLD.set(false);
+            assert_eq!(removed.unwrap(), !with_another);
+            assert!(!left.join(name).exists());
+            assert_eq!(left.join("another").exists(), with_another);
+            drop(record);
+            assert_eq!(left.exists(), with_another);
+        }
+        std::fs::remove_dir_all(&left).unwrap();
+        let held = place.new_container(container).unwrap();
+        delete(&held).unwrap();
+        drop((held, place));
+        std::fs::remove_dir(folder).unwrap();
+    }
 
     /// A file and a folder that go between the listing and their removal count as removed, and
     /// the rest goes all the same.
@@ -815,6 +940,23 @@ mod tests {
         super::empty_out(listed.into_iter()).unwrap();
         // Empty, or this fails.
         std::fs::remove_dir(folder).unwrap();
+    }
+
+    /// What was staged and still shows at its name after its removal is not gone yet, and is no
+    /// other's either, which would end the cleanup's record.
+    #[test]
+    fn a_removal_yet_to_take_effect_keeps_the_record() {
+        let listed = |names: &[&str]| {
+            let names: Vec<_> = names.iter().map(|&name| Ok(name.into())).collect();
+            super::holds_more(names.into_iter(), OsStr::new("saved")).map_err(|error| error.kind())
+        };
+        assert_eq!(listed(&[]), Ok(false));
+        assert_eq!(listed(&["saved"]), Err(io::ErrorKind::ResourceBusy));
+        assert_eq!(listed(&["another"]), Ok(true));
+        assert_eq!(listed(&["saved", "another"]), Ok(true));
+        let unreadable = [Err(io::ErrorKind::PermissionDenied.into())].into_iter();
+        let failed = super::holds_more(unreadable, OsStr::new("saved"));
+        assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 
     /// An empty folder holds nothing, an entry is something, and an error of the reading is the

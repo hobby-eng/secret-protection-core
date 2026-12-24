@@ -59,11 +59,8 @@ impl ReservationLeft {
 /// [`crate::remove_left`].
 #[derive(Debug)]
 #[cfg_attr(
-    not(unix),
-    allow(
-        dead_code,
-        reason = "Windows removes what a step made through its handle"
-    )
+    not(any(unix, windows)),
+    allow(dead_code, reason = "nothing is saved, so nothing is left")
 )]
 pub(crate) struct Leftover {
     /// Where it lies.
@@ -85,10 +82,10 @@ impl std::fmt::Display for Leftover {
 
 impl std::error::Error for Leftover {}
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Leftover {
     /// The error of the step that failed with `error` and left what lies at `path`.
-    fn of(path: std::path::PathBuf, error: io::Error) -> io::Error {
+    pub(crate) fn of(path: std::path::PathBuf, error: io::Error) -> io::Error {
         io::Error::new(error.kind(), Self { path, error })
     }
 }

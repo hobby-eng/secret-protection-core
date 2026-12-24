@@ -153,8 +153,7 @@ pub(crate) fn note_tried(path: PathBuf) -> PathBuf {
 
 /// Records what was staged for [`remove_left`], before the save goes on with it, or where a step
 /// that failed could not take it away.
-pub(crate) fn note(place: &Place, staged: &Staged) {
-    let left = place.left(staged);
+pub(crate) fn note(left: Left) {
     STAGED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -162,7 +161,7 @@ pub(crate) fn note(place: &Place, staged: &Staged) {
 }
 
 /// Takes the record of what was staged at `path` out, for a test.
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 pub(crate) fn noted(path: &Path) -> Option<Left> {
     let mut staged = STAGED
         .lock()
@@ -599,16 +598,23 @@ pub(crate) fn staged_name() -> OsString {
 /// Closes `file`, before what was staged is removed.
 fn close(_file: File) {}
 
+/// Whether `error` says that a private folder's name was taken, so that another name will do; an
+/// error that tells of a leftover does not, whatever stopped the step.
+fn name_taken(error: &io::Error) -> bool {
+    let told = error.get_ref().is_some_and(|inner| inner.is::<Leftover>());
+    error.kind() == io::ErrorKind::AlreadyExists && !told
+}
+
 /// A new private file named `name` staged in a private folder of the save in `place`, recorded
 /// until it is removed.
 fn staged_file(place: &Place, name: &OsStr) -> Result<(File, Staged), PublishError> {
     loop {
         match place.new_file(&staged_name(), name) {
             Ok((file, staged)) => {
-                note(place, &staged);
+                note(place.left(&staged));
                 return Ok((file, staged));
             }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) if name_taken(&error) => {}
             Err(error) => return Err(error.into()),
         }
     }
@@ -620,10 +626,10 @@ fn staged_folder(place: &Place, name: &OsStr) -> Result<Staged, PublishError> {
     loop {
         match place.new_folder(&staged_name(), name) {
             Ok(staged) => {
-                note(place, &staged);
+                note(place.left(&staged));
                 return Ok(staged);
             }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) if name_taken(&error) => {}
             Err(error) => return Err(error.into()),
         }
     }
@@ -636,6 +642,23 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         crate::fixture_root(&format!("files-{name}"))
+    }
+
+    /// Another name is tried where the first is taken, and not where a step left something, whose
+    /// path the save then tells.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_leftover_is_told_and_not_tried_again() {
+        let taken = || io::Error::from(io::ErrorKind::AlreadyExists);
+        assert!(name_taken(&taken()));
+        assert!(!name_taken(&io::ErrorKind::PermissionDenied.into()));
+        let left = Leftover::of(PathBuf::from("left"), taken());
+        assert_eq!(left.kind(), io::ErrorKind::AlreadyExists);
+        assert!(!name_taken(&left));
+        assert!(matches!(
+            left.into(),
+            PublishError::LeftCopy { staging, .. } if staging == Path::new("left")
+        ));
     }
 
     /// A file saved appears whole, private, with no staged copy beside it; a second save at the
