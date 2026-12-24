@@ -98,10 +98,11 @@ pub fn available_memory() -> Option<u64> {
 /// as before the crate's first lock, less what the process holds locked, `VmLck` on Linux and
 /// Android, its wired memory on macOS. `None` where nothing limits it: with `CAP_IPC_LOCK` in the
 /// first user namespace on Linux, or on Windows, where each buffer grows the working set it is
-/// locked in; and where it cannot be told, as on iOS and WebAssembly. Android, which cannot tell
-/// the namespace, always counts the limit. A program can warn before a secret is
-/// typed that it will not be locked. The pages the crate keeps for new secrets are given back
-/// first, so that the answer counts them as room.
+/// locked in; and where the limit cannot be told, as on iOS and WebAssembly. Android, which cannot
+/// tell the namespace, always counts the limit. `Some(0)` where a limit is there and what the
+/// process holds locked cannot be read, as no room is then known. A program can warn before a
+/// secret is typed that it will not be locked. The pages the crate keeps for new secrets are given
+/// back first, so that the answer counts them as room.
 pub fn lockable_bytes() -> Option<u64> {
     #[cfg(any(unix, windows))]
     crate::os::give_back_kept();
@@ -194,8 +195,8 @@ mod tests {
         assert_eq!(kib_field(b"X: 18014398509481984 kB\n", b"X:"), None);
     }
 
-    /// A limit leaves what its use does not take; none where there is no limit, and none where
-    /// the use cannot be read.
+    /// A limit leaves what its use does not take, and no byte where the use cannot be read; where
+    /// there is no limit, none is told.
     #[test]
     fn a_limit_leaves_what_its_use_does_not_take() {
         assert_eq!(room(Some(100), Some(30)), Some(70));
