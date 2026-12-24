@@ -180,7 +180,7 @@ mod tests {
             eprintln!("not checked here: the hold in logind's list: no {SYSTEMD_INHIBIT}");
             return;
         }
-        let reason = format!("secret-protection-core test {}", std::process::id());
+        let reason = format!("secret-protection-core test ({})", std::process::id());
         let hold = match Awake::new(&reason) {
             Ok(hold) => hold,
             Err(refused) => {

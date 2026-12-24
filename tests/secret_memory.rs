@@ -633,13 +633,13 @@ fn six_hundred_secrets_made_one_after_another_report_their_core_dump_exclusion()
     }
 }
 
-/// RLIMIT_MEMLOCK, the most memory this process may lock.
+/// RLIMIT_MEMLOCK, the most memory this process may lock: the soft limit and the hard one.
 #[cfg(unix)]
 #[allow(
     clippy::useless_conversion,
     reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ARM"
 )]
-fn lock_limit() -> u64 {
+fn lock_limits() -> (u64, u64) {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -647,7 +647,13 @@ fn lock_limit() -> u64 {
     // SAFETY: getrlimit writes the struct, which lives for the call.
     let read = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) };
     assert_eq!(read, 0);
-    u64::from(limit.rlim_cur)
+    (u64::from(limit.rlim_cur), u64::from(limit.rlim_max))
+}
+
+/// The soft limit of [`lock_limits`], the one in force.
+#[cfg(unix)]
+fn lock_limit() -> u64 {
+    lock_limits().0
 }
 
 /// Whether a thread with this /proc status locks memory without limit, as the kernel decides
@@ -2005,7 +2011,9 @@ exec "$0" "$@""#;
     }
 
     /// Exercises a two-page secret at page-aligned limits from the smaller of the test cap
-    /// and the process limit down to zero, where a limit holds what the thread locks.
+    /// and the process's hard limit, to which it may raise its own, down to zero, where a limit
+    /// holds what the thread locks. A hard limit below four pages leaves out the limit partly used,
+    /// and says so.
     #[allow(
         clippy::useless_conversion,
         reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ARM"
@@ -2015,8 +2023,13 @@ exec "$0" "$@""#;
         // SAFETY: sysconf takes an integer and touches no memory of this process.
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
         let public = vec![0x5a; page as usize + 1];
-        let highest = super::lock_limit().min(HIGHEST_LOCK_LIMIT);
-        for pages in (0..=highest / page).rev() {
+        let highest = super::lock_limits().1.min(HIGHEST_LOCK_LIMIT) / page;
+        if highest < 4 {
+            crate::support::not_checked(&format!(
+                "a lock limit partly used: the hard limit is {highest} pages of the four it takes"
+            ));
+        }
+        for pages in (0..=highest).rev() {
             let limit = libc::rlimit {
                 rlim_cur: (pages * page).try_into().unwrap(),
                 rlim_max: (pages * page).try_into().unwrap(),

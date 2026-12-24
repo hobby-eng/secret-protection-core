@@ -53,7 +53,8 @@ pub(crate) use terminal::{
 pub(crate) use test_support::stop_output_for_test;
 #[cfg(test)]
 pub(crate) use test_support::{
-    ErrorTo, WAIT_GATE, pseudo_terminal, relay_turn, set_nonblocking_for_test, waiting_command,
+    ErrorTo, LetThrough, WAIT_GATE, pseudo_terminal, relay_turn, set_nonblocking_for_test,
+    waiting_command,
 };
 pub(crate) use worker::WorkerProcess;
 
@@ -990,7 +991,7 @@ pub(crate) fn above_streams(end: OwnedFd) -> io::Result<OwnedFd> {
 }
 
 /// A copy of `end` at the lowest free number from 3, closed on exec.
-pub(super) fn copy_above_streams(end: &OwnedFd) -> io::Result<OwnedFd> {
+pub(super) fn copy_above_streams(end: &impl AsRawFd) -> io::Result<OwnedFd> {
     // SAFETY: fcntl copies a descriptor borrowed for the call to the lowest free number from 3,
     // with close-on-exec; the copy is new, and owned once, below.
     let copy = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };

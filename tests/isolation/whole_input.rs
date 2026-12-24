@@ -62,7 +62,7 @@ pub(crate) fn a_stop_ends_a_reading_which_goes_on_after() {
         // there, by a set on its own stack.
         unsafe {
             blocked.pre_exec(|| {
-                crate::terminal::set_mask(libc::SIG_BLOCK, &SIGNALS);
+                crate::support::set_mask(libc::SIG_BLOCK, &SIGNALS);
                 Ok(())
             });
         }
@@ -151,10 +151,6 @@ fn stopped(input: &mut StandardInput) {
 }
 
 fn pipe() {
-    // Whatever the launcher left blocked: a signal that never comes would end no wait. The threads
-    // started below take this over.
-    #[cfg(unix)]
-    crate::terminal::set_mask(libc::SIG_UNBLOCK, &SIGNALS);
     let mut input = StandardInput::open().unwrap();
     let number = input.channel().unwrap();
     let open = open_channels().unwrap();

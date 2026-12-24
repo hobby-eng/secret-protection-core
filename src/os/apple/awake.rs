@@ -161,11 +161,11 @@ impl Drop for Text {
 #[cfg(test)]
 mod tests {
     /// The hold is listed among the system's power assertions while it lives, under its reason,
-    /// and gone after it.
+    /// and gone after it. The number of this process, in brackets, tells it from another run's.
     #[test]
     #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
     fn the_hold_is_listed_while_it_lives() {
-        const REASON: &str = "secret-protection-core test hold";
+        let reason = format!("secret-protection-core test hold ({})", std::process::id());
         let listed = || {
             let output = std::process::Command::new("/usr/bin/pmset")
                 .args(["-g", "assertions"])
@@ -173,7 +173,7 @@ mod tests {
             output.map(|output| {
                 // A listing that failed says nothing about the hold.
                 assert!(output.status.success(), "{output:?}");
-                String::from_utf8_lossy(&output.stdout).contains(REASON)
+                String::from_utf8_lossy(&output.stdout).contains(&reason)
             })
         };
         let Ok(before) = listed() else {
@@ -181,7 +181,7 @@ mod tests {
             return;
         };
         assert!(!before);
-        let hold = crate::KeepAwake::new(REASON).unwrap();
+        let hold = crate::KeepAwake::new(&reason).unwrap();
         assert!(listed().unwrap());
         drop(hold);
         assert!(!listed().unwrap());

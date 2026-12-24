@@ -38,6 +38,43 @@ static RUNS_CHECKS: AtomicBool = AtomicBool::new(false);
 #[cfg(unix)]
 static RUNNER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
+/// What a test program does before anything else, in each of its roles too.
+pub(crate) fn first_steps() {
+    #[cfg(unix)]
+    let_signals_through();
+    // Read here, before any isolation, and kept.
+    #[cfg(target_os = "linux")]
+    first_user_namespace();
+}
+
+/// Lets every signal through on the calling thread, a test program's first and before it starts
+/// another, as the program that started it may have left some blocked: a check or a role that wants
+/// one blocked blocks it itself.
+#[cfg(unix)]
+pub(crate) fn let_signals_through() {
+    // SAFETY: an all-zero set is valid; sigemptyset writes it and pthread_sigmask reads it.
+    unsafe {
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut none);
+        let set = libc::pthread_sigmask(libc::SIG_SETMASK, &raw const none, std::ptr::null_mut());
+        assert_eq!(set, 0);
+    }
+}
+
+/// Blocks `signals` on the calling thread (`SIG_BLOCK`) or lets them through (`SIG_UNBLOCK`).
+#[cfg(unix)]
+pub(crate) fn set_mask(how: libc::c_int, signals: &[libc::c_int]) {
+    // SAFETY: a set on the stack, filled by sigemptyset and sigaddset, read by pthread_sigmask.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for &signal in signals {
+            libc::sigaddset(&mut set, signal);
+        }
+        assert_eq!(libc::pthread_sigmask(how, &set, std::ptr::null_mut()), 0);
+    }
+}
+
 /// Runs one check unless a `--skip <part of its name>` argument leaves it out, as the standard
 /// harness does. A sanitizer puts its own `mlock` in, which locks nothing, so the checks of
 /// locked memory have to be left out under it. A failed check does not stop the next ones, as

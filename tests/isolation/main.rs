@@ -49,8 +49,7 @@ pub extern "C" fn __asan_default_options() -> *const std::ffi::c_char {
 static ROOT_AT_START: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 fn main() {
-    #[cfg(target_os = "linux")]
-    support::first_user_namespace();
+    support::first_steps();
     #[cfg(unix)]
     ROOT_AT_START.get_or_init(root);
     let role = std::env::var(ROLE);

@@ -2657,7 +2657,8 @@ mod tests {
     }
 
     /// A handler of the reading thread, installed without SA_RESTART, runs while the reading
-    /// waits: the reading ends `Interrupted`, and the line typed after it stays unread.
+    /// waits: the reading ends `Interrupted`, and the line typed after it stays unread. One that
+    /// goes on is ended by a key after ten seconds, and fails the check.
     #[test]
     fn a_handler_on_the_reading_thread_ends_the_wait_and_leaves_the_line() -> io::Result<()> {
         let _one = one_reading();
@@ -2675,15 +2676,26 @@ mod tests {
                 0
             );
         }
+        let _through = crate::os::unix::LetThrough::new(libc::SIGUSR2);
         // SAFETY: the calling thread's own handle.
         let reader = unsafe { libc::pthread_self() };
-        let signaller = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            // SAFETY: the reading thread lives until this thread is joined.
-            unsafe { libc::pthread_kill(reader, libc::SIGUSR2) };
+        let (ended, end) = std::sync::mpsc::channel();
+        let read = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // The end of the reading, however it comes, closes the channel.
+                let end = end;
+                std::thread::sleep(Duration::from_millis(100));
+                // SAFETY: the reading thread lives until this thread is joined.
+                assert_eq!(unsafe { libc::pthread_kill(reader, libc::SIGUSR2) }, 0);
+                let waited = end.recv_timeout(Duration::from_secs(10));
+                if waited == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    type_keys(&controller, b"x");
+                }
+            });
+            let read = hidden.next_char(true).map_err(|error| error.kind());
+            drop::<std::sync::mpsc::Sender<()>>(ended);
+            read
         });
-        let read = hidden.next_char(true).map_err(|error| error.kind());
-        signaller.join().unwrap();
         type_keys(&controller, b"k\r");
         let mut entry = libc::pollfd {
             fd: terminal.as_raw_fd(),

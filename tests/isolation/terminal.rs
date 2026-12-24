@@ -157,7 +157,7 @@ pub(crate) fn terminal_signal_role() {
     };
     let before = settings(0);
     // Whatever the launcher left blocked: this thread is the one to take the Ctrl+C.
-    set_mask(libc::SIG_UNBLOCK, &[libc::SIGINT]);
+    crate::support::set_mask(libc::SIG_UNBLOCK, &[libc::SIGINT]);
     handle_interrupt();
     let screen = PrivateScreen::enter();
     let input = HiddenInput::open(CtrlC::Signal);
@@ -169,7 +169,7 @@ pub(crate) fn terminal_signal_role() {
     // Ctrl+C from another thread, which blocks SIGINT so that this one, waiting, takes it.
     let typist = controller.try_clone().unwrap();
     let typing = std::thread::spawn(move || {
-        set_mask(libc::SIG_BLOCK, &[libc::SIGINT]);
+        crate::support::set_mask(libc::SIG_BLOCK, &[libc::SIGINT]);
         std::thread::sleep(Duration::from_millis(200));
         // SAFETY: write reads one byte, which lives for the call.
         unsafe { libc::write(typist.as_raw_fd(), b"\x03".as_ptr().cast(), 1) };
@@ -518,19 +518,6 @@ fn handle_interrupt() {
             libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut()),
             0
         );
-    }
-}
-
-/// Blocks `signals` on the calling thread (`SIG_BLOCK`) or lets them through (`SIG_UNBLOCK`).
-pub(crate) fn set_mask(how: libc::c_int, signals: &[libc::c_int]) {
-    // SAFETY: a set on the stack, filled by sigemptyset and sigaddset, read by pthread_sigmask.
-    unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        for &signal in signals {
-            libc::sigaddset(&mut set, signal);
-        }
-        assert_eq!(libc::pthread_sigmask(how, &set, std::ptr::null_mut()), 0);
     }
 }
 

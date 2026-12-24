@@ -858,11 +858,13 @@ mod tests {
     #[test]
     fn an_abort_on_the_thread_starting_a_command_hangs_it_up() {
         let mut command = crate::os::unix::waiting_command(30);
-        // SAFETY: the child sets SIGHUP to its default before `exec`, a call a child of `fork`
-        // may make: a parent that ignores it, as under `nohup`, would pass that on.
+        // SAFETY: the child sets SIGHUP to its default and lets it through before `exec`, calls a
+        // child of `fork` may make: a parent that ignores it, as under `nohup`, or blocks it would
+        // pass that on.
         unsafe {
             std::os::unix::process::CommandExt::pre_exec(&mut command, || {
                 libc::signal(libc::SIGHUP, libc::SIG_DFL);
+                std::mem::forget(crate::os::unix::LetThrough::new(libc::SIGHUP));
                 Ok(())
             })
         };

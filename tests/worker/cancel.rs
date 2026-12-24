@@ -168,13 +168,21 @@ pub(super) fn a_repeated_ctrl_c_cancels_a_call() {
 }
 
 /// A real SIGINT, sent to a program whose handlers are installed, cancels its call: run as a role
-/// of its own, as the signal's record stays with the process.
+/// of its own, as the signal's record stays with the process, and started with the signal blocked,
+/// as a launcher may leave it.
 #[cfg(unix)]
 pub(super) fn a_signal_cancels_a_call() {
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .env(ROLE, "signalled")
-        .output()
-        .unwrap();
+    use std::os::unix::process::CommandExt;
+    let mut role = std::process::Command::new(std::env::current_exe().unwrap());
+    // SAFETY: between fork and exec the child only changes its signal mask, which may be done
+    // there, by a set on its own stack.
+    unsafe {
+        role.pre_exec(|| {
+            crate::support::set_mask(libc::SIG_BLOCK, &[libc::SIGINT]);
+            Ok(())
+        });
+    }
+    let output = role.env(ROLE, "signalled").output().unwrap();
     assert!(
         output.status.success(),
         "{}",

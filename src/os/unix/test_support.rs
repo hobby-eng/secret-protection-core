@@ -73,6 +73,36 @@ pub(crate) fn stop_output_for_test(terminal: &impl std::os::fd::AsRawFd, stopped
     assert_eq!(unsafe { libc::tcflow(terminal.as_raw_fd(), action) }, 0);
 }
 
+/// Lets a signal through on this thread while it lives, as the program that started the tests may
+/// have left it blocked, and puts the mask back after.
+pub(crate) struct LetThrough(libc::sigset_t);
+
+impl LetThrough {
+    /// Lets `signal` through on the calling thread; a child of `fork` may call it too.
+    pub(crate) fn new(signal: libc::c_int) -> Self {
+        // SAFETY: all-zero sets are valid; the calls fill one, read it and write the mask from
+        // before into the other, both living for them.
+        unsafe {
+            let mut one: libc::sigset_t = std::mem::zeroed();
+            let mut before: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&raw mut one);
+            libc::sigaddset(&raw mut one, signal);
+            let set = libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const one, &raw mut before);
+            assert_eq!(set, 0);
+            Self(before)
+        }
+    }
+}
+
+impl Drop for LetThrough {
+    fn drop(&mut self) {
+        // SAFETY: pthread_sigmask reads the set, which lives for the call.
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &raw const self.0, std::ptr::null_mut())
+        };
+    }
+}
+
 /// The turn of the tests that start a command under the stop-signal relay or end the relay: its
 /// state is the process's one, so two such tests at once would end each other's relay.
 static RELAY_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -128,7 +158,8 @@ const LOW_LIMIT: &str = "SPC_TEST_LOW_LOCK_LIMIT";
 const NOT_CHECKED: &str = "not checked here:";
 
 /// Runs the ignored test `name` of this module alone in a process of its own, as the lock limit
-/// it lowers is the whole process's.
+/// it lowers is the whole process's. What it says it left out is passed on, past `eprintln!`:
+/// libtest keeps the words of that to itself for a test that passed, in both processes.
 fn alone(name: &str) {
     let (_, module) = module_path!().split_once("::").unwrap();
     let output = std::process::Command::new(crate::own_program().unwrap())
@@ -137,6 +168,7 @@ fn alone(name: &str) {
             "--exact",
             "--ignored",
             "--test-threads=1",
+            "--nocapture",
         ])
         .env(LOW_LIMIT, "1")
         .output()
@@ -147,10 +179,10 @@ fn alone(name: &str) {
         output.status.success() && said.contains("1 passed"),
         "{said}{errors}"
     );
-    #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
-    for left_out in said.lines().chain(errors.lines()) {
-        if left_out.contains(NOT_CHECKED) {
-            eprintln!("{left_out}");
+    for line in said.lines().chain(errors.lines()) {
+        if let Some(at) = line.find(NOT_CHECKED) {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "{}", &line[at..]);
         }
     }
 }

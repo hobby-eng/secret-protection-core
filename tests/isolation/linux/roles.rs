@@ -168,7 +168,7 @@ pub(crate) fn awake_role() {
     // sent below reach no other program of the tests.
     assert_eq!(unsafe { libc::setpgid(0, 0) }, 0);
     StopHandling::new().install().unwrap();
-    let reason = format!("secret-protection-core test group {}", std::process::id());
+    let reason = format!("secret-protection-core test group ({})", std::process::id());
     let listed = || {
         let listing = std::process::Command::new("/usr/bin/systemd-inhibit")
             .args(["--list", "--no-pager", "--no-legend"])

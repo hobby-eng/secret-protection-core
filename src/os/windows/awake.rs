@@ -75,11 +75,12 @@ impl Drop for Awake {
 #[cfg(test)]
 mod tests {
     /// The request is listed among the system's power requests while it lives, under its reason,
-    /// and gone after it. `powercfg /requests` needs an administrator, as CI's runners are.
+    /// and gone after it. The number of this process, in brackets, tells it from another run's.
+    /// `powercfg /requests` needs an administrator, as CI's runners are.
     #[test]
     #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
     fn the_request_is_listed_while_it_lives() {
-        const REASON: &str = "secret-protection-core test hold";
+        let reason = format!("secret-protection-core test hold ({})", std::process::id());
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
         let powercfg = std::path::Path::new(&root).join(r"System32\powercfg.exe");
         let listed = || {
@@ -88,7 +89,7 @@ mod tests {
                 .output()
                 .ok()?;
             let text = String::from_utf8_lossy(&output.stdout).into_owned();
-            output.status.success().then(|| text.contains(REASON))
+            output.status.success().then(|| text.contains(&reason))
         };
         let Some(before) = listed() else {
             eprintln!(
@@ -98,7 +99,7 @@ mod tests {
             return;
         };
         assert!(!before);
-        let hold = crate::KeepAwake::new(REASON).unwrap();
+        let hold = crate::KeepAwake::new(&reason).unwrap();
         assert_eq!(listed(), Some(true));
         drop(hold);
         assert_eq!(listed(), Some(false));

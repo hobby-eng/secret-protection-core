@@ -313,6 +313,9 @@ fn main() {
         }
         return;
     }
+    // Not before `serve`: a worker has the mask that its parent's start gave it.
+    #[cfg(unix)]
+    support::let_signals_through();
     match std::env::var(ROLE).as_deref() {
         #[cfg(all(
             target_os = "linux",
