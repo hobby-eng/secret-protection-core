@@ -417,6 +417,8 @@ fn main() {
         Ok("sigpipe-default") => return unix::sigpipe_default(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("on-a-terminal") => return unix::on_a_terminal(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Ok("first-terminal") => return unix::first_terminal(),
         _ => {}
     }
     if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
@@ -489,6 +491,11 @@ fn main() {
     run(
         "a worker gets nothing of its parent's but its pipes",
         a_worker_gets_nothing_but_its_pipes,
+    );
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    run(
+        "a worker on the terminal gets the first standard stream that is one, or /dev/null",
+        unix::a_worker_gets_the_first_terminal,
     );
     #[cfg(target_os = "linux")]
     run(
@@ -921,26 +928,14 @@ fn a_worker_gets_nothing_but_its_pipes() {
         // Nor the mask of the thread that started it, which blocks every signal.
         let blocked = worker.call(b"blocked signals", 100).unwrap();
         assert_eq!(blocked.as_str().unwrap(), "");
-        // Its standard error goes to /dev/null; a worker on the terminal gets the terminal.
+        // Its standard error goes to /dev/null; `unix::a_worker_gets_the_first_terminal` checks
+        // that of a worker on the terminal.
         let null = std::fs::File::open("/dev/null").unwrap();
         let stderr = worker.call(b"stderr", 100).unwrap();
         let null = std::os::fd::AsRawFd::as_raw_fd(&null);
         assert_eq!(stderr.as_str().unwrap(), identity(null));
         // SAFETY: closes the descriptor opened above, once.
         unsafe { libc::close(leaked) };
-        // A worker on the terminal leaves the session as well, so that it cannot type into the
-        // shell; its standard error is the terminal, opened anew, or /dev/null without one.
-        let mut on_terminal = Worker::start_on_terminal(Options::new(), &required()).unwrap();
-        assert_eq!(
-            on_terminal.call(b"session", 10).unwrap().as_bytes(),
-            b"true"
-        );
-        // SAFETY: isatty takes an integer and only asks.
-        let terminal = [0, 2, 1]
-            .into_iter()
-            .find(|&stream| unsafe { libc::isatty(stream) } == 1);
-        let stderr = on_terminal.call(b"stderr", 100).unwrap();
-        assert_eq!(stderr.as_str().unwrap(), identity(terminal.unwrap_or(null)));
     }
 }
 

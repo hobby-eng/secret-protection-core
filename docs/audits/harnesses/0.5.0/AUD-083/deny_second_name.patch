@@ -1,0 +1,29 @@
+--- path_fuse.py
++++ path_fuse.py
+@@ -27,6 +27,8 @@
+ listed = {}                              # handle of a folder: its entries
+ hidden = {}                              # node: the name a removed file got while it is open
+ later = iter(range(2, 1 << 60))
++# While the file SHOWN.deny is there, a staged name that a hard link gave is not removed.
++linked = set()
+ 
+ 
+ def path(node, name=None):
+@@ -76,6 +78,8 @@
+ 
+ 
+ def remove(node, name):
++    if name in linked and os.path.exists(shown + ".deny"):
++        raise PermissionError(errno.EACCES, name)
+     held = numbers.get((node, name))
+     if any(of == held for _, of in opened.values()):
+         new = f".fuse_hidden{held:08x}"
+@@ -158,6 +162,8 @@
+     if code == 13:                       # LINK
+         (old,), (name,) = struct.unpack_from("<Q", data), names(data[8:])
+         os.link(path(old), path(node, name), follow_symlinks=False)
++        if name.startswith(".staging-"):
++            linked.add(name)
+         return entry(node, name)
+     if code in (14, 27):                 # OPEN, OPENDIR
+         flags = struct.unpack_from("<I", data)[0] & (os.O_ACCMODE | os.O_APPEND | os.O_TRUNC)

@@ -1,6 +1,8 @@
 //! Unix worker roles: programs that start a worker from a changed state, such as closed
 //! standard streams, a descriptor left open or a terminal.
 use super::*;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::os::fd::AsRawFd;
 
 /// `serve` closes no descriptor: the start of a worker closed what it would have inherited before
 /// the program ran. A program that opened a file before it called `serve` keeps the file, and its
@@ -145,13 +147,70 @@ pub(super) fn a_worker_on_a_terminal_cannot_type_into_it() {
     assert!(output.status.success(), "{}: {said}", output.status);
 }
 
-/// The `on-a-terminal` role: its standard input is a new pseudo-terminal.
+/// The variable that names, to the `first-terminal` role, the standard stream whose terminal its
+/// worker is to get, or `none`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) fn on_a_terminal() {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    // SAFETY: posix_openpt opens a new controller, owned once below; grantpt and unlockpt take its
-    // descriptor; ptsname gives a NUL-terminated name, copied at once.
-    let (controller, name) = unsafe {
+const FIRST: &str = "SECRET_PROTECTION_CORE_TEST_FIRST";
+
+/// A worker on the terminal gets the first of standard input, standard error and standard output
+/// that is a terminal, and `/dev/null` where none is one: the controller of a pseudo-terminal,
+/// which `isatty` calls a terminal too, is none. The `first-terminal` role gets each set of
+/// streams, whatever runs the tests, starts such a worker and checks.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn a_worker_gets_the_first_terminal() {
+    use std::os::fd::OwnedFd;
+    let ((controller, one), (_other_controller, other)) = (pseudo_terminal(), pseudo_terminal());
+    let null = || OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
+    let again = |of: &OwnedFd| of.try_clone().unwrap();
+    // Standard input, output and error, and the number of the one to be used.
+    for (input, output, error, first) in [
+        (null(), null(), null(), "none"),
+        (again(&one), null(), null(), "0"),
+        (null(), again(&one), null(), "1"),
+        (null(), null(), again(&one), "2"),
+        (again(&one), again(&other), again(&other), "0"),
+        (null(), again(&other), again(&one), "2"),
+        (again(&controller), null(), null(), "none"),
+        (again(&controller), again(&other), null(), "1"),
+        (again(&controller), again(&other), again(&one), "2"),
+    ] {
+        let shown = [&input, &output, &error].map(|stream| identity(stream.as_raw_fd()));
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(ROLE, "first-terminal")
+            .env(FIRST, first)
+            .stdin(input)
+            .stdout(output)
+            .stderr(error)
+            .status()
+            .unwrap();
+        // The role's own words went to its streams.
+        assert!(status.success(), "{first} of {shown:?}: {status}");
+    }
+}
+
+/// The `first-terminal` role.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn first_terminal() {
+    let null = std::fs::File::open("/dev/null").unwrap();
+    let expected = match std::env::var(FIRST).unwrap().as_str() {
+        "none" => null.as_raw_fd(),
+        stream => stream.parse().unwrap(),
+    };
+    let mut worker = Worker::start_on_terminal(Options::new(), &required()).unwrap();
+    // It leaves the session, so that it cannot type into the shell.
+    assert_eq!(worker.call(b"session", 10).unwrap().as_bytes(), b"true");
+    let stderr = worker.call(b"stderr", 100).unwrap();
+    assert_eq!(stderr.as_str().unwrap(), identity(expected));
+}
+
+/// A new pseudo-terminal: its controller and the terminal, open for reading and writing.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn pseudo_terminal() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    // SAFETY: posix_openpt opens a new controller, owned once here; grantpt and unlockpt take its
+    // descriptor; ptsname gives a NUL-terminated name that open reads at once, and what open made
+    // is owned once here too.
+    unsafe {
         let controller = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
         assert!(controller >= 0);
         let controller = OwnedFd::from_raw_fd(controller);
@@ -159,15 +218,20 @@ pub(super) fn on_a_terminal() {
         assert_eq!(libc::unlockpt(controller.as_raw_fd()), 0);
         let name = libc::ptsname(controller.as_raw_fd());
         assert!(!name.is_null());
-        (controller, std::ffi::CStr::from_ptr(name).to_owned())
-    };
-    // SAFETY: open reads the NUL-terminated name; dup2 and close take the descriptors it made.
-    unsafe {
-        let terminal = libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+        let terminal = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
         assert!(terminal >= 0);
-        assert_eq!(libc::dup2(terminal, libc::STDIN_FILENO), libc::STDIN_FILENO);
-        libc::close(terminal);
+        (controller, OwnedFd::from_raw_fd(terminal))
     }
+}
+
+/// The `on-a-terminal` role: its standard input is a new pseudo-terminal.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn on_a_terminal() {
+    let (controller, terminal) = pseudo_terminal();
+    // SAFETY: dup2 takes descriptors that live for the call.
+    let moved = unsafe { libc::dup2(terminal.as_raw_fd(), libc::STDIN_FILENO) };
+    assert_eq!(moved, libc::STDIN_FILENO);
+    drop(terminal);
     let mut worker = Worker::start_on_terminal(Options::new(), &required()).unwrap();
     assert_eq!(worker.call(b"session", 10).unwrap().as_bytes(), b"true");
     let stderr = worker.call(b"stderr", 100).unwrap();
@@ -251,7 +315,6 @@ fn settings(descriptor: i32) -> libc::termios {
 /// Writes `keys` to the controller of a pseudo-terminal, as typed on it.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn type_keys(controller: &std::os::fd::OwnedFd, keys: &str) {
-    use std::os::fd::AsRawFd;
     // SAFETY: write reads the bytes of `keys`, which live for the call.
     let written = unsafe { libc::write(controller.as_raw_fd(), keys.as_ptr().cast(), keys.len()) };
     assert_eq!(usize::try_from(written).ok(), Some(keys.len()));
@@ -261,7 +324,6 @@ fn type_keys(controller: &std::os::fd::OwnedFd, keys: &str) {
 /// more comes for ten seconds.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn read_until(controller: &std::os::fd::OwnedFd, end: &str) -> Option<String> {
-    use std::os::fd::AsRawFd;
     let mut shown = Vec::new();
     while !String::from_utf8_lossy(&shown).contains(end) {
         let mut ready = libc::pollfd {

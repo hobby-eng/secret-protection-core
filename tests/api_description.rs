@@ -3,8 +3,9 @@
 //! every item declared `pub` in `src/` is reachable from its root; this check reads them from the
 //! source, each member with the type that owns it, and looks each up in the inline code of the
 //! description: an item of its own by its name, a member as `Owner::name`, or by its name in a
-//! section whose inline code names its owner too. It reads the checkout, which a phone or an
-//! emulator the tests run in has not.
+//! section whose inline code names its owner too, and a variant's field in one span with its
+//! variant, as `Variant { field }`, in such a section, as variants share the names of fields. It
+//! reads the checkout, which a phone or an emulator the tests run in has not.
 #![cfg(not(any(target_os = "android", target_os = "ios")))]
 
 use std::collections::BTreeSet;
@@ -15,11 +16,12 @@ use std::path::{Path, PathBuf};
 /// their module alone, as it says ("Fuzz builds only").
 const FUZZ_ONLY: &str = "fuzzing.rs";
 
-/// One public item: the type, enum or trait that owns it, if any, its name, what it is, and the
-/// file that declares it.
+/// One public item: the type, enum or trait that owns it, if any, the variant of that enum whose
+/// field it is, if it is one, its name, what it is, and the file that declares it.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Item {
     owner: Option<String>,
+    variant: Option<String>,
     name: String,
     kind: &'static str,
     file: String,
@@ -27,10 +29,11 @@ struct Item {
 
 impl fmt::Debug for Item {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.owner {
-            Some(owner) => write!(f, "{} {owner}::{} ({})", self.kind, self.name, self.file),
-            None => write!(f, "{} {} ({})", self.kind, self.name, self.file),
+        write!(f, "{} ", self.kind)?;
+        for of in self.owner.iter().chain(&self.variant) {
+            write!(f, "{of}::")?;
         }
+        write!(f, "{} ({})", self.name, self.file)
     }
 }
 
@@ -223,11 +226,11 @@ pub fn past_their_file() {}
         "enum Kind (x.rs)",
         "variant Kind::First (x.rs)",
         "variant Kind::Second (x.rs)",
-        "field Kind::at (x.rs)",
-        "field Kind::by (x.rs)",
+        "field Kind::Second::at (x.rs)",
+        "field Kind::Second::by (x.rs)",
         "variant Kind::Third (x.rs)",
         "variant Kind::Fourth (x.rs)",
-        "field Kind::place (x.rs)",
+        "field Kind::Fourth::place (x.rs)",
         "const Shown::LIMIT (x.rs)",
         "fn Shown::raw (x.rs)",
         "fn Shown::made (x.rs)",
@@ -251,6 +254,7 @@ pub fn past_their_file() {}
     );
     let item = |owner: Option<&str>, name: &str| Item {
         owner: owner.map(str::to_owned),
+        variant: None,
         name: name.to_owned(),
         kind: "fn",
         file: String::new(),
@@ -265,6 +269,50 @@ pub fn past_their_file() {}
     assert!(!description.names(&item(None, "terminals")));
     assert!(!description.names(&item(None, "hidden")));
     assert!(!description.names(&item(None, "bare")));
+}
+
+/// Each field of each variant is looked for by itself, also where another variant of the enum has
+/// one of the same name: the description must name it in one span with its own variant, in a
+/// section that names the enum.
+#[test]
+fn a_field_is_looked_for_beside_its_own_variant() {
+    let source = "pub enum Failed {\n    Early { at: u8, why: u8 },\n    Late {\n        \
+                  /// Where.\n        at: u8,\n        why: u8,\n    },\n    Never(u8),\n}\n";
+    let items: BTreeSet<Item> = public_items(source, "x.rs").into_iter().collect();
+    assert_eq!(items.len(), 8, "{items:?}");
+    let missing = |described: &str| -> Vec<String> {
+        let description = Description::of(described);
+        let missing = items.iter().filter(|item| !description.names(item));
+        missing.map(|item| format!("{item:?}")).collect()
+    };
+    let whole =
+        "# Saves\n\n`Failed`: `Early { at, why }` first, `Failed::Late { at, why }` or `Never`.";
+    assert_eq!(missing(whole), Vec::<String>::new());
+    for (described, field) in [
+        ("Early { why }", "Early::at"),
+        ("Early { at }", "Early::why"),
+        ("Late { why }", "Late::at"),
+        ("Late { at }", "Late::why"),
+    ] {
+        let variant = described.split(' ').next().unwrap();
+        let without = whole.replace(&format!("{variant} {{ at, why }}"), described);
+        assert_ne!(without, whole);
+        assert_eq!(missing(&without), [format!("field Failed::{field} (x.rs)")]);
+    }
+    // A variant of a longer name is another, and so is one of another enum's section.
+    let field = item(Some("Failed"), "at", "field", "x.rs");
+    let field = Item {
+        variant: Some("Late".to_owned()),
+        ..field
+    };
+    for other in [
+        "`Failed`: `TooLate { at }`",
+        "`Failed`: `Late` and `at`",
+        "`Other`: `Late { at }`",
+        "`Failed`: `Late` is `{ at }`",
+    ] {
+        assert!(!Description::of(other).names(&field), "{other}");
+    }
 }
 
 /// Every `.rs` file under `folder`, in a stable order.
@@ -284,10 +332,11 @@ fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) {
 }
 
 /// What the reading of a source is inside of: what kind of body, the item that owns its members,
-/// and the depth of braces there.
+/// the variant of an enum read last, and the depth of braces there.
 struct Body {
     kind: BodyKind,
     owner: String,
+    variant: Option<String>,
     depth: usize,
 }
 
@@ -401,6 +450,7 @@ fn body(kind: BodyKind, owner: &str, line: &str) -> Body {
     Body {
         kind,
         owner: owner.to_owned(),
+        variant: None,
         depth: opened(line).saturating_sub(closed(line)),
     }
 }
@@ -408,13 +458,18 @@ fn body(kind: BodyKind, owner: &str, line: &str) -> Body {
 /// The members `line` declares in `body`: a variant and the fields written beside it, a field of
 /// a variant written on lines of its own, a trait's item, a public field of a struct, a public
 /// item of an `impl`.
-fn member(body: &Body, line: &str, file: &str) -> Vec<Item> {
+fn member(body: &mut Body, line: &str, file: &str) -> Vec<Item> {
     let owner = Some(body.owner.as_str());
+    let field_of = |variant: &Option<String>, name: &str| Item {
+        variant: variant.clone(),
+        ..item(owner, name, "field", file)
+    };
     match (body.kind, body.depth) {
         (BodyKind::Enum, 1) => {
             let Some(name) = leading_identifier(line) else {
                 return Vec::new();
             };
+            body.variant = Some(name.to_owned());
             let mut found = vec![item(owner, name, "variant", file)];
             if let Some((_, fields)) = line.split_once('{') {
                 let fields = fields.split('}').next().unwrap_or_default();
@@ -422,7 +477,7 @@ fn member(body: &Body, line: &str, file: &str) -> Vec<Item> {
                     fields
                         .split(',')
                         .filter_map(|field| field.split_once(':'))
-                        .map(|(name, _)| item(owner, name.trim(), "field", file)),
+                        .map(|(name, _)| field_of(&body.variant, name.trim())),
                 );
             }
             found
@@ -430,7 +485,7 @@ fn member(body: &Body, line: &str, file: &str) -> Vec<Item> {
         (BodyKind::Enum, 2) => line
             .split_once(':')
             .filter(|(name, _)| is_identifier(name))
-            .map(|(name, _)| vec![item(owner, name, "field", file)])
+            .map(|(name, _)| vec![field_of(&body.variant, name)])
             .unwrap_or_default(),
         (BodyKind::Trait, 1) => declared(line, owner, file).into_iter().collect(),
         (BodyKind::Made, 1) => leading_identifier(line)
@@ -502,6 +557,7 @@ fn declared(text: &str, owner: Option<&str>, file: &str) -> Option<Item> {
 fn item(owner: Option<&str>, name: &str, kind: &'static str, file: &str) -> Item {
     Item {
         owner: owner.map(str::to_owned),
+        variant: None,
         name: name.to_owned(),
         kind,
         file: file.to_owned(),
@@ -573,10 +629,10 @@ fn closed(line: &str) -> usize {
 }
 
 /// The inline code of docs/API.md: the spans between single backticks outside fenced blocks,
-/// whose examples show code without describing it, and the identifiers of each section's heading
-/// and spans.
+/// whose examples show code without describing it, each with the number of its section, and the
+/// identifiers of each section's heading and spans.
 struct Description {
-    spans: Vec<String>,
+    spans: Vec<(usize, String)>,
     all: BTreeSet<String>,
     sections: Vec<BTreeSet<String>>,
 }
@@ -599,13 +655,15 @@ impl Description {
                 sections.push(identifiers(heading.trim_start_matches('#')).collect());
             }
             for span in line.split('`').skip(1).step_by(2) {
-                spans.push(span.to_owned());
+                spans.push((sections.len() - 1, span.to_owned()));
                 let section = sections.last_mut().unwrap();
                 section.extend(identifiers(span));
             }
         }
         // An item of its own is named by inline code alone, not by a heading's words.
-        let all = spans.iter().flat_map(|span| identifiers(span)).collect();
+        let all = (spans.iter())
+            .flat_map(|(_, span)| identifiers(span))
+            .collect();
         Self {
             spans,
             all,
@@ -614,13 +672,20 @@ impl Description {
     }
 
     /// Whether the description names `item`: an item of its own by its name, a member as
-    /// `Owner::name` or by its name in a section that names its owner.
+    /// `Owner::name` or by its name in a section that names its owner, a variant's field between
+    /// the braces after its variant's name in such a section.
     fn names(&self, item: &Item) -> bool {
         let Some(owner) = &item.owner else {
             return self.all.contains(&item.name);
         };
+        if let Some(variant) = &item.variant {
+            return self.spans.iter().any(|(section, span)| {
+                self.sections[*section].contains(owner)
+                    && fields_shown(span, variant).any(|field| field == item.name)
+            });
+        }
         let path = format!("{owner}::{}", item.name);
-        let as_path = self.spans.iter().any(|span| {
+        let as_path = self.spans.iter().any(|(_, span)| {
             span.match_indices(&path).any(|(at, _)| {
                 let after = span[at + path.len()..].chars().next();
                 let before = span[..at].chars().next_back();
@@ -634,6 +699,17 @@ impl Description {
                 .iter()
                 .any(|section| section.contains(owner) && section.contains(&item.name))
     }
+}
+
+/// The identifiers between the braces that follow `variant` in `span`, as `Early { at, why }` shows
+/// two of `Early`; none where a longer name ends with it.
+fn fields_shown(span: &str, variant: &str) -> impl Iterator<Item = String> {
+    let opening = format!("{variant} {{");
+    let shown = span
+        .split_once(&opening)
+        .filter(|(before, _)| !before.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+    let fields = shown.and_then(|(_, after)| after.split('}').next());
+    identifiers(fields.unwrap_or_default())
 }
 
 fn identifiers(span: &str) -> impl Iterator<Item = String> + '_ {

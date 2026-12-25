@@ -35,22 +35,22 @@ impl TerminalStream {
 }
 
 /// Filters what a worker writes, a stream at a time, for its parent to pass on to the terminal.
-/// Text passes, and the CSI sequences that draw: colours and styles (`m`), whose values may be
-/// parted by colons too, cursor moves (`A` to `H`, `f`), erasing (`J`, `K`) and the private screen
-/// (`?1049h`, `?1049l`). Everything else a terminal acts on is dropped: OSC, which sets the
-/// clipboard and the title, DCS, APC, PM and SOS, the C1 controls, other modes, the queries a
-/// terminal answers into the program's input, and a sequence with more than 64 bytes between
-/// `ESC [` and its last one. A worker taken over can still show any text, and with the private
-/// screen's switches take the terminal back to its main screen: while a `PrivateScreen` of the
-/// program's own is up, pass a worker's writes on through
+/// Text passes, with tab, line feed, carriage return and backspace, and the CSI sequences that
+/// draw: colours and styles (`m`), whose values may be parted by colons too, cursor moves (`A` to
+/// `H`, `f`), erasing (`J`, `K`) and the private screen (`?1049h`, `?1049l`). Everything else a
+/// terminal acts on is dropped: OSC, which sets the clipboard and the title, DCS, APC, PM and SOS,
+/// the C1 controls, other modes, the queries a terminal answers into the program's input, and a
+/// sequence with more than 64 bytes between `ESC [` and its last one. A worker taken over can still
+/// show any text, and with the private screen's switches take the terminal back to its main screen:
+/// while a `PrivateScreen` of the program's own is up, pass a worker's writes on through
 /// [`TerminalFilter::without_private_screen`] alone. A sequence split between writes is judged
 /// whole. What passes is UTF-8 text and those sequences: the terminal is to read UTF-8. A write
-/// that did not reach the terminal whole may end inside a sequence or a character: the caller
-/// then writes nothing more of the worker's and gives the terminal back as
-/// [`TerminalFilter::left_up`] says. It keeps the few bytes of a sequence or a character it is in
-/// the middle of in its own arrays, wiped when it is dropped. What passes is gathered in a buffer
-/// of 256 bytes on the stack, handed on in pieces and wiped when the call returns or unwinds, not
-/// where the process aborts; a copy `hand_on` makes is the caller's. `Debug` shows nothing of them.
+/// that did not reach the terminal whole may end inside a sequence or a character: the caller then
+/// writes nothing more of the worker's and gives the terminal back as [`TerminalFilter::left_up`]
+/// says. It keeps the few bytes of a sequence or a character it is in the middle of in its own
+/// arrays, wiped when it is dropped. What passes is gathered in a buffer of 256 bytes on the stack,
+/// handed on in pieces and wiped when the call returns or unwinds, not where the process aborts; a
+/// copy `hand_on` makes is the caller's. `Debug` shows nothing of them.
 #[derive(Default)]
 pub struct TerminalFilter {
     states: [State; 2],
@@ -403,11 +403,18 @@ fn only_listed(output: &[u8]) -> bool {
 
 /// Filters `data` as a worker's writes, cut and sent to the two streams as its first byte says,
 /// and checks that what passes is only what may ([`only_listed`]), that it passes a new filter
-/// unchanged, that a screen given back is down, and that no switch of the private screen passes a
-/// filter without it. For the fuzz target `terminal_filter` and the test below.
+/// unchanged, that the screens told to be up are those the switches passed left up and that one
+/// given back is down, that as much passes where both streams reach one screen, and that no switch
+/// of the private screen passes a filter without it. For the fuzz target `terminal_filter` and the
+/// test below.
 #[cfg(any(test, fuzzing))]
 pub(crate) fn filter_any(data: &[u8]) {
     let passed = filter_all(data, TerminalFilter::new());
+    let one_screen = filter_all(data, TerminalFilter::one_screen());
+    assert!(
+        passed == one_screen,
+        "what passes turns on how many screens the streams reach"
+    );
     let kept = filter_all(data, TerminalFilter::without_private_screen());
     for (all, kept) in passed.into_iter().zip(kept) {
         let switch = |rest: &[u8]| rest.starts_with(b"\x1b[?1049");
@@ -432,8 +439,10 @@ pub(crate) fn filter_any(data: &[u8]) {
 
 #[cfg(any(test, fuzzing))]
 fn filter_all(data: &[u8], mut filter: TerminalFilter) -> [Vec<u8>; 2] {
-    let no_switches = filter.no_switches;
+    let (no_switches, one_screen) = (filter.no_switches, filter.one_screen);
     let mut passed = [Vec::new(), Vec::new()];
+    // The stream whose switch left each screen up, read from what passed alone.
+    let mut up: [Option<TerminalStream>; 2] = [None, None];
     let Some((&first, rest)) = data.split_first() else {
         return passed;
     };
@@ -443,10 +452,34 @@ fn filter_all(data: &[u8], mut filter: TerminalFilter) -> [Vec<u8>; 2] {
         } else {
             TerminalStream::Error
         };
-        filter.filter(stream, write, |piece| {
-            passed[stream.slot()].extend_from_slice(piece);
-        });
-        filter.delivered(stream, index % 3 != 0);
+        let mut handed_on = Vec::new();
+        filter.filter(stream, write, |piece| handed_on.extend_from_slice(piece));
+        let whole = index % 3 != 0;
+        filter.delivered(stream, whole);
+        let switches: Vec<bool> = (handed_on.windows(8))
+            .filter_map(|sequence| match sequence {
+                b"\x1b[?1049h" => Some(true),
+                b"\x1b[?1049l" => Some(false),
+                _ => None,
+            })
+            .collect();
+        let entered = switches.contains(&true).then_some(true);
+        let now = if whole {
+            switches.last().copied()
+        } else {
+            entered
+        };
+        if let Some(now) = now {
+            up[if one_screen { 0 } else { stream.slot() }] = now.then_some(stream);
+        }
+        let told: Vec<_> = (filter.left_up().iter())
+            .map(|(stream, _)| *stream)
+            .collect();
+        assert!(
+            told.iter().eq(up.iter().flatten()),
+            "the screens told to be up are not those left up"
+        );
+        passed[stream.slot()].extend_from_slice(&handed_on);
     }
     assert!(!no_switches || filter.left_up().is_empty());
     for (stream, _) in filter.left_up() {
@@ -499,8 +532,9 @@ mod tests {
         assert_eq!(shown(b"\x1b]a\x9cb\x1b\x1b\\ok"), b"ok");
     }
 
-    /// Random writes of sequences that pass and that do not, C1 controls and UTF-8: what passes
-    /// passes again, and nothing panics.
+    /// Random writes of sequences that pass and that do not, whole switches of the private screen
+    /// among them, C1 controls and UTF-8, through a filter of each form: what passes passes again,
+    /// the screens left up are told, and nothing panics.
     #[test]
     fn what_passes_the_filter_passes_it_again() {
         let mut state = 0x9FB2_1C65_1E98_DF25_u64;
@@ -515,13 +549,16 @@ mod tests {
         for _ in 0..5_000 {
             data.clear();
             let length = next() % 200;
-            data.extend((0..length).map(|_| {
+            for _ in 0..length {
                 let pick = next();
-                match pick % 4 {
-                    0 => pick.to_le_bytes()[1],
-                    _ => alphabet[usize::from(pick.to_le_bytes()[2]) % alphabet.len()],
+                let [_, any, listed, ..] = pick.to_le_bytes();
+                match pick % 32 {
+                    0 => data.extend_from_slice(b"\x1b[?1049h"),
+                    1 => data.extend_from_slice(b"\x1b[?1049l"),
+                    2..10 => data.push(any),
+                    _ => data.push(alphabet[usize::from(listed) % alphabet.len()]),
                 }
-            }));
+            }
             filter_any(&data);
         }
     }
