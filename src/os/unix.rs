@@ -55,7 +55,9 @@ pub(crate) use terminal::{
     restore_on_signal as restore_input_on_signal, terminal_size,
 };
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use test_support::{Drive, alone, has_pidfd_spawn, is_alone, stop_output_for_test};
+pub(crate) use test_support::{
+    Drive, alone, is_alone, no_pidfd, no_pidfd_by, stop_output_for_test,
+};
 #[cfg(test)]
 pub(crate) use test_support::{
     ErrorTo, LetThrough, WAIT_GATE, modes_refuse, pipe_at, pseudo_terminal, relay_turn,

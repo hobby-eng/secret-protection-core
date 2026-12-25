@@ -17,6 +17,9 @@
               check panics, as in a test harness"
 )]
 
+#[cfg(target_os = "linux")]
+#[path = "support/pidfd.rs"]
+mod pidfd;
 #[path = "support/run.rs"]
 mod support;
 use support::run;
@@ -1598,8 +1601,8 @@ fn exit_gate(worker: &mut Worker) -> (std::fs::File, String) {
     (writer, id)
 }
 
-/// Whether this process holds a pidfd of the worker `pid`, as it must wherever the C library, asked
-/// here by itself, starts a program with one.
+/// Whether this process holds a pidfd of the worker `pid`, as it must wherever another launch, made
+/// here apart from the crate's, gives one.
 #[cfg(target_os = "linux")]
 fn linux_pidfd(pid: &str) -> bool {
     let needle = format!("Pid:\t{pid}");
@@ -1610,11 +1613,14 @@ fn linux_pidfd(pid: &str) -> bool {
             std::fs::read_to_string(entry.path())
                 .is_ok_and(|info| info.lines().any(|line| line == needle))
         });
-    // SAFETY: dlsym reads the name, a C string, and only looks it up.
-    let given = !unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"pidfd_spawn".as_ptr()) }.is_null();
-    assert_eq!(held, given, "a pidfd of the worker");
-    if !given {
-        support::not_checked("a worker ended by force: the C library has no pidfd_spawn");
+    let lacking = pidfd::no_pidfd();
+    assert_eq!(
+        held,
+        lacking.is_none(),
+        "a pidfd of the worker: {lacking:?}"
+    );
+    if let Some(why) = lacking {
+        support::not_checked(&format!("a worker ended by force: {why}"));
     }
     held
 }

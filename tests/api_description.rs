@@ -131,7 +131,7 @@ fn the_module_table_links_every_source_file() {
     const LEFT_OUT: [&str; 2] = ["src/lib.rs", "src/os/unix/test_support.rs"];
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let text = text_of(&root.join("docs/TECHNICAL.md"));
-    let table = text.split_once("\n## Source modules\n").unwrap().1;
+    let table = module_table(&text);
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
     let missing: Vec<String> = files
@@ -145,6 +145,24 @@ fn the_module_table_links_every_source_file() {
         .filter(|path| !table.contains(&format!("](../{path})")))
         .collect();
     assert!(missing.is_empty(), "the table links none of {missing:?}");
+}
+
+/// The section of docs/TECHNICAL.md that holds the module table, up to the next one.
+fn module_table(text: &str) -> &str {
+    let from = text.split_once("\n## Source modules\n").unwrap().1;
+    from.split_once("\n## ").map_or(from, |(table, _)| table)
+}
+
+/// A link that stands only in a section after the module table is none of the table's.
+#[test]
+fn a_link_after_the_module_table_is_not_in_it() {
+    let link = "[compare](../src/compare.rs)";
+    let table = format!("| Comparing | {link} |\n");
+    let within = format!("# Guide\n\n## Source modules\n\n{table}\n### Notes\n\nMore.\n");
+    assert!(module_table(&within).contains(link));
+    assert!(module_table(&within).contains("More."));
+    let after = within.replace(&table, "") + "\n## What is planned\n\n" + link + "\n";
+    assert!(after.contains(link) && !module_table(&after).contains(link));
 }
 
 /// The reading of a source finds each kind of public item with its owner, and the description
@@ -318,6 +336,8 @@ fn a_field_is_looked_for_beside_its_own_variant() {
         "`Other`: `Late { at }`",
         "`Failed` and `Other::Late { at }`",
         "`Failed`: `Other::Late { at }`, as `Late { why }`",
+        "`Failed`: `Other:: Late { at }`",
+        "`Failed`: `Other :: Late { at }`",
         "`Failed`: `Late` is `{ at }`",
     ] {
         assert!(!Description::of(other).names(&field), "{other}");
@@ -325,6 +345,7 @@ fn a_field_is_looked_for_beside_its_own_variant() {
     // Its own enum before it is no other, also where another's variant comes first in the span.
     for own in [
         "`Failed::Late { at }`",
+        "`Failed :: Late { at }`",
         "`Failed`: `Other::Late { why } or Late { at }`",
     ] {
         assert!(Description::of(own).names(&field), "{own}");
@@ -340,10 +361,19 @@ fn a_member_named_by_another_types_path_is_not_the_owners() {
         "`Secret` or `Line::push`",
         "`Secret`: `Line::push(key)`",
         "`Secret`: `ClosedSecret::push`",
+        "`Secret`: `Line:: push(key)`",
+        "`Secret`: `Line ::push(key)`",
+        "`Secret`: `Line ::  push(key)`",
     ] {
         assert!(!Description::of(other).names(&push), "{other}");
     }
-    for own in ["`Secret`: `push`", "`Secret`: `Line::push`, `push(byte)`"] {
+    for own in [
+        "`Secret`: `push`",
+        "`Secret`: `Line::push`, `push(byte)`",
+        "`Secret`: `fn push(byte)`",
+        "`Secret:: push(byte)`",
+        "`Secret ::push(byte)`",
+    ] {
         assert!(Description::of(own).names(&push), "{own}");
     }
 }
@@ -770,10 +800,11 @@ impl Description {
 }
 
 /// Whether a name that comes after `before` in a span may be one of `owner`'s: it is no part of a
-/// longer name, and no other type's path leads to it.
+/// longer name, and no other type's path leads to it, also with spaces around its `::`, as Rust
+/// takes them.
 fn may_be_of(owner: &str, before: &str) -> bool {
-    match before.strip_suffix("::") {
-        Some(path) => path.rsplit(|c| !in_name(c)).next() == Some(owner),
+    match before.trim_end().strip_suffix("::") {
+        Some(path) => path.trim_end().rsplit(|c| !in_name(c)).next() == Some(owner),
         None => !before.ends_with(in_name),
     }
 }

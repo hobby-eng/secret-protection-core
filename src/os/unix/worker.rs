@@ -698,6 +698,29 @@ mod launch_tests {
         Ok(())
     }
 
+    /// The launch that the checks ask tells a C library without the call from a system that refuses
+    /// it: neither gives a pidfd to expect. One that fails for a missing program is no refusal.
+    #[test]
+    fn no_pidfd_is_expected_of_a_call_that_is_missing_or_refused() {
+        unsafe extern "C" fn answers<const ERROR: libc::c_int>(
+            _: *mut libc::c_int,
+            _: *const libc::c_char,
+            _: *const libc::posix_spawn_file_actions_t,
+            _: *const libc::posix_spawnattr_t,
+            _: *const *mut libc::c_char,
+            _: *const *mut libc::c_char,
+        ) -> libc::c_int {
+            ERROR
+        }
+        let missing = super::super::no_pidfd_by(None).unwrap();
+        assert!(missing.contains("no pidfd_spawn"), "{missing}");
+        let refused = super::super::no_pidfd_by(Some(answers::<{ libc::ENOSYS }>)).unwrap();
+        let error = io::Error::from_raw_os_error(libc::ENOSYS).to_string();
+        assert!(refused.contains(&error), "{refused}");
+        let no_program = super::super::no_pidfd_by(Some(answers::<{ libc::ENOENT }>));
+        assert_eq!(no_program, None);
+    }
+
     /// Whether the abandoned child was collected within `limit`: only the word of its waiter that
     /// it was, neither a wait that failed nor none that ended.
     fn collected(exited: &mpsc::Receiver<bool>, limit: std::time::Duration) -> Result<(), String> {
@@ -744,11 +767,12 @@ mod launch_tests {
             })?;
             drop(streams);
             let stable = matches!(child, Ok(Child::Descriptor(_)));
-            // The C library is asked itself; a private launch gives a number everywhere.
-            let asked = super::super::has_pidfd_spawn();
-            assert_eq!(stable, asked && !private, "private {private}");
-            if !asked && !private {
-                crate::os::not_checked("a child ended by its pidfd: no pidfd_spawn");
+            // Another launch is asked, apart from this one; a private one gives a number
+            // everywhere.
+            let lacking = super::super::no_pidfd();
+            assert_eq!(stable, lacking.is_none() && !private, "private {private}");
+            if let (Some(why), false) = (lacking, private) {
+                crate::os::not_checked(&format!("a child ended by its pidfd: {why}"));
             }
             let mut writer = Some(writer);
             if !stable {

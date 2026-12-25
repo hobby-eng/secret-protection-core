@@ -184,12 +184,11 @@ pub(crate) fn modes_refuse(what: &str) -> bool {
     !root
 }
 
-/// Whether the C library starts a program with a pidfd of it, asked of the library itself.
 #[cfg(target_os = "linux")]
-pub(crate) fn has_pidfd_spawn() -> bool {
-    // SAFETY: dlsym reads the name, a C string, and only looks it up.
-    !unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"pidfd_spawn".as_ptr()) }.is_null()
-}
+#[path = "../../../tests/support/pidfd.rs"]
+mod pidfd;
+#[cfg(target_os = "linux")]
+pub(crate) use pidfd::{no_pidfd, no_pidfd_by};
 
 /// A folder on a second volume, as a drive shows one.
 #[cfg(target_os = "linux")]
