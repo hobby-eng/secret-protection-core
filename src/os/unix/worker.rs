@@ -113,14 +113,14 @@ impl WorkerProcess {
         })
     }
 
-    /// The descriptors of the channels still open and of the process, where Linux gave one,
-    /// sorted.
+    /// The descriptors of the channels still open and those that stand for the process, where
+    /// Linux gave any, sorted.
     pub(crate) fn channels(&self) -> Vec<i32> {
         let mut held: Vec<i32> = [&self.to, &self.from]
             .into_iter()
             .flatten()
             .map(AsRawFd::as_raw_fd)
-            .chain(self.child.descriptor())
+            .chain(self.child.descriptors())
             .collect();
         held.sort_unstable();
         held
@@ -184,8 +184,9 @@ impl WorkerProcess {
         Ok(())
     }
 
-    /// Closes the channels and waits up to `grace` for exit. A stable kernel handle permits a
-    /// termination request and a second wait as long. The waiter still owns a child that survives.
+    /// Closes the channels and waits up to `grace` for exit. Where a stable kernel handle stands
+    /// for the worker, the waiter is then asked to end it, and the wait goes on as long again, but
+    /// not where the waiter may not either. The waiter still owns a child that survives.
     pub(crate) fn finish(&mut self, grace: std::time::Duration) -> bool {
         self.close();
         let exited = self
@@ -194,7 +195,7 @@ impl WorkerProcess {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match exited.recv_timeout(grace) {
             Ok(ended) => ended,
-            Err(mpsc::RecvTimeoutError::Timeout) if self.child.terminate() => {
+            Err(mpsc::RecvTimeoutError::Timeout) if self.child.order_end() => {
                 exited.recv_timeout(grace) == Ok(true)
             }
             Err(_) => false,
@@ -322,7 +323,8 @@ fn variable(name: &str, value: &[u8]) -> io::Result<CString> {
 
 /// Hands the launched child to the start waiting on `ready`, which takes it only while it still
 /// waits; a start that gave up at its deadline no longer owns it, so it is ended here where a
-/// stable handle allows, else when it finds its channels closed. Then waits for it, for `done`.
+/// stable handle allows, else when it finds its channels closed. Then waits for it, for `done`,
+/// which hears `false` at once where the parent asked for its end and the system refused that.
 fn deliver(
     child: io::Result<Child>,
     ready: &mpsc::SyncSender<io::Result<Child>>,
@@ -335,15 +337,16 @@ fn deliver(
             #[cfg(target_os = "linux")]
             let mut child = child;
             #[cfg(target_os = "linux")]
-            if let Child::Descriptor(fd) = &mut child
-                && fd.as_raw_fd() <= 2
+            if let Child::Descriptor(handle) = &mut child
+                && let Some(handle) = std::sync::Arc::get_mut(handle)
+                && handle.process.as_raw_fd() <= 2
             {
-                match copy_above_streams(fd) {
-                    Ok(copy) => *fd = std::sync::Arc::new(copy),
+                match copy_above_streams(&handle.process) {
+                    Ok(copy) => handle.process = copy,
                     Err(error) => {
                         let _ = ready.send(Err(error));
                         child.terminate();
-                        let _ = done.send(child.wait());
+                        let _ = done.send(child.wait(|| ()));
                         return;
                     }
                 }
@@ -351,11 +354,14 @@ fn deliver(
             if ready.send(Ok(child.clone())).is_err() {
                 child.terminate();
             }
-            let ended = child.wait();
+            let ended = child.wait(|| {
+                let _ = done.try_send(false);
+            });
             // Let go first, so that the parent's end closes the last descriptor of the process.
             #[cfg(target_os = "linux")]
             drop(child);
-            let _ = done.send(ended);
+            // Nobody reads it once the parent has heard that the worker stays.
+            let _ = done.try_send(ended);
         }
         Err(error) => {
             let _ = ready.send(Err(error));
@@ -677,7 +683,8 @@ mod launch_tests {
         })??;
         assert!(matches!(child, Child::Number(_)));
         assert!(!child.terminate());
-        assert!(child.wait());
+        assert!(!child.order_end());
+        assert!(child.wait(|| ()));
         // SAFETY: the original remains owned by the parent and was created without CLOEXEC.
         let flags = unsafe { libc::fcntl(original.as_raw_fd(), libc::F_GETFD) };
         assert!(flags >= 0 && flags & libc::FD_CLOEXEC == 0);

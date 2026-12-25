@@ -2,6 +2,7 @@
 use std::io;
 #[cfg(target_os = "linux")]
 use std::{
+    fs::File,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     sync::Arc,
 };
@@ -10,13 +11,39 @@ use std::{
 pub(super) enum Child {
     /// On systems with a pidfd, both waiting and signalling use the descriptor.
     #[cfg(target_os = "linux")]
-    Descriptor(Arc<OwnedFd>),
+    Descriptor(Arc<Handle>),
     /// POSIX wait ownership belongs to this library. Never signal this number.
     #[cfg_attr(
         any(target_os = "android", target_os = "ios"),
         allow(dead_code, reason = "mobile systems never spawn workers")
     )]
     Number(libc::pid_t),
+}
+
+/// What Linux gives to end a worker by.
+#[cfg(target_os = "linux")]
+pub(super) struct Handle {
+    /// The pidfd of its process.
+    pub(super) process: OwnedFd,
+    /// An event counter: whoever adds to it has the thread that waits for the worker end it. The
+    /// program's own thread cannot once the program isolated itself, as a signal scope and a filter
+    /// refuse it every other process. The waiting thread was started before and stays outside
+    /// both, unless `Options::all_threads` took it in.
+    order: File,
+}
+
+#[cfg(target_os = "linux")]
+impl Handle {
+    fn order() -> io::Result<File> {
+        // SAFETY: eventfd takes a number and flags and returns a new descriptor or -1.
+        let counter = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
+        if counter < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the descriptor just made, which nothing else holds.
+        let counter = unsafe { OwnedFd::from_raw_fd(counter) };
+        Ok(File::from(super::above_streams(counter)?))
+    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -47,6 +74,7 @@ pub(super) fn launch(
             return Err(super::worker::late());
         }
         if !symbol.is_null() {
+            let order = Handle::order()?;
             // SAFETY: the named symbol has this ABI; all spawn inputs are initialized,
             // NUL-terminated where applicable, and remain live throughout the call.
             let start: PidfdSpawn = unsafe { std::mem::transmute(symbol) };
@@ -64,9 +92,8 @@ pub(super) fn launch(
             };
             if result == 0 {
                 // SAFETY: on success pidfd_spawn transferred one open pidfd to the caller.
-                return Ok(Child::Descriptor(Arc::new(unsafe {
-                    OwnedFd::from_raw_fd(fd)
-                })));
+                let process = unsafe { OwnedFd::from_raw_fd(fd) };
+                return Ok(Child::Descriptor(Arc::new(Handle { process, order })));
             }
             // Some kernels or container policies do not implement clone3. Ordinary spawning
             // can still support cooperative shutdown without a numeric termination request.
@@ -98,25 +125,37 @@ pub(super) fn launch(
 }
 
 impl Child {
-    /// The descriptor that stands for the process, where there is one.
-    pub(super) fn descriptor(&self) -> Option<i32> {
+    /// The descriptors that stand for the process, none where only its number is known.
+    pub(super) fn descriptors(&self) -> Vec<i32> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Descriptor(fd) => Some(fd.as_raw_fd()),
-            Self::Number(_) => None,
+            Self::Descriptor(handle) => {
+                vec![handle.process.as_raw_fd(), handle.order.as_raw_fd()]
+            }
+            Self::Number(_) => Vec::new(),
         }
+    }
+
+    /// Has the thread in [`Child::wait`] end the worker, from whatever thread. Whether it could be
+    /// asked: only a stable handle carries the order.
+    pub(super) fn order_end(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Self::Descriptor(handle) = self {
+            return io::Write::write_all(&mut &handle.order, &1_u64.to_ne_bytes()).is_ok();
+        }
+        false
     }
 
     /// Whether the worker was sent SIGKILL, or had already ended (ESRCH), which the wait that
     /// follows reports: only a stable handle can tell.
     pub(super) fn terminate(&self) -> bool {
         #[cfg(target_os = "linux")]
-        if let Self::Descriptor(fd) = self {
+        if let Self::Descriptor(handle) = self {
             // SAFETY: the live fd is this worker's kernel identity, independent of PID reuse.
             let sent = unsafe {
                 libc::syscall(
                     libc::SYS_pidfd_send_signal,
-                    fd.as_raw_fd(),
+                    handle.process.as_raw_fd(),
                     libc::SIGKILL,
                     std::ptr::null::<libc::siginfo_t>(),
                     0u32,
@@ -127,25 +166,40 @@ impl Child {
         false
     }
 
-    pub(super) fn wait(&self) -> bool {
+    /// Waits until the worker has ended and collects it, and returns whether it did. It ends the
+    /// worker at the order of another thread ([`Child::order_end`]) and calls `refused` where the
+    /// system keeps this thread from that too.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(unused_variables, reason = "without a handle nothing orders the end")
+    )]
+    pub(super) fn wait(&self, refused: impl Fn()) -> bool {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Descriptor(fd) => {
+            Self::Descriptor(handle) => {
                 // Poll is independent of SIGCHLD disposition and works after external reaping.
-                let mut watch = libc::pollfd {
-                    fd: fd.as_raw_fd(),
+                let watched = |fd| libc::pollfd {
+                    fd,
                     events: libc::POLLIN,
                     revents: 0,
                 };
+                let mut watch = [handle.process.as_raw_fd(), handle.order.as_raw_fd()].map(watched);
                 loop {
-                    // SAFETY: the single entry is live, mutable, and holds the owned fd.
-                    if unsafe { libc::poll(&raw mut watch, 1, -1) } > 0 {
-                        if watch.revents & (libc::POLLIN | libc::POLLHUP) == 0 {
+                    // SAFETY: both entries are live, mutable, and hold owned descriptors.
+                    if unsafe { libc::poll(watch.as_mut_ptr(), 2, -1) } > 0 {
+                        let [process, order] = &mut watch;
+                        if process.revents & (libc::POLLIN | libc::POLLHUP) != 0 {
+                            break;
+                        }
+                        if process.revents != 0 {
                             return false;
                         }
-                        break;
-                    }
-                    if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                        // One order is enough: poll leaves an entry below zero alone.
+                        order.fd = -1;
+                        if !self.terminate() {
+                            refused();
+                        }
+                    } else if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
                         return false;
                     }
                 }
@@ -155,7 +209,7 @@ impl Child {
                     let result = unsafe {
                         libc::waitid(
                             libc::P_PIDFD,
-                            fd.as_raw_fd() as libc::id_t,
+                            handle.process.as_raw_fd() as libc::id_t,
                             status.as_mut_ptr(),
                             libc::WEXITED,
                         )
@@ -213,8 +267,9 @@ mod tests {
         }
         process.wait().unwrap();
         // SAFETY: the descriptor was just opened, and nothing else owns it.
-        let fd = unsafe { OwnedFd::from_raw_fd(libc::c_int::try_from(pidfd).unwrap()) };
-        assert!(Child::Descriptor(Arc::new(fd)).terminate());
+        let process = unsafe { OwnedFd::from_raw_fd(libc::c_int::try_from(pidfd).unwrap()) };
+        let order = Handle::order().unwrap();
+        assert!(Child::Descriptor(Arc::new(Handle { process, order })).terminate());
     }
 
     /// The launch reads the deadline again after looking up pidfd_spawn, which may wait on the

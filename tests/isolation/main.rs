@@ -220,6 +220,7 @@ fn run_filter_role(role: &str) -> bool {
         "one-thread-only" => linux::threads_role(false),
         "foreign-sibling" => linux::foreign_sibling_role(),
         "repeated" => linux::repeated_role(),
+        "asked-again" => linux::asked_again_role(),
         "forked-threads" => linux::forked_threads_role(),
         "policed" => linux::policed_role(),
         "undumpable-refused" => linux::undumpable_refused_role(),
@@ -280,6 +281,10 @@ fn linux_role_checks() {
     run(
         "repeated calls with all_threads add no filter and keep the whole process",
         || linux::role_ends_well("repeated"),
+    );
+    run(
+        "a call made once the program has threads says what the first one said",
+        || linux::role_ends_well("asked-again"),
     );
     run(
         "a child of fork does not take its parent's record of a filter on every thread",

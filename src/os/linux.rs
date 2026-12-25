@@ -400,8 +400,17 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
     #[cfg(target_os = "linux")]
     let undumpable = !dumpable();
     #[cfg(target_os = "linux")]
-    let empty_network = whole_process && undumpable && enter_own_namespaces() && network_empty();
+    let own_namespaces = if whole_process && undumpable {
+        enter_own_namespaces()
+    } else {
+        OWN_NAMESPACES.load(Ordering::Relaxed)
+    };
+    #[cfg(target_os = "linux")]
+    let empty_network = own_namespaces && network_empty();
     let speculation = limit_speculation();
+    if whole_process && speculation == Outcome::Confirmed {
+        SPECULATION_LIMITED.store(true, Ordering::Relaxed);
+    }
     let memory = lock_memory(options.lock_all);
     let wanted = (u32::from(options.file_locks) * seccomp::FILE_LOCKS)
         | (u32::from(options.sendmsg) * seccomp::SENDMSG)
@@ -457,7 +466,11 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
         held.is_some() && writing_refused(),
         filter_wide && (!folders_held || layer_wide),
     );
-    found.set(P::SpeculationLimited, speculation, whole_process);
+    found.set(
+        P::SpeculationLimited,
+        speculation,
+        whole_process || SPECULATION_LIMITED.load(Ordering::Relaxed),
+    );
     found.set(
         P::NoNewPrograms,
         probed(filter, programs_refused()),
@@ -1012,6 +1025,15 @@ impl Drop for Entering {
     }
 }
 
+/// Whether [`enter_own_namespaces`] made the namespaces. The process had one thread then, so every
+/// thread started since is in them too: a later call reads it however many there are.
+#[cfg(target_os = "linux")]
+static OWN_NAMESPACES: AtomicBool = AtomicBool::new(false);
+
+/// Whether a call found the speculation limited while the process had one thread: each thread
+/// started since has the limits from that one, and none of them can lift them.
+static SPECULATION_LIMITED: AtomicBool = AtomicBool::new(false);
+
 /// Moves the process into its own empty network namespace and its own IPC namespace, inside a new
 /// user namespace (needed without root), all in one call: a system such as Ubuntu takes the
 /// capabilities of an unprivileged process once it is inside, so a second call would be refused.
@@ -1019,15 +1041,14 @@ impl Drop for Entering {
 /// exist now, from this call or an earlier one.
 #[cfg(target_os = "linux")]
 fn enter_own_namespaces() -> bool {
-    static MADE: AtomicBool = AtomicBool::new(false);
     // Where the program started, read before it leaves for a namespace of its own.
     started_in_first_user_namespace();
     // SAFETY: unshare takes flags only and touches no memory of this process.
     if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWIPC) } == 0
     {
-        MADE.store(true, Ordering::Relaxed);
+        OWN_NAMESPACES.store(true, Ordering::Relaxed);
     }
-    MADE.load(Ordering::Relaxed)
+    OWN_NAMESPACES.load(Ordering::Relaxed)
 }
 
 /// Whether the network namespace holds only the loopback interface and no IPv4 route. The kernel

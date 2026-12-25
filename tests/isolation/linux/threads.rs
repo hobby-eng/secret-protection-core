@@ -67,8 +67,10 @@ pub(crate) fn threads_role(sync: bool) {
         isolation.whole_process, reaches,
         "Landlock ABI {abi}: {isolation:?}"
     );
-    // The namespaces need one thread whatever the option.
+    // The namespaces need one thread whatever the option, and a limit on speculation reaches the
+    // threads started after it alone.
     assert!(!isolation.empty_network);
+    assert_eq!(reach(Protection::SpeculationLimited), Some(Reach::Thread));
     drop(ask);
     sibling.join().unwrap();
     // Below ABI 8 the check above shows only that the call says so.
@@ -164,6 +166,35 @@ pub(crate) fn repeated_role() {
     drop(_park);
     sibling.join().unwrap();
     say_where_no_thread_is_reached("the whole process kept by a repeated call");
+}
+
+/// The `asked-again` role: a program isolates itself while it has one thread, starts others and
+/// asks again before it takes a secret. Every thread has what the first one had, so the second
+/// report says what the first did, how far each protection reaches included.
+pub(crate) fn asked_again_role() {
+    use secret_protection_core::{Options, Protection};
+    let first = Isolation::enter_with(Options::new());
+    let (park, parked) = std::sync::mpsc::channel::<()>();
+    let sibling = std::thread::spawn(move || {
+        let _ = parked.recv();
+    });
+    let again = Isolation::enter_with(Options::new());
+    for (first, again) in first.measures().into_iter().zip(again.measures()) {
+        assert_eq!(
+            (first.protection, first.outcome, first.reach, first.evidence),
+            (again.protection, again.outcome, again.reach, again.evidence),
+        );
+    }
+    if first.empty_network {
+        let required = [Protection::EmptyNetwork, Protection::NoNewSockets];
+        assert!(again.require_process_wide(&required).is_ok());
+    } else {
+        crate::support::not_checked(
+            "the empty network asked again: this system gives the process none of its own",
+        );
+    }
+    drop(park);
+    sibling.join().unwrap();
 }
 
 /// How many seccomp filters the calling thread holds.

@@ -364,7 +364,23 @@ fn main() {
             any(target_arch = "x86_64", target_arch = "aarch64"),
             target_endian = "little"
         ))]
-        Ok("unsignalling") => return linux::unsignalling(),
+        Ok("unsignalling") => return linux::unsignalling(Options::new()),
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_endian = "little"
+        ))]
+        Ok("unsignalling-by-filter") => {
+            return linux::unsignalling(Options::new().signals_to_self_only());
+        }
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_endian = "little"
+        ))]
+        Ok("unsignalling-everywhere") => {
+            return linux::unsignalling(Options::new().signals_to_self_only().all_threads());
+        }
         #[cfg(all(
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -681,8 +697,12 @@ fn main() {
             || linux::role("without-setsid"),
         );
         run(
-            "a program that may not signal others leaves a stubborn worker behind, in time",
-            || linux::role("unsignalling"),
+            "a program that may not signal others ends a stubborn worker, or says so in time",
+            || {
+                linux::role("unsignalling");
+                linux::role("unsignalling-by-filter");
+                linux::role("unsignalling-everywhere");
+            },
         );
         run(
             "without /dev/null a worker that serves no more still ends its streams",

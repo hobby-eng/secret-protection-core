@@ -291,7 +291,10 @@ pub fn suspend_requested() -> bool {
 }
 
 /// Stops the program's whole job, as Ctrl+Z would by default, so that the shell takes the
-/// terminal back, and returns once it is continued, SIGTSTP doing again what it did. One stop
+/// terminal back, and returns once it is continued, SIGTSTP doing again what it did. A program that
+/// isolated itself stops alone: Linux from 6.12 ([`crate::Protection::SignalsWithinLayer`]) and
+/// macOS's sandbox then keep its signal from the other programs of the job, such as those of a
+/// pipeline, which go on; the shell sees the job stopped once they have ended. One stop
 /// answers every request that came before it, however many; one that comes once the program goes on
 /// is a new one. Calls from other threads, and installs, wait their turn meanwhile, as each sets
 /// what SIGTSTP does for the whole process. A program that another thread starts just as the call

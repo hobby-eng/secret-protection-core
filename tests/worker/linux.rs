@@ -14,17 +14,49 @@ pub(super) fn a_failed_call_ends_the_worker_before_it_is_dropped() {
     );
 }
 
-/// The `unsignalling` role: a program that isolated itself so that it signals only itself
-/// cannot kill a worker it started before. Ending the worker still returns in time, and
-/// says that the worker is left behind.
-pub(super) fn unsignalling() {
-    use secret_protection_core::Isolation;
+/// The `unsignalling` roles: a program that isolated itself after it started a worker, by which
+/// its own thread can signal the worker no more. The one that waits for the worker was there
+/// before, and still ends a worker that does not end by itself. Where `Options::all_threads` took
+/// that thread in too, ending the worker returns in time, without the wait after a signal that
+/// nobody sent, and says that the worker is left behind.
+pub(super) fn unsignalling(options: Options) {
+    use secret_protection_core::{Isolation, Protection};
+    const GRACE: Duration = Duration::from_secs(3);
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
+    worker.set_end_grace(GRACE);
     let (gate, id) = exit_gate(&mut worker);
+    let can_force = linux_pidfd(&id);
     let path = format!("/proc/{id}");
-    let isolation = Isolation::enter_with(Options::new().signals_to_self_only());
-    assert!(isolation.signals_to_self_only, "{isolation:?}");
-    assert!(!worker.end(), "worker should still be running");
+    let isolation = Isolation::enter_with(options);
+    // SAFETY: kill with signal 0 only asks whether a signal could be sent.
+    let own = unsafe { libc::kill(id.parse().unwrap(), 0) } == 0;
+    let scoped = [
+        Protection::SignalsWithinLayer,
+        Protection::SignalsToSelfOnly,
+    ]
+    .map(|protection| isolation.outcome(protection));
+    assert_eq!(
+        own,
+        !scoped.contains(&secret_protection_core::Outcome::Confirmed),
+        "{isolation:?}"
+    );
+    if own {
+        support::not_checked("a worker ended by another thread: this kernel has no signal scope");
+    }
+    let start = std::time::Instant::now();
+    let ended = worker.end();
+    let took = start.elapsed();
+    assert_eq!(
+        ended,
+        can_force && (own || !isolation.whole_process),
+        "{isolation:?}"
+    );
+    assert!(took >= GRACE, "a worker ended before its grace: {took:?}");
+    if ended {
+        assert!(!std::path::Path::new(&path).exists(), "not collected");
+    } else {
+        assert!(took < GRACE * 2, "{took:?}");
+    }
     drop(gate);
     within(Duration::from_secs(20), move || {
         while std::path::Path::new(&path).exists() {

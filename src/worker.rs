@@ -225,7 +225,9 @@ impl Worker {
     /// the program is in the first user namespace: else any process of the user could take the
     /// worker (docs/API.md, "When a worker cannot be started safely"). On macOS start it before
     /// other threads start programs: one started in the moment in which the worker's pipes are made
-    /// inherits them, and could read what the two send each other.
+    /// inherits them, and could read what the two send each other. On Unix a thread of this library
+    /// waits for the worker in this program from then on: on Linux an isolation that the program
+    /// enters after the start needs [`Options::all_threads`] to reach the whole process.
     pub fn start(options: Options, required: &[Protection]) -> Result<Self, WorkerError> {
         Self::starting(options, required, false, None)
     }
@@ -240,7 +242,7 @@ impl Worker {
     /// runs.
     /// A worker launched by then is given up: its channels close, and where a stable handle exists
     /// (Windows, and Linux with a pidfd) it is terminated; elsewhere it ends when it next touches
-    /// its channels. The call returns after that shutdown, which waits up to
+    /// its channels. The start returns after that shutdown, which waits up to
     /// [`Worker::LEAST_END_GRACE`], and after a termination as long again (see [`Worker::end`]).
     /// A deadline too far ahead for the clock to hold, such as `Duration::MAX`, waits without one.
     pub fn start_within(
@@ -343,11 +345,12 @@ impl Worker {
 
     /// The numbers under which [`crate::open_channels`] lists what this process holds of the
     /// worker, sorted: the two ends of its channel, and what stands for its process where the
-    /// system gave something, a handle on Windows always, a descriptor on Linux where glibc 2.39 or
-    /// later could start the worker with one. They are for [`crate::OpenChannels::only`], on
-    /// Windows [`crate::OpenChannels::only_since`], also while a call waits for the worker. Once
-    /// the worker was given up ([`Worker::given_up`]) its channel is closed, and the process's is
-    /// left until this value is dropped.
+    /// system gave something, a handle on Windows always, on Linux, where glibc 2.39 or later could
+    /// start the worker with one, a descriptor of its process and the event counter by which its
+    /// end is ordered. They are for [`crate::OpenChannels::only`], on Windows
+    /// [`crate::OpenChannels::only_since`], also while a call waits for the worker. Once the worker
+    /// was given up ([`Worker::given_up`]) its channel is closed, and what stands for the process
+    /// is left until this value is dropped.
     pub fn channels(&self) -> Vec<i32> {
         self.process.channels()
     }
@@ -368,9 +371,10 @@ impl Worker {
     /// within `deadline`, an answer that arrives past it included, and later calls fail with
     /// `BrokenPipe`.
     /// When the deadline passes, the worker is given up: its channels close, and where a stable
-    /// handle exists (Windows, and Linux with a pidfd) it is terminated; elsewhere it ends when it
-    /// next touches its channels. The call returns after that shutdown, which waits up to the end
-    /// grace, one second by default, and after a termination as long again (see [`Worker::end`]).
+    /// handle exists (Windows, and Linux with a pidfd) and the program may still use it (see
+    /// [`Worker::end`]) it is terminated; elsewhere it ends when it next touches its channels. The
+    /// call returns after that shutdown, which waits up to the end grace, one second by default,
+    /// and after a termination as long again.
     /// A deadline too far ahead for the clock to hold, such as `Duration::MAX`, waits without one.
     pub fn call_within(
         &mut self,
@@ -389,7 +393,8 @@ impl Worker {
     /// call, even before its first byte goes out, gives the worker up, as a deadline does: its
     /// channels close and later calls fail with `BrokenPipe`. On Unix it then ends by itself,
     /// wiping what it holds, or is terminated after the end grace where a stable handle exists
-    /// (Linux with a pidfd), and the call returns after that shutdown, up to twice the end grace;
+    /// (Linux with a pidfd) and the program may still use it (see [`Worker::end`]), and the call
+    /// returns after that shutdown, up to twice the end grace;
     /// on Windows, where nothing else stops a pipe call that waits on it, the worker is terminated
     /// at once, without the grace, and wipes nothing. The answer is [`CallEnd::Answered`] where the
     /// call had read it whole when the cancel was seen; on Windows the first of the two to be
@@ -502,10 +507,13 @@ impl Worker {
     /// deadline or was cancelled ([`Worker::given_up`]) that shutdown is over: `end` returns what
     /// it found, without another wait, `false` even where the worker has ended since. Otherwise it
     /// closes the transport and waits up to the end grace for exit, one second unless
-    /// [`Worker::set_end_grace`] raised it. Windows and Linux with a spawn-time pidfd can request
-    /// termination, then wait as long again. On macOS and Linux without a pidfd, a worker still
-    /// running at the deadline yields false. A dedicated Unix waiter collects the worker when it
-    /// exits. On the POSIX fallback let this library own the child's wait status.
+    /// [`Worker::set_end_grace`] raised it. Windows and Linux with a spawn-time pidfd then
+    /// terminate the worker and wait as long again. On Linux the library's thread that waits for
+    /// the worker does so, which may still signal it when the program isolated itself after the
+    /// start and signals nothing outside it any more; an isolation with [`Options::all_threads`] takes that
+    /// thread in too. There, on macOS and on Linux without a pidfd, a worker still running at the
+    /// deadline yields false. The waiting thread collects the worker when it exits. On the POSIX
+    /// fallback let this library own the child's wait status.
     pub fn end(mut self) -> bool {
         self.finish()
     }
