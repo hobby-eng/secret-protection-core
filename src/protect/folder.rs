@@ -52,7 +52,7 @@ impl WritableFolder {
     /// user's. A file system that keeps no Unix modes (FAT, exFAT, NTFS, many network mounts)
     /// gives it the mount's: [`WritableFolder::is_private`] says which. Isolation checks the path
     /// as given, so a relative one stops leading to it after a change of directory; a final `/`
-    /// or `/.` is not kept.
+    /// or `/.`, a doubled `/` and a `/.` inside it are not kept.
     pub fn create(path: impl AsRef<Path>) -> io::Result<Self> {
         // Without a final `/` or `/.`, after which a check of the path would follow a link there.
         let path: PathBuf = path.as_ref().components().collect();
@@ -136,10 +136,10 @@ impl WritableFolder {
 
     /// Whether its path still leads to the folder held and it is empty, as isolation requires of
     /// each folder before it grants it: ask it of each where [`super::Protection::FolderWrites`]
-    /// was refused. Where all are, it was the process: isolated before, or with no Landlock layer
-    /// or sandbox; or on macOS a folder's path that the sandbox profile cannot hold: one with a
-    /// quotation mark or a backslash, not in UTF-8, or that the system does not give
-    /// (docs/API.md). An answer of this moment.
+    /// was refused. Where all are, it was the process: isolated before, or on macOS with no
+    /// sandbox, on Linux with no Landlock layer or filter of this crate; or on macOS a folder's
+    /// path that the sandbox profile cannot hold: one with a quotation mark or a backslash, not in
+    /// UTF-8, or that the system does not give (docs/API.md). An answer of this moment.
     pub fn still_new(&self) -> bool {
         self.at_its_path().unwrap_or(false) && empty(&self.descriptor).unwrap_or(false)
     }
@@ -455,12 +455,13 @@ fn empty(_descriptor: &OwnedFd) -> io::Result<bool> {
 mod tests {
     use super::*;
 
-    /// A final `/.` is no part of the path kept, which a check follows by name.
+    /// A final `/.` is no part of the path kept, which a check follows by name, nor is what names
+    /// nothing inside it.
     #[test]
     fn a_folder_keeps_its_path_without_a_final_separator() {
         let place = crate::fixture_root("folder-test");
         let made = place.join("made");
-        let folder = WritableFolder::create(format!("{}/.", made.display())).unwrap();
+        let folder = WritableFolder::create(format!("{}//./made/.", place.display())).unwrap();
         assert_eq!(folder.path().as_os_str(), made.as_os_str());
         assert!(folder.still_new());
         // The folder moved away and a link to it put at its path: the path leads to it no more.

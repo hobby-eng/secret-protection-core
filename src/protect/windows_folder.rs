@@ -30,7 +30,7 @@ impl WritableFolder {
         })
     }
 
-    /// The path it was made at.
+    /// The path it was made at, as it was given.
     pub fn path(&self) -> &Path {
         self.folder.path()
     }

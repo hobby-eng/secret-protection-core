@@ -356,7 +356,8 @@ pub struct WorkArea {
 }
 
 impl WorkArea {
-    /// A work area of `bytes` bytes, at least one, or `None` when the system refuses the pages.
+    /// A work area of `bytes` bytes, at least one, or `None` when the system refuses the pages, and
+    /// in strict work also where they lack a guarantee it asks.
     pub fn new(bytes: usize) -> Option<Self> {
         let pages = Pages::work_area(bytes.max(1))?;
         admit(&pages).ok()?;
@@ -533,9 +534,9 @@ pub struct Isolation {
     pub low_integrity: bool,
     /// This call granted the folders `enter_with_folders` was given: new files and folders can
     /// be made, written, renamed and removed beneath them, on Linux also linked, and no file
-    /// changes anywhere else (Linux with Landlock, and macOS); on Windows the process is low and
-    /// each folder is still the private, empty one made, while other low-labelled places stay
-    /// writable.
+    /// changes anywhere else (Linux with Landlock and this crate's filter, and macOS); on Windows
+    /// the process is low and each folder is still the private, empty one made, while other
+    /// low-labelled places stay writable.
     pub folder_writes: bool,
     /// The process may use no more memory for its data than [`Options::limit_memory`] set, as it
     /// read back (Linux and Windows).

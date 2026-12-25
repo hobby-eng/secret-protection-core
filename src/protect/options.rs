@@ -77,7 +77,8 @@ impl Options {
 
     /// Linux and Android: signals go only to this process itself, by a filter rule that names its
     /// process number. It is for a process that forks no more: a child made by `fork` afterwards
-    /// inherits the rule with its parent's number, and reports the protection as missing.
+    /// inherits the rule with its parent's number, and reports the protection as missing until it
+    /// isolates itself with this option again; both rules then hold, and it can signal no process.
     ///
     /// The rule also refuses the `fcntl` owner commands and setting `O_ASYNC`, so signal-driven
     /// I/O fails, even to the process itself, and so does setting other flags with `F_SETFL` on a

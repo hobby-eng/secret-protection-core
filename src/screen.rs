@@ -358,10 +358,10 @@ pub fn terminal_size() -> Option<(u16, u16)> {
 }
 
 /// Whether the terminal on standard error carries out control sequences, such as colours, cursor
-/// moves and a private screen's switch: on Unix a terminal whose `TERM` is set and not `dumb`; on
-/// Windows a console that reads back as carrying them out once asked to, which it then keeps
-/// doing, after the program has ended too: [`ControlSequences`], asked instead of this, puts the
-/// mode back. A program that cannot redraw a typed line without them can show it otherwise.
+/// moves and a private screen's switch: on Unix a terminal whose `TERM` is set, not empty and not
+/// `dumb`; on Windows a console that reads back as carrying them out once asked to, which it then
+/// keeps doing, after the program has ended too: [`ControlSequences`], asked instead of this, puts
+/// the mode back. A program that cannot redraw a typed line without them can show it otherwise.
 pub fn terminal_acts_on_sequences() -> bool {
     #[cfg(unix)]
     let acts = acts_on(
@@ -437,7 +437,7 @@ fn finish_cleanup(deadline: Instant) -> bool {
 /// asked, the answer read back, and the mode it had put back by [`ControlSequences::restore`], the
 /// drop, [`restore_terminal_before_exit`], or the panic hook of a build that aborts; an abort
 /// without a panic leaves the mode, as Windows runs no handler for it. On Unix nothing is switched:
-/// a terminal whose `TERM` is set and not `dumb` carries them out.
+/// a terminal whose `TERM` is set, not empty and not `dumb` carries them out.
 pub struct ControlSequences {
     #[cfg(unix)]
     acts: [bool; 2],
@@ -1038,7 +1038,7 @@ mod tests {
 mod sequences {
     use std::ffi::OsStr;
 
-    /// Only a terminal whose `TERM` is set and not `dumb` carries out control sequences.
+    /// Only a terminal whose `TERM` is set, not empty and not `dumb` carries out control sequences.
     #[test]
     fn only_a_terminal_with_a_term_other_than_dumb_acts_on_sequences() {
         assert!(super::acts_on(true, Some(OsStr::new("xterm-256color"))));

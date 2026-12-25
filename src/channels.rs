@@ -75,14 +75,16 @@ impl OpenChannels {
     /// still receive a descriptor after the check. What this crate holds for the program counts
     /// too: `PrivateScreen::channel`, `StandardInput::channel`, `WritableFolder::channel`,
     /// [`crate::ReservedFile::channel`], [`crate::Worker::channels`] and
-    /// [`crate::KeepAwake::channel`] tell its numbers. Nothing tells those of the terminal's copy
-    /// that a `TerminalState`, a `HiddenEcho`, a `HiddenInput` or, on Windows, a `ControlSequences`
-    /// holds while it lives, nor on macOS and iOS those of the pipe that [`crate::on_stop_signal`]
-    /// keeps: check while none of them lives and before that call, or take them before the
-    /// inventory that [`OpenChannels::only_since`] starts from. Nor does anything tell those of a
-    /// save that left something, its private folder and on Unix the folder it saved into and a file
-    /// staged beside the name: they stay open until [`crate::remove_left`] has removed what was
-    /// left, on Unix to the end of the program where that lies on a drive taken out.
+    /// [`crate::KeepAwake::channel`] tell its numbers, and on Unix `PrivateScreen::prepare` returns
+    /// that of the descriptor it keeps. Nothing tells the one a worker holds while it serves, on
+    /// Unix `/dev/null` or an ended pipe, on Windows its pipe, those of the terminal's copy that a
+    /// `TerminalState`, a `HiddenEcho`, a `HiddenInput` or, on Windows, a `ControlSequences` holds
+    /// while it lives, nor on macOS and iOS those of the pipe that [`crate::on_stop_signal`] keeps:
+    /// check while none of them lives and before that call, or take them before the inventory that
+    /// [`OpenChannels::only_since`] starts from. Nor does anything tell those of a save that left
+    /// something, its private folder and on Unix the folder it saved into and a file staged beside
+    /// the name: they stay open until [`crate::remove_left`] has removed what was left, on Unix to
+    /// the end of the program where that lies on a drive taken out.
     ///
     /// Windows opens some handles in each process and shares some memory with it by itself, which
     /// this refuses: [`OpenChannels::only_since`] leaves them out.
@@ -190,7 +192,8 @@ pub enum InheritedError {
     NoTable,
     /// These were open, sorted, when the table was read back after the closing.
     StillOpen(Vec<i32>),
-    /// The state of these could not be read: open or not is unknown.
+    /// The state of these could not be read: open or not is unknown. On Unix, where the listing
+    /// before the closing already failed so, nothing was closed.
     Unreadable(Vec<i32>),
 }
 

@@ -60,8 +60,9 @@ impl HiddenInput {
     }
 
     /// [`HiddenInput::open`], dropping at most `reading`'s [`crate::Reading::dropped`] bytes of the
-    /// keys waiting when it opens and when it is put back, on Unix; a drain that would drop more
-    /// refuses the opening, and the restore. Its stack is the program's to clear.
+    /// keys waiting when it opens and when it is put back, on Unix. Where more wait, the opening is
+    /// refused; the restore puts the settings back all the same, leaves the rest to the next reader
+    /// and returns an error. Its stack is the program's to clear.
     pub fn open_with(ctrl_c: CtrlC, reading: crate::Reading) -> io::Result<Self> {
         crate::screen::restore_on_abort();
         if crate::screen::sealed() {

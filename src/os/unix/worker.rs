@@ -382,10 +382,10 @@ pub(super) fn late() -> io::Error {
 }
 
 /// This program's terminal, opened anew by its name for reading and writing, as the standard error
-/// of a worker on the terminal; not as a controlling terminal (`O_NOCTTY`). The first standard
-/// stream that is a terminal is copied and checked, and only that terminal is opened, by its own
-/// name or, as the controlling terminal, through `/dev/tty`: refused where neither opens it. None
-/// when no standard stream is a terminal.
+/// of a worker on the terminal; not as a controlling terminal (`O_NOCTTY`). The first of standard
+/// input, standard error and standard output that is a terminal is copied and checked, and only
+/// that terminal is opened, by its own name or, as the controlling terminal, through `/dev/tty`:
+/// refused where neither opens it. None when no standard stream is a terminal.
 fn own_terminal() -> io::Result<Option<OwnedFd>> {
     for stream in [libc::STDIN_FILENO, libc::STDERR_FILENO, libc::STDOUT_FILENO] {
         // SAFETY: F_DUPFD_CLOEXEC takes a descriptor and a number and makes a new descriptor.

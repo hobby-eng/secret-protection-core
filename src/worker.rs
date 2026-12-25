@@ -253,9 +253,10 @@ impl Worker {
         Self::starting(options, required, false, due(deadline))
     }
 
-    /// Starts a Linux or macOS worker whose standard error is this program's terminal, opened for
-    /// reading and writing, so that the application can read input there without routing it
-    /// through the parent; `/dev/null` when no standard stream is a terminal. The worker has no
+    /// Starts a Linux or macOS worker whose standard error is this program's terminal, the first of
+    /// standard input, standard error and standard output that is one, opened for reading and
+    /// writing, so that the application can read input there without routing it through the
+    /// parent; `/dev/null` when none of them is a terminal. The worker has no
     /// controlling terminal, so it cannot type into the shell (TIOCSTI) and `/dev/tty` does not
     /// open. There `read_hidden_line` reads with the echo off; as the worker has no job control,
     /// the program must stay the foreground job and leave the terminal alone while it reads. On
@@ -511,9 +512,10 @@ impl Worker {
     /// terminate the worker and wait as long again. On Linux the library's thread that waits for
     /// the worker does so, which may still signal it when the program isolated itself after the
     /// start and signals nothing outside it any more; an isolation with [`Options::all_threads`] takes that
-    /// thread in too. There, on macOS and on Linux without a pidfd, a worker still running at the
-    /// deadline yields false. The waiting thread collects the worker when it exits. On the POSIX
-    /// fallback let this library own the child's wait status.
+    /// thread in too, from Linux 7.0, and on a kernel without Landlock where it also has
+    /// [`Options::signals_to_self_only`]. There, on macOS and on Linux without a pidfd, a worker
+    /// still running at the deadline yields false. The waiting thread collects the worker when it
+    /// exits. On the POSIX fallback let this library own the child's wait status.
     pub fn end(mut self) -> bool {
         self.finish()
     }

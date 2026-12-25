@@ -8,9 +8,9 @@
 )]
 
 /// Zeroes the general-purpose, vector, mask and x87 registers that the C calling convention lets
-/// a call change, those the processor has, but AArch64's x18, which stays. Those a callee must
-/// keep hold its caller's values again when the work returns, so only a caller's own secret can
-/// be there. A no-op on other architectures and under Miri.
+/// a call change, those the processor has, but AArch64's x18 and APX's r16 to r31, which stay.
+/// Those a callee must keep hold its caller's values again when the work returns, so only a
+/// caller's own secret can be there. A no-op on other architectures and under Miri.
 #[inline(always)]
 pub(crate) fn clear_registers() {
     #[cfg(all(target_arch = "x86_64", not(miri)))]
