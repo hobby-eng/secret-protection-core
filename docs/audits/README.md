@@ -85,6 +85,7 @@ Reports keep the paths of the day they were written: an `AUD-NNN-<date>.md` repo
 | [AUD-077](0.5.0.md#aud-077) | [0.5.0](0.5.0.md) | 2026-12-23 | `bd235ba` | FAIL | All 22 verified after the fixes |
 | [AUD-078](0.5.0.md#aud-078) | [0.5.0](0.5.0.md) | 2026-12-24 | `22375f4` | FAIL | All 10 verified after the fixes |
 | [KIMI-AUD-079](0.5.0.md#aud-079) | [0.5.0](0.5.0.md) | 2026-12-24 | `22375f4` | FAIL | One verified after the fix |
-| [AUD-080](0.5.0.md#aud-080) | [0.5.0](0.5.0.md) | 2026-12-24 | `6ac66b6` | FAIL | 9 open: 1 Medium, 8 Low |
+| [AUD-080](0.5.0.md#aud-080) | [0.5.0](0.5.0.md) | 2026-12-24 | `6ac66b6` | FAIL | 6 verified after the fixes; 3 fixed, waiting for a run on Windows |
+| [AUD-081](0.5.0.md#aud-081) | [0.5.0](0.5.0.md) | 2026-12-24 | `6ac66b6` with the repairs after AUD-080 | FAIL | 13 verified after the fixes; 2 fixed, waiting for a run on Windows |
 
 Each record's register gives finding IDs, fix commits and verification; the 0.1.0 and 0.2.0 records also list corrections to older reports. The [native CI run of 0.1.1](https://github.com/hobby-eng/secret-protection-core/actions/runs/43745920704) covered Linux x86-64, Linux ARM64, macOS and Windows. The [native CI run of 0.2.0](https://github.com/hobby-eng/secret-protection-core/actions/runs/45691047894) covered them at `ccec213`, after the fixes of what the first native runs found: [Native verification of 0.2.0](0.2.0.md#native-verification-of-020). The [native CI run of 0.5.0](https://github.com/hobby-eng/secret-protection-core/actions/runs/50167303177) covered every runner of the matrix at `c22b902`, after the fixes of what the first native runs found: [Native verification of 0.5.0](0.5.0.md#native-verification-of-050).
