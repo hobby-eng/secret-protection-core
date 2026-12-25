@@ -286,30 +286,35 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
+          # By the disk, not by its folder: an attempt can take the volume from the folder and leave
+          # the disk attached, as the system's own services may still look at it.
           cat > "$RUNNER_TEMP/goes" <<'E'
           #!/bin/sh
           sync
-          exec hdiutil detach -force "$RUNNER_TEMP/open"
+          for try in 1 2 3 4 5 6 7 8 9 10; do
+            hdiutil detach -force "$(cat "$RUNNER_TEMP/disk")" && exit 0
+            sleep 3
+          done
+          exit 1
           E
           cat > "$RUNNER_TEMP/returns" <<'E'
           #!/bin/sh
-          exec hdiutil attach -mountpoint "$RUNNER_TEMP/open" "$RUNNER_TEMP/open.dmg"
+          set -e
+          hdiutil attach -mountpoint "$RUNNER_TEMP/open" "$RUNNER_TEMP/open.dmg" > "$RUNNER_TEMP/attached"
+          cat "$RUNNER_TEMP/attached"
+          # The first line names the whole disk.
+          awk 'NR == 1 { print $1 }' "$RUNNER_TEMP/attached" > "$RUNNER_TEMP/disk"
+          grep -q "^/dev/disk" "$RUNNER_TEMP/disk"
           E
           chmod +x "$RUNNER_TEMP/goes" "$RUNNER_TEMP/returns"
           for system in "MS-DOS FAT32" ExFAT; do
             hdiutil create -size 64m -fs "$system" -volname OPENVOL "$RUNNER_TEMP/open.dmg"
-            hdiutil attach -mountpoint "$RUNNER_TEMP/open" "$RUNNER_TEMP/open.dmg"
+            "$RUNNER_TEMP/returns"
             SECRET_PROTECTION_CORE_OPEN_VOLUME="$RUNNER_TEMP/open" \
               SECRET_PROTECTION_CORE_DRIVE_GOES="$RUNNER_TEMP/goes" \
               SECRET_PROTECTION_CORE_DRIVE_RETURNS="$RUNNER_TEMP/returns" \
               cargo test --locked --test open_volume --test drive_taken_out -- --ignored --nocapture
-            # The system's own services may still look at a volume just written to.
-            tries=0
-            until hdiutil detach "$RUNNER_TEMP/open"; do
-              tries=$((tries + 1))
-              [ "$tries" -lt 10 ]
-              sleep 3
-            done
+            "$RUNNER_TEMP/goes"
             rm "$RUNNER_TEMP/open.dmg"
           done
       - name: Save on FAT32 and exFAT volumes (Windows)
