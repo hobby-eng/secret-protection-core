@@ -1035,8 +1035,8 @@ mod clearing {
                 .for_each(|word| *word = black_box(inside(mark)));
             rows
         }
-        /// Has the system save every register on this thread's stack, as any signal does on Unix
-        /// and any exception on Windows.
+        /// Has the system save every register on this thread's stack, as any signal with a
+        /// handler does on Unix, and any exception on Windows.
         #[cfg(any(
             all(target_arch = "x86", unix),
             target_arch = "x86_64",
@@ -1044,17 +1044,8 @@ mod clearing {
         ))]
         fn save_registers() {
             #[cfg(unix)]
-            {
-                extern "C" fn nothing(_: libc::c_int) {}
-                let nothing = nothing as extern "C" fn(libc::c_int);
-                // SAFETY: a handler that does nothing, for a signal that nothing else here uses,
-                // sent to this thread alone; the action before it comes back.
-                unsafe {
-                    let before = libc::signal(libc::SIGWINCH, nothing as libc::sighandler_t);
-                    assert_eq!(libc::raise(libc::SIGWINCH), 0);
-                    libc::signal(libc::SIGWINCH, before);
-                }
-            }
+            // SAFETY: a signal that nothing else here uses, for this thread alone.
+            assert_eq!(unsafe { libc::raise(libc::SIGWINCH) }, 0);
             #[cfg(windows)]
             {
                 use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, RtlCaptureContext};
@@ -1098,7 +1089,8 @@ mod clearing {
             let word = returned(mark);
             kept.iter().flatten().all(|&kept| !kept == word)
         }
-        /// Moves `rows`, then loads their first word into a vector register that a call may change.
+        /// Moves `rows`, then loads their first word into a vector register that a call may change:
+        /// on AArch64 one that no copy of memory uses, as moving what this returns may be one.
         #[cfg(any(
             all(target_arch = "x86", unix),
             target_arch = "x86_64",
@@ -1114,7 +1106,7 @@ mod clearing {
                 std::arch::asm!("movsd xmm5, [{}]", in(reg) from, out("xmm5") _,
                     options(nostack, readonly));
                 #[cfg(target_arch = "aarch64")]
-                std::arch::asm!("ldr d5, [{}]", in(reg) from, out("v5") _,
+                std::arch::asm!("ldr d29, [{}]", in(reg) from, out("v29") _,
                     options(nostack, readonly));
             }
             kept
@@ -1162,9 +1154,23 @@ mod clearing {
                 assert!(kept.len() == 4 && all_of(&kept, MARK));
             }
         }
+        #[cfg(unix)]
+        extern "C" fn nothing(_: libc::c_int) {}
+        // Before the checks, as the call itself uses registers.
+        #[cfg(unix)]
+        // SAFETY: a handler that does nothing, for a signal that nothing else here uses.
+        let before = unsafe {
+            let nothing = nothing as extern "C" fn(libc::c_int);
+            libc::signal(libc::SIGWINCH, nothing as libc::sighandler_t)
+        };
         check::<4>();
         check::<32>();
         check::<128>();
+        #[cfg(unix)]
+        // SAFETY: the action that the call above found.
+        unsafe {
+            libc::signal(libc::SIGWINCH, before)
+        };
     }
 
     /// Whether the cleared window below this frame holds the word whose complement is given:
