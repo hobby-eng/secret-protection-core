@@ -1569,10 +1569,10 @@ mod linux {
 mod tests {
     use super::*;
 
-    /// Every Mac encrypts its swap, so macOS names no area; a Windows page file is named by its
-    /// file, which ends in `.sys`. Linux and Android read `/proc/swaps`, which Android's SELinux
-    /// refuses to apps and to the shell: where this process cannot open it, the answer is
-    /// `Unreadable`.
+    /// Every Mac encrypts its swap, so macOS names no area; a Windows page file is one that
+    /// Windows's own tool shows in the registry. Linux and Android read `/proc/swaps`, which
+    /// Android's SELinux refuses to apps and to the shell: where this process cannot open it, the
+    /// answer is `Unreadable`.
     #[test]
     fn swap_is_read_where_the_system_says_what_it_is() {
         let (found, state) = (unencrypted_swap(), swap_state());
@@ -1598,12 +1598,44 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert_eq!(found, Ok(Vec::new()));
         }
-        if cfg!(windows) {
-            for path in found.unwrap() {
-                let name = path.to_string_lossy().to_lowercase();
-                assert!(name.ends_with(".sys"), "{name}");
+        #[cfg(windows)]
+        for path in found.unwrap() {
+            let (name, shown) = (path.to_string_lossy(), shown_page_files());
+            // The tool writes in the console's code page, which may lack other letters.
+            if name.is_ascii() {
+                assert!(shows_whole(&shown, &name), "{name}: {shown}");
+            } else {
+                crate::os::not_checked("a page file with other letters than ASCII in its name");
             }
         }
+    }
+
+    /// Whether `shown` by `reg query` holds `name` whole, up to the end of its line or the `\0`
+    /// that the tool puts between two; where no files are listed as in use, up to the sizes that
+    /// follow a configured one.
+    #[cfg(windows)]
+    fn shows_whole(shown: &str, name: &str) -> bool {
+        let sized = !shown.contains("ExistingPageFiles");
+        !name.is_empty()
+            && shown.match_indices(name).any(|(at, _)| {
+                let line = shown[at + name.len()..].lines().next().unwrap_or_default();
+                let rest = line.split(r"\0").next().unwrap_or_default();
+                let sizes = |rest: &str| {
+                    let mut words = rest.split_ascii_whitespace();
+                    words.all(|word| word.bytes().all(|byte| byte.is_ascii_digit()))
+                };
+                rest.is_empty() || sized && rest.starts_with(' ') && sizes(rest)
+            })
+    }
+
+    /// What `reg query` shows of the key that names the page files.
+    #[cfg(windows)]
+    fn shown_page_files() -> String {
+        let key = r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
+        let mut reg = std::process::Command::new("reg");
+        let output = reg.args(["query", key]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
     /// macOS names its swap files only where it reports swap there and unencrypted; no swap at
