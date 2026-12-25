@@ -492,7 +492,8 @@ pub struct Isolation {
     /// Windows checks its side-channel mitigation policy.
     pub speculation_limited: bool,
     /// Whether the requested isolation has process scope. Full isolation on Linux
-    /// needs one thread at entry or a filter and any layer covering all threads. Android
+    /// needs one thread at this entry or an earlier one, or a filter and any layer covering all
+    /// threads. Android
     /// cannot establish process scope for full isolation.
     /// Window isolation reports only the scope of its subset. Check each measure's reach.
     pub whole_process: bool,
@@ -803,6 +804,31 @@ impl Findings {
             (false, false) => Outcome::NotRequested,
         };
         self.set(protection, outcome, process_wide);
+    }
+
+    /// Keeps in `alone` what a call made while the process had one thread found for every thread
+    /// (`one_thread`), as [`Outcome::to_bits`] gives it. A later call that finds a protection as
+    /// little in effect as that one did finds it so for the whole process: the threads started
+    /// since are as that thread was, and one whose own policy changes the answer finds another.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn compare(
+        &mut self,
+        alone: &[std::sync::atomic::AtomicU8; Protection::COUNT],
+        one_thread: bool,
+    ) {
+        use std::sync::atomic::Ordering;
+        for (index, before) in alone.iter().enumerate() {
+            let found = self.outcomes[index];
+            if one_thread {
+                let wide = self.process_wide[index];
+                before.store(
+                    if wide { found.to_bits() } else { u8::MAX },
+                    Ordering::Relaxed,
+                );
+            } else if found != Outcome::Confirmed {
+                self.process_wide[index] |= before.load(Ordering::Relaxed) == found.to_bits();
+            }
+        }
     }
 
     /// The answer, whose fields are true exactly for the confirmed protections.

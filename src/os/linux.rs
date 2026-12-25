@@ -408,9 +408,6 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
     #[cfg(target_os = "linux")]
     let empty_network = own_namespaces && network_empty();
     let speculation = limit_speculation();
-    if whole_process && speculation == Outcome::Confirmed {
-        SPECULATION_LIMITED.store(true, Ordering::Relaxed);
-    }
     let memory = lock_memory(options.lock_all);
     let wanted = (u32::from(options.file_locks) * seccomp::FILE_LOCKS)
         | (u32::from(options.sendmsg) * seccomp::SENDMSG)
@@ -438,6 +435,9 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
         }
     };
     let held = restricted.held;
+    if whole_process || held.is_some() {
+        UNFILTERED.store(held.is_none(), Ordering::Relaxed);
+    }
     // How far the per-thread restrictions reach: the filter, and the layer where there is one.
     let filter_wide = whole_process || restricted.filter_synced;
     let layer_wide = whole_process || restricted.layer_synced;
@@ -469,16 +469,19 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
     found.set(
         P::SpeculationLimited,
         speculation,
-        whole_process || SPECULATION_LIMITED.load(Ordering::Relaxed),
+        whole_process
+            || speculation.to_bits()
+                == ALONE[P::SpeculationLimited.index()].load(Ordering::Relaxed),
     );
     found.set(
         P::NoNewPrograms,
         probed(filter, programs_refused()),
         filter_wide,
     );
+    let unfiltered = held.is_none() && UNFILTERED.load(Ordering::Relaxed);
     found.check(
         P::WholeProcess,
-        filter_wide && (!layered || layer_wide),
+        (filter_wide || unfiltered) && (!layered || layer_wide),
         true,
     );
     let rule = |bit: u32| held.is_some_and(|rules| rules & bit != 0);
@@ -519,6 +522,7 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
         restricted.granted && rule(seccomp::FOLDERS),
         filter_wide && layer_wide,
     );
+    found.compare(&ALONE, whole_process);
     found.finish()
 }
 
@@ -1030,9 +1034,15 @@ impl Drop for Entering {
 #[cfg(target_os = "linux")]
 static OWN_NAMESPACES: AtomicBool = AtomicBool::new(false);
 
-/// Whether a call found the speculation limited while the process had one thread: each thread
-/// started since has the limits from that one, and none of them can lift them.
-static SPECULATION_LIMITED: AtomicBool = AtomicBool::new(false);
+/// Whether the last call made while the process had one thread left it without a filter of this
+/// crate's, as on a processor it writes none for: every thread is alike in that until one gets it.
+static UNFILTERED: AtomicBool = AtomicBool::new(false);
+
+/// What the last call made while the process had one thread found, as [`Findings::compare`] keeps
+/// it; [`u8::MAX`] before one. Each thread started since has its limits on speculation from that
+/// one, and none of them can lift a limit: a later call that finds them confirmed as well finds
+/// them so for the whole process.
+static ALONE: [AtomicU8; Protection::COUNT] = [const { AtomicU8::new(u8::MAX) }; Protection::COUNT];
 
 /// Moves the process into its own empty network namespace and its own IPC namespace, inside a new
 /// user namespace (needed without root), all in one call: a system such as Ubuntu takes the

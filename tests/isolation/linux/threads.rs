@@ -170,10 +170,21 @@ pub(crate) fn repeated_role() {
 
 /// The `asked-again` role: a program isolates itself while it has one thread, starts others and
 /// asks again before it takes a secret. Every thread has what the first one had, so the second
-/// report says what the first did, how far each protection reaches included.
-pub(crate) fn asked_again_role() {
+/// report says what the first did, how far each protection reaches included, also of one that is
+/// not confirmed, as in the other `asked-again` roles.
+///
+/// `lacking` is the protection this system does not give, with what the report says of it.
+pub(crate) fn asked_again_role(
+    lacking: Option<(
+        secret_protection_core::Protection,
+        secret_protection_core::Outcome,
+    )>,
+) {
     use secret_protection_core::{Options, Protection};
     let first = Isolation::enter_with(Options::new());
+    if let Some((protection, outcome)) = lacking {
+        assert_eq!(first.outcome(protection), outcome, "{first:?}");
+    }
     let (park, parked) = std::sync::mpsc::channel::<()>();
     let sibling = std::thread::spawn(move || {
         let _ = parked.recv();
@@ -186,7 +197,8 @@ pub(crate) fn asked_again_role() {
         );
     }
     if first.empty_network {
-        let required = [Protection::EmptyNetwork, Protection::NoNewSockets];
+        let mut required = vec![Protection::EmptyNetwork, Protection::NoNewSockets];
+        required.retain(|&required| lacking.is_none_or(|(lacking, _)| lacking != required));
         assert!(again.require_process_wide(&required).is_ok());
     } else {
         crate::support::not_checked(

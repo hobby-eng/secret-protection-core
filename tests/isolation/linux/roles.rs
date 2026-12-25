@@ -619,6 +619,44 @@ pub(crate) fn speculation_role(readable: bool) {
     );
 }
 
+/// The other `asked-again` roles: `asked_again_role` where the kernel does not say how speculation
+/// stands, as on processors without the control, where it has no Landlock, and where it takes no
+/// filter of this crate's, as on processors that the crate writes none for.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_endian = "little"
+))]
+pub(crate) fn asked_again_lacking_role(role: &str) {
+    use secret_protection_core::{Options, Outcome, Protection as P, Reach};
+    let (lacking, outcome) = match role {
+        "asked-again-unspeculated" => {
+            // PR_GET_SPECULATION_CTRL.
+            install_a_filter_answering(libc::SYS_prctl, Some(52), libc::ENODEV);
+            (P::SpeculationLimited, Outcome::Unknown)
+        }
+        "asked-again-unlayered" => {
+            install_a_filter_answering(libc::SYS_landlock_create_ruleset, None, libc::ENOSYS);
+            (P::SignalsWithinLayer, Outcome::Refused)
+        }
+        _ => {
+            install_a_filter_refusing_filters();
+            (P::NoNewSockets, Outcome::Refused)
+        }
+    };
+    super::asked_again_role(Some((lacking, outcome)));
+    if role == "asked-again-unfiltered" {
+        // A policy of one thread's own is not taken for the process's.
+        let own = std::thread::spawn(|| {
+            install_a_filter_answering(libc::SYS_execve, None, libc::EACCES);
+            Isolation::enter_with(Options::new()).measures()
+        });
+        let own = own.join().unwrap();
+        let programs = own.iter().find(|own| own.protection == P::NoNewPrograms);
+        let found = programs.map(|programs| (programs.outcome, programs.reach));
+        assert_eq!(found, Some((Outcome::Unknown, Reach::Thread)));
+    }
+}
+
 /// Installs a filter that answers `call` with `error`, whatever its first argument or only
 /// for `first`, and allows every other call.
 #[cfg(all(
@@ -652,8 +690,8 @@ fn install_a_filter_answering(call: libc::c_long, first: Option<u32>, error: i32
         len: program.len() as u16,
         filter: program.as_mut_ptr(),
     };
-    // SAFETY: prctl takes integers and, for the filter, a pointer to instructions that live
-    // for the call; the kernel copies them.
+    // SAFETY: prctl takes integers, and seccomp a pointer to instructions that live for the call;
+    // the kernel copies them.
     unsafe {
         assert_eq!(
             libc::prctl(
@@ -665,13 +703,13 @@ fn install_a_filter_answering(call: libc::c_long, first: Option<u32>, error: i32
             ),
             0
         );
+        // Not by prctl, which a role may have had refused.
         assert_eq!(
-            libc::prctl(
-                libc::PR_SET_SECCOMP,
-                libc::SECCOMP_MODE_FILTER as libc::c_ulong,
-                &raw const filter,
-                0 as libc::c_ulong,
-                0 as libc::c_ulong
+            libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                0u32,
+                &raw const filter
             ),
             0
         );
