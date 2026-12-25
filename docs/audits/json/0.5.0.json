@@ -77381,6 +77381,13 @@
           "fixCommit": "83e9149e5518f1e89da5d6c2e57407f46eca6430",
           "verificationCommit": null,
           "evidence": "What a call finds while the program has one thread is remembered for each protection, not only that the limits on speculation hold (`Findings::compare` in src/protect.rs). A later call that finds one as little in effect says so for the whole process, and so it does of a program that no filter of this crate's went into. The role `asked-again` with a kernel that does not tell the limits, with one that has no Landlock and with one that takes no filter (`asked-again-unspeculated`, `asked-again-unlayered` and `asked-again-unfiltered`). Each fails on the code before. In the last one a thread with a policy of its own finds that it reaches this thread alone."
+        },
+        {
+          "id": "AUD-082-SEC003",
+          "status": "fixed",
+          "fixCommit": "a805cdae2cc395511a4176ad4a8070ffaa790b50",
+          "verificationCommit": null,
+          "evidence": "The handler of the signal that saves the registers is installed before the check, as installing it changes the registers itself with glibc 2.39. With that glibc the check failed in 10 of 10 runs before and in none of 80 after, and it still fails with the clearing taken out."
         }
       ],
       "observations": [],
@@ -82587,10 +82594,11 @@
       },
       "fixCommits": [
         "11c1934c486566d7f40947662cc8a2b5ab6733c9",
-        "bbad63e2b4a6da815b7a70e2a7d580fc5a70c20e"
+        "bbad63e2b4a6da815b7a70e2a7d580fc5a70c20e",
+        "a805cdae2cc395511a4176ad4a8070ffaa790b50"
       ],
       "verificationCommit": null,
-      "evidence": "Found at src/protect/vec.rs:81-92; docs/API.md:160. Fixed in `11c1934`: `SecretVec::from_vec` copies the values from the vector straight into its pages (`Typed::append` in src/os/typed.rs), none of them by way of the stack. Shown by: `values_moved_into_pages_of_their_own_leave_no_copy_on_the_stack`, with a control that finds the copy of a value moved by itself, in the debug and the release profile. It fails on the code before in both. The audit's probe finds no copy of values of 8 to 1024 bytes. Again in `bbad63e`, after [run 51807797863](https://github.com/hobby-eng/secret-protection-core/actions/runs/51807797863): `Typed::append` in src/os/typed.rs zeroes, on x86 and AArch64, the registers that carried the values, as a later call or a signal would save them on the stack. Shown by: The check now has the system save every register on the stack after the move, by a signal or on Windows by `RtlCaptureContext`, and looks again. On Linux x86-64 it fails without the clearing, at the smallest size, and a control with a word left in a register on purpose shows that the reading finds one there. It also compares the moved words in a frame of their own: before, the check itself kept one in a register from one size to the next, and on Windows found that one."
+      "evidence": "Found at src/protect/vec.rs:81-92; docs/API.md:160. Fixed in `11c1934`: `SecretVec::from_vec` copies the values from the vector straight into its pages (`Typed::append` in src/os/typed.rs), none of them by way of the stack. Shown by: `values_moved_into_pages_of_their_own_leave_no_copy_on_the_stack`, with a control that finds the copy of a value moved by itself, in the debug and the release profile. It fails on the code before in both. The audit's probe finds no copy of values of 8 to 1024 bytes. Again in `bbad63e`, after [run 51807797863](https://github.com/hobby-eng/secret-protection-core/actions/runs/51807797863): `Typed::append` in src/os/typed.rs zeroes, on x86 and AArch64, the registers that carried the values, as a later call or a signal would save them on the stack. Shown by: The check now has the system save every register on the stack after the move, by a signal or on Windows by `RtlCaptureContext`, and looks again. On Linux x86-64 it fails without the clearing, at the smallest size, and a control with a word left in a register on purpose shows that the reading finds one there. It also compares the moved words in a frame of their own: before, the check itself kept one in a register from one size to the next, and on Windows found that one. The check again in `a805cda`, after [run 51815310978](https://github.com/hobby-eng/secret-protection-core/actions/runs/51815310978): The handler of the signal that saves the registers is installed before the check, as installing it changes the registers itself with glibc 2.39. With that glibc the check failed in 10 of 10 runs before and in none of 80 after, and it still fails with the clearing taken out."
     },
     {
       "id": "AUD-082-FUN001",
