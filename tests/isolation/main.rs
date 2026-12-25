@@ -61,6 +61,10 @@ fn main() {
     if run_filter_role(role.as_deref().unwrap_or_default()) {
         return;
     }
+    #[cfg(windows)]
+    if run_windows_role(role.as_deref().unwrap_or_default()) {
+        return;
+    }
     match role.as_deref() {
         Ok("isolated") => isolated(),
         #[cfg(any(
@@ -83,38 +87,6 @@ fn main() {
         Ok("window") => window::window_role(),
         #[cfg(any(windows, target_os = "macos"))]
         Ok("capture") => capture::capture_role(),
-        #[cfg(windows)]
-        Ok("impersonating-sibling") => windows::an_impersonating_sibling_keeps_its_own_integrity(),
-        #[cfg(windows)]
-        Ok("limited-windows") => windows::limited_role(),
-        #[cfg(windows)]
-        Ok("census") => windows::census_role(),
-        #[cfg(windows)]
-        Ok("late-handles") => windows::late_handles_role(),
-        #[cfg(windows)]
-        Ok(role) if windows::FOLDER_ROLES.iter().any(|&(name, _)| name == role) => {
-            windows::folder_role(windows::FOLDER_ROLES.contains(&(role, true)));
-        }
-        #[cfg(windows)]
-        Ok("inherited-windows") => windows::inherited_windows_role(),
-        #[cfg(windows)]
-        Ok("limited-later-windows") => windows::limited_later_role(),
-        #[cfg(windows)]
-        Ok("wide-limited-windows") => windows::wide_limited_role(),
-        #[cfg(windows)]
-        Ok("session-end") => windows::session_end_role(),
-        #[cfg(windows)]
-        Ok("console-keys") => console::console_keys_role(),
-        #[cfg(windows)]
-        Ok("console-modes") => console::console_modes_role(),
-        #[cfg(windows)]
-        Ok("console-whole") => console::console_whole_role(),
-        #[cfg(windows)]
-        Ok("console-stop") => console::console_stop_role(),
-        #[cfg(windows)]
-        Ok("console-closing") => console::console_closing_role(),
-        #[cfg(windows)]
-        Ok("console-unlockable") => console::console_unlockable_role(),
         #[cfg(any(unix, windows))]
         Ok(role) if whole_input::ROLES.contains(&role) => whole_input::role(role),
         #[cfg(unix)]
@@ -198,6 +170,33 @@ fn main() {
         }
         _ => checks(),
     }
+}
+
+/// Dispatches the roles of Windows alone.
+#[cfg(windows)]
+fn run_windows_role(role: &str) -> bool {
+    match role {
+        "impersonating-sibling" => windows::an_impersonating_sibling_keeps_its_own_integrity(),
+        "limited-windows" => windows::limited_role(),
+        "census" => windows::census_role(),
+        "late-handles" => windows::late_handles_role(),
+        _ if windows::FOLDER_ROLES.iter().any(|&(name, _)| name == role) => {
+            windows::folder_role(windows::FOLDER_ROLES.contains(&(role, true)));
+        }
+        _ if windows::POLICY_ROLES.contains(&role) => windows::policies_role(role),
+        "inherited-windows" => windows::inherited_windows_role(),
+        "limited-later-windows" => windows::limited_later_role(),
+        "wide-limited-windows" => windows::wide_limited_role(),
+        "session-end" => windows::session_end_role(),
+        "console-keys" => console::console_keys_role(),
+        "console-modes" => console::console_modes_role(),
+        "console-whole" => console::console_whole_role(),
+        "console-stop" => console::console_stop_role(),
+        "console-closing" => console::console_closing_role(),
+        "console-unlockable" => console::console_unlockable_role(),
+        _ => return false,
+    }
+    true
 }
 
 /// Dispatches the Linux roles that require the generated seccomp filter.
@@ -392,6 +391,11 @@ fn roles_of_0_5_0() {
     run(
         "a folder is granted as it was made, takes a new file, and not once it holds something",
         windows::folders_are_granted_only_as_they_were_made,
+    );
+    #[cfg(windows)]
+    run(
+        "no executable page and no DLL but Microsoft's where a program asks for that",
+        windows::only_signed_code_runs_where_asked,
     );
     #[cfg(windows)]
     run(

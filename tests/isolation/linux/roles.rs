@@ -399,6 +399,15 @@ pub(crate) fn undumpable_refused_role() {
 ))]
 pub(crate) fn own_pids_role() {
     use secret_protection_core::{Options, Outcome, Protection};
+    // The namespaces it started in are read and kept here, as before an isolation enters its own:
+    // the user namespace entered below is then no reason for the answer there, the PID namespace
+    // alone is. Only a process that is not dumpable looks at them.
+    // SAFETY: prctl takes integers.
+    assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) }, 0);
+    crate::support::check_memory_reading(Isolation::enter_for_window());
+    if !crate::support::first_user_namespace() {
+        crate::support::not_checked("a PID namespace apart from the user namespace around it");
+    }
     // SAFETY: unshare takes flags only.
     if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWPID) } != 0 {
         crate::support::skip_role(

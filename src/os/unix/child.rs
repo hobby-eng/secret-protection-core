@@ -206,10 +206,9 @@ mod tests {
                 ),
                 "{error}"
             );
-            #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
-            {
-                eprintln!("skipped: the kernel or a filter gives no pidfd here: {error}");
-            }
+            crate::os::not_checked(&format!(
+                "a child collected before its end by pidfd: {error}"
+            ));
             return;
         }
         process.wait().unwrap();

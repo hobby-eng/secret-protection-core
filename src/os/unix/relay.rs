@@ -458,10 +458,7 @@ mod tests {
         if !matches!(target_of(id).unwrap(), Target::Pidfd(_)) {
             command.kill().unwrap();
             command.wait().unwrap();
-            #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
-            {
-                eprintln!("skipped: the kernel or a filter gives no pidfd here");
-            }
+            crate::os::not_checked("a relay by pidfd: the kernel or a filter gives none");
             return;
         }
         let filtered = std::thread::spawn(move || {

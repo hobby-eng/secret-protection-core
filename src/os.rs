@@ -143,7 +143,7 @@ pub(crate) use unix::keeping_sigpipe;
 pub(crate) use unix::lock_limit;
 #[cfg(all(test, unix))]
 pub(crate) use unix::{
-    ErrorTo, PAUSE, WAIT_GATE, modes_refuse, not_checked, pipe_at, pseudo_terminal, relay_turn,
+    ErrorTo, PAUSE, WAIT_GATE, modes_refuse, pipe_at, pseudo_terminal, relay_turn,
     set_nonblocking_for_test, waiting_command,
 };
 #[cfg(unix)]
@@ -801,6 +801,18 @@ mod heap {
             assert!(Pages::try_new(usize::MAX).is_none());
         }
     }
+}
+
+/// How a line begins that tells of a check left out on this system.
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) const NOT_CHECKED: &str = "not checked here:";
+
+/// Says on standard error that this system cannot check `what`, past `eprintln!`: libtest keeps
+/// the words of that to itself for a test that passed.
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) fn not_checked(what: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{NOT_CHECKED} {what}");
 }
 
 /// Whether this process may lock so little memory, under 1 MiB as the 64 KiB of some Linux

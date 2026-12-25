@@ -1173,10 +1173,7 @@ pub(crate) mod cgroup {
                 Some(apart) => assert_eq!(apart, both),
                 None => {
                     assert!(std::env::var_os("CI").is_none(), "unshare refused on CI");
-                    #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
-                    {
-                        eprintln!("skipped: this thread cannot have a descriptor table of its own");
-                    }
+                    crate::os::not_checked("limits read by a thread with its own descriptors");
                 }
             }
             assert_eq!(

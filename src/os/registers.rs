@@ -464,10 +464,7 @@ mod tests {
     #[test]
     fn no_predicate_holds_the_work_after_a_clearing() {
         if !std::arch::is_aarch64_feature_detected!("sve") {
-            #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
-            {
-                eprintln!("skipped: the processor has no SVE");
-            }
+            crate::os::not_checked("registers of SVE, which the processor has not");
             return;
         }
         // SAFETY: the processor has SVE.
@@ -574,10 +571,7 @@ mod extension_tests {
     #[test]
     fn no_upper_half_of_a_vector_register_holds_the_work_after_a_clearing() {
         if !std::arch::is_x86_feature_detected!("avx") {
-            #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
-            {
-                eprintln!("skipped: the processor has no AVX");
-            }
+            crate::os::not_checked("registers of AVX, which the processor has not");
             return;
         }
         // SAFETY: the processor has AVX.
@@ -644,10 +638,7 @@ mod extension_tests {
     #[test]
     fn no_avx512_register_holds_the_work_after_a_clearing() {
         if !std::arch::is_x86_feature_detected!("avx512f") {
-            #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
-            {
-                eprintln!("skipped: the processor has no AVX-512");
-            }
+            crate::os::not_checked("registers of AVX-512, which the processor has not");
             return;
         }
         let high = cfg!(target_arch = "x86_64").then_some(HIGH);

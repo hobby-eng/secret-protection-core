@@ -734,7 +734,7 @@ mod launch_tests {
             let asked = super::super::has_pidfd_spawn();
             assert_eq!(stable, asked && !private, "private {private}");
             if !asked && !private {
-                super::super::not_checked("a child ended by its pidfd: no pidfd_spawn");
+                crate::os::not_checked("a child ended by its pidfd: no pidfd_spawn");
             }
             let mut writer = Some(writer);
             if !stable {

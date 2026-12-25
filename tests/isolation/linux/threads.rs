@@ -71,14 +71,19 @@ pub(crate) fn threads_role(sync: bool) {
     assert!(!isolation.empty_network);
     drop(ask);
     sibling.join().unwrap();
-    // Below ABI 8 the option cannot reach the other thread, and the check above shows only that
-    // the call says so.
-    if sync && (1..8).contains(&abi) {
-        eprintln!(
-            "{}Landlock ABI {abi} has no thread synchronization; \
-             the layer reaching another thread was not exercised",
-            crate::support::NOT_CHECKED
-        );
+    // Below ABI 8 the check above shows only that the call says so.
+    if sync {
+        say_where_no_thread_is_reached("the layer reaching another thread");
+    }
+}
+
+/// Says that `part` was not checked where the kernel's Landlock puts nothing onto other threads.
+fn say_where_no_thread_is_reached(part: &str) {
+    let abi = landlock_abi();
+    if (1..8).contains(&abi) {
+        crate::support::not_checked(&format!(
+            "{part}: Landlock ABI {abi} has no thread synchronization"
+        ));
     }
 }
 
@@ -138,6 +143,7 @@ pub(crate) fn foreign_sibling_role() {
     assert!(isolation.no_new_sockets && !isolation.whole_process);
     drop(ask);
     sibling.join().unwrap();
+    say_where_no_thread_is_reached("another thread's own filter keeping the layer off it");
 }
 
 /// The `repeated` role: calls with the option after the first add no filter, as each one stays
@@ -157,6 +163,7 @@ pub(crate) fn repeated_role() {
     assert_eq!(seccomp_filters(), filters);
     drop(_park);
     sibling.join().unwrap();
+    say_where_no_thread_is_reached("the whole process kept by a repeated call");
 }
 
 /// How many seccomp filters the calling thread holds.

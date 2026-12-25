@@ -25,10 +25,14 @@ use windows_sys::Win32::System::Threading::{
 
 mod census;
 mod folders;
+mod policies;
 
 pub(super) use census::{census_role, late_handles_role};
 pub(super) use folders::{
     ROLES as FOLDER_ROLES, folder_role, folders_are_granted_only_as_they_were_made,
+};
+pub(super) use policies::{
+    ROLES as POLICY_ROLES, only_signed_code_runs_where_asked, policies_role,
 };
 
 /// A program of the same user can open the isolated process neither to read its memory nor

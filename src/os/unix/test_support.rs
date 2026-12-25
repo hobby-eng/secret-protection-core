@@ -1,6 +1,8 @@
 //! Helpers of the Unix module's tests: a pseudo-terminal, standard error pointed elsewhere, reads
 //! that do not wait, and a command that waits a while.
 
+use crate::os::{NOT_CHECKED, not_checked};
+
 /// A new pseudo-terminal for the tests: its controller, and the terminal end, which is no
 /// controlling terminal of this process. ptsname's name lives in the C library's one buffer, so
 /// tests that run at once take turns at it.
@@ -153,16 +155,6 @@ fn waits_when_asked() {
 
 /// The variable by which [`alone`] tells a test that the process is its own.
 const ALONE: &str = "SPC_TEST_ALONE";
-
-/// How a line begins that tells of a check left out on this system.
-const NOT_CHECKED: &str = "not checked here:";
-
-/// Says on standard error that this system cannot check `what`, past `eprintln!`: libtest keeps
-/// the words of that to itself for a test that passed.
-pub(crate) fn not_checked(what: &str) {
-    use std::io::Write;
-    let _ = writeln!(std::io::stderr(), "{NOT_CHECKED} {what}");
-}
 
 /// Whether the test made a named pipe at `path`, for a check, `what`, that is left out where the
 /// system lets it make none, as Android's policy does in the folder its tests run in, and named.
