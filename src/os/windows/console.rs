@@ -20,8 +20,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_OPERATION_ABORTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, SetLastError,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, ERROR_OPERATION_ABORTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, NO_ERROR,
+    SetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Console::{
     CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
@@ -753,15 +753,24 @@ fn looks_within(
 /// Reads one UTF-16 unit of the console `input` into `unit`; `false` when it gave none, and
 /// `Interrupted` where a Ctrl+C or Ctrl+Break ended the read.
 pub(super) fn console_unit(input: HANDLE, unit: &mut u16) -> io::Result<bool> {
+    gives_a_unit(|read| {
+        // SAFETY: ReadConsoleW writes at most one unit, into `unit`, which lives for the call.
+        unsafe { ReadConsoleW(input, ptr::from_mut(unit).cast(), 1, read, ptr::null()) }
+    })
+}
+
+/// Whether `read_console`, a call of ReadConsoleW for one unit, gave it, as [`console_unit`] tells;
+/// the call answers as ReadConsoleW does and writes how many units it read.
+fn gives_a_unit(read_console: impl FnOnce(&mut u32) -> i32) -> io::Result<bool> {
     let mut read = 0;
-    // SAFETY: ReadConsoleW writes at most one unit, into `unit`, which lives for the call.
-    let done =
-        unsafe { ReadConsoleW(input, ptr::from_mut(unit).cast(), 1, &mut read, ptr::null()) };
-    if done == 0 {
+    // A call that succeeds leaves the error of an earlier one, such as a read ended by Ctrl+C.
+    // SAFETY: sets this thread's last error alone.
+    unsafe { SetLastError(NO_ERROR) };
+    if read_console(&mut read) == 0 {
         return Err(io::Error::last_os_error());
     }
     // A read that a signal of the console ends gives nothing and this error.
-    // SAFETY: reads this thread's last error, which ReadConsoleW set.
+    // SAFETY: reads this thread's last error, which only ReadConsoleW can have set since.
     if read == 0 && unsafe { GetLastError() } == ERROR_OPERATION_ABORTED {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -1875,6 +1884,35 @@ mod tests {
         assert_eq!(next_lease(&counter), Some((1 << 31) - 1));
         assert_eq!(next_lease(&counter), None);
         assert_eq!(next_lease(&counter), None);
+    }
+
+    /// A read that gives nothing ends the input, whatever error an earlier call left; only one that
+    /// a Ctrl+C or Ctrl+Break ended is `Interrupted`, which ReadConsoleW tells by that error.
+    #[test]
+    fn a_read_that_gives_nothing_is_interrupted_only_by_its_own_error() {
+        let left = |error| {
+            // SAFETY: sets this thread's last error alone.
+            unsafe { SetLastError(error) };
+        };
+        let kind = |found: io::Result<bool>| found.map_err(|error| error.kind());
+        left(ERROR_OPERATION_ABORTED);
+        assert_eq!(kind(gives_a_unit(|_| 1)), Ok(false));
+        let ended = gives_a_unit(|_| {
+            left(ERROR_OPERATION_ABORTED);
+            1
+        });
+        assert_eq!(kind(ended), Err(io::ErrorKind::Interrupted));
+        left(ERROR_OPERATION_ABORTED);
+        let given = gives_a_unit(|read| {
+            *read = 1;
+            1
+        });
+        assert_eq!(kind(given), Ok(true));
+        let failed = gives_a_unit(|_| {
+            left(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED);
+            0
+        });
+        assert_eq!(kind(failed), Err(io::ErrorKind::PermissionDenied));
     }
 
     /// A session let go whose mode cannot go back, as on a handle that is no console, lets go of
