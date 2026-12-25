@@ -181,9 +181,22 @@ fn wake(signal: StopSignal) {
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn wake_by_pipe(signal: StopSignal) {
+    wake_with(signal.index());
+}
+
+/// Has the thread of `on_stop_signal` take a signal that waits for it, after a stop of the process:
+/// Apple's systems keep one sent to a stopped process for the first thread that lets it through,
+/// and the SIGCONT wakes only the thread that takes that one. A signal kept for another waits until
+/// its own call comes back, which this has the library's thread's do, for a byte of no signal.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub(super) fn take_what_waits() {
+    wake_with(0);
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn wake_with(byte: u8) {
     let end = WAKE.load(Ordering::SeqCst);
     if end >= 0 && ours(&WAKE_OWNER) {
-        let byte = signal.index();
         // SAFETY: write reads one byte of this frame; the end does not block.
         unsafe { libc::write(end, (&raw const byte).cast(), 1) };
     }
@@ -637,6 +650,8 @@ pub(crate) fn stop_job() {
         libc::pthread_sigmask(libc::SIG_SETMASK, &raw const mask, std::ptr::null_mut());
         libc::sigaction(libc::SIGTSTP, &raw const before, std::ptr::null_mut());
     }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    take_what_waits();
 }
 
 /// Passes the stop signals on to `command` from now, none after `None`; a signal that came

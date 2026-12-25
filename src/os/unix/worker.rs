@@ -23,6 +23,7 @@ use super::child;
 use super::child::Child;
 #[cfg(target_os = "linux")]
 use super::copy_above_streams;
+use super::terminal::SignalsBlocked;
 use crate::worker::Until;
 
 /// The parent's end of a worker: the worker's standard input and output, and the process.
@@ -85,7 +86,11 @@ impl WorkerProcess {
         // No buffer: the child is handed over only to a start that still takes it.
         let (ready, started) = mpsc::sync_channel(0);
         let (done, exited) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
+        // The thread takes the mask of this one, every signal blocked from its start: it sleeps as
+        // long as the worker lives, and macOS keeps a signal for the first thread that lets it
+        // through, also where another one is awake. The worker starts with none blocked.
+        let blocked = SignalsBlocked::new()?;
+        let waiter = std::thread::Builder::new()
             .name("worker-wait".into())
             .spawn(move || {
                 let tty = terminal.as_ref().map(AsRawFd::as_raw_fd);
@@ -94,7 +99,9 @@ impl WorkerProcess {
                 let child = spawn(&program, &variables, &streams, tty, false, deadline);
                 drop((streams, terminal));
                 deliver(child, &ready, &done);
-            })?;
+            });
+        drop(blocked);
+        waiter?;
         let stopped = || io::Error::other("worker launcher stopped");
         let child = match deadline {
             None => started.recv().map_err(|_| stopped())??,

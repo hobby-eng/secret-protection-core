@@ -136,12 +136,17 @@ fn stopped_behind(terminal: RawFd) -> bool {
     behind
 }
 
-/// As above: Apple's systems end a call that a stop cut short, once the program is continued.
+/// As above: Apple's systems end a call that a stop cut short, once the program is continued. A
+/// signal that came with the SIGCONT may still wait for the library's own thread, which takes it.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn stopped_behind(terminal: RawFd) -> bool {
     // SAFETY: tcsetpgrp takes integers; no group has this number, so that it changes nothing.
     let refused = unsafe { libc::tcsetpgrp(terminal, -1) } != 0;
-    refused && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+    let behind = refused && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+    if behind {
+        super::signals::take_what_waits();
+    }
+    behind
 }
 
 /// Runs `work`, which puts `terminal` back as a handler asked, and stops nowhere: SIGTTOU waits

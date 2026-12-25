@@ -108,11 +108,15 @@ impl Program {
         Did::Nothing
     }
 
-    /// Sends `signals` to its group, as a shell does.
+    /// Sends `signals` to its group, as a shell does. Only the first is sure to find the program:
+    /// macOS can end a stopped one by a signal left at its default before the SIGCONT comes.
     fn send(&self, signals: &[libc::c_int]) {
-        for &signal in signals {
+        for (index, &signal) in signals.iter().enumerate() {
             // SAFETY: the group is led by the child, which is not reaped yet.
-            assert_eq!(unsafe { libc::kill(-self.id, signal) }, 0);
+            let sent = unsafe { libc::kill(-self.id, signal) } == 0;
+            let error = io::Error::last_os_error().raw_os_error();
+            let gone = index > 0 && matches!(error, Some(libc::ESRCH | libc::EPERM));
+            assert!(sent || gone, "signal {signal}: {error:?}");
         }
     }
 }

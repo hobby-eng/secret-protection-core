@@ -137,6 +137,8 @@ fn answer(request: &[u8]) -> Secret {
         #[cfg(unix)]
         // SAFETY: getsid and getpid take integers and touch no memory.
         b"session" => (unsafe { libc::getsid(0) == libc::getpid() }).to_string(),
+        #[cfg(unix)]
+        b"blocked signals" => unix::blocked_signals(),
         b"pid" => std::process::id().to_string(),
         b"large" => "x".repeat(100),
         b"huge" => "x".repeat(HUGE),
@@ -478,6 +480,11 @@ fn main() {
     run(
         "a worker answers what it is asked, isolated",
         a_worker_answers_isolated,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "the thread that waits for a worker takes no signal of the program's",
+        unix::the_waiting_thread_takes_no_signal,
     );
     run(
         "a worker gets nothing of its parent's but its pipes",
@@ -911,6 +918,9 @@ fn a_worker_gets_nothing_but_its_pipes() {
             its_own()
         );
         assert_eq!(worker.call(b"session", 10).unwrap().as_bytes(), b"true");
+        // Nor the mask of the thread that started it, which blocks every signal.
+        let blocked = worker.call(b"blocked signals", 100).unwrap();
+        assert_eq!(blocked.as_str().unwrap(), "");
         // Its standard error goes to /dev/null; a worker on the terminal gets the terminal.
         let null = std::fs::File::open("/dev/null").unwrap();
         let stderr = worker.call(b"stderr", 100).unwrap();

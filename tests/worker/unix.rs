@@ -347,3 +347,45 @@ pub(super) fn a_workers_channel_cannot_be_opened_again() {
     }
     assert_eq!(worker.call(b"session", 10).unwrap().as_bytes(), b"true");
 }
+
+/// The library's thread that waits for a worker lets no stop signal through, so that each goes to
+/// a thread of the program's: macOS would keep one for that thread, asleep as long as the worker
+/// lives, where the program was stopped as it came. Linux tells the mask of each thread.
+#[cfg(target_os = "linux")]
+pub(super) fn the_waiting_thread_takes_no_signal() {
+    let worker = Worker::start(Options::new(), &[]).unwrap();
+    let masks: Vec<u64> = std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .map(|task| task.unwrap().path())
+        .filter(|task| std::fs::read(task.join("comm")).unwrap() == b"worker-wait\n")
+        .map(|task| {
+            let status = std::fs::read_to_string(task.join("status")).unwrap();
+            let blocked = status.lines().find_map(|line| line.strip_prefix("SigBlk:"));
+            u64::from_str_radix(blocked.unwrap().trim(), 16).unwrap()
+        })
+        .collect();
+    assert_eq!(masks.len(), 1, "one worker, one thread that waits for it");
+    for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP] {
+        assert_ne!(masks[0] & 1 << (signal - 1), 0, "signal {signal}");
+    }
+    drop(worker);
+}
+
+/// The numbers of the signals that the calling thread blocks, but the real-time ones.
+#[cfg(unix)]
+pub(super) fn blocked_signals() -> String {
+    // SAFETY: an all-zero set is valid; pthread_sigmask changes nothing without a set to read and
+    // writes the mask, and sigismember reads it.
+    unsafe {
+        let mut mask: libc::sigset_t = std::mem::zeroed();
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &raw mut mask),
+            0
+        );
+        (1..32)
+            .filter(|&signal| libc::sigismember(&raw const mask, signal) == 1)
+            .map(|signal| signal.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
