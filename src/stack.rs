@@ -465,8 +465,8 @@ fn clear_steps<S: Step>(steps: usize) -> usize {
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[allow(
     unsafe_code,
-    reason = "mach_vm_read_overwrite, ReadProcessMemory, mmap, munmap, close and the pthread \
-              calls that make a thread on a stack given to it are foreign functions"
+    reason = "mach_vm_read_overwrite, ReadProcessMemory, mmap, munmap, close, signal, raise and \
+              the pthread calls that make a thread on a stack given to it are foreign functions"
 )]
 mod clearing {
     use super::*;
@@ -1017,7 +1017,8 @@ mod clearing {
     }
 
     /// The values of a vector go into pages of their own past no frame of the move: none of them
-    /// stays on the stack. One taken by value on the way shows that the reading finds it.
+    /// stays on the stack, nor in a register that a later call or a signal saves there. One taken
+    /// by value on the way shows that the reading finds it.
     #[test]
     fn values_moved_into_pages_of_their_own_leave_no_copy_on_the_stack() {
         const SEEN: u64 = 0x5350_435f_5645_4321; // "SPC_VEC!"
@@ -1034,12 +1035,50 @@ mod clearing {
                 .for_each(|word| *word = black_box(inside(mark)));
             rows
         }
-        /// Runs `work` 8 KiB down, so that the reading's own frames write over nothing it left.
+        /// Has the system save every register on this thread's stack, as any signal does on Unix
+        /// and any exception on Windows.
+        #[cfg(any(
+            all(target_arch = "x86", unix),
+            target_arch = "x86_64",
+            target_arch = "aarch64"
+        ))]
+        fn save_registers() {
+            #[cfg(unix)]
+            {
+                extern "C" fn nothing(_: libc::c_int) {}
+                let nothing = nothing as extern "C" fn(libc::c_int);
+                // SAFETY: a handler that does nothing, for a signal that nothing else here uses,
+                // sent to this thread alone; the action before it comes back.
+                unsafe {
+                    let before = libc::signal(libc::SIGWINCH, nothing as libc::sighandler_t);
+                    assert_eq!(libc::raise(libc::SIGWINCH), 0);
+                    libc::signal(libc::SIGWINCH, before);
+                }
+            }
+            #[cfg(windows)]
+            {
+                use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, RtlCaptureContext};
+                /// Aligned as the call writes the vector registers.
+                #[repr(align(16))]
+                struct Saved(std::mem::MaybeUninit<CONTEXT>);
+                let mut saved = Saved(std::mem::MaybeUninit::uninit());
+                // SAFETY: the call writes one CONTEXT, into `saved`, which nothing reads as one.
+                unsafe { RtlCaptureContext(saved.0.as_mut_ptr()) };
+                black_box(&mut saved);
+            }
+        }
+        /// Runs `work`, then `after`, 8 KiB down, so that the reading's own frames write over
+        /// nothing they left.
         #[inline(never)]
-        fn deeper<const N: usize>(work: fn(Rows<N>) -> Kept<N>, rows: Rows<N>) -> Kept<N> {
+        fn deeper<const N: usize>(
+            work: fn(Rows<N>) -> Kept<N>,
+            rows: Rows<N>,
+            after: fn(),
+        ) -> Kept<N> {
             let mut frame = [0_u8; 8 << 10];
             black_box(&mut frame);
             let kept = black_box(work)(rows);
+            after();
             black_box(&mut frame);
             kept
         }
@@ -1052,17 +1091,76 @@ mod clearing {
             }
             kept
         }
+        /// Whether every word is that of `mark`. In a frame of its own, as a check that compared
+        /// them itself would keep one in a register, which its next calls save on the stack.
+        #[inline(never)]
+        fn all_of<const N: usize>(kept: &Kept<N>, mark: u64) -> bool {
+            let word = returned(mark);
+            kept.iter().flatten().all(|&kept| !kept == word)
+        }
+        /// Moves `rows`, then loads their first word into a vector register that a call may change.
+        #[cfg(any(
+            all(target_arch = "x86", unix),
+            target_arch = "x86_64",
+            target_arch = "aarch64"
+        ))]
+        #[inline(never)]
+        fn in_a_register<const N: usize>(rows: Rows<N>) -> Kept<N> {
+            let kept = crate::SecretVec::from_vec(rows);
+            let from = kept.as_ptr();
+            // SAFETY: reads the first word, which `kept` holds, into a register named as changed.
+            unsafe {
+                #[cfg(not(target_arch = "aarch64"))]
+                std::arch::asm!("movsd xmm5, [{}]", in(reg) from, out("xmm5") _,
+                    options(nostack, readonly));
+                #[cfg(target_arch = "aarch64")]
+                std::arch::asm!("ldr d5, [{}]", in(reg) from, out("v5") _,
+                    options(nostack, readonly));
+            }
+            kept
+        }
         fn check<const N: usize>() {
             let seen = rows::<N>(SEEN);
             clear_stack();
-            let kept = deeper(by_value, seen);
+            let kept = deeper(by_value, seen, || {});
             assert!(stack_holds(!SEEN), "rows of {N}: the control left nothing");
             drop(kept);
-            let moved = rows::<N>(MARK);
-            clear_stack();
-            let kept = deeper(crate::SecretVec::from_vec, moved);
-            assert!(!stack_holds(!MARK), "rows of {N}");
-            assert!(kept.iter().flatten().all(|&word| !word == returned(MARK)));
+            // Elsewhere no register is cleared, or, in a 32-bit program of Windows, the call that
+            // saves them leaves the vector registers out.
+            #[cfg(any(
+                all(target_arch = "x86", unix),
+                target_arch = "x86_64",
+                target_arch = "aarch64"
+            ))]
+            {
+                let seen = rows::<N>(SEEN);
+                clear_stack();
+                let kept = deeper(in_a_register, seen, save_registers);
+                assert!(stack_holds(!SEEN), "rows of {N}: no register was saved");
+                drop(kept);
+            }
+            let ways: &[(fn(), &str)] = &[
+                (|| {}, "moved"),
+                #[cfg(any(
+                    all(target_arch = "x86", unix),
+                    target_arch = "x86_64",
+                    target_arch = "aarch64"
+                ))]
+                (save_registers, "and saved"),
+            ];
+            for &(after, then) in ways {
+                let moved = rows::<N>(MARK);
+                clear_stack();
+                let kept = deeper(crate::SecretVec::from_vec, moved, after);
+                let held = held_at(!MARK);
+                let first = &held[..held.len().min(16)];
+                assert!(
+                    held.is_empty(),
+                    "rows of {N}, {then}: {}, at {first:x?}",
+                    held.len()
+                );
+                assert!(kept.len() == 4 && all_of(&kept, MARK));
+            }
         }
         check::<4>();
         check::<32>();

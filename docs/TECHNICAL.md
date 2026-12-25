@@ -46,7 +46,7 @@ Leave pre-fork byte references unused in the child. If a `ClosedSecret` callback
 
 ### Values of other types
 
-`SecretVec<T>` places values in pages of the same kind as a `Secret`'s and writes them in place through a pointer to the first page's start, which must be aligned for `T`; a type that needs more alignment than a page start gives is refused as no memory. A value that is cut off, or one still held when the owner is dropped, is wiped with its own `Zeroize` and dropped in place. Then the pages, if they ever held a value, are wiped whole as bytes of unknown content, so the padding inside and between the values, which no typed write reaches, goes too. On WebAssembly the values lie in a heap vector, wiped on drop. [SecretVec API](API.md#secretvec)
+`SecretVec<T>` places values in pages of the same kind as a `Secret`'s and writes them in place through a pointer to the first page's start, which must be aligned for `T`; a type that needs more alignment than a page start gives is refused as no memory. `from_vec` copies the vector's bytes straight into the pages and then, on x86 and AArch64, zeroes the registers that carried them, as a later call or a signal would save them on the stack. A value that is cut off, or one still held when the owner is dropped, is wiped with its own `Zeroize` and dropped in place. Then the pages, if they ever held a value, are wiped whole as bytes of unknown content, so the padding inside and between the values, which no typed write reaches, goes too. On WebAssembly the values lie in a heap vector, wiped on drop. [SecretVec API](API.md#secretvec)
 
 ## A closed secret
 

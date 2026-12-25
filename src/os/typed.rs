@@ -63,8 +63,9 @@ impl<T: Zeroize> Typed<T> {
 
     /// Moves `values` after the others, or leaves them all where the room lacks. Their bytes go
     /// from the vector straight into the pages, where a value moved by itself would pass through
-    /// this thread's stack and leave a copy there. The vector's allocation keeps them, as no
-    /// values any more, for its owner to wipe.
+    /// this thread's stack and leave a copy there; the registers that carried them are cleared
+    /// (`clear_registers`), as a later call or a signal would save them there. The vector's
+    /// allocation keeps them, as no values any more, for its owner to wipe.
     pub(crate) fn append(&mut self, values: &mut Vec<T>) {
         let count = values.len();
         if count == 0 || count > self.capacity - self.len {
@@ -79,6 +80,7 @@ impl<T: Zeroize> Typed<T> {
             values.set_len(0);
             std::ptr::copy_nonoverlapping(from, self.first().add(self.len), count);
         }
+        super::clear_registers();
         self.len += count;
     }
 
