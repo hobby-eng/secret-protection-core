@@ -80514,6 +80514,1019 @@
       },
       "additionalResults": "Rustfmt and dprint returned zero. Clippy passed with warnings denied on the host in both configurations and with the default features for all 14 target triples. Rustdoc built all 14 with all features and warnings denied. Rust 1.100.0 checked all targets of the host crate with all features. The fault-injection documentation test, six NFKD tests and standalone Linux limits test passed. The limits log has no omission marker. Debug, release and all-feature runs paused 20, 25 and 18 times for heat respectively. No paused interval is an extra test.\n\nThe second declaration reader produced 526 rows and 516 distinct kind, owner and name triples. Repeated entries include seven platform-specific methods and the enum fields discussed in BLD002. It found no missing regular function names in either direction. Against all-feature rustdoc pages, 264 regular operations were found per native target and 204 for wasm. Availability matched the tables. The 27 trait rows expand to 213 owner-method pairs per target. Their trait and method markers agreed on all 14 targets. This page check does not verify the signature of each trait implementation. A local path and heading check resolved 313 relative link occurrences outside the archive.\n\nIndependent clients exercised 13 streams, 221 lines, 13 EOF checks, 320 bounded or exact reads, eight save configurations with retries and 255/256-byte file and directory names. Two auxiliary reader tests passed. The earlier AUD-080 retry client observed a reported path on the first attempt, none on the second, and no remaining file. That client exercises a recorded leftover. FUN001 concerns a different name that never enters the list.\n\nThe separate wasm crate passed lint and release build. The local Node run passed 60 grouped checks including the six leftover checks, and 3,264 stack-floor trials. The fuzz workspace was formatted in check mode and linted, without running fuzz targets. Offline source and ban checks passed for all three workspaces. The Cargo list contains 149 entries and omits docs/audits, fuzz and wasm. This was a list, not a rebuild from an archive.\n\nCargo semver-checks returned zero against cached 0.4.1 but classified the change as major and skipped all 260 checks. That result gives no API compatibility assurance. A separate comparison of the v0.5.0 guide and this revision found 218 retained rows and 66 additions. Only Secret::read_from changed spelling among the retained rows, dropping mut on the reader binding. This comparison excludes enum variants and behavior.\n\nAll four selected Miri configurations returned zero on nightly-2026-12-19. The strict-provenance runs used x86-64, i686 and big-endian s390x. Tree Borrows was additionally enabled on x86-64. Each ran 30 selected tests, with 326 or 327 filtered out. These are overlapping runs. The interpreter ignores the optimization level. The s390x run is supplemental, not a supported platform claim. Cargo deny warned of two versions of syn in each lock graph. The warning was not counted as a failed source check.\n\nThe independent Python Unicode 16.0.0 reference (seed 76) agreed on UTF-8 length and contents of all 250,000 generated NFKD strings. Thirty normal Rust examples were extracted from README.md and the guides, plus one example for cfg(fuzzing). The normal examples type-checked on Linux x86-64 and i686, macOS ARM64, Android ARM64 and iOS ARM64. The cfg example compiled on Linux x86-64. No examples were run.\n\nOf 83 recorded command invocations including setup, repeats and completion markers, 81 returned zero. The two nonzero Cargo exits (101) matched only documented platform exclusions. Windows GNU rejected the Unix example at API.md line 411. WebAssembly rejected lines 105, 411, 917, 948, 972, 990, 1054, 1079 and 1244. The diagnostics were E0432 and E0599. The example numbers were mapped to the current guide, not the old line numbers from AUD-082. The enclosing PTY test separately recorded the unexpected child failure in BLD001.\n",
       "contracts": "### Selected V3 cross-checks\n\nThese checks supplement V2. They do not constitute a full V3 assessment.\n\n| Boundary | Contract and evidence | Result |\n| --- | --- | --- |\n| Secret reader | src/protect/read.rs:21-95 reads up to one byte beyond the byte limit. An exact read distinguishes short input, a longer stream and a reader overstating the returned count. The buffer bound saturates. | Source and ordinary reader tests |\n| UTF-8 | src/protect/text.rs:44-72 returns the original bytes on invalid input and pushes a whole string into byte capacity. Character count is not capacity. | Source and unit tests |\n| Lock estimate | src/memory.rs:106-176 converts KiB to bytes before subtracting. Missing usage consumes a known limit. A missing limit gives None. | Source and unit tests |\n| Cgroup estimate | src/swap.rs:619-654 takes the minimum finite headroom. The v1 and v2 inactive-file fields differ. Both differences saturate and missing current usage leaves zero. | Source and limits check |\n| Worker | src/worker.rs:31-32,460-518,538-568,816-888 bounds byte frames by the wire width, caller limit and signed address space less 256 KiB. A second shutdown returns the cached answer. | Source and worker tests |\n| Stack | src/stack.rs:151-219,664 onward defines five byte step sizes from 1 KiB to 16 KiB. A half array uses half the chosen size. The margin limits the actual clearing depth. | Source and unit tests, no per-target stack budget measurement |\n| Save and retry | src/files.rs:451-494 consumes only registered work. Compare private staging, adjacent staging and trial cleanup. | FUN001 |\n| Terminal selection | src/os/unix/screen.rs:1081 and src/os/unix/worker.rs:389-411 distinguish a terminal from its controller. | BLD001 |\n| Guide to declarations | scan.py compares normalized signatures. The item reader and platform pages separately check names and availability. This checks compile-time shape, not every call. | BLD002 and DOC002-004 concern semantics or test accounting |\n| Dependency sources | Three locks with 58 registry entries counted with repetition. Archive SHA-256 checks use the local Cargo cache. THIRD_PARTY_NOTICES lists the two syn versions together. Separate fuzz dependencies are outside the distributed crate. | No fresh advisory or licensing opinion |\n\nThe V3 elements used are parts of FUN-008 and FUN-009 for reference checks and guide agreement, ARC-006 for units and preconditions, BLD-008 for static harness mapping and BLD-010 for dependency provenance. No mutation or coverage measurement was performed.\n"
+    },
+    {
+      "schemaVersion": 1,
+      "auditId": "AUD-084",
+      "auditNumber": 84,
+      "date": "2026-12-25",
+      "title": "Documentation review of secret-protection-core 0.5.0 after AUD-083",
+      "reviewer": {
+        "name": "Codex",
+        "model": null,
+        "reasoningEffort": null
+      },
+      "snapshot": {
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+        "tree": "255bba729ed6d4648359b57db30e5868cb4904de",
+        "workingTree": "Clean 8ef52aa."
+      },
+      "scope": "The documentation, the rustdoc and the comments compared with the code, and corrected in the same pass. No finding was filed under this number; what stayed open is in AUD-086.",
+      "checks": [],
+      "findings": [],
+      "observations": [],
+      "remediation": [],
+      "limitations": "Neither security nor release readiness was assessed, and no example was run. The commands and results are in the Markdown record. Local evidence: docs/audits/AUD-084-evidence/ (not committed).",
+      "verdict": "NOT RECORDED"
+    },
+    {
+      "schemaVersion": 1,
+      "auditId": "AUD-086",
+      "auditNumber": 86,
+      "date": "2026-12-25",
+      "title": "Functional contracts and test fidelity at 8ef52aa",
+      "auditKind": "ordinary",
+      "releasePhase": null,
+      "reviewer": {
+        "name": "Codex",
+        "model": null,
+        "reasoningEffort": null
+      },
+      "snapshot": {
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+        "tree": "255bba729ed6d4648359b57db30e5868cb4904de",
+        "workingTree": "27 tracked files, documentation changes only. Concurrent untracked files excluded.",
+        "sourceFingerprint": "5d4fe65bfbffbdb26c8626dc85852e678f592e2b3ea50eeba7cdf75b6c829910",
+        "commitComplete": true
+      },
+      "scope": "Partial V2 functional assessment and selected V3 checks. No security verdict.",
+      "procedureHashes": {
+        "FULL_AUDIT_GUIDE_V2.md": "5b91daaecf1ff57904fa4660b7a92a0284ee582e638f6e54f815ebd3f8bf876c",
+        "FULL_AUDIT_GUIDE_V3.md": "e55bec564572c5b754ee628e345ebdafc321c422fcafd465ba54b91a84412862",
+        "AUDIT_STANDARD.md": "0606a61d09f4470cf7d0b1f013ce9d201c40023e3e744aa77f5a59a2fc9aef62",
+        "AUDIT_TEMPLATE.md": "138f95882e06a90355186a5e96b737d66f6639030232ce0df16cf9e3620d3fe0",
+        "audit-version.schema.json": "da21b88a7fba5e9fb51343eda61b2c33c42a123166d4a72f857f07cfe5212290",
+        "audit-report.schema.json": "49360df3a7e8e39657e10270f76f47bee5a1801f8e76941536415f35c0376fe5",
+        "audit-report-rust.schema.json": "9a3c9114d1d4a2aa0eedb874b73186e583de898d712dcdb009b328287f7c3600",
+        "TARGETS.md": "f7267badfeb5921984230ffb3a5551517d6f19bf473d3a567ccc4822b038b122"
+      },
+      "targetMatrix": [
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "Per ci.yml",
+          "features": "Host default and all-feature lint, toolchain cross lint with all features, extra native lint with defaults. Runtime as in ci.yml.",
+          "environment": "checks",
+          "required": true,
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "checks",
+          "evidence": "Job 160275653454. See ci-summary.json and checks job 160275653454 for toolchain targets."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-unknown-linux-gnu",
+          "profile": "Per ci.yml",
+          "features": "Host default and all-feature lint, toolchain cross lint with all features, extra native lint with defaults. Runtime as in ci.yml.",
+          "environment": "native (ubuntu-24.04-arm, true)",
+          "required": true,
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (ubuntu-24.04-arm, true)",
+          "evidence": "Job 160275653995. See ci-summary.json and checks job 160275653454 for toolchain targets."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "i686-unknown-linux-gnu",
+          "profile": "Per ci.yml",
+          "features": "Host default and all-feature lint, toolchain cross lint with all features, extra native lint with defaults. Runtime as in ci.yml.",
+          "environment": "linux-32",
+          "required": false,
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "linux-32",
+          "evidence": "Job 160275655650. See ci-summary.json and checks job 160275653454 for toolchain targets."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "armv5te-unknown-linux-gnueabi",
+          "profile": "Per ci.yml",
+          "features": "Host default and all-feature lint, toolchain cross lint with all features, extra native lint with defaults. Runtime as in ci.yml.",
+          "environment": "Cross checks on Linux",
+          "required": false,
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "runner": "Cross checks on Linux",
+          "evidence": "Job 160275653454. See ci-summary.json and checks job 160275653454 for toolchain targets."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-darwin",
+          "profile": "Per ci.yml",
+          "features": "Host default and all-feature lint, toolchain cross lint with all features, extra native lint with defaults. Runtime as in ci.yml.",
+          "environment": "native (macos-latest)",
+          "required": true,
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (macos-latest)",
+          "evidence": "Job 160275653666. See ci-summary.json and checks job 160275653454 for toolchain targets."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-apple-darwin",
+          "profile": "Per ci.yml",
+          "features": "Host default and all-feature lint, toolchain cross lint with all features, extra native lint with defaults. Runtime as in ci.yml.",
+          "environment": "native (macos-15-intel)",
+          "required": true,
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (macos-15-intel)",
+          "evidence": "Job 160275653913. See ci-summary.json and checks job 160275653454 for toolchain targets."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-pc-windows-msvc",
+          "profile": "Per ci.yml",
+          "features": "Host default and all-feature lint, toolchain cross lint with all features, extra native lint with defaults. Runtime as in ci.yml.",
+          "environment": "native (windows-latest, true, -D warnings -C link-arg=/CETCOMPAT)",
+          "required": true,
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (windows-latest, true, -D warnings -C link-arg=/CETCOMPAT)",
+          "evidence": "Job 160275653697. See ci-summary.json and checks job 160275653454 for toolchain targets."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-pc-windows-msvc",
+          "profile": "Per ci.yml",
+          "features": "Host default and all-feature lint, toolchain cross lint with all features, extra native lint with defaults. Runtime as in ci.yml.",
+          "environment": "native (windows-11-arm, true)",
+          "required": true,
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (windows-11-arm, true)",
+          "evidence": "Job 160275653722. See ci-summary.json and checks job 160275653454 for toolchain targets."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-pc-windows-gnu",
+          "profile": "Per ci.yml",
+          "features": "Host default and all-feature lint, toolchain cross lint with all features, extra native lint with defaults. Runtime as in ci.yml.",
+          "environment": "native (windows-latest, x86_64-pc-windows-gnu)",
+          "required": true,
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "native (windows-latest, x86_64-pc-windows-gnu)",
+          "evidence": "Job 160275653727. See ci-summary.json and checks job 160275653454 for toolchain targets."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-linux-android",
+          "profile": "Per ci.yml",
+          "features": "Host default and all-feature lint, toolchain cross lint with all features, extra native lint with defaults. Runtime as in ci.yml.",
+          "environment": "Cross checks on Linux",
+          "required": false,
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "runner": "Cross checks on Linux",
+          "evidence": "Job 160275653454. See ci-summary.json and checks job 160275653454 for toolchain targets."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-linux-android",
+          "profile": "Per ci.yml",
+          "features": "Host default and all-feature lint, toolchain cross lint with all features, extra native lint with defaults. Runtime as in ci.yml.",
+          "environment": "android-emulator (35)",
+          "required": true,
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "android-emulator (35)",
+          "evidence": "Job 160275653741. See ci-summary.json and checks job 160275653454 for toolchain targets."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-linux-android",
+          "profile": "Per ci.yml",
+          "features": "Host default and all-feature lint, toolchain cross lint with all features, extra native lint with defaults. Runtime as in ci.yml.",
+          "environment": "android-emulator (34)",
+          "required": true,
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "android-emulator (34)",
+          "evidence": "Job 160275653758 on API 34."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-ios",
+          "profile": "Per ci.yml",
+          "features": "Host default and all-feature lint, toolchain cross lint with all features, extra native lint with defaults. Runtime as in ci.yml.",
+          "environment": "Cross checks on Linux",
+          "required": false,
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "runner": "Cross checks on Linux",
+          "evidence": "Job 160275653454. See ci-summary.json and checks job 160275653454 for toolchain targets."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-ios-sim",
+          "profile": "Per ci.yml",
+          "features": "Host default and all-feature lint, toolchain cross lint with all features, extra native lint with defaults. Runtime as in ci.yml.",
+          "environment": "ios-simulator",
+          "required": true,
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "ios-simulator",
+          "evidence": "Job 160275654478. See ci-summary.json and checks job 160275653454 for toolchain targets."
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "wasm32-unknown-unknown",
+          "profile": "Per ci.yml",
+          "features": "Host default and all-feature lint, toolchain cross lint with all features, extra native lint with defaults. Runtime as in ci.yml.",
+          "environment": "wasm",
+          "required": true,
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "wasm",
+          "evidence": "Job 160275653699. See ci-summary.json and checks job 160275653454 for toolchain targets."
+        }
+      ],
+      "checks": [
+        {
+          "checkId": "CHECK-SEC-001",
+          "category": "Threat model and secret ownership",
+          "outcome": "not-run",
+          "evidence": "Outside this functional review."
+        },
+        {
+          "checkId": "CHECK-SEC-002",
+          "category": "Secret Vault, CSP, sandbox, and transport",
+          "outcome": "not-run",
+          "evidence": "Outside this functional review."
+        },
+        {
+          "checkId": "CHECK-SEC-003",
+          "category": "Network egress and secret guards",
+          "outcome": "not-run",
+          "evidence": "Outside this functional review."
+        },
+        {
+          "checkId": "CHECK-SEC-004",
+          "category": "Randomness, encryption, and authentication",
+          "outcome": "not-run",
+          "evidence": "Outside this functional review."
+        },
+        {
+          "checkId": "CHECK-SEC-005",
+          "category": "Secret lifecycle and exceptional paths",
+          "outcome": "not-run",
+          "evidence": "Outside this functional review."
+        },
+        {
+          "checkId": "CHECK-SEC-006",
+          "category": "Browser injection, persistence, and sensitive APIs",
+          "outcome": "not-run",
+          "evidence": "Outside this functional review."
+        },
+        {
+          "checkId": "CHECK-SEC-007",
+          "category": "Read-only guarantees and availability bounds",
+          "outcome": "not-run",
+          "evidence": "Outside this functional review."
+        },
+        {
+          "checkId": "CHECK-SEC-008",
+          "category": "Grants and mechanisms",
+          "outcome": "not-run",
+          "evidence": "Outside this functional review."
+        },
+        {
+          "checkId": "CHECK-FUN-001",
+          "category": "BIP39, entropy, and seed interpretation",
+          "outcome": "not-applicable",
+          "evidence": "No wallet engine or graphical interface in this crate. Library functions are covered under API and the supplemental checks."
+        },
+        {
+          "checkId": "CHECK-FUN-002",
+          "category": "HD derivation and every coin/profile",
+          "outcome": "not-applicable",
+          "evidence": "No wallet engine or graphical interface in this crate. Library functions are covered under API and the supplemental checks."
+        },
+        {
+          "checkId": "CHECK-FUN-003",
+          "category": "BIP85, BIP38, messages, and Silent Payments",
+          "outcome": "not-applicable",
+          "evidence": "No wallet engine or graphical interface in this crate. Library functions are covered under API and the supplemental checks."
+        },
+        {
+          "checkId": "CHECK-FUN-004",
+          "category": "Scripts, descriptors, Miniscript, and multisig",
+          "outcome": "not-applicable",
+          "evidence": "No wallet engine or graphical interface in this crate. Library functions are covered under API and the supplemental checks."
+        },
+        {
+          "checkId": "CHECK-FUN-005",
+          "category": "Transactions, PSBT version context, and commitments",
+          "outcome": "not-applicable",
+          "evidence": "No wallet engine or graphical interface in this crate. Library functions are covered under API and the supplemental checks."
+        },
+        {
+          "checkId": "CHECK-FUN-006",
+          "category": "Recovery and backup formats",
+          "outcome": "not-applicable",
+          "evidence": "No wallet engine or graphical interface in this crate. Library functions are covered under API and the supplemental checks."
+        },
+        {
+          "checkId": "CHECK-FUN-007",
+          "category": "Discovery, providers, proofs, and accounting",
+          "outcome": "not-applicable",
+          "evidence": "No wallet engine or graphical interface in this crate. Library functions are covered under API and the supplemental checks."
+        },
+        {
+          "checkId": "CHECK-API-001",
+          "category": "Actual dependency call contracts",
+          "outcome": "partial",
+          "evidence": "284 guide rows, 264 normal calls and 20 conditional calls. See AUD-084 and public.json."
+        },
+        {
+          "checkId": "CHECK-API-002",
+          "category": "Async state, cancellation, and revisions",
+          "outcome": "partial",
+          "evidence": "Worker expiry, cancellation, deferred shutdown and cached end results. See DOC002."
+        },
+        {
+          "checkId": "CHECK-API-003",
+          "category": "Public export schema and monetary fidelity",
+          "outcome": "partial",
+          "evidence": "No financial exports. Source-to-guide item checks BLD002 and BLD003."
+        },
+        {
+          "checkId": "CHECK-API-004",
+          "category": "Encoding and import/export interoperability",
+          "outcome": "discrepancy",
+          "evidence": "Reader and NFKD independent checks, editor fixture BLD001."
+        },
+        {
+          "checkId": "CHECK-BLD-001",
+          "category": "Manifest, flags, and feature composition",
+          "outcome": "partial",
+          "evidence": "Feature selection differs by CI job. Local all-feature unit suite."
+        },
+        {
+          "checkId": "CHECK-BLD-002",
+          "category": "Matrix depth and runtime sampling",
+          "outcome": "partial",
+          "evidence": "12 hosted job logs. See ci-summary.json for omissions."
+        },
+        {
+          "checkId": "CHECK-BLD-003",
+          "category": "Lockfiles, source provenance, and licenses",
+          "outcome": "partial",
+          "evidence": "58 registry entries including repeats, three lockfiles and hosted notices check."
+        },
+        {
+          "checkId": "CHECK-BLD-004",
+          "category": "Canonical WASM and Docker bytes",
+          "outcome": "partial",
+          "evidence": "Node floor walk passed. No reproducible byte claim."
+        },
+        {
+          "checkId": "CHECK-BLD-005",
+          "category": "Artifacts, CI, and release workflows",
+          "outcome": "partial",
+          "evidence": "Inspected build and release workflow checks. No release run."
+        },
+        {
+          "checkId": "CHECK-UI-001",
+          "category": "Real files and representative viewports",
+          "outcome": "not-applicable",
+          "evidence": "No wallet engine or graphical interface in this crate. Library functions are covered under API and the supplemental checks."
+        },
+        {
+          "checkId": "CHECK-UI-002",
+          "category": "Navigation, inputs, and state preservation",
+          "outcome": "not-applicable",
+          "evidence": "No wallet engine or graphical interface in this crate. Library functions are covered under API and the supplemental checks."
+        },
+        {
+          "checkId": "CHECK-UI-003",
+          "category": "Secret visibility, help, QR, and accessibility",
+          "outcome": "not-applicable",
+          "evidence": "No wallet engine or graphical interface in this crate. Library functions are covered under API and the supplemental checks."
+        },
+        {
+          "checkId": "CHECK-ARC-001",
+          "category": "Ownership, imports, and composition seams",
+          "outcome": "partial",
+          "evidence": "Separate platform and public paths traced for input, memory, workers and file moves."
+        },
+        {
+          "checkId": "CHECK-ARC-002",
+          "category": "Dead code, duplication, and false positives",
+          "outcome": "partial",
+          "evidence": "Selected platform variants and independent reference implementations. No exhaustive dead-code check."
+        },
+        {
+          "checkId": "CHECK-ARC-003",
+          "category": "Comments, tests, and production-path fidelity",
+          "outcome": "discrepancy",
+          "evidence": "Review of assertions and test models. See BLD001-BLD004 and DOC003."
+        },
+        {
+          "checkId": "CHECK-ARC-004",
+          "category": "Workspace coding rules on the whole snapshot",
+          "outcome": "partial",
+          "evidence": "Source and public call inventories plus hosted lint. No line-by-line coding-rule certification."
+        },
+        {
+          "checkId": "CHECK-DOC-001",
+          "category": "User-facing capability and safety descriptions",
+          "outcome": "discrepancy",
+          "evidence": "AUD-084 and supplementary corrections in this round."
+        },
+        {
+          "checkId": "CHECK-DOC-002",
+          "category": "Commands, metadata, links, and legal materials",
+          "outcome": "partial",
+          "evidence": "1,833 link checks, notices and examples in AUD-084. Third-party destinations excluded."
+        },
+        {
+          "checkId": "CHECK-DOC-003",
+          "category": "Audit records and evidence consistency",
+          "outcome": "partial",
+          "evidence": "Eight historical version records validated in AUD-084. Status inherited, no wholesale rerun."
+        },
+        {
+          "checkId": "CHECK-DOC-004",
+          "category": "Claims per target",
+          "outcome": "partial",
+          "evidence": "14 target availability tables, including the wasm subset."
+        },
+        {
+          "checkId": "CHECK-SEC-009",
+          "category": "Rust soundness on every target",
+          "outcome": "not-run",
+          "evidence": "Outside this functional review."
+        },
+        {
+          "checkId": "CHECK-SEC-010",
+          "category": "Processes, IPC and the same-user attacker",
+          "outcome": "not-run",
+          "evidence": "Outside this functional review."
+        },
+        {
+          "checkId": "CHECK-API-005",
+          "category": "Platform fallbacks and boundary inputs",
+          "outcome": "discrepancy",
+          "evidence": "Nonblocking input, rename errors, rounding, target availability. See API001, DOC001 and DOC002."
+        },
+        {
+          "checkId": "CHECK-BLD-006",
+          "category": "Every target linked and run",
+          "outcome": "partial",
+          "evidence": "11 of 14 targets run, including Android API 34 and 35."
+        },
+        {
+          "checkId": "CHECK-BLD-007",
+          "category": "Dynamic analysis minimum",
+          "outcome": "not-run",
+          "evidence": "Outside this functional review."
+        }
+      ],
+      "findings": [
+        {
+          "id": "AUD-086-BLD001",
+          "category": "BLD",
+          "kind": "finding",
+          "title": "The independent editor model treats an rxvt terminator as part of the next key",
+          "severity": "medium",
+          "status": "fixed",
+          "releaseBlocking": true,
+          "evidence": "src/input.rs:459-469,718-724 and fuzz/fuzz_targets/editor.rs:85-93",
+          "reproduction": "Run the existing Shift+Home, Shift+Delete and F21 fixture through keys and the library test at capacity 64.",
+          "expected": "The editor and model both keep 12345a6b.",
+          "observed": "The model keeps 16. Its CSI parameter loop takes the dollar sign and later characters. The library ends a digits-only rxvt sequence at the dollar sign.",
+          "impact": "A correct library result can fail the editor comparison in either encoding. No hosted failure is claimed.",
+          "recommendedFix": "Handle a dollar sign following a nonempty digits-only prefix in the reference model. Preserve the multi-parameter mode report case.",
+          "requiredVerification": "Check UTF-8 and UTF-16 for both fixtures against independently specified results."
+        },
+        {
+          "id": "AUD-086-BLD002",
+          "category": "BLD",
+          "kind": "finding",
+          "title": "The API guide test accepts a variant from another enum",
+          "severity": "low",
+          "status": "fixed",
+          "releaseBlocking": false,
+          "evidence": "tests/api_description.rs:681-685,706-712",
+          "reproduction": "Ask Description::names for Failed::Late::at in a section naming Failed with the span Other::Late { at }.",
+          "expected": "An explicit owner must match.",
+          "observed": "The section contains Failed, so the variant parser accepts the unrelated field after the double colon.",
+          "impact": "The check can miss an omission in the guide.",
+          "recommendedFix": "Respect an explicit qualifier and retain support for unqualified variants in their own section.",
+          "requiredVerification": "Add the wrong-owner case beside the four negative cases at lines 308-315."
+        },
+        {
+          "id": "AUD-086-BLD003",
+          "category": "BLD",
+          "kind": "finding",
+          "title": "The API description test omits fuzz-only items",
+          "severity": "low",
+          "status": "fixed",
+          "releaseBlocking": false,
+          "evidence": "tests/api_description.rs:15-17,45-49 and src/fuzzing.rs",
+          "reproduction": "Compare the source filter with the 23 public declarations in the module and the Fuzz builds only section.",
+          "expected": "The check should cover the documented items it claims to check.",
+          "observed": "It skips the entire source file. The guide lists individual calls.",
+          "impact": "Removing a fuzz-only description can go unnoticed. No currently missing call is asserted.",
+          "recommendedFix": "Include the module in the inventory. The comment was clarified after review, but the filter is unchanged.",
+          "requiredVerification": "Check that removing one entry from a synthetic description causes the test to report that entry."
+        },
+        {
+          "id": "AUD-086-BLD004",
+          "category": "BLD",
+          "kind": "finding",
+          "title": "The memory estimate test assumes a positive Windows result",
+          "severity": "low",
+          "status": "fixed",
+          "releaseBlocking": false,
+          "evidence": "src/memory.rs:84-95,224-241 and src/os/windows/memory.rs:28-43,64-85",
+          "reproduction": "Trace an exhausted process limit or a limit with unavailable usage into the minimum of the memory figures.",
+          "expected": "A valid zero must be accepted.",
+          "observed": "The saturating difference can be zero, but the test requires a strictly positive value.",
+          "impact": "A runner at its job limit can reject a correct answer. This is a source-level finding.",
+          "recommendedFix": "Check the minimum on fixed inputs including zero, separately from checking system access.",
+          "requiredVerification": "Test the bounded zero case and an unconstrained case."
+        },
+        {
+          "id": "AUD-086-API001",
+          "category": "API",
+          "kind": "finding",
+          "title": "A directory move into itself is reported as unsupported on Linux",
+          "severity": "low",
+          "status": "fixed",
+          "releaseBlocking": false,
+          "evidence": "src/files.rs:289-295 and src/os/files.rs:113-139",
+          "reproduction": "Use rename_new for a valid directory move, then try moving the directory beneath itself on the same volume.",
+          "expected": "The diagnostic should distinguish invalid moves from unsupported operations when possible.",
+          "observed": "The first move succeeds. The second returns Unsupported because the implementation groups EINVAL with unsupported flags.",
+          "impact": "A caller cannot infer filesystem capability from this result. The operation still fails.",
+          "recommendedFix": "Document the ambiguous result. Consider distinguishing invalid moves where the cause can be established.",
+          "requiredVerification": "Check both a valid move and an invalid move on a supported volume. Android uses the same mapping but was not probed here."
+        },
+        {
+          "id": "AUD-086-DOC001",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "The Unix nonblocking input description omits data and EOF",
+          "severity": "low",
+          "status": "fixed",
+          "releaseBlocking": false,
+          "evidence": "src/input/whole.rs:19, src/os/unix/input.rs:55-86 and docs/API.md StandardInput",
+          "reproduction": "Read a nonblocking pipe containing one byte, an empty open pipe and one whose writer closed.",
+          "expected": "Describe the three outcomes separately.",
+          "observed": "Only the empty open pipe returns WouldBlock. The others return one and zero bytes respectively.",
+          "impact": "Readers may mistake nonblocking mode for a failed read.",
+          "recommendedFix": "State the WouldBlock condition in the guide and rustdoc.",
+          "requiredVerification": "Read all three pipes and compare the text."
+        },
+        {
+          "id": "AUD-086-DOC002",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "The Windows indefinite wait boundary omits fractional milliseconds",
+          "severity": "low",
+          "status": "fixed",
+          "releaseBlocking": false,
+          "evidence": "src/worker.rs:499-505, src/os/windows/worker.rs:240-248 and docs/API.md set_end_grace",
+          "reproduction": "Evaluate the conversion for 4294967294 ms and for that interval plus one nanosecond.",
+          "expected": "The guide must state the threshold after rounding.",
+          "observed": "The latter rounds up to 4294967295, the infinite wait value. The old wording began at 4294967295 whole milliseconds.",
+          "impact": "A narrow range of long durations waits indefinitely.",
+          "recommendedFix": "State that the threshold is strictly above 4294967294 ms.",
+          "requiredVerification": "Check arithmetic at the boundary. No long wait was performed."
+        },
+        {
+          "id": "AUD-086-DOC003",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "A stack test says it establishes that no thread starts",
+          "severity": "low",
+          "status": "fixed",
+          "releaseBlocking": false,
+          "evidence": "src/stack.rs:1475-1496 and src/os/windows.rs:1576-1598,1638-1642",
+          "reproduction": "Compare the assertion with the Windows thread startup sequence.",
+          "expected": "Describe the observable guarantee.",
+          "observed": "The test checks that user work never runs and its captures drop. The Windows thread can already exist.",
+          "impact": "The comment and test name overstate the assertion.",
+          "recommendedFix": "Correct the comment and consider renaming the test in a code change.",
+          "requiredVerification": "Compare the channel assertion with the property check inside the Windows thread."
+        },
+        {
+          "id": "AUD-086-DOC004",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "The console wait description omits Ctrl+Break",
+          "severity": "low",
+          "status": "fixed",
+          "releaseBlocking": false,
+          "evidence": "src/input/whole.rs:19-21, docs/API.md StandardInput and src/os/windows/input.rs:194-214",
+          "reproduction": "Compare the wait description with console_unit and on_event in src/os/windows/console.rs and signals.rs.",
+          "expected": "Include both console events that can interrupt a pending read.",
+          "observed": "The prose mentions only Ctrl+C, although Ctrl+Break can also interrupt the read.",
+          "impact": "Users can expect a delay until line completion in cases where a read can end earlier.",
+          "recommendedFix": "Describe both keys and qualify when the next read gets the line.",
+          "requiredVerification": "Review the updated text against the handler and the console read loop."
+        }
+      ],
+      "remediation": [
+        {
+          "id": "AUD-082-FUN001",
+          "status": "fixed",
+          "fixCommit": "9b24d62c5d8afd3f7916742a600cada54e43e497",
+          "verificationCommit": null,
+          "evidence": "Status carried from the tracked register at 8ef52aa. No additional closure inferred from hosted results."
+        },
+        {
+          "id": "AUD-082-FUN009",
+          "status": "fixed",
+          "fixCommit": "9b24d62c5d8afd3f7916742a600cada54e43e497",
+          "verificationCommit": null,
+          "evidence": "Status carried from the tracked register at 8ef52aa. No additional closure inferred from hosted results."
+        },
+        {
+          "id": "AUD-083-FUN001",
+          "status": "verified",
+          "fixCommit": "c1532b68c63cd265e492ca3874a5c3a2ad3ca03a",
+          "verificationCommit": "b2c9751b148769b28bd3f72e884a709933f79259",
+          "evidence": "Status carried from the tracked register at 8ef52aa. No additional closure inferred from hosted results."
+        },
+        {
+          "id": "AUD-083-BLD001",
+          "status": "verified",
+          "fixCommit": "b2c9751b148769b28bd3f72e884a709933f79259",
+          "verificationCommit": "b2c9751b148769b28bd3f72e884a709933f79259",
+          "evidence": "Status carried from the tracked register at 8ef52aa. No additional closure inferred from hosted results."
+        },
+        {
+          "id": "AUD-083-BLD002",
+          "status": "verified",
+          "fixCommit": "b2c9751b148769b28bd3f72e884a709933f79259",
+          "verificationCommit": "b2c9751b148769b28bd3f72e884a709933f79259",
+          "evidence": "Status carried from the tracked register at 8ef52aa. No additional closure inferred from hosted results."
+        },
+        {
+          "id": "AUD-083-DOC001",
+          "status": "verified",
+          "fixCommit": "712eef65d3a1057afde28c7e65e98b2828c62caa",
+          "verificationCommit": "b2c9751b148769b28bd3f72e884a709933f79259",
+          "evidence": "Status carried from the tracked register at 8ef52aa. No additional closure inferred from hosted results."
+        },
+        {
+          "id": "AUD-083-DOC002",
+          "status": "verified",
+          "fixCommit": "712eef65d3a1057afde28c7e65e98b2828c62caa",
+          "verificationCommit": "b2c9751b148769b28bd3f72e884a709933f79259",
+          "evidence": "Status carried from the tracked register at 8ef52aa. No additional closure inferred from hosted results."
+        },
+        {
+          "id": "AUD-083-DOC003",
+          "status": "verified",
+          "fixCommit": "712eef65d3a1057afde28c7e65e98b2828c62caa",
+          "verificationCommit": "b2c9751b148769b28bd3f72e884a709933f79259",
+          "evidence": "Status carried from the tracked register at 8ef52aa. No additional closure inferred from hosted results."
+        },
+        {
+          "id": "AUD-083-DOC004",
+          "status": "verified",
+          "fixCommit": "b2c9751b148769b28bd3f72e884a709933f79259",
+          "verificationCommit": "b2c9751b148769b28bd3f72e884a709933f79259",
+          "evidence": "Status carried from the tracked register at 8ef52aa. No additional closure inferred from hosted results."
+        },
+        {
+          "id": "AUD-086-BLD001",
+          "status": "fixed",
+          "fixCommit": "0d7c60c0ee640d20b5c0a22f22a367c258621949",
+          "verificationCommit": null,
+          "evidence": "The model ends a key of rxvt at its `$`. It moved to tests/support/typed_line.rs, where the unit tests of src/input.rs compare the crate with it too. `rxvt-lines.sh`: at `8ef52aa` the two lines with keys of rxvt are read differently, in UTF-8 and in UTF-16, and after the fix alike; the two lines with a terminal's answers are read alike at both. `keys_edit_a_line_until_enter` and `every_short_escape_sequence_is_read_as_the_model_reads_it` fail with the model as it was."
+        },
+        {
+          "id": "AUD-086-BLD002",
+          "status": "fixed",
+          "fixCommit": "0d7c60c0ee640d20b5c0a22f22a367c258621949",
+          "verificationCommit": null,
+          "evidence": "tests/api_description.rs follows the path before a name: a field or a member that another type's path leads to does not count. `a_field_is_looked_for_beside_its_own_variant` has the span `Other::Late { at }` and failed before the fix, as did `a_member_named_by_another_types_path_is_not_the_owners`, the same gap for functions."
+        },
+        {
+          "id": "AUD-086-BLD003",
+          "status": "fixed",
+          "fixCommit": "0d7c60c0ee640d20b5c0a22f22a367c258621949",
+          "verificationCommit": null,
+          "evidence": "The check reads src/fuzzing.rs too, its items as members of `fuzzing`. `a_fuzz_item_left_out_of_the_guide_is_missed` takes each of the 23 names out of the guide in turn and finds that one alone missed."
+        },
+        {
+          "id": "AUD-086-BLD004",
+          "status": "fixed",
+          "fixCommit": "0d7c60c0ee640d20b5c0a22f22a367c258621949",
+          "verificationCommit": null,
+          "evidence": "The test asks for a figure, not for one above zero, and the choice of the least figure is a function of its own. `the_least_room_told_counts`: no figure, one limit used up and one whose use is not known."
+        },
+        {
+          "id": "AUD-086-API001",
+          "status": "fixed",
+          "fixCommit": "82cf16ad982852ee55e8638400ea4901ed023d21",
+          "verificationCommit": null,
+          "evidence": "`rename_new` answers `InvalidInput` where a folder would go into itself, on every system, and the guide says so. `a_folder_moved_into_itself_is_invalid` failed with `Unsupported` before the fix; it passes on Linux and under Wine."
+        },
+        {
+          "id": "AUD-086-DOC001",
+          "status": "fixed",
+          "fixCommit": "fb94dfe71cfb3e0c33f5fc5a94c4491cdacb7e72",
+          "verificationCommit": null,
+          "evidence": "docs/API.md and src/input/whole.rs name the three answers of a nonblocking read: bytes, zero at the end, `WouldBlock` only where it would have to wait. Read against `read` in src/os/unix/input.rs; the audit's own run of the three pipes gave the same."
+        },
+        {
+          "id": "AUD-086-DOC002",
+          "status": "fixed",
+          "fixCommit": "fb94dfe71cfb3e0c33f5fc5a94c4491cdacb7e72",
+          "verificationCommit": null,
+          "evidence": "docs/API.md and src/worker.rs name the bound after rounding: more than 4,294,967,294 ms. Read against the conversion in src/os/windows/worker.rs."
+        },
+        {
+          "id": "AUD-086-DOC003",
+          "status": "fixed",
+          "fixCommit": "0d7c60c0ee640d20b5c0a22f22a367c258621949",
+          "verificationCommit": null,
+          "evidence": "The test is named `a_refused_stack_never_runs_the_work`, and its comment says that Windows checks on the new thread. Read against src/os/windows.rs; the assertion is unchanged."
+        },
+        {
+          "id": "AUD-086-DOC004",
+          "status": "fixed",
+          "fixCommit": "fb94dfe71cfb3e0c33f5fc5a94c4491cdacb7e72",
+          "verificationCommit": null,
+          "evidence": "docs/API.md and src/input/whole.rs name Ctrl+Break beside Ctrl+C. Read against src/os/windows/input.rs, console.rs and signals.rs."
+        }
+      ],
+      "limitations": [
+        "This is a functional assessment. No vulnerability discovery, cryptanalysis, new advisory assessment, dynamic sanitizer campaign, fuzz campaign, Miri or soundness verdict. No coverage measurement.",
+        "The file inventory is exhaustive. Manual inspection and contract tracing are selective. Mechanical inventories count declarations and conditional alternatives. No independent human audit.",
+        "No native execution for armv5te Linux, ARM64 Android or physical iOS. Android is emulated and iOS simulation is separate. No new macOS SMB, sshfs, Linux exFAT or device replay.",
+        "Hosted evidence covers the selected commit before local prose edits. CI feature sets differ. No claim of a local replay of all integration tests, a release rehearsal, a package or publication."
+      ],
+      "observations": [],
+      "reviewNotes": [
+        "Cancellation before sending and cancellation after sending have distinct worker outcomes. The saved shutdown result is intentional. See src/worker.rs:464-496 and tests/worker/cancel.rs.",
+        "The root notices include both syn versions in a single entry. The literal name-version check misses the second, but CI parses both. Archive checksum agreement says nothing about transitive behavior.",
+        "Clippy runs with defaults and all features on the host, all features on toolchain cross targets and defaults on the additional native targets. Do not infer two profiles on every target.",
+        "The Android and Linux exclusive move error mapping is shared. The public operation failed without a move. This is a diagnostic ambiguity.",
+        "The Windows wait boundary was evaluated arithmetically, without a native wait. The memory test issue is conditional. No production memory failure was reproduced."
+      ],
+      "verdict": "FAIL",
+      "localCommands": {
+        "contracts": {
+          "command": "run-capped --name a086-contracts --time 18m -- python3 -IB docs/audits/AUD-086-evidence/checks.py",
+          "startedUtc": "2026-12-25T20:40:06Z",
+          "endedUtc": "2026-12-25T20:41:03Z",
+          "exitCode": 0,
+          "log": "docs/audits/AUD-086-evidence/contracts.log",
+          "logSha256": "fcb07cca7f1a645666de0bda9289052cd2d2199fba5de73c339fe0e5475a1483"
+        },
+        "final-fmt": {
+          "command": "run-capped --name a086-final-fmt --time 18m -- cargo fmt --check",
+          "startedUtc": "2026-12-25T20:42:46Z",
+          "endedUtc": "2026-12-25T20:42:52Z",
+          "exitCode": 0,
+          "log": "docs/audits/AUD-086-evidence/final-fmt.log",
+          "logSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "final-format": {
+          "command": "run-capped --name a086-final-format --time 18m -- $WORKSPACE/workingspace/dprint/0.63.0/dprint check docs/API.md",
+          "startedUtc": "2026-12-25T20:42:41Z",
+          "endedUtc": "2026-12-25T20:42:46Z",
+          "exitCode": 0,
+          "log": "docs/audits/AUD-086-evidence/final-format.log",
+          "logSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "format": {
+          "command": "run-capped --name a086-format --time 18m -- $WORKSPACE/workingspace/dprint/0.63.0/dprint check docs/API.md",
+          "startedUtc": "2026-12-25T20:41:33Z",
+          "endedUtc": "2026-12-25T20:41:33Z",
+          "exitCode": 0,
+          "log": "docs/audits/AUD-086-evidence/format.log",
+          "logSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "normalize-build": {
+          "command": "run-capped --name a086-normalize-build --time 18m -- cargo build --locked --manifest-path docs/audits/harnesses/0.5.0/AUD-076/Cargo.toml",
+          "startedUtc": "2026-12-25T20:37:11Z",
+          "endedUtc": "2026-12-25T20:37:27Z",
+          "exitCode": 0,
+          "log": "docs/audits/AUD-086-evidence/normalize-build.log",
+          "logSha256": "b554ba71b67690be41729385a2d8d742adca84e6f834d1bbe017ca2544795ba5"
+        },
+        "pipe": {
+          "command": "run-capped --name a086-pipe --time 18m -- target/aud086/debug/pipe",
+          "startedUtc": "2026-12-25T20:41:04Z",
+          "endedUtc": "2026-12-25T20:41:10Z",
+          "exitCode": 0,
+          "log": "docs/audits/AUD-086-evidence/pipe.log",
+          "logSha256": "73394839071faf78b963d761674c96bf22b57fd17b57698d044390ecfee1f7af"
+        },
+        "readers": {
+          "command": "run-capped --name a086-readers --time 18m -- cargo test --locked --manifest-path docs/audits/harnesses/0.5.0/AUD-076/Cargo.toml",
+          "startedUtc": "2026-12-25T20:35:33Z",
+          "endedUtc": "2026-12-25T20:37:11Z",
+          "exitCode": 0,
+          "log": "docs/audits/AUD-086-evidence/readers.log",
+          "logSha256": "ad5b3d467b27887f8f12d1f76e41c50ad8bf7b208ce6fd972ce95709dc5ed491"
+        },
+        "rustfmt": {
+          "command": "run-capped --name a086-rustfmt --time 18m -- cargo fmt --check",
+          "startedUtc": "2026-12-25T20:41:34Z",
+          "endedUtc": "2026-12-25T20:41:34Z",
+          "exitCode": 0,
+          "log": "docs/audits/AUD-086-evidence/rustfmt.log",
+          "logSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "tables": {
+          "command": "run-capped --name a086-tables --time 18m -- $WORKSPACE/workingspace/dprint/0.63.0/dprint fmt docs/API.md",
+          "startedUtc": "2026-12-25T20:41:23Z",
+          "endedUtc": "2026-12-25T20:41:33Z",
+          "exitCode": 0,
+          "log": "docs/audits/AUD-086-evidence/tables.log",
+          "logSha256": "13dd8d24cb06171ef89795c6f1669ffec4ccbd0e21dc925d7868e04abb8c2831"
+        },
+        "unicode": {
+          "command": "run-capped --name a086-unicode --time 18m -- python3 docs/audits/harnesses/0.5.0/AUD-076/reference.py $REPO/target/aud086/debug/spc-contracts",
+          "startedUtc": "2026-12-25T20:37:27Z",
+          "endedUtc": "2026-12-25T20:37:50Z",
+          "exitCode": 0,
+          "log": "docs/audits/AUD-086-evidence/unicode.log",
+          "logSha256": "b4866b60644eda02cd2b9e053920fa07510ab3b4d3db2bf2a446fe5f2350b277"
+        },
+        "unit": {
+          "command": "run-capped --name a086-unit --time 18m -- cargo test --locked --lib --all-features",
+          "startedUtc": "2026-12-25T20:37:50Z",
+          "endedUtc": "2026-12-25T20:40:04Z",
+          "exitCode": 0,
+          "log": "docs/audits/AUD-086-evidence/unit.log",
+          "logSha256": "694aed1b83f0506f56a77531321151502fa6ea2ae821a739c81b853702286ae4"
+        }
+      },
+      "hostedChecks": {
+        "run": 51842304652,
+        "jobs": [
+          [
+            160275653454,
+            "checks",
+            "success",
+            []
+          ],
+          [
+            160275653666,
+            "native (macos-latest)",
+            "success",
+            [
+              "Let restricted application packages read and run the test programs",
+              "Lint on this system",
+              "Save on FAT32 and exFAT volumes (Windows)",
+              "Show what crashed (macOS)"
+            ]
+          ],
+          [
+            160275653697,
+            "native (windows-latest, true, -D warnings -C link-arg=/CETCOMPAT)",
+            "success",
+            [
+              "Save on FAT32 and exFAT volumes (macOS)",
+              "Run the isolation and worker tests under the hardened runtime",
+              "Show what crashed (macOS)"
+            ]
+          ],
+          [
+            160275653699,
+            "wasm",
+            "success",
+            []
+          ],
+          [
+            160275653722,
+            "native (windows-11-arm, true)",
+            "success",
+            [
+              "Save on FAT32 and exFAT volumes (macOS)",
+              "Run the isolation and worker tests under the hardened runtime",
+              "Show what crashed (macOS)"
+            ]
+          ],
+          [
+            160275653727,
+            "native (windows-latest, x86_64-pc-windows-gnu)",
+            "success",
+            [
+              "Lint on this system",
+              "Save on FAT32 and exFAT volumes (macOS)",
+              "Run the isolation and worker tests under the hardened runtime",
+              "Show what crashed (macOS)"
+            ]
+          ],
+          [
+            160275653741,
+            "android-emulator (35)",
+            "success",
+            [
+              "Show the emulator's log"
+            ]
+          ],
+          [
+            160275653758,
+            "android-emulator (34)",
+            "success",
+            [
+              "Show the emulator's log"
+            ]
+          ],
+          [
+            160275653913,
+            "native (macos-15-intel)",
+            "success",
+            [
+              "Let restricted application packages read and run the test programs",
+              "Lint on this system",
+              "Save on FAT32 and exFAT volumes (Windows)",
+              "Show what crashed (macOS)"
+            ]
+          ],
+          [
+            160275653995,
+            "native (ubuntu-24.04-arm, true)",
+            "success",
+            [
+              "Let restricted application packages read and run the test programs",
+              "Save on FAT32 and exFAT volumes (macOS)",
+              "Save on FAT32 and exFAT volumes (Windows)",
+              "Run the isolation and worker tests under the hardened runtime",
+              "Show what crashed (macOS)"
+            ]
+          ],
+          [
+            160275654478,
+            "ios-simulator",
+            "success",
+            []
+          ],
+          [
+            160275655650,
+            "linux-32",
+            "success",
+            []
+          ]
+        ]
+      },
+      "additionalResults": [
+        "The reviewed base was 8ef52aa1d7fef64f19c374b7750620205991fa0c on main. The SHA-256 of the tracked manifest is 5d4fe65bfbffbdb26c8626dc85852e678f592e2b3ea50eeba7cdf75b6c829910. The initial documentation patch has SHA-256 9a39bc6b18c20c016fb085c7be7c01372a57e32bb7587fdde2ebf2d473799caf. Concurrent untracked material is excluded.",
+        "The inventory includes 449 paths (277 under docs/audits), 3,038 function declarations and 866 lexical unsafe sites. No manual disposition is implied for every site. The guide lists 284 call signatures, including 20 conditional calls. The 291 source declarations include platform alternatives. AUD-084 compared 264 ordinary calls and 213 trait and owner pairs per target.",
+        "Five separate static passes covered portable data and memory, file operations, workers and input, build and test fidelity, and completeness. The main review checked the reported discrepancies against source, fixed public test inputs and job logs. The functional verdict is FAIL because BLD001 makes the editor comparison unreliable. It does not establish a defect in the editor itself.",
+        "The earlier documentation report is in AUD-084-evidence. Additional corrections address the ambiguous Linux rename result, nonblocking input, Windows rounding, the stack assertion, Ctrl+Break and the scope of the API test. Final patch SHA-256 2b3ea650f8d12bcff923c0b0e9064aa206c6abe3cb68a6c6996c8e5809a59515. Only Markdown and Rust comments changed. The test name and executable checks remain unchanged. Findings describe the reviewed snapshot, before the additional edits.",
+        "The tracked register records all seven AUD-083 findings as verified. AUD-082-FUN001 and AUD-082-FUN009 still need real macOS SMB and sshfs evidence respectively. No new verification commit is claimed.",
+        "Independent review of the supplemental edits on patch 2edfdf5ba95cb2737d569c56129de937eecf0b204087ddd3022ae0ff5d23e080 identified DOC004. The reviewer confirmed the correction on 2b3ea650f8d12bcff923c0b0e9064aa206c6abe3cb68a6c6996c8e5809a59515. Both formatting checks passed again. No executable change was requested for this documentation pass.",
+        "New local runs used Rust 1.100.1 with one build job and one test thread. Thermal pauses are retained in the logs. The all-feature library suite passed 357 tests. Five child-only tests were ignored by the top-level runner.",
+        "V3 FUN-008 and FUN-009, selected checks. Two reader tests passed. NFKD matched Python Unicode 16.0.0 in UTF-8 length and content for 225,270 public strings. The cancellation fixture reported zero mismatches in ten reads with data or EOF. No differential fuzz run.",
+        "V3 ARC-006 and BLD-008, selected checks. checks.py used the checked-in editor fixture, independent key parser and API description matcher, a temporary directory, and three pipe states. The model produced 16 before Enter. The library regression expecting 12345a6b passed. Windows rounding used integer arithmetic. See contracts.log.",
+        "V3 BLD-010, selected checks. All 58 registry entries across the three lockfiles matched local archive SHA-256 values, counting repeated packages. The dependency inventory marks literal notice matches only. The hosted all-target notices comparison passed.",
+        "Retained evidence from [CI 51842304652](https://github.com/hobby-eng/secret-protection-core/actions/runs/51842304652). The full commit appears in all 12 successful job logs. The wasm floor walk reported 3,264 of 3,264. Logs include omitted AVX-512, nested PID namespace and logind checks on Linux. Some ignored volume tests ran later with mounts. The CI summary contains selected log lines, including repeated test phases, not unique test totals.",
+        "The documentation pass checked six API guide tests, six doctests, 76 file tests, example builds, relative links and rustdoc. Its report and checksums apply to the initial patch. After the supplemental edits, rustfmt, dprint and git diff --check passed. The final manifest verifies Rust changes are comment-only and Markdown Rust examples unchanged."
+      ]
     }
   ],
   "register": [
@@ -84895,6 +85908,141 @@
       ],
       "verificationCommit": "b2c9751b148769b28bd3f72e884a709933f79259",
       "evidence": "docs/API.md:1276, src/fuzzing.rs:16, src/terminal_filter.rs:409-412,702 Fixed in `b2c9751`: `filter_any` in src/fuzzing.rs runs a filter of each of the three forms and checks what is told to be left up, so the description in docs/audits/TARGETS.md holds. Shown by: `what_passes_the_filter_passes_it_again`, which fails with either of two mistakes put into the handling of a single screen."
+    },
+    {
+      "id": "AUD-086-BLD001",
+      "severity": "medium",
+      "status": "fixed",
+      "title": "The independent editor model treats an rxvt terminator as part of the next key",
+      "foundIn": {
+        "auditId": "AUD-086",
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+      },
+      "fixCommits": [
+        "0d7c60c0ee640d20b5c0a22f22a367c258621949"
+      ],
+      "verificationCommit": null,
+      "evidence": "src/input.rs:459-469,718-724 and fuzz/fuzz_targets/editor.rs:85-93 Fixed in `0d7c60c`: The model ends a key of rxvt at its `$`. It moved to tests/support/typed_line.rs, where the unit tests of src/input.rs compare the crate with it too. Shown by: `rxvt-lines.sh`: at `8ef52aa` the two lines with keys of rxvt are read differently, in UTF-8 and in UTF-16, and after the fix alike; the two lines with a terminal's answers are read alike at both. `keys_edit_a_line_until_enter` and `every_short_escape_sequence_is_read_as_the_model_reads_it` fail with the model as it was."
+    },
+    {
+      "id": "AUD-086-BLD002",
+      "severity": "low",
+      "status": "fixed",
+      "title": "The API guide test accepts a variant from another enum",
+      "foundIn": {
+        "auditId": "AUD-086",
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+      },
+      "fixCommits": [
+        "0d7c60c0ee640d20b5c0a22f22a367c258621949"
+      ],
+      "verificationCommit": null,
+      "evidence": "tests/api_description.rs:681-685,706-712 Fixed in `0d7c60c`: tests/api_description.rs follows the path before a name: a field or a member that another type's path leads to does not count. Shown by: `a_field_is_looked_for_beside_its_own_variant` has the span `Other::Late { at }` and failed before the fix, as did `a_member_named_by_another_types_path_is_not_the_owners`, the same gap for functions."
+    },
+    {
+      "id": "AUD-086-BLD003",
+      "severity": "low",
+      "status": "fixed",
+      "title": "The API description test omits fuzz-only items",
+      "foundIn": {
+        "auditId": "AUD-086",
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+      },
+      "fixCommits": [
+        "0d7c60c0ee640d20b5c0a22f22a367c258621949"
+      ],
+      "verificationCommit": null,
+      "evidence": "tests/api_description.rs:15-17,45-49 and src/fuzzing.rs Fixed in `0d7c60c`: The check reads src/fuzzing.rs too, its items as members of `fuzzing`. Shown by: `a_fuzz_item_left_out_of_the_guide_is_missed` takes each of the 23 names out of the guide in turn and finds that one alone missed."
+    },
+    {
+      "id": "AUD-086-BLD004",
+      "severity": "low",
+      "status": "fixed",
+      "title": "The memory estimate test assumes a positive Windows result",
+      "foundIn": {
+        "auditId": "AUD-086",
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+      },
+      "fixCommits": [
+        "0d7c60c0ee640d20b5c0a22f22a367c258621949"
+      ],
+      "verificationCommit": null,
+      "evidence": "src/memory.rs:84-95,224-241 and src/os/windows/memory.rs:28-43,64-85 Fixed in `0d7c60c`: The test asks for a figure, not for one above zero, and the choice of the least figure is a function of its own. Shown by: `the_least_room_told_counts`: no figure, one limit used up and one whose use is not known."
+    },
+    {
+      "id": "AUD-086-API001",
+      "severity": "low",
+      "status": "fixed",
+      "title": "A directory move into itself is reported as unsupported on Linux",
+      "foundIn": {
+        "auditId": "AUD-086",
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+      },
+      "fixCommits": [
+        "82cf16ad982852ee55e8638400ea4901ed023d21"
+      ],
+      "verificationCommit": null,
+      "evidence": "src/files.rs:289-295 and src/os/files.rs:113-139 Fixed in `82cf16a`: `rename_new` answers `InvalidInput` where a folder would go into itself, on every system, and the guide says so. Shown by: `a_folder_moved_into_itself_is_invalid` failed with `Unsupported` before the fix; it passes on Linux and under Wine."
+    },
+    {
+      "id": "AUD-086-DOC001",
+      "severity": "low",
+      "status": "fixed",
+      "title": "The Unix nonblocking input description omits data and EOF",
+      "foundIn": {
+        "auditId": "AUD-086",
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+      },
+      "fixCommits": [
+        "fb94dfe71cfb3e0c33f5fc5a94c4491cdacb7e72"
+      ],
+      "verificationCommit": null,
+      "evidence": "src/input/whole.rs:19, src/os/unix/input.rs:55-86 and docs/API.md StandardInput Fixed in `fb94dfe`: docs/API.md and src/input/whole.rs name the three answers of a nonblocking read: bytes, zero at the end, `WouldBlock` only where it would have to wait. Shown by: Read against `read` in src/os/unix/input.rs; the audit's own run of the three pipes gave the same."
+    },
+    {
+      "id": "AUD-086-DOC002",
+      "severity": "low",
+      "status": "fixed",
+      "title": "The Windows indefinite wait boundary omits fractional milliseconds",
+      "foundIn": {
+        "auditId": "AUD-086",
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+      },
+      "fixCommits": [
+        "fb94dfe71cfb3e0c33f5fc5a94c4491cdacb7e72"
+      ],
+      "verificationCommit": null,
+      "evidence": "src/worker.rs:499-505, src/os/windows/worker.rs:240-248 and docs/API.md set_end_grace Fixed in `fb94dfe`: docs/API.md and src/worker.rs name the bound after rounding: more than 4,294,967,294 ms. Shown by: Read against the conversion in src/os/windows/worker.rs."
+    },
+    {
+      "id": "AUD-086-DOC003",
+      "severity": "low",
+      "status": "fixed",
+      "title": "A stack test says it establishes that no thread starts",
+      "foundIn": {
+        "auditId": "AUD-086",
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+      },
+      "fixCommits": [
+        "0d7c60c0ee640d20b5c0a22f22a367c258621949"
+      ],
+      "verificationCommit": null,
+      "evidence": "src/stack.rs:1475-1496 and src/os/windows.rs:1576-1598,1638-1642 Fixed in `0d7c60c`: The test is named `a_refused_stack_never_runs_the_work`, and its comment says that Windows checks on the new thread. Shown by: Read against src/os/windows.rs; the assertion is unchanged."
+    },
+    {
+      "id": "AUD-086-DOC004",
+      "severity": "low",
+      "status": "fixed",
+      "title": "The console wait description omits Ctrl+Break",
+      "foundIn": {
+        "auditId": "AUD-086",
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+      },
+      "fixCommits": [
+        "fb94dfe71cfb3e0c33f5fc5a94c4491cdacb7e72"
+      ],
+      "verificationCommit": null,
+      "evidence": "src/input/whole.rs:19-21, docs/API.md StandardInput and src/os/windows/input.rs:194-214 Fixed in `fb94dfe`: docs/API.md and src/input/whole.rs name Ctrl+Break beside Ctrl+C. Shown by: Read against src/os/windows/input.rs, console.rs and signals.rs."
     }
   ],
   "developmentReviews": [
