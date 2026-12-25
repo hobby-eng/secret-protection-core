@@ -1185,11 +1185,11 @@ The answer holds for the moment of the call: whoever may change a folder above t
 
 The following helpers operate by name.
 
-| Function                                               | Result                                                                                                                                 |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `new_private_file(path: &Path) -> io::Result<File>`    | Opens a new private file and returns the handle. One that is not the user's alone is refused and [removed again](#save-files).         |
-| `new_private_folder(path: &Path) -> io::Result<()>`    | Creates a new private folder. One that is not the user's alone is refused and removed again, where it is empty.                        |
-| `rename_new(from: &Path, to: &Path) -> io::Result<()>` | Moves by name. Returns `AlreadyExists` if the destination is taken and `Unsupported` if the file system cannot provide this operation. |
+| Function                                               | Result                                                                                                                                                                               |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `new_private_file(path: &Path) -> io::Result<File>`    | Opens a new private file and returns the handle. One that is not the user's alone is refused and [removed again](#save-files).                                                       |
+| `new_private_folder(path: &Path) -> io::Result<()>`    | Creates a new private folder. One that is not the user's alone is refused and removed again, where it is empty.                                                                      |
+| `rename_new(from: &Path, to: &Path) -> io::Result<()>` | Moves by name. Returns `AlreadyExists` if the destination is taken and `Unsupported` if the file system cannot provide this operation. A folder moved into itself is `InvalidInput`. |
 
 ## Normalize a password
 

@@ -288,9 +288,27 @@ pub fn new_private_folder(path: &Path) -> io::Result<()> {
 /// Renames `from` to `to` only where nothing is at `to`: `AlreadyExists` otherwise, and
 /// `Unsupported` where the file system cannot refuse a taken name in the same call (Linux before
 /// 3.15 or a file system without `RENAME_NOREPLACE`, Apple's file systems without
-/// `RENAME_EXCL`).
+/// `RENAME_EXCL`). `InvalidInput` where a folder would go into itself.
 pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    crate::os::rename_new(from, to)
+    crate::os::rename_new(from, to).map_err(|error| {
+        // The systems answer such a move as they answer a call they do not know, or a file in use.
+        if error.kind() != io::ErrorKind::AlreadyExists && goes_into_itself(from, to) {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a folder cannot be moved into itself",
+            )
+        } else {
+            error
+        }
+    })
+}
+
+/// Whether `to` lies in `from`, a folder and no link to one, as their paths lead now.
+fn goes_into_itself(from: &Path, to: &Path) -> bool {
+    std::fs::symlink_metadata(from).is_ok_and(|found| found.is_dir())
+        && (from.canonicalize().ok())
+            .zip(folder_of(to).canonicalize().ok())
+            .is_some_and(|(from, folder)| folder.starts_with(from))
 }
 
 /// Writes a new private file at `path` that `write` fills, and nothing at `path` unless all of it
@@ -897,6 +915,41 @@ mod tests {
     }
 
     /// A save in a folder that others may write in stays private: what it writes is made through
+    /// A folder moved into itself is refused as such, not as a rename that the file system lacks:
+    /// the same folder then takes a new name. A link to a folder does go into it.
+    #[test]
+    fn a_folder_moved_into_itself_is_invalid() {
+        let folder = scratch("into-itself");
+        let from = folder.join("from");
+        fs::create_dir_all(from.join("deep")).unwrap();
+        for to in ["to", "deep/to", "../from/to"] {
+            let refused = rename_new(&from, &from.join(to)).map_err(|error| error.kind());
+            assert_eq!(refused, Err(io::ErrorKind::InvalidInput), "{to}");
+        }
+        // A name beside it that starts as its own does lies outside.
+        for to in ["from-moved", "from"] {
+            let (now, then) = match to {
+                "from" => ("from-moved", to),
+                _ => ("from", to),
+            };
+            match rename_new(&folder.join(now), &folder.join(then)) {
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => break,
+                moved => moved.unwrap(),
+            }
+        }
+        #[cfg(unix)]
+        {
+            let link = folder.join("link");
+            std::os::unix::fs::symlink(&from, &link).unwrap();
+            match rename_new(&link, &from.join("link")) {
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => {}
+                moved => moved.unwrap(),
+            }
+        }
+        assert!(from.join("deep").is_dir());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
     /// the folders it holds, never through a path that they could point elsewhere.
     #[cfg(unix)]
     #[test]
