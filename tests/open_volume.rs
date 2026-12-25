@@ -3,7 +3,8 @@
 //! as the workflow does on Linux, macOS and Windows. The unit tests stand in for such a volume;
 //! this one meets what a real one answers. On Linux it is mounted with this user as the owner and a
 //! mask that leaves a file its execute bits, as `umask=0022` or `umask=0077` do: under one that
-//! shows each file as 0600, nothing tells the volume from one that keeps modes.
+//! shows each file as 0600, nothing tells the volume from one that keeps modes. NTFS as ntfs-3g
+//! mounts it is one too, with hard links and no rename that refuses a taken name.
 #![cfg(any(unix, windows))]
 #![allow(
     clippy::print_stdout,
@@ -95,6 +96,12 @@ fn options_that_save(scratch: &Scratch) -> SaveOptions {
     options
 }
 
+/// Whether the volume that the file `saved` lies on has hard links.
+fn has_hard_links(saved: &Path) -> bool {
+    let link = saved.with_extension("link");
+    fs::hard_link(saved, &link).is_ok_and(|()| fs::remove_file(&link).is_ok())
+}
+
 #[test]
 #[ignore = "needs a volume without access rights"]
 fn a_plain_save_is_refused_and_leaves_nothing() {
@@ -128,7 +135,17 @@ fn a_save_that_allows_the_volume_is_whole_and_replaces_nothing() {
                 staged.new_file("inner.txt")?.write_all(WORDS)
             })
         };
-        assert!(!fill(options).unwrap().1.is_private());
+        let mut options = options;
+        let mut made = fill(options);
+        // A hard link refuses a taken name for a file alone: a folder may need it reserved there.
+        if matches!(&made, Err(PublishError::Io(error)) if error.kind() == ErrorKind::Unsupported)
+            && has_hard_links(&path)
+        {
+            println!("a folder needs a name reserved");
+            options = options.reserve_name();
+            made = fill(options);
+        }
+        assert!(!made.unwrap().1.is_private());
         assert_eq!(fs::read(folder.join("inner.txt")).unwrap(), WORDS);
         let again = fill(options);
         assert!(matches!(again, Err(PublishError::Taken(_))), "{again:?}");
@@ -188,6 +205,54 @@ fn a_renamed_file_has_one_number() {
         assert_eq!(held, found);
         fs::remove_file(&named).unwrap();
     }
+}
+
+/// Where another program removes the save's private folder, or the folder being filled, while the
+/// writer runs, nothing is left, and the answer does not say that a copy stays: a removed folder
+/// lists nothing, as one does on Linux that a FAT volume can no longer read. Windows holds both.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a volume without access rights"]
+fn a_folder_removed_meanwhile_leaves_nothing() {
+    let scratch = Scratch::new("removed");
+    let remove_staged = || fs::remove_dir_all(scratch.0.join(scratch.names().pop().unwrap()));
+    let failure = || std::io::Error::from(ErrorKind::Other);
+    let open = SaveOptions::new().allow_open_volume();
+    let file = open.publish_file(&scratch.0.join("words.txt"), |file| {
+        file.write_all(WORDS)?;
+        match remove_staged() {
+            // As ntfs-3g keeps a file that is open in its folder, under another name.
+            Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty => {
+                println!("not checked here: the private folder of a file, removed: {error}");
+            }
+            removed => removed?,
+        }
+        Err(failure())
+    });
+    assert_eq!(scratch.names(), [""; 0]);
+    let folder = open.publish_folder(&scratch.0.join("words"), |staged| {
+        staged.new_file("words")?.write_all(WORDS)?;
+        remove_staged()?;
+        Err::<(), _>(failure())
+    });
+    assert_eq!(scratch.names(), [""; 0]);
+    for failed in [file.map(drop), folder.map(drop)] {
+        // The writer's own failure alone.
+        assert!(
+            matches!(&failed, Err(PublishError::Io(error)) if error.kind() == ErrorKind::Other),
+            "{failed:?}"
+        );
+    }
+    let mut granted = WritableFolder::create(scratch.0.join("granted")).unwrap();
+    let filled = granted.fill(|folder| {
+        folder.new_file("words")?.write_all(WORDS)?;
+        fs::remove_dir_all(scratch.0.join("granted"))
+    });
+    assert!(
+        matches!(filled, Err(PublishError::Replaced(_))),
+        "{filled:?}"
+    );
+    assert_eq!(scratch.names(), [""; 0]);
 }
 
 /// The volume is a local drive with a letter on Windows, and a folder granted for writing there

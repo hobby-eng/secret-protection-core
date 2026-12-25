@@ -39,14 +39,15 @@ pub enum PublishError {
     Stopped,
     /// The system refused, or the writing failed; nothing was published.
     Io(io::Error),
-    /// The save failed, and its staged copy, which may hold what was written, could not be removed:
-    /// it lies in the private folder at `staging`, or at `staging` itself where it was staged
-    /// beside the name ([`SaveOptions::stage_beside`]) or is an empty file, the one of
-    /// [`SaveOptions::try_folder`] or the one that shows on Unix what the volume keeps, for
-    /// [`SaveOptions::allow_open_volume`] and `WritableFolder::fill`, and [`remove_left`] tries
-    /// again. It does not know of the other two: `staging` is a [`ReservedFile`] that could not be
-    /// emptied, to be filled again or removed, or a `WritableFolder` that was being filled, in
-    /// which something of what the writer made stays, or something else lies at a name it gave.
+    /// The save failed, and its staged copy, which may hold what was written, stays, as it could
+    /// not be removed or its drive was taken out: it lies in the private folder at `staging`, or at
+    /// `staging` itself where it was staged beside the name ([`SaveOptions::stage_beside`]) or is
+    /// an empty file, the one of [`SaveOptions::try_folder`] or the one that shows on Unix what the
+    /// volume keeps, for [`SaveOptions::allow_open_volume`] and `WritableFolder::fill`, and
+    /// [`remove_left`] tries again. It does not know of the other two: `staging` is a
+    /// [`ReservedFile`] that could not be emptied, of which [`ReservedFile::fill`] says more, or a
+    /// `WritableFolder` that was being filled, in which something of what the writer made stays, or
+    /// something else lies at a name it gave.
     LeftCopy {
         /// Where the copy lies.
         staging: PathBuf,
@@ -76,9 +77,10 @@ pub enum PublishError {
         staging: PathBuf,
     },
     /// The save failed after it took its name with an empty file or folder
-    /// ([`SaveOptions::reserve_name`]), which could not be removed, or of which a look at the name
-    /// could not tell whether it is there still: it may stay at `reserved`, empty. The save removes
-    /// nothing it cannot tell for its own; what is there and not empty is someone else's.
+    /// ([`SaveOptions::reserve_name`]), which could not be removed, as on a drive taken out, or of
+    /// which a look at the name could not tell whether it is there still: it may stay at
+    /// `reserved`, empty. The save removes nothing it cannot tell for its own; what is there and
+    /// not empty is someone else's.
     LeftReservation {
         /// The name, with the empty file or folder.
         reserved: PathBuf,
@@ -262,7 +264,7 @@ pub fn new_private_file(path: &Path) -> io::Result<File> {
 
 /// A new folder at `path` that only this user may open, as [`new_private_file`]; one refused is
 /// removed only where it is empty. On Unix an empty one that someone puts at `path` in the instant
-/// after the making is taken for it.
+/// after the making is taken for it, and anything else put there is refused and stays.
 pub fn new_private_folder(path: &Path) -> io::Result<()> {
     crate::os::private_folder(path)
 }
@@ -327,8 +329,14 @@ fn save_file(
             Err(after_failure(&place, &staged, failure))
         }
         Ok(given) => {
+            // On Windows no one else may open the file until its private folder is marked for
+            // removal. Elsewhere it is closed first: NFS and many FUSE file systems keep a file
+            // that is still open in its folder, under another name, and the folder could not go.
+            let held = cfg!(windows).then_some(file);
             let done = finished(&place, &staged, given, path);
-            close(file);
+            if let Some(file) = held {
+                close(file);
+            }
             done.map(|()| Saved::in_place(&place))
         }
     }
@@ -450,10 +458,13 @@ fn finished(
 /// Removes every private folder a save left, with what was staged in it, for a process about to end
 /// after a stop signal, and returns those that stay: one whose staged name now leads to something
 /// else is left alone, whole; in one that also holds anything else, what was staged is removed and
-/// the folder stays with the rest; one whose removal failed stays recorded, for a later call. The
-/// empty files of a trial ([`SaveOptions::try_folder`], [`SaveOptions::allow_open_volume`]) that
-/// could not be removed are tried again and returned in the same way. It takes the records of saves
-/// still running on other threads too: call it once no save is under way.
+/// the folder stays with the rest; one whose removal failed stays recorded, for a later call. On a
+/// Unix volume that keeps no access rights the name alone tells what was staged, and whatever lies
+/// at it goes. What lies on a drive taken out stays: on Windows a call removes it once the drive is
+/// back, on Unix, where a drive put back is mounted anew, no call does. The empty files of a trial
+/// ([`SaveOptions::try_folder`], [`SaveOptions::allow_open_volume`]) that could not be removed are
+/// tried again and returned in the same way. It takes the records of saves still running on other
+/// threads too: call it once no save is under way.
 pub fn remove_left() -> Vec<PathBuf> {
     let held = || {
         STAGED
@@ -475,18 +486,25 @@ pub fn remove_left() -> Vec<PathBuf> {
     left
 }
 
-/// Removes the empty file at `path`, whose name holds 16 random digits, so that nothing is lost with
-/// it: whether it is gone, `false` where something else is there, not this crate's to remove.
+/// Removes the empty file at `path`, whose name holds 16 random digits, so that nothing is lost
+/// with it: whether it is gone, `false` where something else is there, not this crate's to remove.
+/// One not found is gone where the folder it lay in is there, and not taken away with the drive.
 fn remove_empty(path: &Path) -> io::Result<bool> {
-    let removed = match fs::symlink_metadata(path) {
-        Ok(found) if found.is_file() && found.len() == 0 => fs::remove_file(path),
-        Ok(_) => return Ok(false),
+    match fs::symlink_metadata(path) {
+        Ok(found) if found.is_file() && found.len() == 0 => fs::remove_file(path).map(|()| true),
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && folder_of(path).is_dir() => {
+            Ok(true)
+        }
         Err(error) => Err(error),
-    };
-    match removed {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(true),
     }
+}
+
+/// The folder that `path` lies in: the current one for a name alone.
+pub(crate) fn folder_of(path: &Path) -> &Path {
+    path.parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
 }
 
 /// Removes each of `tried` that is still an empty file: the paths that stay, and those of them to
@@ -576,14 +594,11 @@ fn after_failure(place: &Place, staged: &Staged, failure: PublishError) -> Publi
     }
 }
 
+/// Removes what was staged, and its record with it; where it may stay, the record does too.
 fn remove_staged(place: &Place, staged: &Staged) -> io::Result<()> {
-    match place.remove(staged) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => {
-            forget(&place.path_of(staged));
-            Ok(())
-        }
-    }
+    place.remove(staged)?;
+    forget(&place.path_of(staged));
+    Ok(())
 }
 
 /// The name of a save's private folder in the place: `.staging-` and 16 random hexadecimal
@@ -681,6 +696,50 @@ mod tests {
         assert!(matches!(again, Err(PublishError::Taken(_))));
         assert_eq!(fs::read(&path).unwrap(), b"public words");
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// The file is closed before its private folder goes: NFS and many FUSE file systems keep a
+    /// file that is still open in its folder, under another name, and the folder then holds that.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_closed_before_its_private_folder_goes() {
+        use crate::os::{MOUNT, Mount};
+        let folder = scratch("closed");
+        MOUNT.set(Mount {
+            keeps_open: true,
+            ..Mount::default()
+        });
+        let saved = publish_new_file(&folder.join("saved"), |file| {
+            file.write_all(b"public words")
+        });
+        MOUNT.set(Mount::default());
+        assert!(saved.is_ok(), "{saved:?}");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A save has no end at 2 GiB, as a file opened by a 32-bit system's plain calls has: a file
+    /// with a hole there is saved whole, alone and in a folder.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_file_past_2_gib_is_saved_whole() {
+        use std::os::unix::fs::FileExt;
+        const END: u64 = 1 << 31;
+        let folder = scratch("large");
+        let past = |file: &mut File| file.write_all_at(b"end", END - 1);
+        publish_new_file(&folder.join("saved"), past).unwrap();
+        publish_new_folder(&folder.join("export"), |staging| {
+            past(&mut staging.new_file("saved")?)
+        })
+        .unwrap();
+        for saved in ["saved", "export/saved"] {
+            let file = File::open(folder.join(saved)).unwrap();
+            assert_eq!(file.metadata().unwrap().len(), END + 2);
+            let mut end = [0; 3];
+            file.read_exact_at(&mut end, END - 1).unwrap();
+            assert_eq!(&end, b"end");
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -1093,8 +1152,9 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// The empty file of a trial save goes at a later try, one gone meanwhile is forgotten, and
-    /// what took its name since stays and is named once.
+    /// The empty file of a trial save goes at a later try, one gone meanwhile is forgotten, but
+    /// where its folder is not there either, as with the drive taken out, and what took its name
+    /// since stays and is named once.
     #[test]
     fn an_empty_file_of_a_trial_is_removed_later() {
         let folder = scratch("tried");
@@ -1105,6 +1165,8 @@ mod tests {
         let (left, again) = remove_tried(tried);
         assert_eq!((left, again), (vec![filled.clone()], Vec::new()));
         assert!(!empty.exists() && filled.exists());
+        let away = vec![folder.join("away").join("empty")];
+        assert_eq!(remove_tried(away.clone()), (away.clone(), away));
         #[cfg(unix)]
         if std::os::unix::fs::MetadataExt::uid(&fs::metadata(&folder).unwrap()) != 0 {
             use std::os::unix::fs::PermissionsExt;

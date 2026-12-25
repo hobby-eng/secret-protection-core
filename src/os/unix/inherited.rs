@@ -5,6 +5,7 @@
     reason = "close, close_range, fcntl, fstat and sysconf are foreign functions"
 )]
 
+use super::wide;
 use crate::{InheritedError, Keep};
 
 /// The first descriptor after the standard streams.
@@ -120,9 +121,9 @@ fn read_only_pipe_folder_or_file(descriptor: i32) -> bool {
         return false;
     }
     // SAFETY: an all-zero `stat` is valid, and fstat writes it for the descriptor or fails.
-    let mut status: libc::stat = unsafe { std::mem::zeroed() };
+    let mut status: wide::stat = unsafe { std::mem::zeroed() };
     // SAFETY: as above; fstat touches nothing else.
-    if unsafe { libc::fstat(descriptor, &mut status) } != 0 {
+    if unsafe { wide::fstat(descriptor, &mut status) } != 0 {
         return false;
     }
     matches!(
@@ -142,6 +143,9 @@ mod tests {
         let path = std::env::temp_dir().join(format!("spc-inherited-{}", std::process::id()));
         let written = std::fs::File::create_new(&path).unwrap();
         let read = std::fs::File::open(&path).unwrap();
+        // A size that a 32-bit system's plain `fstat` does not tell.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        written.set_len(1 << 31).unwrap();
         let (reader, writer) = std::io::pipe().unwrap();
         let (socket, _other) = std::os::unix::net::UnixStream::pair().unwrap();
         let device = std::fs::File::open("/dev/null").unwrap();

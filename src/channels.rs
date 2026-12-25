@@ -302,6 +302,9 @@ mod tests {
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let path = std::env::temp_dir().join(format!("spc-channels-{}", std::process::id()));
         let file = std::fs::File::create_new(&path).unwrap();
+        // A size that a 32-bit system's plain `fstat` does not tell.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        file.set_len(1 << 31).unwrap();
         let reading = std::fs::File::open(&path).unwrap();
         let null = std::fs::OpenOptions::new()
             .write(true)

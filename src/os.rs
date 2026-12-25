@@ -41,9 +41,11 @@ pub(crate) use windows::stack_end;
 #[cfg(windows)]
 pub(crate) use windows::{hibernation_possible, memory_figures, swap_state};
 
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+pub(crate) use files::is_empty;
 pub(crate) use files::{
-    Allowed, Given, Left, Leftover, MadeAs, Place, ReservationLeft, Staged, Within, private_file,
-    private_folder, remove_reserved, rename_new, still_at,
+    Allowed, Given, Left, Leftover, MadeAs, Place, ReservationLeft, Staged, Within, flushed,
+    private_file, private_folder, remove_reserved, rename_new, still_at,
 };
 #[cfg(all(unix, test))]
 pub(crate) use files::{MOUNT, Mount};
@@ -52,6 +54,8 @@ pub(crate) use kept::clear as give_back_kept;
 pub(crate) use registers::clear_registers;
 #[cfg(unix)]
 use unix::page_size;
+#[cfg(unix)]
+pub(crate) use unix::wide;
 #[cfg(windows)]
 use windows::page_size;
 

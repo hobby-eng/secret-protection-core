@@ -56,8 +56,8 @@ pub(crate) struct Staged {
 /// A folder a save staged, or one made in it, held open: what is made in it lies in its path,
 /// beneath the private folder held, whose entries only this user may change.
 pub(crate) struct Within {
-    /// Held, never read: holding it keeps the folder's identity checked.
-    _folder: OwnedHandle,
+    /// Holding it keeps the folder's identity checked.
+    folder: OwnedHandle,
     path: PathBuf,
     open: bool,
 }
@@ -185,7 +185,8 @@ pub(super) fn delete(handle: &OwnedHandle) -> io::Result<()> {
     Ok(())
 }
 
-/// `NotFound` counts as done.
+/// `NotFound` counts as done, for a later step to confirm: Windows answers so for every path of a
+/// drive or a share that is gone, too.
 fn gone(removed: io::Result<()>) -> io::Result<()> {
     match removed {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -193,9 +194,18 @@ fn gone(removed: io::Result<()>) -> io::Result<()> {
     }
 }
 
+/// What the folder at `path` holds.
+fn listed(path: &Path) -> io::Result<std::fs::ReadDir> {
+    #[cfg(test)]
+    if super::folder::AWAY.get() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    std::fs::read_dir(path)
+}
+
 /// Removes the `entries` listed of a folder held, which only this user may change, by name. One
-/// that is gone since, as a virus scanner may remove a file, counts as removed: its `NotFound`
-/// would tell the caller that the folder is gone, and what stays in it would be forgotten.
+/// that is gone since, as a virus scanner may remove a file, counts as removed: the folder, which
+/// goes through its handle after them, tells where one is there still.
 fn empty_out(entries: impl Iterator<Item = io::Result<std::fs::DirEntry>>) -> io::Result<()> {
     for entry in entries {
         let entry = entry?;
@@ -232,10 +242,7 @@ impl Place {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
         // A device's name or a stream is refused here, as the `\\?\` path below takes either.
         let name = plain(name)?;
-        let parent = target
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
+        let parent = crate::files::folder_of(target);
         let absolute = std::path::absolute(parent)?;
         // Listing takes part in sharing, as reading attributes alone does not.
         let access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES;
@@ -408,7 +415,7 @@ impl Place {
             return Err(moved());
         }
         Ok(Within {
-            _folder: folder,
+            folder,
             path,
             open: self.open,
         })
@@ -439,12 +446,13 @@ impl Place {
 
     /// Removes what was staged: a file, closed, by its name, where it is still what was made; a
     /// folder's contents by their names and the folder through its handle; then the private
-    /// folder through its handle.
+    /// folder through its handle, which goes only empty. An error where any of it may stay, also on
+    /// a drive that is gone, where no path leads to what the handles hold.
     pub(crate) fn remove(&self, staged: &Staged) -> io::Result<()> {
         let path = self.path_of(staged).join(&staged.name);
         match staged.held.take() {
             Some(held) => {
-                let emptied = std::fs::read_dir(&path)
+                let emptied = listed(&path)
                     .and_then(empty_out)
                     .and_then(|()| mark_deleted(&held));
                 if emptied.is_err() {
@@ -468,7 +476,7 @@ impl Place {
                 }
                 marked
             }
-            None => Err(io::ErrorKind::NotFound.into()),
+            None => Ok(()),
         }
     }
 }
@@ -613,11 +621,7 @@ impl Within {
         }
         let path = path_of_held(&folder)?;
         let open = !keeps_access_lists(&folder)?;
-        Ok(Some(Self {
-            _folder: folder,
-            path,
-            open,
-        }))
+        Ok(Some(Self { folder, path, open }))
     }
 
     /// The folder's path, for messages.
@@ -645,7 +649,7 @@ impl Within {
         let path = self.path.join(plain(name)?);
         let (held, made) = new_identified_folder(&path, self.open)?;
         let within = Self {
-            _folder: held,
+            folder: held,
             path,
             open: self.open,
         };
@@ -654,9 +658,19 @@ impl Within {
 
     /// Removes what a writer made at `name`, a path from this folder, where that still leads to
     /// it: a file, or a folder that is empty by now, through the handle that was checked. What is
-    /// gone counts as removed.
+    /// not found counts as removed, for [`Within::settled`] to confirm.
     pub(crate) fn take_away(&self, name: &Path, made: MadeAs, _folder: bool) -> io::Result<()> {
         gone(remove_made(&self.path.join(name), made))
+    }
+
+    /// Whether what was not found by its path is gone: the folder's own still leads to the folder
+    /// held.
+    pub(crate) fn settled(&self) -> io::Result<()> {
+        if identity_at(&self.path)? == identity_of(self.folder.as_handle())? {
+            Ok(())
+        } else {
+            Err(moved())
+        }
     }
 }
 
@@ -669,7 +683,7 @@ impl Left {
     /// Removes what lies in its private folder, held in place, where it is still what was staged,
     /// and then the folder through its handle, gone once that is closed: `Ok(true)` once done,
     /// `Ok(false)` where the name in it leads to something else or the folder holds more, an error
-    /// where a removal failed or has yet to take effect.
+    /// where a removal failed or has yet to take effect, or the drive is gone.
     pub(crate) fn remove(&self) -> io::Result<bool> {
         let path = self.path.join(&self.name);
         let ours = match self.identity {
@@ -679,7 +693,7 @@ impl Left {
         match ours {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             // Never made, as under a name longer than the file system takes: nothing lies there.
-            Err(error) if holds_any(std::fs::read_dir(&self.path)?)? => return Err(error),
+            Err(error) if holds_any(listed(&self.path)?)? => return Err(error),
             Err(_) => {}
             Ok(false) => return Ok(false),
             Ok(true) if std::fs::symlink_metadata(&path)?.is_dir() => {
@@ -687,16 +701,31 @@ impl Left {
             }
             Ok(true) => gone(std::fs::remove_file(&path))?,
         }
-        let names =
-            std::fs::read_dir(&self.path)?.map(|entry| entry.map(|entry| entry.file_name()));
+        let names = match listed(&self.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && self.volume_is_there() => {
+                return Ok(true);
+            }
+            names => names?.map(|entry| entry.map(|entry| entry.file_name())),
+        };
         // Something else lies in it too: the folder and what it holds are left alone.
         if holds_more(names, &self.name)? {
             return Ok(false);
         }
         if let Some(container) = &self.container {
-            mark_deleted(container.as_ref())?;
+            // A handle is of no use any more once its drive was gone, also where that is back: the
+            // folder, empty, goes by its path then, which a live handle would not let it.
+            mark_deleted(container.as_ref()).or_else(|_| std::fs::remove_dir(&self.path))?;
         }
         Ok(true)
+    }
+
+    /// Whether the volume that the private folder was made on is at its path, so that a folder not
+    /// found there is gone: not another drive that has its letter now, nor where nothing told what
+    /// was staged.
+    fn volume_is_there(&self) -> bool {
+        let volume = |of: Identity| of.0;
+        let now = self.path.parent().and_then(|place| identity_at(place).ok());
+        now.is_some() && now.map(volume) == self.identity.map(volume)
     }
 }
 
@@ -844,7 +873,7 @@ fn alone(handle: std::os::windows::io::RawHandle, folder: bool) -> io::Result<bo
 
 #[cfg(test)]
 mod tests {
-    use super::super::folder::UNTOLD;
+    use super::super::folder::{AWAY, UNTOLD};
     use super::{Place, delete};
     use std::ffi::OsStr;
     use std::io;
@@ -921,6 +950,69 @@ mod tests {
         let held = place.new_container(container).unwrap();
         delete(&held).unwrap();
         drop((held, place));
+        std::fs::remove_dir(folder).unwrap();
+    }
+
+    /// Where no path leads to the drive any more while a save runs, the save that then fails says
+    /// that its copy stays; a later cleanup keeps its record and removes the copy once the drive is
+    /// back. A folder being filled says the same of itself.
+    #[test]
+    fn a_save_whose_drive_goes_away_says_that_its_copy_stays() {
+        use crate::PublishError;
+        use std::io::Write;
+        // By its real path, in which a save works.
+        let folder = std::fs::canonicalize(crate::fixture_root("gone-away")).unwrap();
+        let options = crate::SaveOptions::new().allow_open_volume();
+        let goes = || {
+            AWAY.set(true);
+            io::Error::other("the writer fails")
+        };
+        let told = |failed: Result<(), PublishError>| {
+            AWAY.set(false);
+            match failed {
+                Err(PublishError::LeftCopy { staging, cause }) => {
+                    assert!(matches!(*cause, PublishError::Io(_)), "{cause:?}");
+                    staging
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        for of_folder in [false, true] {
+            let failed = if of_folder {
+                options
+                    .publish_folder(&folder.join("export"), |staged| {
+                        staged.new_file("part")?.write_all(b"public")?;
+                        Err::<(), _>(goes())
+                    })
+                    .map(drop)
+            } else {
+                options
+                    .publish_file(&folder.join("saved"), |file| {
+                        file.write_all(b"public")?;
+                        Err(goes())
+                    })
+                    .map(drop)
+            };
+            let left = told(failed);
+            let record = crate::files::noted(&left).expect("no record");
+            AWAY.set(true);
+            assert!(record.remove().is_err() && record.remove().is_err());
+            AWAY.set(false);
+            assert!(left.exists());
+            assert!(record.remove().unwrap());
+            // Gone as the last handle of it closes.
+            drop(record);
+            assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        }
+        let granted = folder.join("granted");
+        let mut writable = crate::WritableFolder::create(&granted).unwrap();
+        let failed = writable.fill(|staged| {
+            staged.new_file("part")?.write_all(b"public")?;
+            Err::<(), _>(goes())
+        });
+        assert_eq!(told(failed), writable.path());
+        std::fs::remove_dir_all(&granted).unwrap();
+        drop(writable);
         std::fs::remove_dir(folder).unwrap();
     }
 

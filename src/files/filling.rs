@@ -85,15 +85,19 @@ pub(crate) fn fill<T>(
 }
 
 /// Removes what the writer made, the last first, so that a folder comes after what was made in
-/// it: every one is tried, and the first that stays is the error.
+/// it: every one is tried, and the first that stays is the error, or that the drive may still hold
+/// what is gone here, as one taken out meanwhile.
 fn take_away(folder: &StagedFolder, all: &Mutex<Vec<Made>>) -> io::Result<()> {
     let all = std::mem::take(&mut *all.lock().unwrap_or_else(PoisonError::into_inner));
+    if all.is_empty() {
+        return Ok(());
+    }
     let mut outcome = Ok(());
     for made in all.iter().rev() {
         let removed = folder.within.take_away(&made.name, made.made, made.folder);
         outcome = outcome.and(removed);
     }
-    outcome
+    outcome.and_then(|()| folder.within.settled())
 }
 
 /// Removes what the writer made where it unwinds; forgotten once it returned.
@@ -245,6 +249,116 @@ mod tests {
         folder.remove().unwrap();
         assert!(!path.exists());
         fs::remove_dir_all(&place).unwrap();
+    }
+
+    /// Where the drive is taken out while the folder is filled, what a look no longer finds may lie
+    /// on it still, and the answer says so; a writer that had made nothing leaves nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_whose_drive_is_taken_out_is_said_to_keep_something() {
+        use crate::os::{MOUNT, Mount};
+        let (place, mut folder) = granted("taken-out");
+        let path = place.join("results");
+        let unread = Mount {
+            unread: true,
+            ..Mount::default()
+        };
+        let unwritten = Mount {
+            unwritten: true,
+            ..Mount::default()
+        };
+        let finds_nothing = Mount {
+            finds_nothing: true,
+            ..Mount::default()
+        };
+        for mount in [unread, unwritten, finds_nothing] {
+            for makes in [true, false] {
+                let failed = folder.fill(|folder| {
+                    if makes {
+                        two_files(folder)?;
+                    }
+                    MOUNT.set(mount);
+                    Err::<(), _>(io::Error::other("the writer fails"))
+                });
+                MOUNT.set(Mount::default());
+                let case = format!("{mount:?} {makes}: {failed:?}");
+                match failed {
+                    Err(PublishError::LeftCopy { staging, cause }) if makes => {
+                        assert_eq!(staging, path, "{case}");
+                        assert!(matches!(*cause, PublishError::Io(_)), "{case}");
+                    }
+                    Err(PublishError::Io(_)) if !makes => {}
+                    _ => panic!("{case}"),
+                }
+                for name in names(&path) {
+                    let name = path.join(name);
+                    let _ = fs::remove_file(&name).or_else(|_| fs::remove_dir_all(&name));
+                }
+            }
+        }
+        folder.fill(two_files).unwrap();
+        fs::remove_dir_all(&place).unwrap();
+    }
+
+    /// What the filling of a folder answers that another program removes meanwhile, on a volume
+    /// that is as `mount` from then on.
+    #[cfg(unix)]
+    fn removed_meanwhile(mount: crate::os::Mount) -> Result<(), PublishError> {
+        use crate::os::{MOUNT, Mount};
+        let (place, mut folder) = granted("removed");
+        let filled = folder.fill(|folder| {
+            two_files(folder)?;
+            fs::remove_dir_all(place.join("results"))?;
+            MOUNT.set(mount);
+            Ok(())
+        });
+        MOUNT.set(Mount::default());
+        assert_eq!(names(&place), [""; 0]);
+        fs::remove_dir_all(&place).unwrap();
+        filled
+    }
+
+    /// Where another program removes the folder while it is filled, all the writer made in it is
+    /// gone with it, and the answer does not say that something stays: also on a FAT volume, where
+    /// Linux lists nothing in a removed folder, as it does in one it can no longer read, and on a
+    /// FUSE one that finds a removed folder no more, as it does all once what it shows is gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_someone_removed_keeps_nothing() {
+        use crate::os::Mount;
+        // What the seams show of such volumes is Linux's alone.
+        let on_linux = cfg!(any(target_os = "linux", target_os = "android"));
+        let lists_nothing = Mount {
+            unread: on_linux,
+            ..Mount::default()
+        };
+        let finds_nothing = Mount {
+            finds_nothing: on_linux,
+            ..Mount::default()
+        };
+        for mount in [Mount::default(), lists_nothing, finds_nothing] {
+            let filled = removed_meanwhile(mount);
+            assert!(
+                matches!(filled, Err(PublishError::Replaced(_))),
+                "{mount:?}: {filled:?}"
+            );
+        }
+    }
+
+    /// Where the drive is taken out before it took such a removal, what the writer made may lie on
+    /// it still, and the answer says so.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_folder_removed_as_the_drive_went_is_said_to_keep_something() {
+        let filled = removed_meanwhile(crate::os::Mount {
+            unwritten: true,
+            ..crate::os::Mount::default()
+        });
+        assert!(
+            matches!(&filled, Err(PublishError::LeftCopy { cause, .. })
+                if matches!(**cause, PublishError::Replaced(_))),
+            "{filled:?}"
+        );
     }
 
     /// A folder whose path leads elsewhere, before the writing or after it, keeps nothing the

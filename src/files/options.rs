@@ -60,12 +60,13 @@ impl SaveOptions {
     }
 
     /// Allows a save where the file system has neither hard links nor a rename that refuses a
-    /// taken name, as some FUSE file systems and FAT on macOS: an empty file, or folder, takes the
-    /// name first, which a taken one refuses, and what was staged is renamed over it only while the
-    /// name still leads to it. A file that another program puts at the name in the moment between
-    /// that look and the rename is replaced, and one it puts there as a failed rename's empty file
-    /// is removed goes with it; for a folder, only an empty one could. Windows always refuses a
-    /// taken name, and needs no such step.
+    /// taken name, as some FUSE file systems and FAT on macOS, and that of a folder, which takes no
+    /// hard link, wherever there is no such rename, as on NTFS mounted with ntfs-3g: an empty file,
+    /// or folder, takes the name first, which a taken one refuses, and what was staged is renamed
+    /// over it only while the name still leads to it. A file that another program puts at the name
+    /// in the moment between that look and the rename is replaced, and one it puts there as a
+    /// failed rename's empty file is removed goes with it; for a folder, only an empty one could.
+    /// Windows always refuses a taken name, and needs no such step.
     pub const fn reserve_name(mut self) -> Self {
         self.0.reserved_name = true;
         self
@@ -150,11 +151,12 @@ impl SaveOptions {
     /// Whether this program may save a file in `folder` as things are now, its own isolation
     /// counted: it saves an empty one there, under a name of its own (`.staging-` and 16 digits),
     /// and removes it again, as no look at the permissions tells what a sandbox, a mount or the
-    /// file system refuses. The answer is what a save there would give; `LeftCopy` where that went
-    /// through and the empty file could not be removed. The file goes too where the save failed
-    /// after it gave the name, or a look at the name failed; where it stays then, the answer is the
-    /// save's own failure alone. What stays, the empty file and what it was staged with,
-    /// [`crate::remove_left`] tries again either way.
+    /// file system refuses. The answer is what a save of a file there would give; that of a folder
+    /// can still need [`Self::reserve_name`]. `LeftCopy` where it went through and the empty file
+    /// could not be removed. The file goes too where the save failed after it gave the name, or a
+    /// look at the name failed; where it stays then, the answer is the save's own failure alone.
+    /// What stays, the empty file and what it was staged with, [`crate::remove_left`] tries again
+    /// either way.
     pub fn try_folder(self, folder: &Path) -> Result<Saved, PublishError> {
         // Asked before the name is made, which takes the process's number: WebAssembly has none,
         // and the standard library ends the program there rather than say so.
@@ -532,6 +534,226 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// Whether this process holds what lies at `path` open.
+    #[cfg(target_os = "linux")]
+    fn held_open(path: &Path) -> bool {
+        fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .any(|number| fs::read_link(number.unwrap().path()).is_ok_and(|held| held == path))
+    }
+
+    /// Where the drive is taken out while a save runs, the save that then fails says that its copy
+    /// stays, and a later cleanup keeps its record until it could remove it: on a volume that can
+    /// no longer be read, as a FAT one on Linux, on one that takes a removal in memory alone, and
+    /// on one that finds nothing any more, not even the folder held.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_whose_drive_is_taken_out_says_that_its_copy_stays() {
+        use crate::os::{MOUNT, Mount};
+        // By its real path, as macOS reaches the temporary folder through a link.
+        let folder = fs::canonicalize(scratch("taken-out")).unwrap();
+        let unread = Mount {
+            unread: true,
+            ..Mount::default()
+        };
+        let unwritten = Mount {
+            unwritten: true,
+            ..Mount::default()
+        };
+        let finds_nothing = Mount {
+            finds_nothing: true,
+            ..Mount::default()
+        };
+        let mounts = [unread, unwritten, finds_nothing];
+        let plain = SaveOptions::new();
+        for (mount, options, of_folder) in mounts.into_iter().flat_map(|mount| {
+            [plain, plain.stage_beside()]
+                .into_iter()
+                .flat_map(move |options| [(mount, options, false), (mount, options, true)])
+        }) {
+            let taken_out = || {
+                MOUNT.set(mount);
+                io::Error::other("the writer fails")
+            };
+            let failed = if of_folder {
+                options.publish_folder(&folder.join("export"), |staging| {
+                    staging.new_file("a")?.write_all(b"one")?;
+                    Err::<(), _>(taken_out())
+                })
+            } else {
+                let saved = options.publish_file(&folder.join("saved"), |file| {
+                    file.write_all(b"public words")?;
+                    Err(taken_out())
+                });
+                saved.map(|saved| ((), saved))
+            };
+            let case = format!("{mount:?} {options:?} {of_folder}: {failed:?}");
+            let left = match failed {
+                Err(PublishError::LeftCopy { staging, cause }) => {
+                    assert!(matches!(*cause, PublishError::Io(_)), "{case}");
+                    staging
+                }
+                _ => panic!("{case}"),
+            };
+            let record = crate::files::noted(&left).expect("no record");
+            // Linux forgets a name that no one holds, and a FAT volume it cannot read finds it no
+            // more then. What lay beside the name is gone in memory where only the flush failed.
+            #[cfg(target_os = "linux")]
+            assert!(held_open(&left) || !left.exists(), "{case}");
+            for _ in 0..2 {
+                assert!(record.remove().is_err(), "{case}");
+            }
+            MOUNT.set(Mount::default());
+            if mount.unwritten {
+                // A system tells once that a write failed: the next flush has nothing to write and
+                // succeeds, while the drive still holds what a look no longer finds.
+                for _ in 0..2 {
+                    assert!(record.remove().is_err(), "{case}");
+                }
+                let _ = fs::remove_dir(&left);
+            } else {
+                assert!(record.remove().unwrap(), "{case}");
+            }
+            assert_eq!(entries(&folder), 0, "{case}");
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A copy whose removal the drive refused, and that a look finds at its name again, as where
+    /// the system reads the drive anew, is removed for good then: its private folder goes too,
+    /// also by a later call where it could not at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_comes_back_is_removed_for_good() {
+        use crate::os::{MOUNT, Mount};
+        use std::os::unix::fs::PermissionsExt;
+        let folder = fs::canonicalize(scratch("comes-back")).unwrap();
+        // The name alone tells what was staged there, so that a file put back is taken for it.
+        let mounted = Mount {
+            without_modes: true,
+            ..Mount::default()
+        };
+        let open = SaveOptions::new().allow_open_volume();
+        for options in [open, open.stage_beside()] {
+            MOUNT.set(mounted);
+            let failed = options.publish_file(&folder.join("saved"), |file| {
+                file.write_all(b"public words")?;
+                MOUNT.set(Mount {
+                    unwritten: true,
+                    ..mounted
+                });
+                Err(io::Error::other("the writer fails"))
+            });
+            MOUNT.set(mounted);
+            let Err(PublishError::LeftCopy { staging, .. }) = failed else {
+                panic!("{failed:?}");
+            };
+            let record = crate::files::noted(&staging).expect("no record");
+            assert!(record.remove().is_err());
+            let copy = if options.0.beside {
+                staging.clone()
+            } else {
+                staging.join("saved")
+            };
+            fs::write(&copy, b"public words").unwrap();
+            if !options.0.beside
+                && std::os::unix::fs::MetadataExt::uid(&fs::metadata(&folder).unwrap()) != 0
+            {
+                let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode));
+                mode(0o500).unwrap();
+                let kept = record.remove().map_err(|error| error.kind());
+                mode(0o700).unwrap();
+                assert_eq!(kept, Err(io::ErrorKind::PermissionDenied));
+                assert!(!copy.exists() && staging.is_dir());
+            }
+            assert!(record.remove().unwrap());
+            assert_eq!(entries(&folder), 0);
+        }
+        MOUNT.set(Mount::default());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// What the save of a file and that of a folder answer whose private folder another program
+    /// removes while the writer runs, which then fails, on a volume that is as `mount` from then
+    /// on.
+    #[cfg(unix)]
+    fn removed_meanwhile(folder: &Path, mount: crate::os::Mount) -> [Result<(), PublishError>; 2] {
+        use crate::os::{MOUNT, Mount};
+        let removed = || {
+            let staged = fs::read_dir(folder)?.next().unwrap()?.path();
+            fs::remove_dir_all(staged)?;
+            MOUNT.set(mount);
+            Err(io::Error::other("the writer fails"))
+        };
+        let options = SaveOptions::new();
+        let file = options.publish_file(&folder.join("saved"), |file| {
+            file.write_all(b"public words")?;
+            removed()
+        });
+        MOUNT.set(Mount::default());
+        let export = options.publish_folder(&folder.join("export"), |staging| {
+            staging.new_file("a")?.write_all(b"one")?;
+            removed()
+        });
+        MOUNT.set(Mount::default());
+        assert_eq!(entries(folder), 0);
+        [file.map(drop), export.map(|((), _)| ())]
+    }
+
+    /// Where another program removes the save's private folder while its writer runs, nothing of
+    /// the save is left, and its answer says no more than why it failed: also on a FAT volume,
+    /// where Linux lists nothing in a removed folder, as it does in one it can no longer read, and
+    /// on a FUSE one that finds a removed folder no more, as it does all once what it shows is
+    /// gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_folder_that_someone_removed_leaves_nothing() {
+        use crate::os::Mount;
+        let folder = fs::canonicalize(scratch("removed-meanwhile")).unwrap();
+        // What the seams show of such volumes is Linux's alone.
+        let on_linux = cfg!(any(target_os = "linux", target_os = "android"));
+        let lists_nothing = Mount {
+            unread: on_linux,
+            ..Mount::default()
+        };
+        let finds_nothing = Mount {
+            finds_nothing: on_linux,
+            ..Mount::default()
+        };
+        for mount in [Mount::default(), lists_nothing, finds_nothing] {
+            for failed in removed_meanwhile(&folder, mount) {
+                assert!(
+                    matches!(failed, Err(PublishError::Io(_))),
+                    "{mount:?}: {failed:?}"
+                );
+            }
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Where the drive is taken out before it took such a removal, the copy may lie on it still,
+    /// and the answer and its record say so.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_private_folder_removed_as_the_drive_went_is_said_to_stay() {
+        let folder = fs::canonicalize(scratch("removed-unwritten")).unwrap();
+        let unwritten = crate::os::Mount {
+            unwritten: true,
+            ..crate::os::Mount::default()
+        };
+        for failed in removed_meanwhile(&folder, unwritten) {
+            match failed {
+                Err(PublishError::LeftCopy { staging, cause }) => {
+                    assert!(matches!(*cause, PublishError::Io(_)), "{cause:?}");
+                    let record = crate::files::noted(&staging).expect("no record");
+                    assert!(record.remove().is_err());
+                }
+                _ => panic!("{failed:?}"),
+            }
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
     /// The empty file that shows what the volume keeps, where it cannot be removed, is told by its
     /// path in every call that makes one, and a later cleanup removes it and nothing else.
     #[cfg(unix)]
@@ -544,6 +766,8 @@ mod tests {
         let granted = folder.join("granted");
         let mut writable = crate::WritableFolder::create(&granted).unwrap();
         let options = SaveOptions::new().allow_open_volume();
+        // Refused, and answered as if it were gone already, as on a drive just taken out.
+        let kinds = [io::ErrorKind::PermissionDenied, io::ErrorKind::NotFound];
         let set = |trial_stays| {
             MOUNT.set(Mount {
                 trial_stays,
@@ -567,7 +791,7 @@ mod tests {
             }
             _ => panic!("{error:?}"),
         };
-        let calls: [(&Path, &mut dyn FnMut() -> String); 5] = [
+        let mut calls: [(&Path, &mut dyn FnMut() -> String); 5] = [
             (&folder, &mut || {
                 copy(options.try_folder(&folder).unwrap_err())
             }),
@@ -577,7 +801,7 @@ mod tests {
             }),
             (&folder, &mut || {
                 let reserved = options.reserve_file(&folder.join("reserved")).unwrap_err();
-                assert_eq!(reserved.kind(), io::ErrorKind::PermissionDenied);
+                assert_eq!(Some(reserved.kind()), MOUNT.get().trial_stays);
                 reserved.to_string()
             }),
             (&folder, &mut || {
@@ -588,18 +812,20 @@ mod tests {
                 copy(writable.fill(|_| Ok(())).unwrap_err())
             }),
         ];
-        for (within, call) in calls {
-            set(true);
-            let said = call();
-            set(false);
-            let trial = left(within, &said);
-            let mut tried = crate::files::TRIED.lock().unwrap();
-            let at = tried.iter().position(|tried| *tried == trial).unwrap();
-            let recorded = tried.remove(at);
-            drop(tried);
-            let gone = crate::files::remove_tried(vec![recorded]);
-            assert_eq!(gone, (Vec::new(), Vec::new()));
-            assert!(!trial.exists());
+        for kind in kinds {
+            for (within, call) in &mut calls {
+                set(Some(kind));
+                let said = call();
+                set(None);
+                let trial = left(within, &said);
+                let mut tried = crate::files::TRIED.lock().unwrap();
+                let at = tried.iter().position(|tried| *tried == trial).unwrap();
+                let recorded = tried.remove(at);
+                drop(tried);
+                let gone = crate::files::remove_tried(vec![recorded]);
+                assert_eq!(gone, (Vec::new(), Vec::new()));
+                assert!(!trial.exists());
+            }
         }
         assert_eq!(entries(&granted), 0);
         assert_eq!(entries(&folder), 2);

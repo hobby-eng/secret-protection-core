@@ -141,8 +141,10 @@ jobs:
           grep -q TCFLSH "$RUNNER_TEMP/ioctl.log"
           if grep -E 'TCSET[ASX][WF]|TCSBRK' "$RUNNER_TEMP/ioctl.log"; then exit 1; fi
           if grep -rnE 'libc::(\{[^}]*)?(TCSADRAIN|TCSAFLUSH|TIOCSETA[WF]|TIOCDRAIN|tcdrain|tcsendbreak)' src; then exit 1; fi
-      # A volume that keeps no access rights, as most flash drives are, which no unit test can mount.
-      - name: Save on a FAT32 volume
+      # Volumes that keep no access rights, as most flash drives are, which no unit test can mount:
+      # FAT32, and NTFS as ntfs-3g mounts it, a FUSE file system, which has hard links and no rename
+      # that refuses a taken name, and keeps a removed file that is still open in its folder.
+      - name: Save on a FAT32 and an NTFS volume
         run: |
           truncate --size=64M "$RUNNER_TEMP/fat.img"
           mkfs.vfat -F 32 "$RUNNER_TEMP/fat.img"
@@ -154,6 +156,56 @@ jobs:
             SECRET_PROTECTION_CORE_OPEN_VOLUME="$RUNNER_TEMP/fat" \
               cargo test --locked --test open_volume -- --ignored --nocapture
             sudo umount "$RUNNER_TEMP/fat"
+          done
+          command -v ntfs-3g || { sudo apt-get update -q && sudo apt-get install -y -q ntfs-3g; }
+          truncate --size=64M "$RUNNER_TEMP/ntfs.img"
+          mkntfs --quick --force "$RUNNER_TEMP/ntfs.img"
+          mkdir "$RUNNER_TEMP/ntfs"
+          sudo ntfs-3g -o "uid=$(id -u),gid=$(id -g)" "$RUNNER_TEMP/ntfs.img" "$RUNNER_TEMP/ntfs"
+          SECRET_PROTECTION_CORE_OPEN_VOLUME="$RUNNER_TEMP/ntfs" \
+            cargo test --locked --test open_volume -- --ignored --nocapture
+          sudo umount "$RUNNER_TEMP/ntfs"
+      # As a stick pulled out: from then on the device-mapper fails every access, the second time
+      # with nothing of the volume left in memory. What returns is a copy of the image, so that the
+      # drive is read, and not what the system still has of it.
+      - name: Take a FAT32 volume away during saves
+        run: |
+          set -euo pipefail
+          command -v dmsetup || { sudo apt-get update -q && sudo apt-get install -y -q dmsetup; }
+          export VOLUME="$RUNNER_TEMP/drive" OWNER="uid=$(id -u),gid=$(id -g),umask=0022"
+          mkdir "$VOLUME"
+          cat > "$RUNNER_TEMP/goes" <<'E'
+          #!/bin/sh
+          set -e
+          sync
+          sudo dmsetup wipe_table drive
+          [ "$FORGET" = no ] || echo 3 | sudo tee /proc/sys/vm/drop_caches
+          E
+          cat > "$RUNNER_TEMP/returns" <<'E'
+          #!/bin/sh
+          set -e
+          sudo umount --lazy "$VOLUME"
+          cp "$VOLUME.img" "$VOLUME-returned.img"
+          sudo mount -o "loop,$OWNER" "$VOLUME-returned.img" "$VOLUME"
+          E
+          chmod +x "$RUNNER_TEMP/goes" "$RUNNER_TEMP/returns"
+          for forget in no yes; do
+            truncate --size=64M "$VOLUME.img"
+            mkfs.vfat -F 32 "$VOLUME.img"
+            device=$(sudo losetup --find --show "$VOLUME.img")
+            sudo dmsetup create drive --table "0 $((64 * 2048)) linear $device 0"
+            sudo mount -o "$OWNER" /dev/mapper/drive "$VOLUME"
+            # Has the driver count the free space, as a desktop does: else its first question after
+            # the drive went is that count, whose failure would hide what the folders answer.
+            df "$VOLUME"
+            FORGET=$forget SECRET_PROTECTION_CORE_OPEN_VOLUME="$VOLUME" \
+              SECRET_PROTECTION_CORE_DRIVE_GOES="$RUNNER_TEMP/goes" \
+              SECRET_PROTECTION_CORE_DRIVE_RETURNS="$RUNNER_TEMP/returns" \
+              cargo test --locked --test drive_taken_out -- --ignored --nocapture
+            sudo umount "$VOLUME"
+            sudo dmsetup remove --retry drive
+            sudo losetup --detach "$device"
+            rm "$VOLUME.img" "$VOLUME-returned.img"
           done
       # Last, as it changes the runner: while Yama lets any process of the user attach, no worker
       # may start.
@@ -226,16 +278,29 @@ jobs:
             cargo test --locked --release --lib --no-run ${{ matrix.target && format('--target {0}', matrix.target) || '' }} 2>&1
           } | tee "$RUNNER_TEMP/build.log"
           if grep -E '^warning' "$RUNNER_TEMP/build.log"; then exit 1; fi
-      # As in the job above, on what each system makes of FAT32 and exFAT.
+      # As in the job above, on what each system makes of FAT32 and exFAT; `drive_taken_out` has the
+      # volume taken away while it saves there and brought back.
       - name: Save on FAT32 and exFAT volumes (macOS)
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
+          cat > "$RUNNER_TEMP/goes" <<'E'
+          #!/bin/sh
+          sync
+          exec hdiutil detach -force "$RUNNER_TEMP/open"
+          E
+          cat > "$RUNNER_TEMP/returns" <<'E'
+          #!/bin/sh
+          exec hdiutil attach -mountpoint "$RUNNER_TEMP/open" "$RUNNER_TEMP/open.dmg"
+          E
+          chmod +x "$RUNNER_TEMP/goes" "$RUNNER_TEMP/returns"
           for system in "MS-DOS FAT32" ExFAT; do
             hdiutil create -size 64m -fs "$system" -volname OPENVOL "$RUNNER_TEMP/open.dmg"
             hdiutil attach -mountpoint "$RUNNER_TEMP/open" "$RUNNER_TEMP/open.dmg"
             SECRET_PROTECTION_CORE_OPEN_VOLUME="$RUNNER_TEMP/open" \
-              cargo test --locked --test open_volume -- --ignored --nocapture
+              SECRET_PROTECTION_CORE_DRIVE_GOES="$RUNNER_TEMP/goes" \
+              SECRET_PROTECTION_CORE_DRIVE_RETURNS="$RUNNER_TEMP/returns" \
+              cargo test --locked --test open_volume --test drive_taken_out -- --ignored --nocapture
             # The system's own services may still look at a volume just written to.
             tries=0
             until hdiutil detach "$RUNNER_TEMP/open"; do
@@ -249,6 +314,18 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           $ErrorActionPreference = 'Stop'
+          @'
+          pwsh -NoProfile -Command "Write-VolumeCache -DriveLetter V"
+          if errorlevel 1 exit /b 1
+          diskpart /s "%RUNNER_TEMP%\take.txt"
+          '@ | Set-Content -Encoding ascii "$env:RUNNER_TEMP\goes.cmd"
+          @'
+          diskpart /s "%RUNNER_TEMP%\give.txt"
+          pwsh -NoProfile -Command "foreach ($try in 1..30) { if (Test-Path V:\) { exit 0 }; Start-Sleep 1 }; exit 1"
+          '@ | Set-Content -Encoding ascii "$env:RUNNER_TEMP\returns.cmd"
+          $env:SECRET_PROTECTION_CORE_OPEN_VOLUME = 'V:\'
+          $env:SECRET_PROTECTION_CORE_DRIVE_GOES = "$env:RUNNER_TEMP\goes.cmd"
+          $env:SECRET_PROTECTION_CORE_DRIVE_RETURNS = "$env:RUNNER_TEMP\returns.cmd"
           foreach ($system in 'fat32', 'exfat') {
             $disk = "$env:RUNNER_TEMP\$system.vhd"
             @"
@@ -261,13 +338,14 @@ jobs:
           "@ | Set-Content -Encoding ascii "$env:RUNNER_TEMP\make.txt"
             diskpart /s "$env:RUNNER_TEMP\make.txt"
             if ($LASTEXITCODE -ne 0) { exit 1 }
-            $env:SECRET_PROTECTION_CORE_OPEN_VOLUME = 'V:\'
-            cargo test --locked --test open_volume ${{ matrix.target && format('--target {0}', matrix.target) || '' }} -- --ignored --nocapture
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-            @"
+            foreach ($way in ('give', 'attach'), ('take', 'detach')) {
+              @"
           select vdisk file="$disk"
-          detach vdisk
-          "@ | Set-Content -Encoding ascii "$env:RUNNER_TEMP\take.txt"
+          $($way[1]) vdisk
+          "@ | Set-Content -Encoding ascii "$env:RUNNER_TEMP\$($way[0]).txt"
+            }
+            cargo test --locked --test open_volume --test drive_taken_out ${{ matrix.target && format('--target {0}', matrix.target) || '' }} -- --ignored --nocapture
+            if ($LASTEXITCODE -ne 0) { exit 1 }
             diskpart /s "$env:RUNNER_TEMP\take.txt"
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }

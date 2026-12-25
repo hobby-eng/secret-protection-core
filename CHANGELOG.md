@@ -44,6 +44,10 @@
 - **Sandbox check on macOS.** `NoFileChanges` could read as confirmed because the temporary folder was not writable anyway. Only a refusal by the sandbox counts now.
 - **Files on Windows.** Saves work in folders whose path is longer than 260 characters. A failed save removes its private folder even if another program, such as a virus scanner, removed a file from it first. If a save fails and its private folder cannot be removed, the error now names that folder and `remove_left` tries again.
 - **Refused files on Unix.** When `new_private_file`, `new_private_folder` or a save refuses what it has just made, for example on a drive without access rights, it deletes it again. It did so even if another program had put its own file at that name meanwhile. It now checks first that the name still leads to what it made.
+- **A drive pulled out during a save.** If a USB stick was taken out while a save to it ran, the error could say that nothing was left, although the unfinished copy was still on the stick. The save now answers `LeftCopy` with its path. On Windows `remove_left` removes the copy once the stick is back. On Linux and macOS remove it yourself.
+- **Saves to NTFS drives on Linux.** A save to an NTFS drive mounted with ntfs-3g saved the file but left an empty private folder beside it and answered `LeftStagingLink`. It now removes the folder and answers `Ok`. The same goes for NFS folders, where a deleted file also stays while a program has it open.
+- **A pipe in the place of a new folder.** On Unix, `new_private_folder` could wait forever if another program put a named pipe at the folder's name just after the folder was made. It now refuses the pipe.
+- **Large files on 32-bit Linux.** A save failed once its file grew past 2 GiB. `open_channels` could not tell what an open file of that size was, and `close_inherited` closed it even with `Keep::ReadOnly`.
 - **Folder paths that end with a slash.** In a folder without write access, `publish_new_folder("name/")` reported a missing permission even if a file called `name` was already there. It now returns `Taken`, as it does for `name`.
 
 ## 0.5.0 (2026-12-22)

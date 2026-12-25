@@ -231,25 +231,9 @@ pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
 /// A new folder at `path` that only this user may open: mode 0700 on Unix.
 #[cfg(unix)]
 pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    let name = c_path(path)?;
-    std::fs::DirBuilder::new().mode(0o700).create(path)?;
-    let listed = place::identity_at(libc::AT_FDCWD, &name).ok();
-    let opened = std::fs::File::open(path)
-        .and_then(|folder| super::above_streams(folder.into()).map(std::fs::File::from));
-    #[cfg(test)]
-    let opened = opened.inspect(place::as_mounted);
-    let past = match &opened {
-        Ok(folder) => past_the_mode(folder),
-        Err(_) => true,
-    };
-    match std::fs::symlink_metadata(path) {
-        Ok(made) if made.is_dir() && own_alone(&made, 0o700) && !past => Ok(()),
-        made => {
-            place::take_back(libc::AT_FDCWD, &name, listed, true);
-            Err(made.err().unwrap_or_else(not_private))
-        }
-    }
+    // Without a final `/` or `/.`, after which a look would follow a link put there.
+    let name = c_path(path.components().as_path())?;
+    place::new_folder_at(libc::AT_FDCWD, &name, false).map(drop)
 }
 
 /// Whether what was made is this user's, with exactly `mode` for its permissions: a file system
@@ -321,9 +305,21 @@ pub(crate) enum Given {
 #[cfg(unix)]
 mod place;
 #[cfg(unix)]
-pub(crate) use place::{Left, MadeAs, Place, Staged, Within, remove_reserved, still_at};
+pub(crate) use place::{Left, MadeAs, Place, Staged, Within};
 #[cfg(all(unix, test))]
 pub(crate) use place::{MOUNT, Mount};
+#[cfg(unix)]
+mod removal;
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+pub(crate) use removal::is_empty;
+#[cfg(unix)]
+pub(crate) use removal::{flushed, remove_reserved, still_at};
+
+/// Has the drive take what was changed in `file`: an error where it does not.
+#[cfg(not(unix))]
+pub(crate) fn flushed(file: &std::fs::File) -> io::Result<()> {
+    file.sync_all()
+}
 
 /// Whether a link failed because the file system has no hard links, such as FAT and exFAT, or a
 /// sandbox refuses them, as macOS's isolation does.
@@ -465,6 +461,10 @@ impl Within {
     }
 
     pub(crate) fn take_away(&self, _name: &Path, _made: MadeAs, _folder: bool) -> io::Result<()> {
+        match *self {}
+    }
+
+    pub(crate) fn settled(&self) -> io::Result<()> {
         match *self {}
     }
 }

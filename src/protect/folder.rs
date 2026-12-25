@@ -2,8 +2,7 @@
 //! [`super::Isolation::enter_with_folders`] lets a program write.
 #![allow(
     unsafe_code,
-    reason = "mkdirat, fchmod, openat, unlinkat, fstat and the directory listing are foreign \
-              functions"
+    reason = "mkdirat, fchmod, openat, unlinkat, fstatat and fstat are foreign functions"
 )]
 #![cfg_attr(
     not(any(target_os = "linux", target_os = "android", target_os = "macos")),
@@ -26,7 +25,7 @@ use std::path::Component;
 use std::path::{Path, PathBuf};
 
 use crate::files::{PublishError, StagedFolder};
-use crate::os::Within;
+use crate::os::{Within, wide};
 
 /// How a folder is held: on Linux a handle that reads nothing, which Landlock takes.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -150,7 +149,7 @@ impl WritableFolder {
     /// quotation mark or a backslash, not in UTF-8, or that the system does not give
     /// (docs/API.md). An answer of this moment.
     pub fn still_new(&self) -> bool {
-        self.at_its_path().unwrap_or(false) && empty(self.descriptor.as_raw_fd()).unwrap_or(false)
+        self.at_its_path().unwrap_or(false) && empty(&self.descriptor).unwrap_or(false)
     }
 
     /// Whether its path leads to the folder held now, a link at it not followed.
@@ -169,14 +168,14 @@ impl WritableFolder {
     /// what the writer made this way is removed again, the last first, each only while its name
     /// still leads to it, which on a volume without access rights the name alone tells; what anyone
     /// put into the folder otherwise stays, and the folder can be filled once more. `LeftCopy`
-    /// where something of it stays: a removal failed, something else lies at its name, or a folder
-    /// it made holds what is not its own. The path is looked at before and after: where it no
-    /// longer leads to the folder, `Replaced`, and nothing of what the writer made stays. Filled
-    /// once, it is `Taken`. [`crate::remove_left`] does not know of it, but for one file: before
-    /// the writer runs, an empty file made in the folder and removed shows what the volume keeps,
-    /// and where that one cannot be removed `LeftCopy` names it instead of the folder and
-    /// `remove_left` tries again. Isolation grants no folder it lies in. A panic goes on to the
-    /// caller, which hears nothing of what stayed.
+    /// where something of it stays: a removal failed, the drive was taken out, something else lies
+    /// at its name, or a folder it made holds what is not its own. The path is looked at before and
+    /// after: where it no longer leads to the folder, `Replaced`, and nothing of what the writer
+    /// made stays. Filled once, it is `Taken`. [`crate::remove_left`] does not know of it, but for
+    /// one file: before the writer runs, an empty file made in the folder and removed shows what
+    /// the volume keeps, and where that one cannot be removed `LeftCopy` names it instead of the
+    /// folder and `remove_left` tries again. Isolation grants no folder it lies in. A panic goes on
+    /// to the caller, which hears nothing of what stayed.
     pub fn fill<T>(
         &mut self,
         write: impl FnOnce(&StagedFolder) -> io::Result<T>,
@@ -236,7 +235,7 @@ fn open_at(directory: RawFd, name: &[u8], flags: libc::c_int) -> io::Result<Owne
     let name = CString::new(name)?;
     // SAFETY: a NUL-terminated name, read for the call.
     let opened = unsafe {
-        libc::openat(
+        wide::openat(
             directory,
             name.as_ptr(),
             flags | libc::O_DIRECTORY | libc::O_CLOEXEC,
@@ -251,11 +250,11 @@ fn open_at(directory: RawFd, name: &[u8], flags: libc::c_int) -> io::Result<Owne
 }
 
 /// The entry `name` in `parent`, not followed if it is a link.
-fn entry(parent: &OwnedFd, name: &CStr) -> io::Result<libc::stat> {
-    let mut status = std::mem::MaybeUninit::<libc::stat>::uninit();
+fn entry(parent: &OwnedFd, name: &CStr) -> io::Result<wide::stat> {
+    let mut status = std::mem::MaybeUninit::<wide::stat>::uninit();
     // SAFETY: a NUL-terminated name; fstatat fills the stat when it succeeds.
     let read = unsafe {
-        libc::fstatat(
+        wide::fstatat(
             parent.as_raw_fd(),
             name.as_ptr(),
             status.as_mut_ptr(),
@@ -278,7 +277,7 @@ fn entry(parent: &OwnedFd, name: &CStr) -> io::Result<libc::stat> {
 fn settled_above(descriptor: RawFd) -> bool {
     // SAFETY: geteuid takes nothing and only answers.
     let user = unsafe { libc::geteuid() };
-    let settled = |status: &libc::stat| {
+    let settled = |status: &wide::stat| {
         let writable_by_others = status.st_mode & 0o022 != 0;
         let sticky = status.st_mode & libc::S_ISVTX != 0;
         (status.st_uid == user || status.st_uid == 0) && (!writable_by_others || sticky)
@@ -410,10 +409,10 @@ fn past_the_mode(_descriptor: RawFd) -> bool {
     false
 }
 
-fn status(descriptor: RawFd) -> io::Result<libc::stat> {
-    let mut status = std::mem::MaybeUninit::<libc::stat>::uninit();
+fn status(descriptor: RawFd) -> io::Result<wide::stat> {
+    let mut status = std::mem::MaybeUninit::<wide::stat>::uninit();
     // SAFETY: fstat fills the stat when it succeeds.
-    if unsafe { libc::fstat(descriptor, status.as_mut_ptr()) } != 0 {
+    if unsafe { wide::fstat(descriptor, status.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: filled by the call that just succeeded.
@@ -427,65 +426,19 @@ fn status(descriptor: RawFd) -> io::Result<libc::stat> {
     clippy::unnecessary_cast,
     reason = "the types of st_dev and st_ino differ between systems; MetadataExt casts the same way"
 )]
-fn identity(status: &libc::stat) -> (u64, u64) {
+fn identity(status: &wide::stat) -> (u64, u64) {
     (status.st_dev as u64, u64::from(status.st_ino))
-}
-
-/// Clears errno, which readdir sets only on an error and leaves as it is at the end.
-fn clear_errno() {
-    // SAFETY: the calling thread's errno, which this thread alone writes.
-    #[cfg(target_os = "linux")]
-    unsafe {
-        *libc::__errno_location() = 0;
-    };
-    // SAFETY: as above.
-    #[cfg(target_os = "android")]
-    unsafe {
-        *libc::__errno() = 0;
-    };
-    // SAFETY: as above.
-    #[cfg(target_vendor = "apple")]
-    unsafe {
-        *libc::__error() = 0;
-    };
 }
 
 /// Whether the folder held by `descriptor` lists nothing but `.` and `..`.
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-fn empty(descriptor: RawFd) -> io::Result<bool> {
-    let listed = open_at(descriptor, b".", libc::O_RDONLY)?;
-    // SAFETY: fdopendir takes over the descriptor, which closedir closes with the listing.
-    let directory = unsafe { libc::fdopendir(listed.as_raw_fd()) };
-    if directory.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    std::mem::forget(listed);
-    let read = loop {
-        clear_errno();
-        // SAFETY: readdir reads the listing opened above and returns an entry it owns, or null.
-        let entry = unsafe { libc::readdir(directory) };
-        if entry.is_null() {
-            let error = io::Error::last_os_error();
-            break if error.raw_os_error() == Some(0) {
-                Ok(true)
-            } else {
-                Err(error)
-            };
-        }
-        // SAFETY: an entry holds a NUL-terminated name, valid until the next readdir.
-        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-        if name != c"." && name != c".." {
-            break Ok(false);
-        }
-    };
-    // SAFETY: closes the listing opened above, and its descriptor.
-    unsafe { libc::closedir(directory) };
-    read
+fn empty(descriptor: &OwnedFd) -> io::Result<bool> {
+    crate::os::is_empty(descriptor.as_raw_fd())
 }
 
 /// Other systems grant no folder, so none is checked.
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-fn empty(_descriptor: RawFd) -> io::Result<bool> {
+fn empty(_descriptor: &OwnedFd) -> io::Result<bool> {
     Err(io::ErrorKind::Unsupported.into())
 }
 

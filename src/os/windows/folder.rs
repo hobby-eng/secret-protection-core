@@ -202,6 +202,10 @@ impl std::fmt::Debug for Folder {
 
 /// Opens the folder named `name` with `access`, a link at it not followed.
 pub(super) fn open_folder(name: &[u16], access: u32) -> io::Result<OwnedHandle> {
+    #[cfg(test)]
+    if AWAY.get() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
     // SAFETY: a NUL-terminated name; the handle is owned below.
     let raw = unsafe {
         CreateFileW(
@@ -465,10 +469,12 @@ pub(super) fn identity_of(
     Ok((information.VolumeSerialNumber, id))
 }
 
-// Set by a test: neither query tells its thread what a handle holds.
+// Set by a test: neither query tells its thread what a handle holds, or no path leads it anywhere,
+// as with the drive gone, whose handles may still answer.
 #[cfg(test)]
 thread_local! {
     pub(super) static UNTOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static AWAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The serial number of the volume and the index on it of what `handle` holds.

@@ -28,6 +28,7 @@ mod stack;
 mod terminal;
 #[cfg(test)]
 mod test_support;
+pub(crate) mod wide;
 mod worker;
 
 pub(crate) use inherited::close_inherited;
@@ -445,9 +446,9 @@ enum Examined {
 fn examine(descriptor: i32) -> Examined {
     use crate::ChannelKind;
     // SAFETY: an all-zero `stat` is valid, and fstat writes it for the descriptor or fails.
-    let mut status: libc::stat = unsafe { std::mem::zeroed() };
+    let mut status: wide::stat = unsafe { std::mem::zeroed() };
     // SAFETY: as above; fstat touches nothing else.
-    if unsafe { libc::fstat(descriptor, &mut status) } != 0 {
+    if unsafe { wide::fstat(descriptor, &mut status) } != 0 {
         return if io::Error::last_os_error().raw_os_error() == Some(libc::EBADF) {
             Examined::Gone
         } else {
@@ -943,9 +944,9 @@ pub(crate) fn input_bytes() -> io::Result<impl FnMut(&mut u8) -> io::Result<bool
 /// `ENOTTY` or `EINVAL`, and on macOS `ENODEV`, as `/dev/null` does.
 fn refuse_a_terminal(descriptor: libc::c_int) -> io::Result<()> {
     // SAFETY: an all-zero `stat` is valid, and fstat writes it for the descriptor or fails.
-    let mut status: libc::stat = unsafe { std::mem::zeroed() };
+    let mut status: wide::stat = unsafe { std::mem::zeroed() };
     // SAFETY: as above; fstat touches nothing else.
-    if unsafe { libc::fstat(descriptor, &mut status) } != 0 {
+    if unsafe { wide::fstat(descriptor, &mut status) } != 0 {
         return Err(io::Error::last_os_error());
     }
     if status.st_mode & libc::S_IFMT != libc::S_IFCHR {
