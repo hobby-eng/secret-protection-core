@@ -958,7 +958,7 @@
         },
         {
           "revision": "0023b7a8d353f139c124afa28f8b15e54c451bde",
-          "command": "/home/sergio/Documents/bip_tools/workingspace/dprint/0.63.0/dprint check ",
+          "command": "/home/user/Documents/bip_tools/workingspace/dprint/0.63.0/dprint check ",
           "startedAt": "2026-12-07T18:57:25.135025469Z",
           "completedAt": "2026-12-07T18:57:25.520498591Z",
           "exitCode": 0,

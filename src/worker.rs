@@ -219,9 +219,10 @@ impl Worker {
     pub const LEAST_END_GRACE: Duration = crate::os::GRACE;
 
     /// Starts the current executable without a terminal, and returns the worker once its start was
-    /// clean and whole-process isolation and `required` are confirmed; no deadline. On Linux it
-    /// fails first with `PermissionDenied` unless Yama's `ptrace_scope` is 1 or more and the
-    /// program is in the first user namespace: else any process of the user could take the
+    /// clean and whole-process isolation and `required` are confirmed; no deadline. The worker gets
+    /// neither this program's arguments nor its environment: what it needs goes in a request. On
+    /// Linux it fails first with `PermissionDenied` unless Yama's `ptrace_scope` is 1 or more and
+    /// the program is in the first user namespace: else any process of the user could take the
     /// worker (docs/API.md, "When a worker cannot be started safely"). On macOS start it before
     /// other threads start programs: one started in the moment in which the worker's pipes are made
     /// inherits them, and could read what the two send each other.
@@ -690,7 +691,8 @@ pub(crate) fn windows_channel(terminal: bool, rest: Option<&str>) -> bool {
 /// still open above standard error, and Linux that the worker has no other thread. Windows does not
 /// enumerate handles the worker has opened. Returns true after handling a worker setting, including
 /// a failed worker startup, and false outside worker mode or on a later invocation after the worker
-/// role was claimed.
+/// role was claimed. The worker has neither the arguments nor the environment of the program that
+/// started it: what `answer` needs to know comes in a request.
 pub fn serve(most: usize, answer: impl FnMut(&[u8]) -> Secret) -> bool {
     static SERVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let text = std::env::var(WORKER).unwrap_or_default();
