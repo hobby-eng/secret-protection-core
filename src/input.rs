@@ -112,10 +112,10 @@ impl Reading {
     }
 
     /// Drops at most `bytes`: on Unix of the keys waiting before and after a hidden reading, such
-    /// as the rest of a long paste, which a reading refuses past it (Windows drops the console's
-    /// whole input); of the rest of a line too long for [`read_secret_line_with`], after the byte
-    /// that did not fit; one byte more may be read there, to tell a line that ends at the bound
-    /// from one that goes on. Less than the least is raised to it.
+    /// as the rest of a long paste, past which a reading ends with an error (Windows drops the
+    /// console's whole input); of the rest of a line too long for [`read_secret_line_with`], after
+    /// the byte that did not fit; one byte more may be read there, to tell a line that ends at the
+    /// bound from one that goes on. Less than the least is raised to it.
     #[must_use]
     pub const fn dropped(mut self, bytes: usize) -> Self {
         self.dropped = if bytes > Self::LEAST_DROPPED_BYTES {
@@ -409,10 +409,8 @@ enum Sequence {
     Outside,
     /// After ESC.
     Escape,
-    /// After ESC [, until a final byte; `parameters` once one came.
-    Control {
-        parameters: bool,
-    },
+    /// After ESC [, until a final byte.
+    Control(Parameters),
     /// After ESC [ [, as the Linux console sends F1 to F5: one key more.
     Console,
     /// After ESC O, through its parameters to a final byte.
@@ -421,13 +419,23 @@ enum Sequence {
     Mouse(u8),
 }
 
+/// What came between ESC [ and the final byte.
+#[cfg(any(unix, windows))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Parameters {
+    Nothing,
+    /// One number, digits alone.
+    Number,
+    More,
+}
+
 #[cfg(any(unix, windows))]
 impl Sequence {
     /// The state after `key`, and the key to act on: `None` when it belongs to a sequence. A
     /// control key ends any sequence and counts, so that Enter is never swallowed; DEL and the C1
     /// controls are part of a mouse report, whose bytes are all 0x20 and above.
     fn step(self, key: char) -> (Self, Option<char>) {
-        use Sequence as S;
+        use {Parameters as P, Sequence as S};
         let parameter = |low| (low..='\u{3f}').contains(&key);
         match self {
             S::Outside => (S::Outside, Some(key)),
@@ -443,16 +451,22 @@ impl Sequence {
             ),
             _ if key.is_control() => (S::Outside, Some(key)),
             S::Escape => match key {
-                '[' => (S::Control { parameters: false }, None),
+                '[' => (S::Control(P::Nothing), None),
                 'O' => (S::Shift, None),
                 // After an Escape alone, as the Escape key sends it, a key counts as itself.
                 _ => (S::Outside, Some(key)),
             },
-            S::Control { parameters: false } if key == '[' => (S::Console, None),
-            S::Control { parameters: false } if key == 'M' => (S::Mouse(3), None),
-            S::Control { .. } if parameter('\u{20}') => (S::Control { parameters: true }, None),
-            S::Control { .. } if ('\u{40}'..='\u{7e}').contains(&key) => (S::Outside, None),
-            S::Control { .. } => (S::Outside, Some(key)),
+            S::Control(P::Nothing) if key == '[' => (S::Console, None),
+            S::Control(P::Nothing) if key == 'M' => (S::Mouse(3), None),
+            // rxvt ends Shift+Home, Shift+Delete and others in `$` after their number. A
+            // terminal's report of a mode, which holds that byte too, has more before it.
+            S::Control(P::Number) if key == '$' => (S::Outside, None),
+            S::Control(P::Nothing | P::Number) if key.is_ascii_digit() => {
+                (S::Control(P::Number), None)
+            }
+            S::Control(_) if parameter('\u{20}') => (S::Control(P::More), None),
+            S::Control(_) if ('\u{40}'..='\u{7e}').contains(&key) => (S::Outside, None),
+            S::Control(_) => (S::Outside, Some(key)),
             // Enter on the keypad, in the terminal's application mode.
             S::Shift if key == 'M' => (S::Outside, Some('\r')),
             S::Shift if parameter('\u{30}') => (S::Shift, None),
@@ -701,6 +715,13 @@ mod tests {
             typed("a\x1b[Ab\x1b[1;5Cc\x1bOPd\x1b[15~e\r", 64),
             taken("abcde")
         );
+        // Shift+Home, Shift+Delete and F21 of rxvt, which end in `$`, a parameter byte elsewhere:
+        // a terminal's report of a mode has more before it.
+        assert_eq!(
+            typed("1\x1b[7$2345\x1b[3$a6\x1b[23$b\r", 64),
+            taken("12345a6b")
+        );
+        assert_eq!(typed("a\x1b[?2026;1$yb\x1b[4;1$yc\r", 64), taken("abc"));
         // F1 with a modifier as SS3 with parameters, F1 on the Linux console, a mouse report.
         assert_eq!(
             typed("a\x1bO2Pb\x1bO1;5Pc\x1b[[Ad\x1b[M !!e\r", 64),
