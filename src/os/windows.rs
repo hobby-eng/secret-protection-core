@@ -131,11 +131,9 @@ impl Pages {
         Some(pages)
     }
 
-    /// Commits pages and grows the working set by their whole pages, given back on drop: a
-    /// process may lock little more than its minimum working set, so every buffer of any size
-    /// brings its own room. `VirtualLock` determines whether the pages are locked, even if the
-    /// working set could not grow. Dump exclusion is checked separately through Windows Error
-    /// Reporting registrations.
+    /// Commits pages and asks Windows to raise the working set by their rounded size.
+    /// Even if that fails, `VirtualLock` may succeed. A cached allocation keeps any increase
+    /// until the pages are freed. Windows Error Reporting registrations are independent.
     pub(crate) fn work_area(bytes: usize) -> Option<Self> {
         let start = commit(bytes)?;
         let whole = bytes.next_multiple_of(page_size());

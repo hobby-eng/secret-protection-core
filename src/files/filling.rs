@@ -46,8 +46,9 @@ impl Record {
     }
 }
 
-/// Has `write` fill the folder held as `within`, which lies at `path` and stays there whatever
-/// comes; `still_there` looks whether that path still leads to it, once the writer is done.
+/// Has `write` fill the folder `within`, and removes what it made after a failure. The writer uses
+/// that folder held open. On Unix it can move during the write,
+/// so `still_there` checks the path again if the writer succeeds and the stop check passes.
 pub(crate) fn fill<T>(
     within: Within,
     path: &Path,

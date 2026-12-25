@@ -1,10 +1,8 @@
-//! The place a save goes into on Unix: its folder held open, and a private folder of the save's
-//! own made in it, where what the save stages is made, filled, given its name and removed,
-//! relative to folders held open, never by a path.
-//!
-//! What is staged lies in that private folder, whose entries only this user may change: no one
-//! else can put another object at a staged name, so a name given selects what the save made, even
-//! in a folder whose own entries others may change.
+//! Unix saves hold the destination folder open and work relative to its descriptor.
+//! By default the save stages data in a private subfolder, even when other users can
+//! change the destination folder. With `stage_beside` it uses a temporary name in the
+//! destination folder itself. That requires a private folder unless the caller accepts
+//! a volume that cannot enforce access rights.
 #![allow(
     unsafe_code,
     reason = "openat, mkdirat, linkat, unlinkat, renameat and fstatat are foreign functions"

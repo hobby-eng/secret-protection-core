@@ -19,21 +19,20 @@ pub struct CommandEnd {
 }
 
 impl CommandEnd {
-    /// The exit code, as a shell reports it: 128 and the signal's number for a command a signal
-    /// ended without its handler; on Windows the process's own code, for a crash an `NTSTATUS`,
-    /// which is negative, as a code the program chose can be too.
+    /// The command's exit code. For a Unix signal this is 128 plus the signal number.
+    /// Windows can report a negative code for a crash or a deliberate exit.
     pub const fn code(self) -> i32 {
         self.code
     }
 
-    /// The Unix signal that ended the command before it could clean up; `None` elsewhere.
+    /// The Unix signal that ended the command, or `None` if none did or on Windows.
     pub const fn signal(self) -> Option<i32> {
         self.signal
     }
 
-    /// Whether the system ended it, so that it cleaned up nothing and its terminal is as it left
-    /// it: a signal on Unix. On Windows any negative code, as a crash gives; a program that ends
-    /// itself with a negative code reads the same.
+    /// True for a terminating signal on Unix or a negative exit code on Windows. A program
+    /// can choose a negative code. The status alone cannot tell whether cleanup ran, and the
+    /// terminal may be as the command left it.
     pub const fn killed(self) -> bool {
         self.signal.is_some() || (cfg!(windows) && self.code < 0)
     }

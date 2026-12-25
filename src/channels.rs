@@ -32,7 +32,8 @@ pub struct Channel {
     pub descriptor: i32,
     /// What it is.
     pub kind: ChannelKind,
-    /// Whether it is open for writing; `None` when that could not be read.
+    /// Whether the channel is writable. `None` means the mode could not be read. Windows
+    /// also reports `Some(true)` for an unidentified object and marks the census incomplete.
     pub writable: Option<bool>,
 }
 
@@ -184,11 +185,11 @@ pub enum Keep {
 pub enum InheritedError {
     /// WebAssembly is not closed this way.
     Unsupported,
-    /// The system lists no descriptors, so the closing cannot be read back: `close` was called on
-    /// each number below the process's limit but those kept, and none of it is confirmed. One it
-    /// failed on, one kept, and one above the limit, opened before it came down, may be open. On
-    /// Windows the handle table could not be read: before the closing, and nothing was closed, or
-    /// after it, and the closing is not confirmed.
+    /// On Unix the system's list could not confirm the closing. Without a list before it, `close`
+    /// was called on each open number from 3 up to the process's limit but those kept; where that
+    /// limit cannot be read, nothing was closed. One that `close` failed on, one kept and one
+    /// above a lowered limit may be open. On Windows the handle table could not be read: before
+    /// the closing, and nothing was closed, or after it, and the closing is not confirmed.
     NoTable,
     /// These were open, sorted, when the table was read back after the closing.
     StillOpen(Vec<i32>),

@@ -68,18 +68,23 @@ impl ReservedFile {
         crate::os::number_of(&self.file)
     }
 
-    /// Has `write` fill the file, empty, and flushes it to the disk. On Unix the name is looked at
-    /// before and after: where it no longer leads to the file, as when another program removed or
-    /// replaced it, `Replaced`, and nothing of what was written stays in the file; on Windows the
-    /// file held open keeps its name in place. After any failure, a stop signal that came meanwhile
-    /// (`Stopped`) and a panic of `write` too, the file is empty again and can be filled once more;
-    /// `LeftCopy` where it could not be emptied, as on a drive taken out: each call from then on
-    /// that finds the file at its name empties it first, and answers the same without calling
-    /// `write` until the drive took that. With the cause `Replaced`, what lies at the name is not
-    /// the file held, and no call touches it: it is someone else's, or, on Unix, the file itself on
-    /// its drive mounted anew, to be deleted by its path. [`crate::remove_left`] knows of neither.
-    /// A panic goes on to the caller, which hears nothing of an emptying that failed. Filled once,
-    /// it is `Taken`.
+    /// Writes to the reserved file and flushes it to disk. A second call after success
+    /// returns `Taken` and leaves the file intact.
+    ///
+    /// On Unix the name is checked before and after writing. If the first check fails,
+    /// `Replaced` leaves both the held file and the current directory entry untouched.
+    /// On Windows the open handle keeps the name in place.
+    ///
+    /// A write or flush error, a stop signal that came meanwhile (`Stopped`) or a failed final
+    /// check has the file emptied again, and it can be filled once more. Where it could not be
+    /// emptied, as on a drive taken out, `LeftCopy` wraps the error, and the next call empties it
+    /// before it calls `write`. If the name leads elsewhere by then, the cause is `Replaced` and
+    /// nothing is touched: what lies there is someone else's or, on Unix, the reserved file itself
+    /// on its drive mounted anew. Look at it before you delete it by its path.
+    /// [`crate::remove_left`] does not handle reserved files.
+    ///
+    /// During unwinding, cleanup runs without reporting failure to the caller. If the
+    /// process aborts without unwinding, written bytes may remain.
     pub fn fill(
         &mut self,
         write: impl FnOnce(&mut File) -> io::Result<()>,

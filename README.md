@@ -8,7 +8,7 @@
 
 `secret-protection-core` is a Rust library for protecting passwords, API tokens and private keys from exposure in swap files and crash dumps, and from other processes trying to read them from memory. An application can keep a secret in a protected buffer or run sensitive work in a separate process and require specific OS protections before sending it any data.
 
-The crate requires Rust 1.100 or later. Add it as a Git dependency pinned to its signed release tag, or from crates.io once the version is there; [Add the dependency](docs/API.md#add-the-dependency) shows both. See the [documentation index](docs/README.md).
+This README describes the source beside it, which can hold changes that no release has yet, listed under [Unreleased](CHANGELOG.md#unreleased). To use those, pin the Git revision you built against. For a released version, use its signed tag or the package on crates.io when available, and follow the guide at that tag. The crate requires Rust 1.100 or later. See [Add the dependency](docs/API.md#add-the-dependency) and the [documentation index](docs/README.md).
 
 | Section                                 | What it covers                                                |
 | --------------------------------------- | ------------------------------------------------------------- |

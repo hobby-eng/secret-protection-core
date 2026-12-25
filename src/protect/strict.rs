@@ -165,8 +165,9 @@ pub fn strict_required() -> Vec<Guarantee> {
         .collect()
 }
 
-/// The first guarantee a buffer lacked in the strict work on this thread, already its answer:
-/// long work can stop at its next checkpoint. `None` outside strict work.
+/// The first missing guarantee recorded in this strict scope, including a nested call's
+/// stack or buffer refusal. Long work can check here before continuing. Returns `None`
+/// outside strict work or while no refusal has been recorded.
 pub fn strict_refused() -> Option<Guarantee> {
     REFUSED.with(Cell::get)
 }

@@ -122,7 +122,7 @@ pub(crate) fn io_error_of(error: SecretError) -> std::io::Error {
     }
 }
 
-/// Whether strict work on this thread may put a secret in `pages` ([`strict`]).
+/// Whether strict work on this thread may put a secret in `pages` ([`strict()`]).
 fn admit(pages: &Pages) -> Result<(), SecretError> {
     strict::admit(
         pages.is_locked(),
@@ -230,7 +230,7 @@ impl Secret {
         }
     }
 
-    /// The bytes pushed so far.
+    /// The current contents, up to the buffer's length.
     pub fn as_bytes(&self) -> &[u8] {
         &self.pages.as_slice()[..self.len]
     }
@@ -299,7 +299,7 @@ impl Secret {
         Ok(secret)
     }
 
-    /// The bytes pushed so far, to change in place; as a slice, they cannot outgrow the buffer.
+    /// The current contents as a mutable slice. Changing the bytes leaves the length unchanged.
     pub fn as_mut_bytes(&mut self) -> &mut [u8] {
         if self.len == 0 {
             return &mut [];

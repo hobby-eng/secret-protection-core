@@ -218,10 +218,13 @@ impl Worker {
     /// worker whose start fails is shut down with it.
     pub const LEAST_END_GRACE: Duration = crate::os::GRACE;
 
-    /// Starts the current executable without a terminal, and returns the worker once its start was
-    /// clean and whole-process isolation and `required` are confirmed; no deadline. The worker gets
-    /// neither this program's arguments nor its environment: what it needs goes in a request. On
-    /// Linux it fails first with `PermissionDenied` unless Yama's `ptrace_scope` is 1 or more and
+    /// Starts the current executable without a terminal or a deadline. Returns the worker
+    /// after confirming a clean start, whole-process isolation and `required`. Pass inputs
+    /// in a request. The worker gets neither this program's arguments nor its environment, only a
+    /// variable with its setting. Windows also passes `SystemRoot`, `LOCALAPPDATA`, `TEMP` and
+    /// `TMP` when set. Unix coverage builds pass `LLVM_PROFILE_FILE` when set.
+    ///
+    /// Linux refuses startup with `PermissionDenied` unless Yama's `ptrace_scope` is at least 1 and
     /// the program is in the first user namespace: else any process of the user could take the
     /// worker (docs/API.md, "When a worker cannot be started safely"). On macOS start it before
     /// other threads start programs: one started in the moment in which the worker's pipes are made
@@ -498,8 +501,9 @@ impl Worker {
     /// or was cancelled. On Windows a call ends the worker at its deadline or its cancel, as nothing
     /// else stops a pipe call that waits on it: the grace then only waits for that end. Less than
     /// [`Worker::LEAST_END_GRACE`] (one second) is raised to it, so that a worker gets as long as
-    /// before to wipe what it holds; a grace too long for the clock, or of 2³² − 1 ms (about 49.7
-    /// days) or more on Windows, waits without end.
+    /// before to wipe what it holds; a grace too long for the clock waits without end. Windows
+    /// rounds up to whole milliseconds, so any grace longer than 4,294,967,294 ms (about 49.7 days)
+    /// means an indefinite wait.
     pub fn set_end_grace(&mut self, grace: Duration) {
         self.grace = grace.max(Self::LEAST_END_GRACE);
     }
@@ -598,8 +602,8 @@ pub(crate) fn read_roster(reader: &mut impl Read, most: usize) -> io::Result<Opt
     Ok(Some(ids))
 }
 
-/// The instant `deadline` from now. A target that starts no worker answers `Unsupported` without
-/// one, before the clock is read: `wasm32-unknown-unknown` has none, and `Instant::now` panics.
+/// The instant `deadline` from now; `None` past the clock's range, or on a target without workers,
+/// where the clock is not read: `Instant::now` panics on `wasm32-unknown-unknown`.
 fn due(deadline: Duration) -> Option<Instant> {
     if cfg!(any(unix, windows)) {
         Instant::now().checked_add(deadline)
@@ -701,8 +705,8 @@ pub(crate) fn windows_channel(terminal: bool, rest: Option<&str>) -> bool {
 /// still open above standard error, and Linux that the worker has no other thread. Windows does not
 /// enumerate handles the worker has opened. Returns true after handling a worker setting, including
 /// a failed worker startup, and false outside worker mode or on a later invocation after the worker
-/// role was claimed. The worker has neither the arguments nor the environment of the program that
-/// started it: what `answer` needs to know comes in a request.
+/// role was claimed. [`Worker::start`] lists the environment variables passed to a worker.
+/// Send any application inputs that `answer` needs in the request.
 pub fn serve(most: usize, answer: impl FnMut(&[u8]) -> Secret) -> bool {
     static SERVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let text = std::env::var(WORKER).unwrap_or_default();

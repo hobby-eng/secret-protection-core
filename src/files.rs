@@ -194,11 +194,12 @@ fn forget(path: &Path) {
         .retain(|noted| noted.path() != path);
 }
 
-/// The folder that the writer of [`publish_new_folder`] or of a `WritableFolder`'s `fill` fills:
-/// each file and folder it makes is made new and private in this folder. On Unix through the
-/// folder itself, held open, never through a path that another process could point elsewhere; on
-/// Windows in the path Windows gives the folder held, which with the folders above it no one may
-/// move meanwhile, and whose access list allows this user alone.
+/// The folder passed to a writer by [`publish_new_folder`], [`crate::SaveOptions::publish_folder`]
+/// or a writable folder's `fill`. Each entry is new. On volumes that enforce access rights,
+/// only the user can open it. On an open volume the mount determines who can access it.
+///
+/// Unix creates entries through the open folder descriptor. Windows uses the path of the
+/// held folder and prevents moves of the folder and its ancestors during the write.
 pub struct StagedFolder {
     within: Within,
     /// Where what is made lies at the name it keeps, so that a failure takes that away alone;
@@ -207,9 +208,9 @@ pub struct StagedFolder {
 }
 
 impl StagedFolder {
-    /// A new file named `name` in the folder, open for writing, that only this user may open, as
-    /// [`new_private_file`] makes one. `name` is one name, not a path, and on Windows
-    /// one that [`publish_new_file`] takes: `InvalidInput` otherwise.
+    /// Creates a file for writing with the access rules of [`StagedFolder`].
+    /// `name` must be a single name and, on Windows, one that [`publish_new_file`]
+    /// accepts. An invalid name returns `InvalidInput`.
     pub fn new_file(&self, name: impl AsRef<OsStr>) -> io::Result<File> {
         let name = one_name(name.as_ref())?;
         let (file, made) = self.within.new_file(name)?;
@@ -219,7 +220,7 @@ impl StagedFolder {
         Ok(file)
     }
 
-    /// A new folder named `name` in the folder, that only this user may open, held in turn; `name`
+    /// Creates a subfolder and holds it open. The same access and naming rules apply
     /// as for [`StagedFolder::new_file`].
     pub fn new_folder(&self, name: impl AsRef<OsStr>) -> io::Result<Self> {
         let name = one_name(name.as_ref())?;
@@ -664,8 +665,8 @@ fn name_taken(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::AlreadyExists && !told
 }
 
-/// A new private file named `name` staged in a private folder of the save in `place`, recorded
-/// until it is removed.
+/// Makes a new private file named `name`, staged for the save in `place`, and records it for
+/// cleanup, whether it has its own staging folder or a temporary name in the destination folder.
 fn staged_file(place: &Place, name: &OsStr) -> Result<(File, Staged), PublishError> {
     loop {
         match place.new_file(&staged_name(), name) {
@@ -679,8 +680,8 @@ fn staged_file(place: &Place, name: &OsStr) -> Result<(File, Staged), PublishErr
     }
 }
 
-/// A new private folder named `name` staged in a private folder of the save in `place`,
-/// recorded until it is removed.
+/// Makes a new private folder named `name`, staged for the save in `place`, and records it as
+/// [`staged_file`] records a file.
 fn staged_folder(place: &Place, name: &OsStr) -> Result<Staged, PublishError> {
     loop {
         match place.new_folder(&staged_name(), name) {
@@ -914,7 +915,6 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// A save in a folder that others may write in stays private: what it writes is made through
     /// A folder moved into itself is refused as such, not as a rename that the file system lacks:
     /// the same folder then takes a new name. A link to a folder does go into it.
     #[test]
@@ -950,6 +950,7 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// A save in a folder that others may write in stays private: what it writes is made through
     /// the folders it holds, never through a path that they could point elsewhere.
     #[cfg(unix)]
     #[test]

@@ -126,10 +126,12 @@ impl StopHandling {
         self
     }
 
-    /// Takes SIGINT, SIGQUIT, SIGTERM and SIGHUP, and SIGTSTP as asked: each records the first
-    /// signal ([`stop_signal`]), puts back a terminal that a hidden reading switched, stops a
-    /// private screen's writes, passes the signal on to the command being waited for and wakes
-    /// [`on_stop_signal`]. SIGABRT, once, puts the terminal back, leaves a private screen, trying
+    /// Installs the handlers. On Unix those of SIGINT, SIGQUIT, SIGTERM and SIGHUP record the first
+    /// signal ([`stop_signal`]), put back a terminal that a hidden reading switched, stop a private
+    /// screen's writes, pass the signal on to the command being waited for and wake
+    /// [`on_stop_signal`]. SIGTSTP follows [`Suspend`]. Only [`Suspend::AsInterrupt`]
+    /// treats it as an interrupt. The default, [`Suspend::Request`], sets a flag for the
+    /// program to check. SIGABRT, once, puts the terminal back, leaves a private screen, trying
     /// for a second at most, as no code of the program runs after it, and hangs the command up
     /// before the process ends; on Windows an abort runs no handler. On Windows a console control
     /// handler takes Ctrl+C, Ctrl+Break and the console's closing: it records the first, puts the

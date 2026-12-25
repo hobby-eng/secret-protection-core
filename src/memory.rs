@@ -99,15 +99,17 @@ fn least<const N: usize>(figures: [Option<u64>; N]) -> Option<u64> {
     figures.into_iter().flatten().min()
 }
 
-/// How many more bytes the process may lock now: the soft `RLIMIT_MEMLOCK`, raised to the hard one
-/// as before the crate's first lock, less what the process holds locked, `VmLck` on Linux and
-/// Android, its wired memory on macOS. `None` where nothing limits it: with `CAP_IPC_LOCK` in the
-/// first user namespace on Linux, or on Windows, where each buffer grows the working set it is
-/// locked in; and where the limit cannot be told, as on iOS and WebAssembly. Android, which cannot
-/// tell the namespace, always counts the limit. `Some(0)` where a limit is there and what the
-/// process holds locked cannot be read, as no room is then known. A program can warn before a
-/// secret is typed that it will not be locked. The pages the crate keeps for new secrets are given
-/// back first, so that the answer counts them as room.
+/// Estimates how many more bytes the process can lock. The crate first tries to return
+/// cached pages. If the cache is busy, those pages still count as in use.
+///
+/// On Linux and Android the estimate subtracts `VmLck` from the soft `RLIMIT_MEMLOCK`,
+/// after a one-time attempt to raise it to the hard limit. On macOS it subtracts wired memory.
+/// Unknown usage with a known limit gives `Some(0)`. An unlimited `RLIMIT_MEMLOCK` gives `None`,
+/// and so does Linux for a thread with `CAP_IPC_LOCK` in the initial user namespace. Android
+/// always counts the limit.
+///
+/// Windows returns `None`. A new allocation can request a larger working set, which
+/// Windows may refuse. iOS and WebAssembly also return `None` because the limit is unknown.
 pub fn lockable_bytes() -> Option<u64> {
     #[cfg(any(unix, windows))]
     crate::os::give_back_kept();
@@ -231,8 +233,6 @@ mod tests {
         assert!(!locks_without_limit(b"CapEff:\tzz\n"));
     }
 
-    /// The figure is no more than the system's free memory, where it gives one.
-    #[test]
     /// The least figure told counts, a limit used up as zero, and nothing told is no figure.
     #[test]
     fn the_least_room_told_counts() {
@@ -244,6 +244,8 @@ mod tests {
         assert_eq!(least([Some(7), spent[0], None]), Some(0));
     }
 
+    /// The figure is no more than the system's free memory, where it gives one.
+    #[test]
     fn the_figure_is_within_the_free_memory() {
         let figure = available_memory();
         #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -256,9 +258,9 @@ mod tests {
                 "{figure:?}"
             );
         }
+        // Zero is an answer too, as where the job of a Windows process leaves it no room.
         #[cfg(any(target_vendor = "apple", windows))]
         assert!(figure.is_some());
-        // Zero is an answer too, as where the job of a Windows process leaves it no room.
         #[cfg(target_arch = "wasm32")]
         assert_eq!(figure, None);
     }

@@ -109,11 +109,11 @@ impl SaveOptions {
         ReservedFile::make(path, self.0)
     }
 
-    /// Makes the folder `path` with every missing folder above it, each new one private as
-    /// [`crate::new_private_folder`] makes one, and gives those it made, the outermost first. A
-    /// folder that is there is taken as it is, whoever may open it. On an error those it made are
-    /// removed again, where they are still empty and, on a volume that keeps access rights, where
-    /// their names still lead to them.
+    /// Creates missing folders along `path` and returns their paths, outermost first.
+    /// Existing folders keep their permissions. New folders are private unless
+    /// [`Self::allow_open_volume`] permits a volume that cannot enforce this.
+    /// On error the call tries to remove the empty folders it made, checking their
+    /// identities where the volume keeps access rights.
     pub fn make_folders(self, path: &Path) -> io::Result<Vec<PathBuf>> {
         let missing: Vec<&Path> = path
             .ancestors()
@@ -156,8 +156,9 @@ impl SaveOptions {
     /// could not be removed. The file goes too where the save failed after it gave the name, or a
     /// look at the name failed; where it stays then, the answer is the save's own failure alone.
     /// What stays, the empty file and what it was staged with, [`crate::remove_left`] tries again
-    /// either way; it does not know of an empty file whose naming a network file system answered
-    /// with an error though it was done, where no look could tell.
+    /// either way. A nonempty file or another kind of entry at the trial name stays untouched
+    /// and is not queued for removal. A network server can create the file but report a
+    /// failure. If the save cannot confirm creation, cleanup has no record of the file.
     pub fn try_folder(self, folder: &Path) -> Result<Saved, PublishError> {
         // Asked before the name is made, which takes the process's number: WebAssembly has none,
         // and the standard library ends the program there rather than say so.
@@ -1348,9 +1349,9 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// Staging beside the name is for a folder only this user may change: elsewhere the save is
-    /// refused before anything is made. A folder is made there all the same, as nothing is staged
-    /// for it, and takes such a save itself.
+    /// A shared folder rules out adjacent staging before the save stages any data.
+    /// The volume check may already have created and removed an empty trial file.
+    /// Creating a folder needs no staging. The new private folder can host an adjacent save.
     #[cfg(unix)]
     #[test]
     fn nothing_is_staged_beside_a_name_others_may_change() {

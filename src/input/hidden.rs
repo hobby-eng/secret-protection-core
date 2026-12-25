@@ -79,7 +79,7 @@ impl HiddenInput {
     /// a request to stop ([`crate::suspend_requested`]) that came just before or on another
     /// thread, once for all that came since the last wait of this reader that ended so, and once
     /// for a request that stood when it was opened: a key that came meanwhile stays for the next
-    /// call.
+    /// call. A Ctrl+C retained at open is returned before checking for a pending suspend.
     /// On Windows Ctrl+Break can interrupt the wait for the first UTF-16 unit.
     /// After that the read finishes the character unless a handler restores the terminal,
     /// which interrupts every reading as [`CtrlC::Signal`] describes.
@@ -93,7 +93,8 @@ impl HiddenInput {
     /// looked at first, and with no time none that comes after. Ctrl+Space and Ctrl+@, U+0000, are
     /// found there where the keyboard's layout types it with Ctrl and Shift, as the US one does. A
     /// signal or a request to stop on Unix, as for [`HiddenInput::next_char`], and a restore by a
-    /// signal handler end the wait with `Interrupted`.
+    /// signal handler end the wait with `Interrupted`. A Ctrl+C retained at open makes this
+    /// return `true` before any wait or suspend check.
     pub fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
         self.0.key_within(wait)
     }

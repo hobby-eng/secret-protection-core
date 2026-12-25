@@ -16,7 +16,7 @@ pub enum PathPlace {
     /// user's or everyone's, where Windows keeps them and where the registry puts them; or the
     /// registry names one that cannot be read.
     StartupFolder,
-    /// Told on Windows only.
+    /// Returned on every platform other than Windows.
     Unsupported,
 }
 

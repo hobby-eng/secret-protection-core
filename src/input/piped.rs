@@ -6,9 +6,8 @@ use zeroize::Zeroizing;
 
 use crate::protect::Secret;
 
-/// The most bytes of the rest of a line too long that a reading drops, so that an input with no
-/// line break, such as `/dev/zero`, ends the reading too. A fuzz build drops far fewer, so that
-/// its inputs, which stay short, reach the bound.
+/// Default and minimum discard budget after an overlong line. Fuzz builds use a smaller
+/// budget so that short inputs can reach it.
 #[cfg(not(fuzzing))]
 pub(crate) const DROPPED_BYTES: usize = 64 << 10;
 #[cfg(fuzzing)]
@@ -17,7 +16,8 @@ pub(crate) const DROPPED_BYTES: usize = 64;
 /// Reads one line of standard input into a new [`Secret`] of `capacity` bytes, without its line
 /// break, a byte at a time straight from the system, so nothing after it is read ahead or copied.
 /// `Ok(None)` when the input had ended. A line that does not fit, its break counted, is
-/// `InvalidInput`, its rest dropped up to its break: `capacity` + 64 KiB + 2 bytes read at most.
+/// `InvalidInput`, its rest dropped up to its break: at most `capacity` +
+/// [`crate::Reading::LEAST_DROPPED_BYTES`] + 2 bytes are read.
 /// A terminal is refused, as it would show the line, which [`crate::read_hidden_line`] hides; a
 /// line the system gives no pages for is `OutOfMemory`. The short form of
 /// [`read_secret_line_with`] with the least sizes.

@@ -218,10 +218,11 @@ steps! {
     Step16K: 16384, "16 KiB";
 }
 
-/// Runs `work` in a frame of its own, then overwrites [`CLEARED_STACK_BYTES`] of the calling
-/// thread's stack below the caller's frame, where `work` and what it called kept their locals,
-/// also when `work` panics, as the panic is caught and resumed after the clearing, and zeroes the
-/// registers a call may change, but AArch64's x18. What `work` captures and returns leaves no second
+/// Runs `work` in a frame of its own, then overwrites up to [`CLEARED_STACK_BYTES`] of the calling
+/// thread's stack below the caller's frame, where `work` and what it called kept their locals; the
+/// stack's end can cut that short. An unwinding panic resumes after the clearing. An abort skips
+/// it. On x86, x86-64 and AArch64 it also zeroes the registers a call may change, but AArch64's
+/// x18, APX's r16 to r31 and AMX's tiles. What `work` captures and returns leaves no second
 /// copy in this call's frames in an optimized build; without optimization the compiler copies a
 /// value captured by move between them, and those copies stay, as does what the caller's own frames
 /// hold, so capture secrets by reference. Best effort: heap copies and other threads' stacks stay
@@ -247,11 +248,11 @@ pub(crate) fn with_cleared<T>(bytes: usize, margin: usize, work: impl FnOnce() -
 
 /// As [`with_cleared_stack`], with every size the program's: `work` runs `CUSHION` bytes below
 /// this frame, at least [`CLEARING_CUSHION_BYTES`] or the build fails, and then
-/// [`clear_stack_steps`] overwrites `bytes` and the cushion's excess over the least, so that a
-/// larger cushion clears as much of the work, in steps of `S`, with `margin` above the stack's
-/// end. A panic is caught, and raised again once the stack is cleared: the MSVC toolchain runs
-/// the drops of an unwinding panic below the frames that panicked, where a clearing would miss
-/// them.
+/// [`clear_stack_steps`] requests `bytes` plus the excess cushion, in steps of `S`. The
+/// available stack and `margin` can limit the actual depth. With unwinding enabled, the
+/// call catches a panic and resumes it after the clearing attempt. An abort skips it.
+/// MSVC runs destructors below the frames that panicked, so clearing during unwinding
+/// would miss those frames.
 ///
 /// ```compile_fail
 /// // A cushion under the least does not build.
@@ -312,24 +313,25 @@ fn run<T>(work: impl FnOnce() -> T) -> T {
     work()
 }
 
-/// Overwrites [`CLEARED_STACK_BYTES`] of the calling thread's stack below the caller's frame: on
-/// each thread of a pool after secret work it ran, such as the lanes of a password hash.
-/// [`clear_stack_steps`] with [`Step4K`] and [`STACK_END_MARGIN_BYTES`].
+/// Overwrites up to [`CLEARED_STACK_BYTES`] of the calling thread's stack below the caller's frame
+/// with zeros, as [`clear_stack_steps`] does with [`Step4K`] and [`STACK_END_MARGIN_BYTES`].
+/// In a pool, call it on each thread that handled secrets.
 #[inline(always)]
 pub fn clear_stack() {
     clear_stack_steps::<Step4K>(CLEARED_STACK_BYTES, STACK_END_MARGIN_BYTES);
 }
 
-/// [`clear_stack_steps`] of `bytes` with [`Step4K`] and [`STACK_END_MARGIN_BYTES`]: at least
-/// `bytes`, in steps of 4 KiB, the last of them 20 KiB above the stack's end.
+/// Overwrites `bytes` of the calling thread's stack with zeros, rounded up to steps of 4 KiB, as
+/// [`clear_stack_steps`] does with [`STACK_END_MARGIN_BYTES`], and returns the depth it covered,
+/// possibly zero.
 #[inline(always)]
 pub fn clear_stack_bytes(bytes: usize) -> usize {
     clear_stack_steps::<Step4K>(bytes, STACK_END_MARGIN_BYTES)
 }
 
-/// Overwrites at least `bytes` of the calling thread's stack below the caller's frame, in whole
-/// steps of `S` (`bytes` rounded up to them), and returns the depth it covered, steps times their
-/// size. Where the system names the stack's end (Linux, Android, Apple's systems, Windows,
+/// Overwrites `bytes` of the calling thread's stack below the caller's frame with zeros, rounded
+/// up to whole steps of `S`, and returns the depth it covered. The stack's end can cut that short,
+/// down to zero. Where the system names the stack's end (Linux, Android, Apple's systems, Windows,
 /// WebAssembly) it leaves `margin` free above it, at least [`STACK_END_MARGIN_BYTES`], below its
 /// deepest frame, the last array a step higher, and clears nothing where that lookup fails;
 /// elsewhere a depth past the stack ends the program at its guard page. On the first thread of

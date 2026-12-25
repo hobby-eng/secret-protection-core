@@ -955,9 +955,9 @@ pub(crate) fn in_first_user_namespace() -> bool {
         .is_ok_and(|name| name.as_os_str() == "user:[4026531837]")
 }
 
-/// Whether the process has one thread: only then may it enter a user namespace of its own, and
-/// only then do the filters, which a thread passes on to the threads it starts, hold for the whole
-/// process. An Android app always has other threads.
+/// Whether the process has one thread; an Android app always has others. Entering a new user
+/// namespace requires a single thread. Filters normally apply to the calling thread and its future
+/// children. With `all_threads`, Linux can also synchronize filters across existing threads.
 pub(crate) fn one_thread() -> bool {
     #[cfg(target_os = "linux")]
     return thread_count() == Some(1);
