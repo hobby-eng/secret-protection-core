@@ -70260,7 +70260,7 @@
           "kind": "finding",
           "title": "A Windows staging folder can outlive a failed identity lookup",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/windows/place.rs:330–353, src/os/windows/folder.rs:440–482 and src/files.rs:619–629",
           "reproduction": "Trace a successful inner directory creation followed by two unavailable identity queries before note. Compare new_identified_folder at place.rs:115–125.",
@@ -70276,7 +70276,7 @@
           "kind": "finding",
           "title": "A zero-duration console check can include a later key",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/windows/console.rs:395–411,684–715 and src/input/hidden.rs:89–95",
           "reproduction": "Trace looks_within with waiting=1, zero duration, one non-key record and a key arriving during that read.",
@@ -70308,7 +70308,7 @@
           "kind": "finding",
           "title": "The capture test equates an accepted setting with a confirmed setting",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/isolation/capture.rs:63–78 and src/os/windows/capture.rs:24–42",
           "reproduction": "Trace successful setting with unavailable readback on both attempts.",
@@ -70523,6 +70523,27 @@
           "fixCommit": "3a7716e350fc56cf0cbc4ea9d08f530d3e34ce9c",
           "verificationCommit": "6bd8e54fdc9e3a40dac9de490a343e78d1a325d7",
           "evidence": "Every relative link to a line of a file in the records of 0.1.0 to 0.4.0, 131 lines of Markdown and 22 links of the JSON of 0.3.0, names the commit its audit reviewed; the text of the records is unchanged. A script that looks each file and line up in its commit; a reader compared ten with their text. The commits outside `main` are kept by the tags `audits/0.3.0` and `audits/0.4.0`."
+        },
+        {
+          "id": "AUD-080-FUN002",
+          "status": "verified",
+          "fixCommit": "474a9371e7e2946aef94c951b6e0caa33a0a8b41",
+          "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+          "evidence": "Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the three tests passed on the three Windows machines, with access lists."
+        },
+        {
+          "id": "AUD-080-API001",
+          "status": "verified",
+          "fixCommit": "03b15849ab8fef76fc1ad1fd26ddc34c5aa0e77f",
+          "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+          "evidence": "Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: both tests passed on the three Windows machines."
+        },
+        {
+          "id": "AUD-080-BLD001",
+          "status": "verified",
+          "fixCommit": "b9ae4e1d713a5d9126109fe46a090454ac392f56",
+          "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+          "evidence": "Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the test and the role passed on the three Windows machines."
         }
       ],
       "limitations": [
@@ -73513,7 +73534,7 @@
           "kind": "finding",
           "title": "On Windows a folder save whose drive goes away forgets its staged copy and does not tell of it",
           "severity": "medium",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": true,
           "evidence": "src/os/windows/place.rs:445-453 (`Place::remove`) with src/files.rs:579-587 (`remove_staged`); src/os/windows/place.rs:189-194 and 658-660 for `WritableFolder::fill`.",
           "reproduction": "Run under Wine with a folder shown as a FAT32 drive that is taken away inside the writer. The folder save answered `Io` and `remove_left()` nothing, with `.staging-…/saved/part` left on the drive; `fill` the same, with `granted/part`. The file save answered `LeftCopy`, and `remove_left()` its path. Not run on Windows itself.",
@@ -73577,7 +73598,7 @@
           "kind": "finding",
           "title": "On Windows `key_within` drops Ctrl+Space and says that no key came, though `next_char` would give it",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/windows/console.rs:671-677 (`types_a_character`), used at 446-455.",
           "reproduction": "By reading the code and the console host's source. Not run on Windows.",
@@ -73853,6 +73874,20 @@
           "fixCommit": "a18c9f9416f3ce9231b1fafd0951151361b74594",
           "verificationCommit": "4af7cc9b5f0f796c5bf9deb6a325a91e3e6482a0",
           "evidence": "The rustdoc of `reserve_name` and `try_folder` and their rows in docs/API.md say that a folder takes no hard link, that it needs `reserve_name` wherever no rename refuses a taken name, and that `try_folder` answers for a file. tests/open_volume.rs on the NTFS image: `publish_folder` answers `Unsupported`, and goes through with `reserve_name`."
+        },
+        {
+          "id": "AUD-081-FUN001",
+          "status": "verified",
+          "fixCommit": "a18c9f9416f3ce9231b1fafd0951151361b74594",
+          "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+          "evidence": "Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the test passed on Windows, and tests/drive_taken_out.rs with real FAT32 and exFAT volumes on Windows and macOS, and on Linux."
+        },
+        {
+          "id": "AUD-081-FUN005",
+          "status": "verified",
+          "fixCommit": "635ee7fd4c1f52e432c1aa233c8a1e692eba0614",
+          "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+          "evidence": "Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the test and the console role passed on the three Windows machines."
         }
       ],
       "observations": [],
@@ -76891,7 +76926,7 @@
           "kind": "finding",
           "title": "`SecretVec::from_vec` leaves a copy of a value on the calling thread's stack, and no text says so",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/protect/vec.rs:81-92; docs/API.md:160.",
           "reproduction": "Run: four values of a mark, then a search of the 64 KiB of stack below the caller. In the release build the whole value was found once for sizes of 32, 64, 256 and 1,024 bytes and not for 8; without optimization for every size and more than once. With `with_cleared_stack` around the call nothing was found.",
@@ -76923,7 +76958,7 @@
           "kind": "finding",
           "title": "On Android 15 and later a clearing of the stack that reaches its end can run into the C library's guard",
           "severity": "medium",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/linux/stack.rs:345-361 (`read_stack`) and 204-215, src/stack.rs:151-157 and 378-388 (`STACK_END_MARGIN_BYTES`).",
           "reproduction": "Android by the sources of its C library, of the Java runtime and of the standard library; no device was at hand. The layout was run on Linux, on a thread whose stack the C library reports with closed pages at its end: with 16 KiB closed `clear_stack_bytes(usize::MAX)` ended by SIGSEGV in 4 of 260 runs, each with the frames at another place, with 4 KiB closed in none.",
@@ -76955,7 +76990,7 @@
           "kind": "finding",
           "title": "A hidden reading that begins in the background is ended by SIGKILL alone",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/unix/terminal.rs:906-923 (`SwitchTurn::take`); with `StopHandling` also `put_back_from_handler`, 1186-1230. Unix.",
           "reproduction": "Run on Linux, each program in the background of a pseudo-terminal and sent SIGTERM and SIGCONT once it had stopped: `stty -echo` is ended by the SIGTERM. The hidden reading is stopped by SIGTTOU again, and so it is with `StopHandling` and `on_stop_signal`, whose work does not run. macOS by reading.",
@@ -76971,7 +77006,7 @@
           "kind": "finding",
           "title": "A second isolation call, made once the program has threads, reports the empty network as refused though it holds",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/linux.rs:401 (`enter_granting`), with the reason at 1232-1234. Linux.",
           "reproduction": "Run: `Isolation::enter_with` with one thread, then a second thread, then the same call. The first report confirms `EmptyNetwork`; the second refuses it, while the only interface is the loopback and the same report confirms `WholeProcess`. `enter_requiring` with `EmptyNetwork` gives an error.",
@@ -77083,7 +77118,7 @@
           "kind": "finding",
           "title": "No Windows check asks for the refusal of dynamic code or for DLLs signed by Microsoft alone",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/windows.rs:510-519 and 588-604, the flags at 693-699; `Options::refuse_dynamic_code` and `microsoft_signed_only`, src/protect/options.rs:64-76.",
           "reproduction": "By a search of src, tests, examples and the workflows. That either flag could be changed unnoticed is by reasoning.",
@@ -77388,6 +77423,41 @@
           "fixCommit": "a805cdae2cc395511a4176ad4a8070ffaa790b50",
           "verificationCommit": null,
           "evidence": "The handler of the signal that saves the registers is installed before the check, as installing it changes the registers itself with glibc 2.39. With that glibc the check failed in 10 of 10 runs before and in none of 80 after, and it still fails with the clearing taken out."
+        },
+        {
+          "id": "AUD-082-SEC003",
+          "status": "verified",
+          "fixCommit": "a805cdae2cc395511a4176ad4a8070ffaa790b50",
+          "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+          "evidence": "Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the check passed in the debug and the release profile on Linux, macOS and Windows, on x86-64 and ARM64."
+        },
+        {
+          "id": "AUD-082-FUN002",
+          "status": "verified",
+          "fixCommit": "11c1934c486566d7f40947662cc8a2b5ab6733c9",
+          "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+          "evidence": "Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the tests passed in the emulator of Android 15."
+        },
+        {
+          "id": "AUD-082-FUN004",
+          "status": "verified",
+          "fixCommit": "3bcdfcd57904c086901df899b01558ef2b42c1f7",
+          "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+          "evidence": "Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the programs behind another one passed on Linux, macOS 15 and 26, in the iOS simulator and on Android."
+        },
+        {
+          "id": "AUD-082-FUN005",
+          "status": "verified",
+          "fixCommit": "83e9149e5518f1e89da5d6c2e57407f46eca6430",
+          "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+          "evidence": "Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the four roles passed on Linux x86-64 and ARM64."
+        },
+        {
+          "id": "AUD-082-BLD003",
+          "status": "verified",
+          "fixCommit": "8f75c761a166f95e83a8da1db1eb664a8aa42ed6",
+          "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+          "evidence": "Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: both roles passed on the three Windows machines."
         }
       ],
       "observations": [],
@@ -82211,7 +82281,7 @@
     {
       "id": "AUD-080-FUN002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "A Windows staging folder can outlive a failed identity lookup",
       "foundIn": {
         "auditId": "AUD-080",
@@ -82220,13 +82290,13 @@
       "fixCommits": [
         "474a9371e7e2946aef94c951b6e0caa33a0a8b41"
       ],
-      "verificationCommit": null,
-      "evidence": "src/os/windows/place.rs:330–353, src/os/windows/folder.rs:440–482 and src/files.rs:619–629. Fixed in `474a937`: `Place::new_folder` in src/os/windows/place.rs removes the inner folder through its handle where nothing tells what it is, and a private folder that cannot go after a failed step is recorded and named by the error, for a file too. A record whose removal has yet to take effect stays, and one without an identity goes by the name. Shown by: `what_cannot_be_identified_does_not_stay`, `a_private_folder_that_stays_after_a_failure_is_recorded` and `a_removal_yet_to_take_effect_keeps_the_record`. The first two need access lists, which Wine does not keep, so they wait for a run on Windows; the last passes under Wine."
+      "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+      "evidence": "src/os/windows/place.rs:330–353, src/os/windows/folder.rs:440–482 and src/files.rs:619–629. Fixed in `474a937`: `Place::new_folder` in src/os/windows/place.rs removes the inner folder through its handle where nothing tells what it is, and a private folder that cannot go after a failed step is recorded and named by the error, for a file too. A record whose removal has yet to take effect stays, and one without an identity goes by the name. Shown by: `what_cannot_be_identified_does_not_stay`, `a_private_folder_that_stays_after_a_failure_is_recorded` and `a_removal_yet_to_take_effect_keeps_the_record`. The first two need access lists, which Wine does not keep, so they wait for a run on Windows; the last passes under Wine. Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the three tests passed on the three Windows machines, with access lists."
     },
     {
       "id": "AUD-080-API001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "A zero-duration console check can include a later key",
       "foundIn": {
         "auditId": "AUD-080",
@@ -82235,8 +82305,8 @@
       "fixCommits": [
         "03b15849ab8fef76fc1ad1fd26ddc34c5aa0e77f"
       ],
-      "verificationCommit": null,
-      "evidence": "src/os/windows/console.rs:395–411,684–715 and src/input/hidden.rs:89–95. Fixed in `03b1584`: `looks_within` in src/os/windows/console.rs looks at the records counted at the call and at no other with no time to wait. With a time it looks once more at its end, at what waits then, so that a key that came in time is found by a thread that was held up. Shown by: `a_look_without_time_ends_however_many_records_come` at 0, 1, 63, 64 and 65 records and more, with a later key and without, and `a_key_that_comes_in_time_is_found`; each part of the repair taken out fails one of them. They pass under Wine and wait for a run on a Windows console."
+      "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+      "evidence": "src/os/windows/console.rs:395–411,684–715 and src/input/hidden.rs:89–95. Fixed in `03b1584`: `looks_within` in src/os/windows/console.rs looks at the records counted at the call and at no other with no time to wait. With a time it looks once more at its end, at what waits then, so that a key that came in time is found by a thread that was held up. Shown by: `a_look_without_time_ends_however_many_records_come` at 0, 1, 63, 64 and 65 records and more, with a later key and without, and `a_key_that_comes_in_time_is_found`; each part of the repair taken out fails one of them. They pass under Wine and wait for a run on a Windows console. Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: both tests passed on the three Windows machines."
     },
     {
       "id": "AUD-080-API002",
@@ -82256,7 +82326,7 @@
     {
       "id": "AUD-080-BLD001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The capture test equates an accepted setting with a confirmed setting",
       "foundIn": {
         "auditId": "AUD-080",
@@ -82265,8 +82335,8 @@
       "fixCommits": [
         "b9ae4e1d713a5d9126109fe46a090454ac392f56"
       ],
-      "verificationCommit": null,
-      "evidence": "tests/isolation/capture.rs:63–78 and src/os/windows/capture.rs:24–42. Fixed in `b9ae4e1`: The role in tests/isolation/capture.rs takes a refusal for right unless the desktop confirms an affinity by the crate's own rule, taken and read back. Shown by: `an_affinity_counts_once_it_reads_back` holds that rule over the five cases. The role itself waits for a run on Windows."
+      "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+      "evidence": "tests/isolation/capture.rs:63–78 and src/os/windows/capture.rs:24–42. Fixed in `b9ae4e1`: The role in tests/isolation/capture.rs takes a refusal for right unless the desktop confirms an affinity by the crate's own rule, taken and read back. Shown by: `an_affinity_counts_once_it_reads_back` holds that rule over the five cases. The role itself waits for a run on Windows. Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the test and the role passed on the three Windows machines."
     },
     {
       "id": "AUD-080-BLD002",
@@ -82331,7 +82401,7 @@
     {
       "id": "AUD-081-FUN001",
       "severity": "medium",
-      "status": "fixed",
+      "status": "verified",
       "title": "On Windows a folder save whose drive goes away forgets its staged copy and does not tell of it",
       "foundIn": {
         "auditId": "AUD-081",
@@ -82340,8 +82410,8 @@
       "fixCommits": [
         "a18c9f9416f3ce9231b1fafd0951151361b74594"
       ],
-      "verificationCommit": null,
-      "evidence": "Found at src/os/windows/place.rs:445-453 (`Place::remove`) with src/files.rs:579-587 (`remove_staged`); src/os/windows/place.rs:189-194 and 658-660 for `WritableFolder::fill`. Fixed in `a18c9f9`: On Windows a listing that finds nothing is an error where the volume is gone, by its serial number, and a removal counts only where the folder's own path still leads to the folder held. `remove_left` keeps the record and removes the copy once the volume is back. The same answer was wrong on two other systems, and is repaired there too. Linux finds and lists nothing on a FAT volume that it cannot read, and removes a name in its memory alone: after a failure the folder is flushed, a flush that the drive refused is remembered, as Linux reports it once, and a folder that does not list itself counts as unread. On macOS nothing at all is found on a volume that is gone, and the volume itself is asked. A FUSE file system may find nothing any more either, the folder held neither: such a folder counts as removed only where Linux remembers its removal, which `statx` tells without asking the server, and only once the drive took that too, where the folder still opens. A reserved file, a save over one and the empty files of a trial have the repair as well. Shown by: `a_save_whose_drive_goes_away_says_that_its_copy_stays` on Windows; `a_save_whose_drive_is_taken_out_says_that_its_copy_stays`, `a_folder_whose_drive_is_taken_out_is_said_to_keep_something`, `a_volume_trial_that_stays_is_told_and_removed_later` and `a_reserved_file_whose_drive_is_taken_out_is_said_to_stay`, each seen failing on the code before; `a_folder_that_someone_removed_keeps_nothing` and `a_private_folder_that_someone_removed_leaves_nothing` for what is really gone, and for a removal that the drive did not take any more. `tests/drive_taken_out.rs` has a real volume taken away during five saves and brought back: it passed under Wine on a FAT32 drive, where the code before fails, and on Linux over an NTFS image whose driver was killed and on a small FUSE file system that lost the folder it shows. The workflow runs it on FAT32 on the three systems and on exFAT on macOS and Windows."
+      "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+      "evidence": "Found at src/os/windows/place.rs:445-453 (`Place::remove`) with src/files.rs:579-587 (`remove_staged`); src/os/windows/place.rs:189-194 and 658-660 for `WritableFolder::fill`. Fixed in `a18c9f9`: On Windows a listing that finds nothing is an error where the volume is gone, by its serial number, and a removal counts only where the folder's own path still leads to the folder held. `remove_left` keeps the record and removes the copy once the volume is back. The same answer was wrong on two other systems, and is repaired there too. Linux finds and lists nothing on a FAT volume that it cannot read, and removes a name in its memory alone: after a failure the folder is flushed, a flush that the drive refused is remembered, as Linux reports it once, and a folder that does not list itself counts as unread. On macOS nothing at all is found on a volume that is gone, and the volume itself is asked. A FUSE file system may find nothing any more either, the folder held neither: such a folder counts as removed only where Linux remembers its removal, which `statx` tells without asking the server, and only once the drive took that too, where the folder still opens. A reserved file, a save over one and the empty files of a trial have the repair as well. Shown by: `a_save_whose_drive_goes_away_says_that_its_copy_stays` on Windows; `a_save_whose_drive_is_taken_out_says_that_its_copy_stays`, `a_folder_whose_drive_is_taken_out_is_said_to_keep_something`, `a_volume_trial_that_stays_is_told_and_removed_later` and `a_reserved_file_whose_drive_is_taken_out_is_said_to_stay`, each seen failing on the code before; `a_folder_that_someone_removed_keeps_nothing` and `a_private_folder_that_someone_removed_leaves_nothing` for what is really gone, and for a removal that the drive did not take any more. `tests/drive_taken_out.rs` has a real volume taken away during five saves and brought back: it passed under Wine on a FAT32 drive, where the code before fails, and on Linux over an NTFS image whose driver was killed and on a small FUSE file system that lost the folder it shows. The workflow runs it on FAT32 on the three systems and on exFAT on macOS and Windows. Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the test passed on Windows, and tests/drive_taken_out.rs with real FAT32 and exFAT volumes on Windows and macOS, and on Linux."
     },
     {
       "id": "AUD-081-FUN002",
@@ -82391,7 +82461,7 @@
     {
       "id": "AUD-081-FUN005",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "On Windows `key_within` drops Ctrl+Space and says that no key came, though `next_char` would give it",
       "foundIn": {
         "auditId": "AUD-081",
@@ -82400,8 +82470,8 @@
       "fixCommits": [
         "635ee7fd4c1f52e432c1aa233c8a1e692eba0614"
       ],
-      "verificationCommit": null,
-      "evidence": "Found at src/os/windows/console.rs:671-677 (`types_a_character`), used at 446-455. Fixed in `635ee7f`: `types_a_character` in src/os/windows/console.rs counts the press that the console host queues for U+0000: no scan code, Ctrl and Shift held. The guide says that this holds for keyboard layouts that type the character with these two, as the US one does. Shown by: `a_key_types_when_pressed_or_when_alt_brings_its_character` over thirteen records; Ctrl+Shift+2 in the console role on the hosted Windows jobs."
+      "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+      "evidence": "Found at src/os/windows/console.rs:671-677 (`types_a_character`), used at 446-455. Fixed in `635ee7f`: `types_a_character` in src/os/windows/console.rs counts the press that the console host queues for U+0000: no scan code, Ctrl and Shift held. The guide says that this holds for keyboard layouts that type the character with these two, as the US one does. Shown by: `a_key_types_when_pressed_or_when_alt_brings_its_character` over thirteen records; Ctrl+Shift+2 in the console role on the hosted Windows jobs. Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the test and the console role passed on the three Windows machines."
     },
     {
       "id": "AUD-081-FUN006",
@@ -82586,7 +82656,7 @@
     {
       "id": "AUD-082-SEC003",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "`SecretVec::from_vec` leaves a copy of a value on the calling thread's stack, and no text says so",
       "foundIn": {
         "auditId": "AUD-082",
@@ -82597,8 +82667,8 @@
         "bbad63e2b4a6da815b7a70e2a7d580fc5a70c20e",
         "a805cdae2cc395511a4176ad4a8070ffaa790b50"
       ],
-      "verificationCommit": null,
-      "evidence": "Found at src/protect/vec.rs:81-92; docs/API.md:160. Fixed in `11c1934`: `SecretVec::from_vec` copies the values from the vector straight into its pages (`Typed::append` in src/os/typed.rs), none of them by way of the stack. Shown by: `values_moved_into_pages_of_their_own_leave_no_copy_on_the_stack`, with a control that finds the copy of a value moved by itself, in the debug and the release profile. It fails on the code before in both. The audit's probe finds no copy of values of 8 to 1024 bytes. Again in `bbad63e`, after [run 51807797863](https://github.com/hobby-eng/secret-protection-core/actions/runs/51807797863): `Typed::append` in src/os/typed.rs zeroes, on x86 and AArch64, the registers that carried the values, as a later call or a signal would save them on the stack. Shown by: The check now has the system save every register on the stack after the move, by a signal or on Windows by `RtlCaptureContext`, and looks again. On Linux x86-64 it fails without the clearing, at the smallest size, and a control with a word left in a register on purpose shows that the reading finds one there. It also compares the moved words in a frame of their own: before, the check itself kept one in a register from one size to the next, and on Windows found that one. The check again in `a805cda`, after [run 51815310978](https://github.com/hobby-eng/secret-protection-core/actions/runs/51815310978): The handler of the signal that saves the registers is installed before the check, as installing it changes the registers itself with glibc 2.39. With that glibc the check failed in 10 of 10 runs before and in none of 80 after, and it still fails with the clearing taken out."
+      "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+      "evidence": "Found at src/protect/vec.rs:81-92; docs/API.md:160. Fixed in `11c1934`: `SecretVec::from_vec` copies the values from the vector straight into its pages (`Typed::append` in src/os/typed.rs), none of them by way of the stack. Shown by: `values_moved_into_pages_of_their_own_leave_no_copy_on_the_stack`, with a control that finds the copy of a value moved by itself, in the debug and the release profile. It fails on the code before in both. The audit's probe finds no copy of values of 8 to 1024 bytes. Again in `bbad63e`, after [run 51807797863](https://github.com/hobby-eng/secret-protection-core/actions/runs/51807797863): `Typed::append` in src/os/typed.rs zeroes, on x86 and AArch64, the registers that carried the values, as a later call or a signal would save them on the stack. Shown by: The check now has the system save every register on the stack after the move, by a signal or on Windows by `RtlCaptureContext`, and looks again. On Linux x86-64 it fails without the clearing, at the smallest size, and a control with a word left in a register on purpose shows that the reading finds one there. It also compares the moved words in a frame of their own: before, the check itself kept one in a register from one size to the next, and on Windows found that one. The check again in `a805cda`, after [run 51815310978](https://github.com/hobby-eng/secret-protection-core/actions/runs/51815310978): The handler of the signal that saves the registers is installed before the check, as installing it changes the registers itself with glibc 2.39. With that glibc the check failed in 10 of 10 runs before and in none of 80 after, and it still fails with the clearing taken out. Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the check passed in the debug and the release profile on Linux, macOS and Windows, on x86-64 and ARM64."
     },
     {
       "id": "AUD-082-FUN001",
@@ -82618,7 +82688,7 @@
     {
       "id": "AUD-082-FUN002",
       "severity": "medium",
-      "status": "fixed",
+      "status": "verified",
       "title": "On Android 15 and later a clearing of the stack that reaches its end can run into the C library's guard",
       "foundIn": {
         "auditId": "AUD-082",
@@ -82627,8 +82697,8 @@
       "fixCommits": [
         "11c1934c486566d7f40947662cc8a2b5ab6733c9"
       ],
-      "verificationCommit": null,
-      "evidence": "Found at src/os/linux/stack.rs:345-361 (`read_stack`) and 204-215, src/stack.rs:151-157 and 378-388 (`STACK_END_MARGIN_BYTES`). Fixed in `11c1934`: `open_from` in src/os/linux/stack.rs begins a clearing at the lowest page of the stack that can be read. It asks the kernel at each clearing, by an `rt_sigprocmask` that changes nothing, and `errno` stays as it was. The workflow runs the tests in an emulator of Android 15 beside the one of Android 14. Shown by: `a_stack_begins_above_the_pages_closed_at_its_end`, and the clearing tests on stacks whose lowest 0, 1, 4 and 5 pages are closed. They fail on the code before. The audit's probe `guard_in_stack` with a guard of 16 KiB and of 20 KiB inside the stack: 260 children each, none ended by a signal, where 4 did before. No Android 15 was run yet."
+      "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+      "evidence": "Found at src/os/linux/stack.rs:345-361 (`read_stack`) and 204-215, src/stack.rs:151-157 and 378-388 (`STACK_END_MARGIN_BYTES`). Fixed in `11c1934`: `open_from` in src/os/linux/stack.rs begins a clearing at the lowest page of the stack that can be read. It asks the kernel at each clearing, by an `rt_sigprocmask` that changes nothing, and `errno` stays as it was. The workflow runs the tests in an emulator of Android 15 beside the one of Android 14. Shown by: `a_stack_begins_above_the_pages_closed_at_its_end`, and the clearing tests on stacks whose lowest 0, 1, 4 and 5 pages are closed. They fail on the code before. The audit's probe `guard_in_stack` with a guard of 16 KiB and of 20 KiB inside the stack: 260 children each, none ended by a signal, where 4 did before. No Android 15 was run yet. Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the tests passed in the emulator of Android 15."
     },
     {
       "id": "AUD-082-FUN003",
@@ -82648,7 +82718,7 @@
     {
       "id": "AUD-082-FUN004",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "A hidden reading that begins in the background is ended by SIGKILL alone",
       "foundIn": {
         "auditId": "AUD-082",
@@ -82658,13 +82728,13 @@
         "2cc9c9654ec57dd4e0bfdddf7195872d3736c770",
         "3bcdfcd57904c086901df899b01558ef2b42c1f7"
       ],
-      "verificationCommit": null,
-      "evidence": "Found at src/os/unix/terminal.rs:906-923 (`SwitchTurn::take`); with `StopHandling` also `put_back_from_handler`, 1186-1230. Unix. Fixed in `2cc9c96`: src/os/unix/front.rs: a program behind another one on its terminal waits for the foreground before it changes the terminal, stopped as at any change but with its own signals, so that a signal ends it once it is continued. A signal handler that asks for the terminal ends the wait, and the settings of a program that came to the foreground since stay. Once the process is ending, nothing stops it there any more. A private screen waits in the same way where `stty tostop` is set; that second way into the fault was found by the new test. Shown by: tests/isolation/background.rs plays a shell on a pseudo-terminal with some 30 programs behind it: readings on the main and on a second thread, with and without a handler and isolation, a hidden echo, single keys, saved settings, private screens, SIGTERM and SIGABRT, `bg`, `fg`, a handler that blocks every signal, a program that ignores the stop, one that is ending, and a group whose shell is gone. It fails on the code before. The audit's `background_reading.py` now sees both programs end by SIGTERM. On macOS the wait uses another call, which no run has seen yet. Again in `3bcdfcd`, after [run 51807797863](https://github.com/hobby-eng/secret-protection-core/actions/runs/51807797863): On macOS and iOS a program that is continued wakes the library's own thread of `on_stop_signal` through its pipe (`take_what_waits` in src/os/unix/signals.rs), behind another program and after `suspend_now`. These systems keep a signal sent to a stopped process for the first thread that lets it through, but wake only the thread that takes the SIGCONT. The thread that waits for a worker (`worker-wait` in src/os/unix/worker.rs) now blocks every signal, as none may be kept for it while it sleeps. Shown by: The program `on-another-thread` of tests/isolation/background.rs, which stopped again on macOS 15 and in the iOS simulator. The cause is read in Apple's published kernel sources; linted for macOS and iOS, and not yet run there. The same test no longer expects a program that macOS has ended already to take the SIGCONT after it. The mask of `worker-wait` is read on Linux by a check of tests/worker/unix.rs, which fails on the code before; another check shows that the worker itself starts with no signal blocked."
+      "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+      "evidence": "Found at src/os/unix/terminal.rs:906-923 (`SwitchTurn::take`); with `StopHandling` also `put_back_from_handler`, 1186-1230. Unix. Fixed in `2cc9c96`: src/os/unix/front.rs: a program behind another one on its terminal waits for the foreground before it changes the terminal, stopped as at any change but with its own signals, so that a signal ends it once it is continued. A signal handler that asks for the terminal ends the wait, and the settings of a program that came to the foreground since stay. Once the process is ending, nothing stops it there any more. A private screen waits in the same way where `stty tostop` is set; that second way into the fault was found by the new test. Shown by: tests/isolation/background.rs plays a shell on a pseudo-terminal with some 30 programs behind it: readings on the main and on a second thread, with and without a handler and isolation, a hidden echo, single keys, saved settings, private screens, SIGTERM and SIGABRT, `bg`, `fg`, a handler that blocks every signal, a program that ignores the stop, one that is ending, and a group whose shell is gone. It fails on the code before. The audit's `background_reading.py` now sees both programs end by SIGTERM. On macOS the wait uses another call, which no run has seen yet. Again in `3bcdfcd`, after [run 51807797863](https://github.com/hobby-eng/secret-protection-core/actions/runs/51807797863): On macOS and iOS a program that is continued wakes the library's own thread of `on_stop_signal` through its pipe (`take_what_waits` in src/os/unix/signals.rs), behind another program and after `suspend_now`. These systems keep a signal sent to a stopped process for the first thread that lets it through, but wake only the thread that takes the SIGCONT. The thread that waits for a worker (`worker-wait` in src/os/unix/worker.rs) now blocks every signal, as none may be kept for it while it sleeps. Shown by: The program `on-another-thread` of tests/isolation/background.rs, which stopped again on macOS 15 and in the iOS simulator. The cause is read in Apple's published kernel sources; linted for macOS and iOS, and not yet run there. The same test no longer expects a program that macOS has ended already to take the SIGCONT after it. The mask of `worker-wait` is read on Linux by a check of tests/worker/unix.rs, which fails on the code before; another check shows that the worker itself starts with no signal blocked. Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the programs behind another one passed on Linux, macOS 15 and 26, in the iOS simulator and on Android."
     },
     {
       "id": "AUD-082-FUN005",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "A second isolation call, made once the program has threads, reports the empty network as refused though it holds",
       "foundIn": {
         "auditId": "AUD-082",
@@ -82674,8 +82744,8 @@
         "8b0e8b07195c0f0736c4349b3bbe57377382efad",
         "83e9149e5518f1e89da5d6c2e57407f46eca6430"
       ],
-      "verificationCommit": null,
-      "evidence": "Found at src/os/linux.rs:401 (`enter_granting`), with the reason at 1232-1234. Linux. Fixed in `8b0e8b0`: A later call remembers that the first one made the namespaces and limited the speculation while the program had one thread, and reads the network again. Shown by: The role `asked-again` of tests/isolation compares the reports of two calls with a thread started between them. It fails on the code before. The audit's `isolation_again` shows the same answers twice. Again in `83e9149`, after [run 51807797863](https://github.com/hobby-eng/secret-protection-core/actions/runs/51807797863): What a call finds while the program has one thread is remembered for each protection, not only that the limits on speculation hold (`Findings::compare` in src/protect.rs). A later call that finds one as little in effect says so for the whole process, and so it does of a program that no filter of this crate's went into. Shown by: The role `asked-again` with a kernel that does not tell the limits, with one that has no Landlock and with one that takes no filter (`asked-again-unspeculated`, `asked-again-unlayered` and `asked-again-unfiltered`). Each fails on the code before. In the last one a thread with a policy of its own finds that it reaches this thread alone."
+      "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+      "evidence": "Found at src/os/linux.rs:401 (`enter_granting`), with the reason at 1232-1234. Linux. Fixed in `8b0e8b0`: A later call remembers that the first one made the namespaces and limited the speculation while the program had one thread, and reads the network again. Shown by: The role `asked-again` of tests/isolation compares the reports of two calls with a thread started between them. It fails on the code before. The audit's `isolation_again` shows the same answers twice. Again in `83e9149`, after [run 51807797863](https://github.com/hobby-eng/secret-protection-core/actions/runs/51807797863): What a call finds while the program has one thread is remembered for each protection, not only that the limits on speculation hold (`Findings::compare` in src/protect.rs). A later call that finds one as little in effect says so for the whole process, and so it does of a program that no filter of this crate's went into. Shown by: The role `asked-again` with a kernel that does not tell the limits, with one that has no Landlock and with one that takes no filter (`asked-again-unspeculated`, `asked-again-unlayered` and `asked-again-unfiltered`). Each fails on the code before. In the last one a thread with a policy of its own finds that it reaches this thread alone. Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: the four roles passed on Linux x86-64 and ARM64."
     },
     {
       "id": "AUD-082-FUN006",
@@ -82770,7 +82840,7 @@
     {
       "id": "AUD-082-BLD003",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "No Windows check asks for the refusal of dynamic code or for DLLs signed by Microsoft alone",
       "foundIn": {
         "auditId": "AUD-082",
@@ -82779,8 +82849,8 @@
       "fixCommits": [
         "8f75c761a166f95e83a8da1db1eb664a8aa42ed6"
       ],
-      "verificationCommit": null,
-      "evidence": "Found at src/os/windows.rs:510-519 and 588-604, the flags at 693-699; `Options::refuse_dynamic_code` and `microsoft_signed_only`, src/protect/options.rs:64-76. Fixed in `8f75c76`: tests/isolation/windows/policies.rs: one role asks for both options and one for neither. Each reads both policies back, asks for a page that is written and run, and loads a DLL that Microsoft did not sign. Shown by: Built and linted for Windows. Wine has neither policy, so a run on a hosted Windows machine is still to come."
+      "verificationCommit": "a34da96cad98d0dd790d753038a61634427c54bf",
+      "evidence": "Found at src/os/windows.rs:510-519 and 588-604, the flags at 693-699; `Options::refuse_dynamic_code` and `microsoft_signed_only`, src/protect/options.rs:64-76. Fixed in `8f75c76`: tests/isolation/windows/policies.rs: one role asks for both options and one for neither. Each reads both policies back, asks for a page that is written and run, and loads a DLL that Microsoft did not sign. Shown by: Built and linted for Windows. Wine has neither policy, so a run on a hosted Windows machine is still to come. Verified by [run 51823971395](https://github.com/hobby-eng/secret-protection-core/actions/runs/51823971395) on `a34da96`: both roles passed on the three Windows machines."
     },
     {
       "id": "AUD-082-DOC001",
