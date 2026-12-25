@@ -807,12 +807,12 @@ mod heap {
 }
 
 /// How a line begins that tells of a check left out on this system.
-#[cfg(all(test, any(unix, windows)))]
+#[cfg(test)]
 pub(crate) const NOT_CHECKED: &str = "not checked here:";
 
 /// Says on standard error that this system cannot check `what`, past `eprintln!`: libtest keeps
 /// the words of that to itself for a test that passed.
-#[cfg(all(test, any(unix, windows)))]
+#[cfg(test)]
 pub(crate) fn not_checked(what: &str) {
     use std::io::Write;
     let _ = writeln!(std::io::stderr(), "{NOT_CHECKED} {what}");

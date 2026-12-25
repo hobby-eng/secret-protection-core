@@ -914,6 +914,28 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// Checks that a move in `folder` was refused as `expected`. A system without the rename that
+    /// refuses a taken name may answer before it looks at either path: where it does so and the
+    /// move of a file to a free name fails too, says that `what` is not checked.
+    fn refused_as(expected: io::ErrorKind, moved: io::Result<()>, folder: &Path, what: &str) {
+        use io::ErrorKind::{InvalidInput, Unsupported};
+        let refused = moved.map_err(|error| error.kind());
+        if refused == Err(expected) {
+            return;
+        }
+        // `Unsupported`, of which `rename_new` makes `InvalidInput` for a folder into itself.
+        assert!(
+            matches!(refused, Err(Unsupported | InvalidInput)),
+            "{what}: {refused:?}"
+        );
+        let (asked, free) = (folder.join("asked"), folder.join("free"));
+        fs::write(&asked, b"").unwrap();
+        let renamed = rename_new(&asked, &free).map_err(|error| error.kind());
+        assert_eq!(renamed, Err(Unsupported), "{what}: {refused:?}");
+        fs::remove_file(&asked).unwrap();
+        crate::os::not_checked(&format!("{what}: no rename here refuses a taken name"));
+    }
+
     /// A rename refuses a taken name where the file system can.
     #[test]
     fn a_rename_refuses_a_taken_name() {
@@ -921,13 +943,13 @@ mod tests {
         let (from, to) = (folder.join("from"), folder.join("to"));
         fs::write(&from, b"a").unwrap();
         fs::write(&to, b"b").unwrap();
-        match rename_new(&from, &to) {
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => {}
-            other => assert_eq!(
-                other.map_err(|error| error.kind()),
-                Err(io::ErrorKind::AlreadyExists)
-            ),
-        }
+        let taken = rename_new(&from, &to);
+        refused_as(
+            io::ErrorKind::AlreadyExists,
+            taken,
+            &folder,
+            "a rename to a taken name",
+        );
         assert_eq!(fs::read(&to).unwrap(), b"b");
         fs::remove_dir_all(&folder).unwrap();
     }
@@ -965,15 +987,19 @@ mod tests {
             );
         }
         let missing = rename_new(&folder.join("none"), &folder.join("to"));
-        assert_eq!(
-            missing.map_err(|error| error.kind()),
-            Err(io::ErrorKind::NotFound)
+        refused_as(
+            io::ErrorKind::NotFound,
+            missing,
+            &folder,
+            "a move from nowhere",
         );
         #[cfg(target_os = "linux")]
-        {
-            let taken = rename_new(&from, &from.join("deep")).map_err(|error| error.kind());
-            assert_eq!(taken, Err(io::ErrorKind::AlreadyExists));
-        }
+        refused_as(
+            io::ErrorKind::AlreadyExists,
+            rename_new(&from, &from.join("deep")),
+            &folder,
+            "a move of a folder to a taken name inside it",
+        );
         // A name beside it that starts as its own does lies outside.
         for to in ["from-moved", "from"] {
             let (now, then) = match to {
