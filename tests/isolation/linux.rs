@@ -843,12 +843,7 @@ pub(super) fn in_user_namespace_role() {
 /// In a child process, which may lock all its memory: the answer agrees with the kernel's
 /// count of locked memory, and the process still allocates and works.
 pub(super) fn locking_all_memory_is_reported() {
-    let output = super::child("locked").wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    super::role_ends_well("locked");
 }
 
 /// In a child process: the memory limit and the controlling terminal are given up as asked.

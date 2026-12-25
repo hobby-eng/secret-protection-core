@@ -151,17 +151,63 @@ fn waits_when_asked() {
     }
 }
 
-/// The variable that runs [`a_limit_too_low_asks_for_no_lock`] in a process of its own.
-const LOW_LIMIT: &str = "SPC_TEST_LOW_LOCK_LIMIT";
+/// The variable by which [`alone`] tells a test that the process is its own.
+const ALONE: &str = "SPC_TEST_ALONE";
 
 /// How a line begins that tells of a check left out on this system.
 const NOT_CHECKED: &str = "not checked here:";
 
-/// Runs the ignored test `name` of this module alone in a process of its own, as the lock limit
-/// it lowers is the whole process's. What it says it left out is passed on, past `eprintln!`:
-/// libtest keeps the words of that to itself for a test that passed, in both processes.
-fn alone(name: &str) {
-    let (_, module) = module_path!().split_once("::").unwrap();
+/// Says on standard error that this system cannot check `what`, past `eprintln!`: libtest keeps
+/// the words of that to itself for a test that passed.
+pub(crate) fn not_checked(what: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{NOT_CHECKED} {what}");
+}
+
+/// Whether the test made a named pipe at `path`, for a check, `what`, that is left out where the
+/// system lets it make none, as Android's policy does in the folder its tests run in, and named.
+pub(crate) fn pipe_at(path: &std::path::Path, what: &str) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a C string that lives for the call.
+    if unsafe { libc::mkfifo(name.as_ptr(), 0o600) } == 0 {
+        return true;
+    }
+    let error = std::io::Error::last_os_error();
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    not_checked(&format!("{what}: {error}"));
+    false
+}
+
+/// Whether a folder's mode can refuse this process a change of its entries: root may change any,
+/// so that a check of such a refusal, `what`, is left out there, and named.
+pub(crate) fn modes_refuse(what: &str) -> bool {
+    // SAFETY: geteuid takes nothing and only answers.
+    let root = unsafe { libc::geteuid() } == 0;
+    if root {
+        not_checked(&format!(
+            "{what}: root may change a folder whatever its mode"
+        ));
+    }
+    !root
+}
+
+/// Whether the C library starts a program with a pidfd of it, asked of the library itself.
+#[cfg(target_os = "linux")]
+pub(crate) fn has_pidfd_spawn() -> bool {
+    // SAFETY: dlsym reads the name, a C string, and only looks it up.
+    !unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"pidfd_spawn".as_ptr()) }.is_null()
+}
+
+/// Whether [`alone`] started this process, for one test that changes what is the whole process's.
+pub(crate) fn is_alone() -> bool {
+    std::env::var_os(ALONE).is_some()
+}
+
+/// Runs the ignored test `name` of the module at `path`, as `module_path!` gives it, in a process
+/// of its own, as what it changes is the whole process's. What it says it left out is passed on.
+pub(crate) fn alone(path: &str, name: &str) {
+    let (_, module) = path.split_once("::").unwrap();
     let output = std::process::Command::new(crate::own_program().unwrap())
         .args([
             &format!("{module}::{name}"),
@@ -170,7 +216,7 @@ fn alone(name: &str) {
             "--test-threads=1",
             "--nocapture",
         ])
-        .env(LOW_LIMIT, "1")
+        .env(ALONE, "1")
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&output.stdout);
@@ -180,16 +226,15 @@ fn alone(name: &str) {
         "{said}{errors}"
     );
     for line in said.lines().chain(errors.lines()) {
-        if let Some(at) = line.find(NOT_CHECKED) {
-            use std::io::Write;
-            let _ = writeln!(std::io::stderr(), "{}", &line[at..]);
+        if let Some((_, what)) = line.split_once(NOT_CHECKED) {
+            not_checked(what.trim_start());
         }
     }
 }
 
 #[test]
 fn a_limit_too_low_asks_for_no_lock_in_a_process_of_its_own() {
-    alone("a_limit_too_low_asks_for_no_lock");
+    alone(module_path!(), "a_limit_too_low_asks_for_no_lock");
 }
 
 /// Apart from the check above, as it needs the kernel's own refusal, which a sanitizer's `mlock`
@@ -197,7 +242,10 @@ fn a_limit_too_low_asks_for_no_lock_in_a_process_of_its_own() {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn the_kernel_refuses_a_work_area_under_a_limit_of_nothing_in_a_process_of_its_own() {
-    alone("the_kernel_refuses_a_work_area_under_a_limit_of_nothing");
+    alone(
+        module_path!(),
+        "the_kernel_refuses_a_work_area_under_a_limit_of_nothing",
+    );
 }
 
 /// Sets the lock limit, soft and hard, to nothing.
@@ -216,7 +264,7 @@ fn no_lock_limit() {
 #[test]
 #[ignore = "run in a process of its own by the check above"]
 fn a_limit_too_low_asks_for_no_lock() {
-    if std::env::var_os(LOW_LIMIT).is_none() {
+    if !is_alone() {
         return;
     }
     no_lock_limit();
@@ -234,14 +282,13 @@ fn a_limit_too_low_asks_for_no_lock() {
 #[test]
 #[ignore = "run in a process of its own by the check above"]
 fn the_kernel_refuses_a_work_area_under_a_limit_of_nothing() {
-    if std::env::var_os(LOW_LIMIT).is_none() {
+    if !is_alone() {
         return;
     }
     no_lock_limit();
     let area = super::Pages::work_area(super::page_size()).unwrap();
     match crate::memory::lock_limit_lifted() {
         Some(lifted) => assert_eq!(area.locked, lifted),
-        #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
-        None => eprintln!("{NOT_CHECKED} /proc does not tell whether a limit holds the lock"),
+        None => not_checked("/proc does not tell whether a limit holds the lock"),
     }
 }

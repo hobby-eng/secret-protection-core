@@ -730,7 +730,12 @@ mod launch_tests {
             })?;
             drop(streams);
             let stable = matches!(child, Ok(Child::Descriptor(_)));
-            assert!(!(private && stable), "a private launch gives a number");
+            // The C library is asked itself; a private launch gives a number everywhere.
+            let asked = super::super::has_pidfd_spawn();
+            assert_eq!(stable, asked && !private, "private {private}");
+            if !asked && !private {
+                super::super::not_checked("a child ended by its pidfd: no pidfd_spawn");
+            }
             let mut writer = Some(writer);
             if !stable {
                 writer = None;

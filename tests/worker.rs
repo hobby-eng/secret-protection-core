@@ -420,7 +420,8 @@ fn main() {
         return;
     }
     // Where any process of the user may attach, no Linux worker starts, and that is all there is
-    // to check: CI runs this program once more with ptrace_scope 0.
+    // to check: CI runs this program once more with ptrace_scope 0, and says so by the variable;
+    // without it CI fails here, as it has to start workers.
     #[cfg(target_os = "linux")]
     if !support::attaching_restricted() || !support::first_user_namespace() {
         run(
@@ -437,6 +438,12 @@ fn main() {
                             if error.kind() == std::io::ErrorKind::PermissionDenied
                     ));
                 }
+                let set = |name| std::env::var_os(name).is_some();
+                assert!(
+                    !set("CI") || set("SECRET_PROTECTION_CORE_ATTACHING_ALLOWED"),
+                    "on CI no worker starts: others may attach"
+                );
+                support::not_checked("a worker that starts, by all other checks of this program");
             },
         );
         support::finish();
@@ -1566,16 +1573,25 @@ fn exit_gate(worker: &mut Worker) -> (std::fs::File, String) {
     (writer, id)
 }
 
+/// Whether this process holds a pidfd of the worker `pid`, as it must wherever the C library, asked
+/// here by itself, starts a program with one.
 #[cfg(target_os = "linux")]
 fn linux_pidfd(pid: &str) -> bool {
     let needle = format!("Pid:\t{pid}");
-    std::fs::read_dir("/proc/thread-self/fdinfo")
+    let held = std::fs::read_dir("/proc/thread-self/fdinfo")
         .unwrap()
         .flatten()
         .any(|entry| {
             std::fs::read_to_string(entry.path())
                 .is_ok_and(|info| info.lines().any(|line| line == needle))
-        })
+        });
+    // SAFETY: dlsym reads the name, a C string, and only looks it up.
+    let given = !unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"pidfd_spawn".as_ptr()) }.is_null();
+    assert_eq!(held, given, "a pidfd of the worker");
+    if !given {
+        support::not_checked("a worker ended by force: the C library has no pidfd_spawn");
+    }
+    held
 }
 
 #[cfg(unix)]

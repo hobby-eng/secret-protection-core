@@ -210,6 +210,8 @@ jobs:
       # Last, as it changes the runner: while Yama lets any process of the user attach, no worker
       # may start.
       - name: Run the worker tests with Yama's ptrace_scope at 0
+        env:
+          SECRET_PROTECTION_CORE_ATTACHING_ALLOWED: "1"
         run: |
           sudo sysctl -w kernel.yama.ptrace_scope=0
           cargo test --locked --no-fail-fast --test worker

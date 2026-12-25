@@ -156,17 +156,17 @@ mod tests {
         use std::os::unix::fs::{FileTypeExt, symlink};
         let folder = crate::fixture_root("opened-pipe");
         let pipe = folder.join("pipe");
-        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
-        if made.is_ok_and(|status| status.success()) {
+        if crate::os::pipe_at(&pipe, "a pipe opened as a file") {
             assert!(std::fs::metadata(&pipe).unwrap().file_type().is_fifo());
             symlink(&pipe, folder.join("link")).unwrap();
             assert!(refused(&pipe) && refused(folder.join("link")));
             let opened = open_at_once(&pipe).unwrap();
             assert!(!opened.metadata().unwrap().is_file());
         }
-        // Too long a name for a socket in some temporary folders.
-        if std::os::unix::net::UnixListener::bind(folder.join("s")).is_ok() {
-            assert!(refused(folder.join("s")));
+        // Too long a name for a socket in some temporary folders, and refused on Android.
+        match std::os::unix::net::UnixListener::bind(folder.join("s")) {
+            Ok(_) => assert!(refused(folder.join("s"))),
+            Err(error) => crate::os::not_checked(&format!("a socket opened as a file: {error}")),
         }
         assert!(refused("/dev/null"));
         std::fs::remove_dir_all(folder).unwrap();

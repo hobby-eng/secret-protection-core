@@ -966,7 +966,11 @@ mod tests {
     fn what_takes_the_name_of_a_new_folder_at_once_is_refused_and_stays() {
         use std::os::unix::fs::FileTypeExt;
         let folder = scratch("put");
+        let pipes = crate::os::pipe_at(&folder.join("tried"), "a pipe put at a new folder's name");
         for (name, put) in [("pipe", Put::Pipe), ("filled", Put::Filled)] {
+            if put == Put::Pipe && !pipes {
+                continue;
+            }
             let at = folder.join(name);
             let (tell, told) = std::sync::mpsc::channel();
             let path = at.clone();
@@ -1085,8 +1089,7 @@ mod tests {
         let record = crate::files::noted(&left).expect("no record");
         assert!(record.remove().unwrap());
         assert!(!left.exists());
-        // Root may change a folder whatever its mode, so there the refusal cannot be made.
-        if std::fs::metadata(&folder).unwrap().uid() != 0 {
+        if crate::os::modes_refuse("a private folder that goes later") {
             let mode = |mode| {
                 std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
             };
@@ -1123,8 +1126,7 @@ mod tests {
     fn a_staged_file_that_cannot_go_yet_stays_recorded() {
         use std::os::unix::fs::PermissionsExt;
         let folder = scratch("refused-removal");
-        // Root may change a folder whatever its mode, so there the refusal cannot be made.
-        if std::fs::metadata(&folder).unwrap().uid() != 0 {
+        if crate::os::modes_refuse("a staged file that cannot go yet") {
             let mode = |of: &Path, mode| {
                 std::fs::set_permissions(of, std::fs::Permissions::from_mode(mode)).unwrap();
             };
@@ -1278,8 +1280,7 @@ mod tests {
         let failed = place.stage::<()>(OsStr::new(".staging"), &name, |_, _| Err(full()));
         assert_eq!(failed.map(drop).unwrap_err().kind(), full().kind());
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
-        // Root may change a folder whatever its mode, so there the refusal cannot be made.
-        if std::fs::metadata(&folder).unwrap().uid() != 0 {
+        if crate::os::modes_refuse("a private folder that stays after a failure") {
             let failed = place.stage::<()>(OsStr::new(".staging"), &name, |_, _| {
                 mode(0o500);
                 Err(full())

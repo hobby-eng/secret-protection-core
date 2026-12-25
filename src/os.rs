@@ -141,8 +141,8 @@ pub(crate) use unix::give_up_terminal;
 pub(crate) use unix::lock_limit;
 #[cfg(all(test, unix))]
 pub(crate) use unix::{
-    ErrorTo, PAUSE, WAIT_GATE, pseudo_terminal, relay_turn, set_nonblocking_for_test,
-    waiting_command,
+    ErrorTo, PAUSE, WAIT_GATE, modes_refuse, not_checked, pipe_at, pseudo_terminal, relay_turn,
+    set_nonblocking_for_test, waiting_command,
 };
 #[cfg(unix)]
 pub(crate) use unix::{

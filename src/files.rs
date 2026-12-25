@@ -706,6 +706,17 @@ mod tests {
     fn a_file_is_closed_before_its_private_folder_goes() {
         use crate::os::{MOUNT, Mount};
         let folder = scratch("closed");
+        let (file, link) = (folder.join("file"), folder.join("link"));
+        fs::write(&file, b"").unwrap();
+        // Without a hard link the name staged is renamed, and none is there to be removed.
+        if let Err(error) = fs::hard_link(&file, &link) {
+            crate::os::not_checked(&format!("a file open in its private folder: {error}"));
+            fs::remove_dir_all(&folder).unwrap();
+            return;
+        }
+        for made in [file, link] {
+            fs::remove_file(made).unwrap();
+        }
         MOUNT.set(Mount {
             keeps_open: true,
             ..Mount::default()
@@ -1121,10 +1132,8 @@ mod tests {
         assert_eq!((left, again.len()), (vec![place.path_of(&more)], 0));
         assert!(stray.exists() && !place.path_of(&more).join("saved").exists());
         drop(more);
-        // Root may change a folder whatever its mode, so there the refusal cannot be made.
-        // The folder this test made has the user it runs as.
         #[cfg(unix)]
-        if std::os::unix::fs::MetadataExt::uid(&fs::metadata(&folder).unwrap()) != 0 {
+        if crate::os::modes_refuse("a staged folder that cannot go yet") {
             use std::os::unix::fs::PermissionsExt;
             let locked = folder.join("locked");
             fs::create_dir(&locked).unwrap();
@@ -1168,7 +1177,7 @@ mod tests {
         let away = vec![folder.join("away").join("empty")];
         assert_eq!(remove_tried(away.clone()), (away.clone(), away));
         #[cfg(unix)]
-        if std::os::unix::fs::MetadataExt::uid(&fs::metadata(&folder).unwrap()) != 0 {
+        if crate::os::modes_refuse("an empty file of a trial that cannot go yet") {
             use std::os::unix::fs::PermissionsExt;
             fs::write(&empty, b"").unwrap();
             fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();

@@ -67,6 +67,12 @@ pub(crate) fn locked_role() {
         assert_eq!(of(isolation).evidence, "mlockall was refused");
         assert_eq!(of(again).outcome, Outcome::NotRequested);
         assert_eq!(of(again).evidence, "the call did not ask for it");
+        // The kernel is asked here too, for the same lock.
+        let flags = libc::MCL_CURRENT | libc::MCL_FUTURE | libc::MCL_ONFAULT;
+        // SAFETY: mlockall takes flags and touches no memory of this process.
+        assert_eq!(unsafe { libc::mlockall(flags) }, -1, "the kernel locks it");
+        let refused = io::Error::last_os_error();
+        crate::support::not_checked(&format!("a lock of all memory that took: {refused}"));
     }
 }
 

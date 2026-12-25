@@ -657,7 +657,7 @@ mod tests {
             };
             fs::write(&copy, b"public words").unwrap();
             if !options.0.beside
-                && std::os::unix::fs::MetadataExt::uid(&fs::metadata(&folder).unwrap()) != 0
+                && crate::os::modes_refuse("a private folder that goes once its copy is gone")
             {
                 let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode));
                 mode(0o500).unwrap();
@@ -928,13 +928,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_taken_name_is_told_in_a_folder_that_takes_no_file() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let folder = scratch("read-only");
-        // Root may change a folder whatever its mode, so there the refusal cannot be made.
-        if fs::metadata(&folder).unwrap().uid() == 0 {
-            fs::remove_dir_all(&folder).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        if !crate::os::modes_refuse("a taken name in a folder that takes no file") {
             return;
         }
+        let folder = scratch("read-only");
         fs::write(folder.join("present"), b"theirs").unwrap();
         std::os::unix::fs::symlink("nowhere", folder.join("link")).unwrap();
         let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
@@ -1027,9 +1025,8 @@ mod tests {
         fs::write(&path, b"").unwrap();
         assert!(after_trial(path.clone(), Err(*io())).is_err());
         assert!(path.exists());
-        // Root may change a folder whatever its mode, so there the refusal cannot be made.
         #[cfg(unix)]
-        if std::os::unix::fs::MetadataExt::uid(&fs::metadata(&folder).unwrap()) != 0 {
+        if crate::os::modes_refuse("an empty file of a trial that stays") {
             use std::os::unix::fs::PermissionsExt;
             let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode));
             for error in [link(), reservation()] {
