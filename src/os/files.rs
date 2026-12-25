@@ -183,6 +183,16 @@ fn renameat_new(
 /// MoveFileExW without MOVEFILE_REPLACE_EXISTING never replaces what is at `to`.
 #[cfg(windows)]
 pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    super::windows::plain_path(to)?;
+    // A link to a folder is moved as a folder, and what is not there is told by the call.
+    let is_file = std::fs::symlink_metadata(from).is_ok_and(|found| {
+        found.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY
+            == 0
+    });
+    if is_file {
+        crate::files::file_shaped(to)?;
+    }
     let (from, to) = (
         super::windows::wide_path(from)?,
         super::windows::wide_path(to)?,

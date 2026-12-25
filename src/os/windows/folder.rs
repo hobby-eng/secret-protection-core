@@ -93,6 +93,7 @@ impl Folder {
                 "the folder would lie where a logon opens what is in it",
             ));
         }
+        plain_path(path)?;
         let name = wide_path(path)?;
         create_folder(&name)?;
         let made = Self::hold(path, &name);
@@ -280,6 +281,7 @@ pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
 /// A new file at `path`, for writing, that this user alone may open; `AlreadyExists` where
 /// something is there.
 pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
+    crate::files::file_shaped(path)?;
     create_private_file(path, false)
 }
 

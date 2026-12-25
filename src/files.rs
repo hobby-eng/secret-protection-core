@@ -264,24 +264,26 @@ fn one_name(name: &OsStr) -> io::Result<&OsStr> {
 
 /// A new file at `path`, for writing, that only this user may open: mode 0600 on Unix, on
 /// Windows an access list that allows this user alone. `AlreadyExists` where something is there,
-/// a link included. On Windows a path that holds a device's name or a `:` is `InvalidInput`, before
-/// anything is made. On Unix its descriptor is moved above standard error as soon as it is open,
-/// and the file returned holds it there, so that a standard stream the caller closed stays closed
-/// and nothing written there after goes into the file. Until the move it can hold a closed
-/// stream's number: a program that closed one and writes to it from another thread meanwhile
-/// opens `/dev/null` in its place first. A file that does not read back as this user's alone is
-/// refused (`PermissionDenied`) and removed again, on Windows through its handle, which has the
-/// right to rename and remove the file and is shared with no one, on Unix only while `path` still
-/// leads to it: what someone who may change the folder's entries puts there between that look and
-/// the removal, which Unix does by name alone, goes instead. Where the removal fails, it stays,
-/// empty, and the error does not say so.
+/// a link included. On Windows a path is `InvalidInput`, before anything is made, that holds a
+/// device's name or a `:`, whose last name ends with a dot or a space, which Windows drops but for
+/// a `\\?\` path, or that ends as a folder's, with a separator, `.` or `..`. On Unix its descriptor
+/// is moved above standard error as soon as it is open, and the file returned holds it there, so
+/// that a standard stream the caller closed stays closed and nothing written there after goes into
+/// the file. Until the move it can hold a closed stream's number: a program that closed one and
+/// writes to it from another thread meanwhile opens `/dev/null` in its place first. A file that
+/// does not read back as this user's alone is refused (`PermissionDenied`) and removed again, on
+/// Windows through its handle, which has the right to rename and remove the file and is shared with
+/// no one, on Unix only while `path` still leads to it: what someone who may change the folder's
+/// entries puts there between that look and the removal, which Unix does by name alone, goes
+/// instead. Where the removal fails, it stays, empty, and the error does not say so.
 pub fn new_private_file(path: &Path) -> io::Result<File> {
     crate::os::private_file(path)
 }
 
-/// A new folder at `path` that only this user may open, as [`new_private_file`]; one refused is
-/// removed only where it is empty. On Unix an empty one that someone puts at `path` in the instant
-/// after the making is taken for it, and anything else put there is refused and stays.
+/// A new folder at `path` that only this user may open, as [`new_private_file`]; `path` may end
+/// with a separator or `.`, and the name is the one before it. A folder refused is removed only
+/// where it is empty. On Unix an empty one that someone puts at `path` in the instant after the
+/// making is taken for it, and anything else put there is refused and stays.
 pub fn new_private_folder(path: &Path) -> io::Result<()> {
     crate::os::private_folder(path)
 }
@@ -289,7 +291,8 @@ pub fn new_private_folder(path: &Path) -> io::Result<()> {
 /// Renames `from` to `to` only where nothing is at `to`: `AlreadyExists` otherwise, and
 /// `Unsupported` where the file system cannot refuse a taken name in the same call (Linux before
 /// 3.15 or a file system without `RENAME_NOREPLACE`, Apple's file systems without
-/// `RENAME_EXCL`). `InvalidInput` where a folder would go into itself.
+/// `RENAME_EXCL`). `InvalidInput` where a folder would go into itself, and on Windows where
+/// [`new_private_file`] refuses `to` so, or for a folder [`new_private_folder`].
 pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     crate::os::rename_new(from, to).map_err(|error| {
         // The systems answer such a move as they answer a call they do not know, or a file in use.
@@ -304,12 +307,26 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     })
 }
 
-/// Whether `to` lies in `from`, a folder and no link to one, as their paths lead now.
+/// Whether `to` lies in `from`, a folder and no link to one, as their paths lead now. Unix tells
+/// the folder by device and inode, as a file system may take its name in other letters too.
 fn goes_into_itself(from: &Path, to: &Path) -> bool {
-    std::fs::symlink_metadata(from).is_ok_and(|found| found.is_dir())
-        && (from.canonicalize().ok())
-            .zip(folder_of(to).canonicalize().ok())
-            .is_some_and(|(from, folder)| folder.starts_with(from))
+    // Without a final `/`, after which the look would follow a link.
+    let from = from.components().as_path();
+    let folder = to
+        .file_name()
+        .and_then(|_| folder_of(to).canonicalize().ok());
+    let (Ok(found), Some(folder)) = (std::fs::symlink_metadata(from), folder) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let same = |above: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(above)
+            .is_ok_and(|above| (above.dev(), above.ino()) == (found.dev(), found.ino()))
+    };
+    #[cfg(not(unix))]
+    let same = |above: &Path| from.canonicalize().is_ok_and(|from| from == above);
+    found.is_dir() && folder.ancestors().any(same)
 }
 
 /// Writes a new private file at `path` that `write` fills, and nothing at `path` unless all of it
@@ -409,7 +426,7 @@ fn not_there(path: &Path) -> io::Result<()> {
 
 /// `path` where its last part is a file's name: not empty, `.` or `..`, which `Path` would
 /// pass over to the name before, nor ending with a separator, which `Path` drops.
-fn file_shaped(path: &Path) -> io::Result<()> {
+pub(crate) fn file_shaped(path: &Path) -> io::Result<()> {
     let bytes = path.as_os_str().as_encoded_bytes();
     let last = bytes
         .rsplit(|&byte| std::path::is_separator(char::from(byte)))
@@ -926,6 +943,37 @@ mod tests {
             let refused = rename_new(&from, &from.join(to)).map_err(|error| error.kind());
             assert_eq!(refused, Err(io::ErrorKind::InvalidInput), "{to}");
         }
+        // A file system that takes a name in other letters too, as most on macOS and Windows.
+        let other = folder.join("FROM");
+        if other.is_dir() {
+            let refused = rename_new(&from, &other.join("to")).map_err(|error| error.kind());
+            assert_eq!(refused, Err(io::ErrorKind::InvalidInput));
+        }
+        // Asked directly, as a move that goes through asks nothing.
+        let file = folder.join("file");
+        fs::write(&file, b"").unwrap();
+        fs::create_dir(folder.join("from-beside")).unwrap();
+        assert!(!goes_into_itself(&from, &folder.join("from-beside/to")));
+        assert!(!goes_into_itself(&file, &file.join("to")));
+        assert!(!goes_into_itself(Path::new(".."), Path::new("/")));
+        assert!(!goes_into_itself(Path::new("."), Path::new("")));
+        // A path that ends with no name of its own names no place in a folder.
+        for (from, to) in [(".", ".."), (".", "."), ("..", ".."), ("..", ".")] {
+            assert!(
+                !goes_into_itself(Path::new(from), Path::new(to)),
+                "{from} {to}"
+            );
+        }
+        let missing = rename_new(&folder.join("none"), &folder.join("to"));
+        assert_eq!(
+            missing.map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotFound)
+        );
+        #[cfg(target_os = "linux")]
+        {
+            let taken = rename_new(&from, &from.join("deep")).map_err(|error| error.kind());
+            assert_eq!(taken, Err(io::ErrorKind::AlreadyExists));
+        }
         // A name beside it that starts as its own does lies outside.
         for to in ["from-moved", "from"] {
             let (now, then) = match to {
@@ -941,6 +989,8 @@ mod tests {
         {
             let link = folder.join("link");
             std::os::unix::fs::symlink(&from, &link).unwrap();
+            assert!(!goes_into_itself(&link, &from.join("link")));
+            assert!(!goes_into_itself(&folder.join("link/"), &from.join("link")));
             match rename_new(&link, &from.join("link")) {
                 Err(error) if error.kind() == io::ErrorKind::Unsupported => {}
                 moved => moved.unwrap(),
@@ -1066,7 +1116,64 @@ mod tests {
                 );
             }
         }
+        // What gives a new name without a save refuses it too, whatever is there.
+        for name in names {
+            let path = folder.join(name);
+            for refused in [
+                new_private_file(&path).map(drop),
+                new_private_folder(&path),
+                rename_new(&folder.join("taken"), &path),
+                crate::WritableFolder::create(&path).map(drop),
+            ] {
+                let kind = refused.map_err(|error| error.kind());
+                // The folder for a grant names a device as no place on a local drive.
+                assert!(
+                    kind == Err(io::ErrorKind::InvalidInput)
+                        || (name == "nul" && kind == Err(io::ErrorKind::PermissionDenied)),
+                    "{name:?}: {kind:?}"
+                );
+            }
+        }
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A file is neither made nor moved to a path that ends as a folder's: Windows drops a final
+    /// `.`, so it would lie at the name before. A folder may be moved to one.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_is_never_put_at_a_folders_path() {
+        let folder = scratch("folders-path");
+        let file = folder.join("file");
+        fs::write(&file, b"theirs").unwrap();
+        for end in ["\\.", "/.", "\\", "\\.."] {
+            let mut path = folder.join("backup").into_os_string();
+            path.push(end);
+            let path = Path::new(&path);
+            for refused in [new_private_file(path).map(drop), rename_new(&file, path)] {
+                let kind = refused.map_err(|error| error.kind());
+                assert_eq!(kind, Err(io::ErrorKind::InvalidInput), "{end}");
+            }
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::create_dir(folder.join("inner")).unwrap();
+        rename_new(&folder.join("inner"), &folder.join("moved\\.")).unwrap();
+        assert!(folder.join("moved").is_dir());
+        // What is not there is told so, and a link to a folder is moved as one, its target gone
+        // too.
+        for end in ["\\.", "\\"] {
+            let mut path = folder.join("other").into_os_string();
+            path.push(end);
+            let missing = rename_new(&folder.join("none"), Path::new(&path));
+            let kind = missing.map_err(|error| error.kind());
+            assert_eq!(kind, Err(io::ErrorKind::NotFound), "{end}");
+        }
+        let link = folder.join("link");
+        // A user without the right to make links cannot try it.
+        if std::os::windows::fs::symlink_dir(folder.join("gone"), &link).is_ok() {
+            rename_new(&link, &folder.join("link-moved\\.")).unwrap();
+            assert!(fs::symlink_metadata(folder.join("link-moved")).is_ok());
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 

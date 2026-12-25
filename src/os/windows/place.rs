@@ -750,21 +750,22 @@ fn holds_any<T>(mut entries: impl Iterator<Item = io::Result<T>>) -> io::Result<
     Ok(entries.next().transpose()?.is_some())
 }
 
-/// `path` where each of its names is a plain one: not a device's name, and with no `:`, which
-/// names a stream of a file, whose access list is that file's.
-pub(super) fn plain_path(path: &Path) -> io::Result<()> {
+/// `path` where something may be made at it: none of its names is a device's or holds a `:`, which
+/// names a stream of a file, whose access list is that file's, and the last is one that Windows
+/// keeps whole ([`plain`]). A folder above it is found by its name as every program finds it.
+pub(crate) fn plain_path(path: &Path) -> io::Result<()> {
     let plain = path.components().all(|part| match part {
         Component::Normal(name) => !device_name(name) && !name.as_encoded_bytes().contains(&b':'),
         _ => true,
     });
-    if plain {
-        Ok(())
-    } else {
-        Err(io::Error::new(
+    if !plain {
+        return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "a path that names a device or a stream of a file",
-        ))
+        ));
     }
+    path.file_name()
+        .map_or(Ok(()), |name| self::plain(name).map(drop))
 }
 
 /// Whether what `handle`, opened with READ_CONTROL, holds is this user's alone: owned by this user,
