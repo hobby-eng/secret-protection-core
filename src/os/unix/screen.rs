@@ -15,12 +15,14 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::AtomicU8;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
+use super::front;
 use super::terminal::{SignalsBlocked, multiplexer, open_output_stop, within_reach};
 
 mod aborting;
@@ -178,6 +180,12 @@ struct Refused {
     output: Option<OwnedFd>,
 }
 
+/// Whether anything of the session is on its terminal, written by [`write_whole`].
+static SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// How often a handler had asked for the terminal ([`front::asked`]) when the session began.
+static ASKED_BEFORE: AtomicUsize = AtomicUsize::new(0);
+
 /// A write for the session's thread, and where its outcome goes.
 struct Request {
     bytes: Bytes,
@@ -275,6 +283,12 @@ fn standard_error_copy() -> io::Result<(OwnedFd, Node)> {
     let node = terminal_node(copy.as_raw_fd())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "standard error is no terminal"))?;
     Ok((copy, node))
+}
+
+/// Before a session is up: what a handler asks from then on, and what is shown, is this one's.
+pub(crate) fn screen_begins() {
+    ASKED_BEFORE.store(front::asked(), Ordering::SeqCst);
+    SHOWN.store(false, Ordering::SeqCst);
 }
 
 /// Starts the session `id`'s thread from the calling one, whose descriptor table it shares, and
@@ -584,6 +598,24 @@ fn write_whole(
         if deadline.is_some_and(|end| Instant::now() >= end) {
             return Err(io::ErrorKind::TimedOut.into());
         }
+        // Behind another program, where `stty tostop` is set, a write waits for the front. Once a
+        // handler asked for the terminal it stops nowhere: what the session shows is cleared from
+        // behind too, and one that shows nothing leaves the other program's screen alone.
+        let mut unstopped = None;
+        if front::stops_writes(descriptor) {
+            let before = front::asked();
+            if before == ASKED_BEFORE.load(Ordering::SeqCst) {
+                if front::come_to_front(descriptor, before).is_err() {
+                    // Of a process that is ending, the count may be a moment behind.
+                    super::signals::pause();
+                    continue;
+                }
+            } else if SHOWN.load(Ordering::SeqCst) || !session() {
+                unstopped = SignalsBlocked::output_stop().ok();
+            } else {
+                break;
+            }
+        }
         let Some(turn) = aborting::Turn::take() else {
             return Err(io::Error::other("the process is aborting"));
         };
@@ -601,9 +633,13 @@ fn write_whole(
         // descriptor does not wait.
         let wrote = unsafe { libc::write(descriptor, rest.as_ptr().cast(), rest.len()) };
         let error = io::Error::last_os_error();
+        drop(unstopped);
         match usize::try_from(wrote) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(wrote) => rest = rest.get(wrote..).unwrap_or_default(),
+            Ok(wrote) => {
+                SHOWN.store(true, Ordering::SeqCst);
+                rest = rest.get(wrote..).unwrap_or_default();
+            }
             Err(_) if error.kind() == io::ErrorKind::WouldBlock => room = false,
             Err(_) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => return Err(error),
@@ -1119,6 +1155,43 @@ mod tests {
         // Two controllers share one node, and are no terminal at all.
         let controllers = (first_controller.as_raw_fd(), second_controller.as_raw_fd());
         assert!(!same_terminal(controllers.0, controllers.1));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_abort_leaves_the_screen_whoever_knocks() {
+        super::super::alone(module_path!(), "an_abort_beside_a_writer_it_shut_out");
+    }
+
+    /// A writer that the handler of SIGABRT shut out is counted for a moment each time it tries
+    /// again; the screen is left all the same. Apart from the check above, as nothing writes to a
+    /// screen any more in a process whose handler has begun.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run in a process of its own by the check above"]
+    fn an_abort_beside_a_writer_it_shut_out() {
+        const ABORTS: usize = 50;
+        if !super::super::is_alone() {
+            return;
+        }
+        let (_controller, terminal) = pseudo_terminal();
+        let node = terminal_node(terminal.as_raw_fd()).unwrap();
+        let output = open_anew(&terminal, node).unwrap();
+        aborting::record(1, output.as_raw_fd(), node);
+        let done = AtomicBool::new(false);
+        let left = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    drop(aborting::Turn::take());
+                }
+            });
+            let left = (0..ABORTS)
+                .filter(|_| screen_abort(1, b"left", || false))
+                .count();
+            done.store(true, Ordering::SeqCst);
+            left
+        });
+        assert_eq!(left, ABORTS);
     }
 
     /// A wait for room on a terminal that takes nothing ends by its deadline, not after a whole

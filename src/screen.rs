@@ -111,7 +111,9 @@ fn end(id: usize) {
 /// The alternate screen of standard error's terminal, as `less` shows a file, which leaving clears
 /// first. It asks the terminal for that screen and cannot tell whether it has one: GNU Screen
 /// without `altscreen on`, or a serial console, shows what is drawn on its main screen and keeps
-/// it in scrollback. Each session writes to the terminal it was entered on, and only while it is up.
+/// it in scrollback. Nor can it tell that another program took the terminal back to its main
+/// screen: a worker's writes go through [`crate::TerminalFilter::without_private_screen`] while
+/// this one is up. Each session writes to the terminal it was entered on, and only while it is up.
 pub struct PrivateScreen {
     id: usize,
     left: bool,
@@ -170,6 +172,8 @@ impl PrivateScreen {
         }
         // The owner before the session is up: a handler that finds it up finds it this process's.
         ENTERED_BY.store(std::process::id(), Ordering::SeqCst);
+        #[cfg(unix)]
+        crate::os::screen_begins();
         #[cfg(test)]
         hold_for_test(&HOLD_ENTERING);
         // Up only where the panic hook did not seal the word meanwhile, which this exchange would
@@ -376,9 +380,9 @@ fn acts_on(terminal: bool, term: Option<&std::ffi::OsStr>) -> bool {
 }
 
 /// Puts back the terminal that a [`crate::HiddenInput`] or [`crate::read_hidden_line`] switched,
-/// and stops a private screen's writes. On Unix, from a signal handler: atomics and the terminal's
-/// settings only, no lock, no allocation, and a wait of 100 ms at most where another thread is at
-/// a call that switches the terminal. On Windows, from a console control handler: it waits up to
+/// and stops a private screen's writes. On Unix, from a signal handler: only the calls that one may
+/// make, no lock, no allocation, and a wait of 100 ms at most where another thread is at a call
+/// that switches the terminal. On Windows, from a console control handler: it waits up to
 /// 50 ms for the console's turn and leaves the mode as it is past that. It writes nothing to the
 /// screen; only the process that entered or switched acts (docs/API.md).
 pub fn restore_terminal_on_signal() {

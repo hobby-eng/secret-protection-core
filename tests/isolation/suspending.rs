@@ -72,13 +72,13 @@ extern "C" fn child_signal(_: libc::c_int) {
 /// `SSTOP` some steps before `task_suspend`, in `psignal_internal` and `stop` of
 /// bsd/kern/kern_sig.c. A SIGCONT between the two resumes nothing, and the process is then
 /// suspended for good. SIGCHLD follows the suspension, so a stop is continued only after it.
-struct ChildSignals {
+pub(crate) struct ChildSignals {
     before: libc::sigaction,
     stops: usize,
 }
 
 impl ChildSignals {
-    fn counted() -> Self {
+    pub(crate) fn counted() -> Self {
         // SAFETY: zeroed sigactions are valid; the calls fill the mask, read one and write the
         // other, both living for them. The handler only adds to an atomic number.
         let before = unsafe {
@@ -98,7 +98,7 @@ impl ChildSignals {
     }
 
     /// Waits for the signal of the stop that `waitpid` has just told of; false if none comes.
-    fn stop_is_whole(&mut self) -> bool {
+    pub(crate) fn stop_is_whole(&mut self) -> bool {
         self.stops += 1;
         let start = Instant::now();
         while CHILD_SIGNALS.load(Ordering::SeqCst) < self.stops {

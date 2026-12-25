@@ -7,7 +7,7 @@ use std::io;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering, fence};
 
 use super::super::signals::pause;
-use super::super::terminal::{Busy, NodeCells, stat_node};
+use super::super::terminal::{Busy, NodeCells, SignalsBlocked, stat_node};
 use super::Node;
 
 /// The descriptor of the session opened last.
@@ -99,13 +99,23 @@ pub(crate) fn screen_abort(id: usize, clearing: &[u8], left: impl Fn() -> bool) 
         return left();
     };
     ABORTING.store(true, Ordering::SeqCst);
+    // What the program shows goes from behind another one too: a stop here would keep it up.
+    let _unstopped = SignalsBlocked::output_stop();
     let mut steps = STEPS;
-    while WRITES.busy() && steps > 0 {
+    // One look without a write is enough: a writer counted after it was shut out, and is counted
+    // for a moment only, each time it tries again.
+    let quiet = loop {
+        if !WRITES.busy() {
+            break true;
+        }
+        if steps == 0 {
+            break false;
+        }
         pause();
         steps -= 1;
-    }
+    };
     // A write still at work could put its text on the main screen, once left.
-    let done = !WRITES.busy() && (left() || write_out(copy, clearing, steps));
+    let done = quiet && (left() || write_out(copy, clearing, steps));
     // SAFETY: the copy made above, which nothing else holds.
     unsafe { libc::close(copy) };
     done

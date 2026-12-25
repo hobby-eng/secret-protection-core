@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
+use super::front::{asked, come_to_front, group_in_front, unless_behind, wait_no_longer};
 use super::screen::{Node, terminal_node};
 use super::signals::pause;
 use crate::input::CtrlC;
@@ -70,6 +71,8 @@ pub(crate) struct HiddenTerminal {
     /// Where the prompt goes, when a terminal is open for writing.
     output: Option<RawFd>,
     original: libc::termios,
+    /// The group in front when it was switched.
+    front: libc::pid_t,
     /// The hidden settings with reads that do not wait, once they read back: a drain needs them,
     /// as a read in line-editing mode waits for a whole line.
     draining: Option<libc::termios>,
@@ -215,8 +218,8 @@ impl HiddenTerminal {
         if SWITCHED.swap(true, Ordering::SeqCst) {
             return Err(reading_busy());
         }
-        let mut original = match settings(input) {
-            Ok(original) => original,
+        let (mut original, front) = match found_in_front(input, asked()) {
+            Ok(found) => found,
             Err(error) => {
                 unclaim();
                 return Err(error);
@@ -236,7 +239,8 @@ impl HiddenTerminal {
             ctrl_c_kept: false,
             opened: false,
             restored: false,
-            lease: HANDLER.claim(input, &original, node, false),
+            front,
+            lease: HANDLER.claim(input, &original, front, node, false),
             switched_by: std::process::id(),
             suspend_told: None,
             copies: Vec::new(),
@@ -446,6 +450,11 @@ impl HiddenTerminal {
     }
 
     fn put_back(&mut self) -> io::Result<()> {
+        // A handler that asks for the terminal ends the wait and has cancelled the claim by then.
+        let before = asked();
+        if !self.cancelled_by_signal() && come_to_front(self.input, before).is_err() {
+            return self.put_back_after_handler();
+        }
         let drained = self.draining.is_none_or(|draining| {
             self.switch(&draining).is_ok()
                 && switched(self.input, &draining).is_ok()
@@ -479,12 +488,18 @@ impl HiddenTerminal {
 
     /// After a signal handler took up the restore: what it did not confirm is done here, the
     /// flush of the input that waited and the settings. Keys typed after its restore showed, and
-    /// stay for the next reader where its flush went through.
+    /// stay for the next reader where its flush went through. A terminal that another program has
+    /// in front by then keeps what that one set.
     fn put_back_after_handler(&mut self) -> io::Result<()> {
         // Its restore is seen whole before the flush is decided.
         while HANDLER.acting.busy() {
             std::thread::yield_now();
         }
+        unless_behind(self.input, self.front, || self.finish_after_handler())
+            .unwrap_or_else(left_behind)
+    }
+
+    fn finish_after_handler(&mut self) -> io::Result<()> {
         // The handler's flush stands only once the switch was done; before, keys may have come
         // under hidden settings set again after it.
         let flushed = self.opened
@@ -538,18 +553,38 @@ impl SignalsBlocked {
         Self::all_but(Some(libc::SIGTTOU))
     }
 
+    /// SIGTTOU alone, for a change of a terminal, or a write to it, that stops no program behind
+    /// another one. Safe in a handler.
+    pub(super) fn output_stop() -> io::Result<Self> {
+        // SAFETY: an all-zero set is valid; sigemptyset and sigaddset write it.
+        let stop = unsafe {
+            let mut stop: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&raw mut stop);
+            libc::sigaddset(&raw mut stop, libc::SIGTTOU);
+            stop
+        };
+        Self::of(&stop)
+    }
+
     fn all_but(kept: Option<libc::c_int>) -> io::Result<Self> {
-        // SAFETY: all-zero sets are valid; sigfillset fills one and sigdelset takes one signal out,
-        // and pthread_sigmask reads it and writes the mask it replaces into the other, both living
-        // for the calls.
-        unsafe {
+        // SAFETY: an all-zero set is valid; sigfillset fills it and sigdelset takes one signal out.
+        let all = unsafe {
             let mut all: libc::sigset_t = std::mem::zeroed();
             libc::sigfillset(&raw mut all);
             if let Some(signal) = kept {
                 libc::sigdelset(&raw mut all, signal);
             }
+            all
+        };
+        Self::of(&all)
+    }
+
+    fn of(signals: &libc::sigset_t) -> io::Result<Self> {
+        // SAFETY: an all-zero set is valid; pthread_sigmask reads the one and writes the mask it
+        // replaces into the other, both living for the call.
+        unsafe {
             let mut before: libc::sigset_t = std::mem::zeroed();
-            match libc::pthread_sigmask(libc::SIG_BLOCK, &raw const all, &raw mut before) {
+            match libc::pthread_sigmask(libc::SIG_BLOCK, signals, &raw mut before) {
                 0 => Ok(Self { before }),
                 error => Err(io::Error::from_raw_os_error(error)),
             }
@@ -816,6 +851,8 @@ struct HandlerSlot {
     /// be reading hidden keys itself, so a stop signal's handler leaves such a claim as it is.
     echo: AtomicBool,
     input: AtomicI32,
+    /// The group in front on `input` at the claim: another one there later has settings of its own.
+    front: AtomicI32,
     /// The node of the terminal on `input`, which a handler checks before it acts there.
     node: NodeCells,
     input_modes: AtomicUsize,
@@ -834,6 +871,7 @@ static HANDLER: HandlerSlot = HandlerSlot {
     generation: AtomicUsize::new(0),
     echo: AtomicBool::new(false),
     input: AtomicI32::new(-1),
+    front: AtomicI32::new(-1),
     node: NodeCells::new(),
     input_modes: AtomicUsize::new(0),
     local_modes: AtomicUsize::new(0),
@@ -850,6 +888,7 @@ impl HandlerSlot {
         &self,
         input: RawFd,
         original: &libc::termios,
+        front: libc::pid_t,
         node: Node,
         echo: bool,
     ) -> Option<usize> {
@@ -878,6 +917,7 @@ impl HandlerSlot {
             slot.store(original.c_cc[key], Ordering::Relaxed);
         }
         self.input.store(input, Ordering::Relaxed);
+        self.front.store(front, Ordering::Relaxed);
         self.echo.store(echo, Ordering::Relaxed);
         self.node.store(node);
         let lease = generation.wrapping_add(2);
@@ -904,7 +944,8 @@ static SWITCHES: Busy = Busy::new();
 const SWITCH_STEPS: u32 = 10;
 
 /// One such call's turn. A handler of its own thread, which could not wait for it, runs before or
-/// after: every signal is blocked meanwhile but SIGTTOU, which still stops a background job.
+/// after: every signal is blocked meanwhile but SIGTTOU, which still stops a job put into the
+/// background since [`come_to_front`].
 struct SwitchTurn {
     _blocked: Option<SignalsBlocked>,
 }
@@ -952,28 +993,27 @@ fn size_of(descriptor: std::os::fd::RawFd) -> Option<(u16, u16)> {
 }
 
 /// Puts back the settings that a hidden terminal changed, if one has them changed, from a signal
-/// handler: atomics, fcntl, fstat, tcflush, tcgetattr, tcsetattr, poll and close only, which a
-/// handler may call; no lock and no allocation, and a wait of [`SWITCH_STEPS`] at most, for a call
-/// of the reading's own at work on the settings. The keys waiting to be read are dropped first, as
-/// at the end of a reading.
+/// handler: atomics, getpid, getpgrp, tcgetpgrp, pthread_sigmask, fcntl, fstat,
+/// tcflush, tcgetattr, tcsetattr, poll and close only, which a handler may call; no lock and no
+/// allocation, and a wait of [`SWITCH_STEPS`] at most, for a call of the reading's own at work on
+/// the settings. The keys waiting to be read are dropped first, as at the end of a reading.
 pub(crate) fn restore_on_signal() {
-    // getpid may be called in a handler.
-    if HANDLER.claimed_by.load(Ordering::Acquire) != std::process::id() {
-        return;
-    }
-    // Not counted, it does not act: a new claim or a release would not wait for it.
-    if HANDLER.acting.enter() {
+    // getpid may be called in a handler. Not counted, it does not act: a new claim or a release
+    // would not wait for it.
+    if HANDLER.claimed_by.load(Ordering::Acquire) == std::process::id() && HANDLER.acting.enter() {
         restore_claim(false);
         HANDLER.acting.leave();
     }
+    // Once the claim is cancelled, so that a reading that takes the count and then finds it not
+    // cancelled yet ends its wait by this.
+    wait_no_longer();
 }
 
 /// The last pass before the process ends, as the panic hook's once the program's own hook has run:
 /// the settings of a claim still held, a command's without echo too, put back once more, whatever
-/// handler did before, the keys typed meanwhile dropped where
-/// they were hidden again, kept where they were back. A reading that opens after it hides the
-/// terminal again: a best effort, no promise. Whether the settings read back, or none were
-/// switched.
+/// handler did before, the keys typed meanwhile dropped where they were hidden again, kept where
+/// they were back. A reading that opens after it hides the terminal again: a best effort, no
+/// promise. Whether the settings read back, or none were switched.
 pub(crate) fn restore_input_finally() -> bool {
     if HANDLER.claimed_by.load(Ordering::Acquire) != std::process::id() {
         return true;
@@ -1036,6 +1076,7 @@ fn restore_claim(last: bool) -> bool {
         // As a release stores -1 and then looks for counted handlers.
         let input = HANDLER.input.load(Ordering::SeqCst);
         let node = HANDLER.node.load();
+        let front = HANDLER.front.load(Ordering::Relaxed);
         let echo = HANDLER.echo.load(Ordering::Relaxed);
         let input_modes = HANDLER.input_modes.load(Ordering::Relaxed);
         let local_modes = HANDLER.local_modes.load(Ordering::Relaxed);
@@ -1082,15 +1123,12 @@ fn restore_claim(last: bool) -> bool {
                 if pinned >= 0 {
                     // The last pass leaves a terminal already back, and its queue, as they are;
                     // one hidden again loses the keys typed meanwhile, as a reading's end would.
+                    // One that another program has in front keeps what that one set.
+                    let put_back =
+                        || put_back_from_handler(pinned, first, input_modes, local_modes, keys);
                     back = here(pinned)
                         && (last && reads_back(pinned, input_modes, local_modes, keys)
-                            || put_back_from_handler(
-                                pinned,
-                                first,
-                                input_modes,
-                                local_modes,
-                                keys,
-                            ));
+                            || unless_behind(pinned, front, put_back) == Some(true));
                     // SAFETY: the copy made above, which nothing else holds.
                     unsafe { libc::close(pinned) };
                 }
@@ -1269,6 +1307,9 @@ fn reads_back(
 pub(crate) struct SavedTerminal {
     terminal: std::os::fd::OwnedFd,
     settings: libc::termios,
+    /// How often a handler had asked for the terminal when the settings were read: once one asked
+    /// since, the restore no longer waits for the front.
+    asked_before: usize,
 }
 
 impl SavedTerminal {
@@ -1290,8 +1331,13 @@ impl SavedTerminal {
 
     pub(crate) fn of(terminal: std::os::fd::OwnedFd) -> io::Result<Self> {
         use std::os::fd::AsRawFd;
+        let asked_before = asked();
         let settings = settings(terminal.as_raw_fd())?;
-        Ok(Self { terminal, settings })
+        Ok(Self {
+            terminal,
+            settings,
+            asked_before,
+        })
     }
 
     /// Drops the input waiting unread, then sets the settings at once, without waiting for the
@@ -1299,7 +1345,15 @@ impl SavedTerminal {
     /// claim a hidden reading takes meanwhile: refused while one has the terminal switched, and
     /// no reading switches it before the settings are read back.
     pub(crate) fn restore(&self) -> io::Result<()> {
-        claimed(|| self.put_back())
+        use std::os::fd::AsRawFd;
+        claimed(|| {
+            let terminal = self.terminal.as_raw_fd();
+            if come_to_front(terminal, self.asked_before).is_err() {
+                // Whoever is in front may have changed it since the settings were saved.
+                return unless_behind(terminal, -1, || self.put_back()).unwrap_or_else(left_behind);
+            }
+            self.put_back()
+        })
     }
 
     /// [`SavedTerminal::restore`] for who holds the claim. The settings are set even where the
@@ -1323,6 +1377,8 @@ impl SavedTerminal {
 /// last pass before the process ends finds the settings.
 pub(crate) struct QuietTerminal {
     saved: SavedTerminal,
+    /// The group in front when it was switched.
+    front: libc::pid_t,
     lease: Option<usize>,
     /// The process that switched it, as [`HiddenTerminal`] keeps it.
     switched_by: u32,
@@ -1342,7 +1398,9 @@ impl QuietTerminal {
             return Err(reading_busy());
         }
         // Read again under the claim: a hidden reading's settings are none to put back.
-        saved.settings = match settings(input) {
+        saved.asked_before = asked();
+        let front;
+        (saved.settings, front) = match found_in_front(input, saved.asked_before) {
             Ok(found) => found,
             Err(error) => {
                 unclaim();
@@ -1351,9 +1409,10 @@ impl QuietTerminal {
         };
         saved.settings.c_lflag &= !LOCAL_STATE;
         // From here on every way out restores the settings.
-        let lease = HANDLER.claim(input, &saved.settings, node, true);
+        let lease = HANDLER.claim(input, &saved.settings, front, node, true);
         let quiet = Self {
             saved,
+            front,
             lease,
             switched_by: std::process::id(),
             restored: false,
@@ -1396,6 +1455,16 @@ impl QuietTerminal {
     }
 
     fn put_back(&self) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let input = self.saved.terminal.as_raw_fd();
+        if come_to_front(input, self.saved.asked_before).is_err() {
+            return unless_behind(input, self.front, || self.put_back_now())
+                .unwrap_or_else(left_behind);
+        }
+        self.put_back_now()
+    }
+
+    fn put_back_now(&self) -> io::Result<()> {
         let turn = SwitchTurn::take(self.lease);
         let back = self.saved.put_back();
         if let (Some(_), Ok(()), Some(lease)) = (&turn, &back, self.lease) {
@@ -1409,6 +1478,26 @@ impl Drop for QuietTerminal {
     fn drop(&mut self) {
         let _ = self.restore();
     }
+}
+
+/// What a restore answers that a handler ended while another program had the terminal in front.
+fn left_behind() -> io::Result<()> {
+    Err(io::Error::other(
+        "another program has the terminal in front; its settings were left as they are",
+    ))
+}
+
+/// The settings of `input` that a hidden reading or a hidden echo is to put back, and the group in
+/// front with them: those it has once this program is in front, as another program there may have
+/// set its own. The wait for that ends once a handler asked for the terminal since the count
+/// `before`. Refused once the process is ending, before a wait could hold that up.
+fn found_in_front(input: RawFd, before: usize) -> io::Result<(libc::termios, libc::pid_t)> {
+    if crate::screen::sealed() {
+        return Err(crate::screen::ending());
+    }
+    come_to_front(input, before)?;
+    let front = group_in_front(input);
+    Ok((settings(input)?, front))
 }
 
 /// The refusal of a second hidden reading, restore or hidden echo at once.

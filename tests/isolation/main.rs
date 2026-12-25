@@ -122,6 +122,8 @@ fn main() {
         #[cfg(unix)]
         Ok("terminal-signal") => terminal::terminal_signal_role(),
         #[cfg(unix)]
+        Ok(role) if role.starts_with(background::ROLES) => background::role(role),
+        #[cfg(unix)]
         Ok("hidden-reach") => terminal::hidden_reach_role(),
         #[cfg(target_os = "linux")]
         Ok("screen-tables") => screen::screen_tables_role(),
@@ -658,6 +660,11 @@ fn started_and_terminal_checks() {
     run(
         "a signal handler puts the terminal and the private screen back",
         terminal::a_signal_handler_puts_the_terminal_and_the_screen_back,
+    );
+    #[cfg(unix)]
+    run(
+        "a program behind another on its terminal is ended by a signal, or goes on in front",
+        background::a_program_behind_another_is_ended_or_brought_to_the_front,
     );
     #[cfg(unix)]
     run(
@@ -1424,6 +1431,8 @@ fn cannot_be_read_from_outside(pid: u32) {
 
 #[cfg(unix)]
 mod aborting;
+#[cfg(unix)]
+mod background;
 #[cfg(any(windows, target_os = "macos"))]
 mod capture;
 #[cfg(windows)]
