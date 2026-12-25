@@ -40,8 +40,9 @@ pub use whole::StandardInput;
 /// The sizes a reading of a secret works with: the stack it wipes below itself after it, the
 /// margin that wiping leaves above the stack's end, and the most bytes it drops; and what a
 /// hidden line does with control keys. The short forms ([`read_hidden_line`],
-/// [`read_secret_line`], [`HiddenInput::open`]) take the least of each size and refuse control
-/// keys; a program may raise the sizes, never lower them.
+/// [`read_secret_line`], [`HiddenInput::open`]) take the least of each size; a program may raise
+/// the sizes, never lower them. Only [`read_hidden_line`] refuses control keys:
+/// [`read_secret_line`] takes every byte as it comes, and a [`HiddenInput`] hands every key over.
 #[cfg(any(unix, windows))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reading {

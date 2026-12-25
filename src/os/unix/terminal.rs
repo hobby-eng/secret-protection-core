@@ -268,7 +268,8 @@ impl HiddenTerminal {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             return Err(io::Error::other(
-                "the input waiting before the reading could not be dropped; nothing was read",
+                "the input waiting before the reading could not be dropped whole: some of it may \
+                 be gone, and no line was read",
             ));
         };
         terminal.ctrl_c_kept = ctrl_c;

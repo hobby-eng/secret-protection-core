@@ -65,7 +65,9 @@ pub enum Suspend {
     /// terminal back, calls [`suspend_now`] and takes the terminal again once continued.
     #[default]
     Request,
-    /// It ends the program as Ctrl+C does, recorded as [`StopSignal::Interrupt`].
+    /// It counts as Ctrl+C: the terminal is put back, it is recorded as
+    /// [`StopSignal::Interrupt`], and the program is not stopped. It goes on until it ends by
+    /// itself, as after any other signal recorded ([`stop_signal`], [`on_stop_signal`]).
     AsInterrupt,
     /// Left as it was: by default it stops the program with its terminal as it is.
     Unhandled,

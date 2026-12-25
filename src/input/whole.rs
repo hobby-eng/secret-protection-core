@@ -10,7 +10,8 @@ use std::io;
 /// A read waits for input and ends with an error of the kind `Other` once a stop signal is recorded
 /// ([`crate::stop_signal`]) or Ctrl+Z asks the program to stop ([`crate::suspend_requested`]),
 /// before the read or while it waits, also where something came or the input ended meanwhile:
-/// `Interrupted`, which the readers of the standard library repeat, would go round for ever. One
+/// `Interrupted`, which the readers of the standard library repeat, would go round for ever. Only a
+/// read into an empty buffer looks at no signal: it gives zero at once, whatever happened. A signal
 /// that comes as the read takes what is there ends the next read instead, and so does one during
 /// the read of a device that is no terminal, as a serial line on Windows. The reader loses nothing
 /// by it: after [`crate::forget_cancel`] or [`crate::suspend_now`] the next read goes on, but

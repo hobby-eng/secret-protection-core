@@ -156,8 +156,10 @@ fn pipe() {
     let open = open_channels().unwrap();
     let listed = (open.channels.iter()).find(|channel| channel.descriptor == number);
     assert_eq!(listed.unwrap().kind, ChannelKind::Pipe, "{open:?}");
-    // Recorded before the reading: nothing is taken of what waits.
+    // Recorded before the reading: nothing is taken of what waits. A read that asks for nothing
+    // does not look for it.
     record_cancel();
+    assert_eq!(input.read(&mut []).unwrap(), 0);
     stopped(&mut input);
     let mut byte = [0; 1];
     assert_eq!(input.read(&mut byte).unwrap(), 1);

@@ -154,6 +154,20 @@ mod tests {
         assert_eq!(read[4], None);
     }
 
+    /// A script's line is taken as it comes: the tab and the other control keys that a hidden line
+    /// refuses stay in it, and it does not count as edited by the keys that edit one.
+    #[test]
+    fn control_characters_of_a_script_stay_in_its_line() {
+        for line in [
+            "a\t",
+            "a\tb\u{17}c\u{0}d\u{85}e",
+            "ab\u{7f}\u{15}\u{3}\u{4}\u{1b}[A",
+        ] {
+            let read = lines(format!("{line}\n").as_bytes(), line.len() + 1);
+            assert_eq!(read[0].as_ref().unwrap().as_deref(), Some(line));
+        }
+    }
+
     #[test]
     fn a_line_that_does_not_fit_with_its_break_is_refused() {
         let fitting = lines(b"1234567\n", 8);
