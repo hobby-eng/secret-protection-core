@@ -76891,7 +76891,7 @@
           "kind": "finding",
           "title": "`SecretVec::from_vec` leaves a copy of a value on the calling thread's stack, and no text says so",
           "severity": "low",
-          "status": "verified",
+          "status": "fixed",
           "releaseBlocking": false,
           "evidence": "src/protect/vec.rs:81-92; docs/API.md:160.",
           "reproduction": "Run: four values of a mark, then a search of the 64 KiB of stack below the caller. In the release build the whole value was found once for sizes of 32, 64, 256 and 1,024 bytes and not for 8; without optimization for every size and more than once. With `with_cleared_stack` around the call nothing was found.",
@@ -76971,7 +76971,7 @@
           "kind": "finding",
           "title": "A second isolation call, made once the program has threads, reports the empty network as refused though it holds",
           "severity": "low",
-          "status": "verified",
+          "status": "fixed",
           "releaseBlocking": false,
           "evidence": "src/os/linux.rs:401 (`enter_granting`), with the reason at 1232-1234. Linux.",
           "reproduction": "Run: `Isolation::enter_with` with one thread, then a second thread, then the same call. The first report confirms `EmptyNetwork`; the second refuses it, while the only interface is the loopback and the same report confirms `WholeProcess`. `enter_requiring` with `EmptyNetwork` gives an error.",
@@ -77360,6 +77360,27 @@
           "fixCommit": "91d45f93cd1247325b135229acdb1a8e66f8a35a",
           "verificationCommit": "c8b244e7a2d2e58859851eca9725e2dec6e5f985",
           "evidence": "docs/API.md gives the signing key, says where GitHub lists the same one, and has a command that needs no setting of the reader's. In a new clone without any setting of git the command ends with 0, and with 1 for another key. The key is the one in the tag's signature."
+        },
+        {
+          "id": "AUD-082-SEC003",
+          "status": "fixed",
+          "fixCommit": "bbad63e2b4a6da815b7a70e2a7d580fc5a70c20e",
+          "verificationCommit": null,
+          "evidence": "`Typed::append` in src/os/typed.rs zeroes, on x86 and AArch64, the registers that carried the values, as a later call or a signal would save them on the stack. The check now has the system save every register on the stack after the move, by a signal or on Windows by `RtlCaptureContext`, and looks again. On Linux x86-64 it fails without the clearing, at the smallest size, and a control with a word left in a register on purpose shows that the reading finds one there. It also compares the moved words in a frame of their own: before, the check itself kept one in a register from one size to the next, and on Windows found that one."
+        },
+        {
+          "id": "AUD-082-FUN004",
+          "status": "fixed",
+          "fixCommit": "3bcdfcd57904c086901df899b01558ef2b42c1f7",
+          "verificationCommit": null,
+          "evidence": "On macOS and iOS a program that is continued wakes the library's own thread of `on_stop_signal` through its pipe (`take_what_waits` in src/os/unix/signals.rs), behind another program and after `suspend_now`. These systems keep a signal sent to a stopped process for the first thread that lets it through, but wake only the thread that takes the SIGCONT. The thread that waits for a worker (`worker-wait` in src/os/unix/worker.rs) now blocks every signal, as none may be kept for it while it sleeps. The program `on-another-thread` of tests/isolation/background.rs, which stopped again on macOS 15 and in the iOS simulator. The cause is read in Apple's published kernel sources; linted for macOS and iOS, and not yet run there. The same test no longer expects a program that macOS has ended already to take the SIGCONT after it. The mask of `worker-wait` is read on Linux by a check of tests/worker/unix.rs, which fails on the code before; another check shows that the worker itself starts with no signal blocked."
+        },
+        {
+          "id": "AUD-082-FUN005",
+          "status": "fixed",
+          "fixCommit": "83e9149e5518f1e89da5d6c2e57407f46eca6430",
+          "verificationCommit": null,
+          "evidence": "What a call finds while the program has one thread is remembered for each protection, not only that the limits on speculation hold (`Findings::compare` in src/protect.rs). A later call that finds one as little in effect says so for the whole process, and so it does of a program that no filter of this crate's went into. The role `asked-again` with a kernel that does not tell the limits, with one that has no Landlock and with one that takes no filter (`asked-again-unspeculated`, `asked-again-unlayered` and `asked-again-unfiltered`). Each fails on the code before. In the last one a thread with a policy of its own finds that it reaches this thread alone."
         }
       ],
       "observations": [],
@@ -82558,17 +82579,18 @@
     {
       "id": "AUD-082-SEC003",
       "severity": "low",
-      "status": "verified",
+      "status": "fixed",
       "title": "`SecretVec::from_vec` leaves a copy of a value on the calling thread's stack, and no text says so",
       "foundIn": {
         "auditId": "AUD-082",
         "commit": "8203e2f33df136149e63c91e22b6c5de5903e34e"
       },
       "fixCommits": [
-        "11c1934c486566d7f40947662cc8a2b5ab6733c9"
+        "11c1934c486566d7f40947662cc8a2b5ab6733c9",
+        "bbad63e2b4a6da815b7a70e2a7d580fc5a70c20e"
       ],
-      "verificationCommit": "c8b244e7a2d2e58859851eca9725e2dec6e5f985",
-      "evidence": "Found at src/protect/vec.rs:81-92; docs/API.md:160. Fixed in `11c1934`: `SecretVec::from_vec` copies the values from the vector straight into its pages (`Typed::append` in src/os/typed.rs), none of them by way of the stack. Shown by: `values_moved_into_pages_of_their_own_leave_no_copy_on_the_stack`, with a control that finds the copy of a value moved by itself, in the debug and the release profile. It fails on the code before in both. The audit's probe finds no copy of values of 8 to 1024 bytes."
+      "verificationCommit": null,
+      "evidence": "Found at src/protect/vec.rs:81-92; docs/API.md:160. Fixed in `11c1934`: `SecretVec::from_vec` copies the values from the vector straight into its pages (`Typed::append` in src/os/typed.rs), none of them by way of the stack. Shown by: `values_moved_into_pages_of_their_own_leave_no_copy_on_the_stack`, with a control that finds the copy of a value moved by itself, in the debug and the release profile. It fails on the code before in both. The audit's probe finds no copy of values of 8 to 1024 bytes. Again in `bbad63e`, after [run 51807797863](https://github.com/hobby-eng/secret-protection-core/actions/runs/51807797863): `Typed::append` in src/os/typed.rs zeroes, on x86 and AArch64, the registers that carried the values, as a later call or a signal would save them on the stack. Shown by: The check now has the system save every register on the stack after the move, by a signal or on Windows by `RtlCaptureContext`, and looks again. On Linux x86-64 it fails without the clearing, at the smallest size, and a control with a word left in a register on purpose shows that the reading finds one there. It also compares the moved words in a frame of their own: before, the check itself kept one in a register from one size to the next, and on Windows found that one."
     },
     {
       "id": "AUD-082-FUN001",
@@ -82625,25 +82647,27 @@
         "commit": "8203e2f33df136149e63c91e22b6c5de5903e34e"
       },
       "fixCommits": [
-        "2cc9c9654ec57dd4e0bfdddf7195872d3736c770"
+        "2cc9c9654ec57dd4e0bfdddf7195872d3736c770",
+        "3bcdfcd57904c086901df899b01558ef2b42c1f7"
       ],
       "verificationCommit": null,
-      "evidence": "Found at src/os/unix/terminal.rs:906-923 (`SwitchTurn::take`); with `StopHandling` also `put_back_from_handler`, 1186-1230. Unix. Fixed in `2cc9c96`: src/os/unix/front.rs: a program behind another one on its terminal waits for the foreground before it changes the terminal, stopped as at any change but with its own signals, so that a signal ends it once it is continued. A signal handler that asks for the terminal ends the wait, and the settings of a program that came to the foreground since stay. Once the process is ending, nothing stops it there any more. A private screen waits in the same way where `stty tostop` is set; that second way into the fault was found by the new test. Shown by: tests/isolation/background.rs plays a shell on a pseudo-terminal with some 30 programs behind it: readings on the main and on a second thread, with and without a handler and isolation, a hidden echo, single keys, saved settings, private screens, SIGTERM and SIGABRT, `bg`, `fg`, a handler that blocks every signal, a program that ignores the stop, one that is ending, and a group whose shell is gone. It fails on the code before. The audit's `background_reading.py` now sees both programs end by SIGTERM. On macOS the wait uses another call, which no run has seen yet."
+      "evidence": "Found at src/os/unix/terminal.rs:906-923 (`SwitchTurn::take`); with `StopHandling` also `put_back_from_handler`, 1186-1230. Unix. Fixed in `2cc9c96`: src/os/unix/front.rs: a program behind another one on its terminal waits for the foreground before it changes the terminal, stopped as at any change but with its own signals, so that a signal ends it once it is continued. A signal handler that asks for the terminal ends the wait, and the settings of a program that came to the foreground since stay. Once the process is ending, nothing stops it there any more. A private screen waits in the same way where `stty tostop` is set; that second way into the fault was found by the new test. Shown by: tests/isolation/background.rs plays a shell on a pseudo-terminal with some 30 programs behind it: readings on the main and on a second thread, with and without a handler and isolation, a hidden echo, single keys, saved settings, private screens, SIGTERM and SIGABRT, `bg`, `fg`, a handler that blocks every signal, a program that ignores the stop, one that is ending, and a group whose shell is gone. It fails on the code before. The audit's `background_reading.py` now sees both programs end by SIGTERM. On macOS the wait uses another call, which no run has seen yet. Again in `3bcdfcd`, after [run 51807797863](https://github.com/hobby-eng/secret-protection-core/actions/runs/51807797863): On macOS and iOS a program that is continued wakes the library's own thread of `on_stop_signal` through its pipe (`take_what_waits` in src/os/unix/signals.rs), behind another program and after `suspend_now`. These systems keep a signal sent to a stopped process for the first thread that lets it through, but wake only the thread that takes the SIGCONT. The thread that waits for a worker (`worker-wait` in src/os/unix/worker.rs) now blocks every signal, as none may be kept for it while it sleeps. Shown by: The program `on-another-thread` of tests/isolation/background.rs, which stopped again on macOS 15 and in the iOS simulator. The cause is read in Apple's published kernel sources; linted for macOS and iOS, and not yet run there. The same test no longer expects a program that macOS has ended already to take the SIGCONT after it. The mask of `worker-wait` is read on Linux by a check of tests/worker/unix.rs, which fails on the code before; another check shows that the worker itself starts with no signal blocked."
     },
     {
       "id": "AUD-082-FUN005",
       "severity": "low",
-      "status": "verified",
+      "status": "fixed",
       "title": "A second isolation call, made once the program has threads, reports the empty network as refused though it holds",
       "foundIn": {
         "auditId": "AUD-082",
         "commit": "8203e2f33df136149e63c91e22b6c5de5903e34e"
       },
       "fixCommits": [
-        "8b0e8b07195c0f0736c4349b3bbe57377382efad"
+        "8b0e8b07195c0f0736c4349b3bbe57377382efad",
+        "83e9149e5518f1e89da5d6c2e57407f46eca6430"
       ],
-      "verificationCommit": "c8b244e7a2d2e58859851eca9725e2dec6e5f985",
-      "evidence": "Found at src/os/linux.rs:401 (`enter_granting`), with the reason at 1232-1234. Linux. Fixed in `8b0e8b0`: A later call remembers that the first one made the namespaces and limited the speculation while the program had one thread, and reads the network again. Shown by: The role `asked-again` of tests/isolation compares the reports of two calls with a thread started between them. It fails on the code before. The audit's `isolation_again` shows the same answers twice."
+      "verificationCommit": null,
+      "evidence": "Found at src/os/linux.rs:401 (`enter_granting`), with the reason at 1232-1234. Linux. Fixed in `8b0e8b0`: A later call remembers that the first one made the namespaces and limited the speculation while the program had one thread, and reads the network again. Shown by: The role `asked-again` of tests/isolation compares the reports of two calls with a thread started between them. It fails on the code before. The audit's `isolation_again` shows the same answers twice. Again in `83e9149`, after [run 51807797863](https://github.com/hobby-eng/secret-protection-core/actions/runs/51807797863): What a call finds while the program has one thread is remembered for each protection, not only that the limits on speculation hold (`Findings::compare` in src/protect.rs). A later call that finds one as little in effect says so for the whole process, and so it does of a program that no filter of this crate's went into. Shown by: The role `asked-again` with a kernel that does not tell the limits, with one that has no Landlock and with one that takes no filter (`asked-again-unspeculated`, `asked-again-unlayered` and `asked-again-unfiltered`). Each fails on the code before. In the last one a thread with a policy of its own finds that it reaches this thread alone."
     },
     {
       "id": "AUD-082-FUN006",
