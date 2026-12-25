@@ -80541,6 +80541,1108 @@
     },
     {
       "schemaVersion": 1,
+      "auditId": "AUD-085",
+      "auditNumber": 85,
+      "date": "2026-12-25",
+      "title": "KIMI V2 audit of secret-protection-core 0.5.0 at 8ef52aa (stopped early)",
+      "reviewer": {
+        "name": "KIMI AI reviewer (coordinator; three read-only sub-reviews stopped early)",
+        "model": "kimi-code/k3.1-pro",
+        "reasoningEffort": "high"
+      },
+      "snapshot": {
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+        "commitComplete": true,
+        "tree": "255bba729ed6d4648359b57db30e5868cb4904de",
+        "branch": "main",
+        "remoteHeadAtCheck": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+        "sourceFingerprint": "35bd601ea04d77268c1dd0114db89b01cc0241bc87ca59d0e013e516a00c4ee7",
+        "productHash": "35bd601ea04d77268c1dd0114db89b01cc0241bc87ca59d0e013e516a00c4ee7",
+        "tagV050Commit": "af9e0ff975ef77ed27289a7ed5a8be26241ce498",
+        "commitAndTagSignatures": "Verified with `git -c gpg.ssh.allowedSignersFile=<temp file with ~/.ssh/hobby-eng_signing.pub>` `verify-commit 8ef52aa...` and `verify-tag v0.5.0`, both exit 0: Good \"git\" signature for hobby-eng with ED25519 key SHA256:lDODtP3Ip3KLwvWPChsX3XL4jKpw1sp6WhcmQuLBeko. Default `gpg.ssh.allowedSignersFile` is not configured in repo, so explicit temporary allowed-signers file was used.",
+        "workingTree": {
+          "mainCheckoutHead": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "mainCheckoutDirtyFromOtherReviewers": "Main checkout working tree had ~28 uncommitted product/doc/config files modified by other concurrent reviewer/remediation agents during the audit (and HEAD stayed 8ef52aa). Those edits are NOT part of this audit.",
+          "commandSnapshot": "All KIMI commands ran in a `git archive 8ef52aa` extraction (449 tracked files, no `.git`) under workspace `tmp/kimi-aud085/src`, verified byte-for-byte equal to `git show 8ef52aa:<path>` before runs and SHA-256 re-verified unchanged after stop (`integrity-final.json`, 0 extra/missing/changed).",
+          "buildDirectories": "External CARGO_TARGET_DIR directories under workspace `tmp/kimi-aud085-work`, deleted after processes were stopped. No product files were modified and no commits created."
+        }
+      },
+      "scope": {
+        "auditModel": "FULL_AUDIT_GUIDE_V2.md (40 CHECK-* IDs, section 17 for Rust crate and all targets)",
+        "kindAndPhase": "ordinary audit, releasePhase null (matches recent post-release full audits of this repository; ordinary fuzz budget in TARGETS.md is 30 s per target).",
+        "selectedV3Scope": "Selected V3 deep checks listed in `selectedV3Checks` (prepared scopes, all `not-run` after early stop). Full V3, `auditDepth: major`, `deepChecks` and `audit-report-major.schema.json` are NOT used. `CHECK-BLD-008` fuzz coverage excluded per V2 line 608 and `audits.instructions.md:25`.",
+        "fuzzBudget": {
+          "perTargetSeconds": 30,
+          "innerLibFuzzerSeconds": 27,
+          "sigintAtSeconds": 29,
+          "sigkillAtSeconds": 30,
+          "executedTargets": 0
+        },
+        "outOfScopeOrNotExecuted": [
+          "Execution stages after static (host/i686/wasm/Wine tests, 15-target fuzzing, supply-chain audit/semver/package, Miri, ASan)",
+          "All selected V3 execution stages",
+          "Full manual source coverage of every line of all 214 `.rs` files (partial coverage detailed in `limitations` and coverage ledger)",
+          "Musl, big-endian runtime Linux (s390x planned for Miri only) and WASI: `TARGETS.md:26` states crate supports glibc Linux only",
+          "Paid GitHub Actions dispatches: none dispatched or re-run; only read-only GitHub API reads of existing run 51842304652 and workflow run lists"
+        ],
+        "reviewerPhases": [
+          {
+            "phase": "Coordinator source review, environment/snapshot/CI/signature/hash setup, check runner and partial execution, finding verification and report",
+            "model": "kimi-code/k3.1-pro",
+            "reasoningEffort": "high"
+          },
+          {
+            "phase": "Independent read-only review: files/saves/folders across OSes (stopped at ~13 min without final report; leads independently filtered by coordinator)",
+            "model": "kimi-code/k3.2-flash",
+            "reasoningEffort": "max"
+          },
+          {
+            "phase": "Independent read-only review: memory/buffers/stack/input/signals/terminal/swap (stopped at ~13 min without final report; leads independently filtered by coordinator)",
+            "model": "kimi-code/k3.2-flash",
+            "reasoningEffort": "max"
+          },
+          {
+            "phase": "Independent read-only review: worker/IPC/seccomp/Landlock/fuzz/wasm/CI/docs (stopped at ~13 min without final report; leads independently filtered by coordinator)",
+            "model": "kimi-code/k3.2-flash",
+            "reasoningEffort": "max"
+          }
+        ],
+        "environment": {
+          "os": "Linux x86-64 host (Ubuntu; kernel and exact `rustc -vV` recorded in `environment.log` local evidence)",
+          "pageSizeBytes": 4096,
+          "toolchains": "Rust 1.100.1 (`rust-toolchain.toml`), MSRV checked with 1.100.0 toolchain, nightly tools pinned to `nightly-2026-12-19` where scripts prepared to use them (fuzz build/Miri never reached)",
+          "cargoToolsPresent": "cargo-fuzz 0.13.2, Miri component on nightly-2026-12-19, llvm-tools on 1.100.1, cargo-zigbuild with zig 0.17.1, cargo-mutants 27.1.0, cargo-deny, cargo-audit, cargo-semver-checks, Valgrind 3.26.0, Node v26.15.0 locally (CI wasm pins 26.15.1), Python 3.14",
+          "resourceNote": "Commands ran under CORE-53 admission/thermal rules initially and with thermal pauses disabled (`run-capped --no-guard`, memory ceilings retained) after 20:47 UTC; other agents ran heavy builds on the same laptop concurrently, and per-command peak temperature/min MemAvailable are recorded in each `.command.json` (local evidence)."
+        }
+      },
+      "checks": [
+        {
+          "checkId": "CHECK-SEC-001",
+          "category": "SEC / Threat model and secret ownership",
+          "scope": "Secret owner types and memory buffers across all OS modules",
+          "method": "Partial coordinator source trace (`Secret`, `SecretVec` pages/heap, `Nfkd`, `read_from` buffer grow/wipe, `equal_bytes`, `zeroize` locked source) plus stopped sub-reviewer pass",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Partial trace only; 3 sub-reviewers stopped at ~13 min before final reports. Rejected spare-capacity hypothesis after reading `zeroize` 1.9.2 `spare_capacity_mut()` (`vec.rs`/`zeroize lib.rs:505-517`); `read.rs:63-74` wipe-on-grow traced. Full snapshot trace not completed -> STOPPED."
+        },
+        {
+          "checkId": "CHECK-SEC-002",
+          "category": "SEC / Secret Vault, CSP, sandbox, and transport",
+          "scope": "Browser vault/CSP/sandbox",
+          "method": "None",
+          "outcome": "not-applicable",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Browser page / DOM / CSP / iframe / vault transport surface does not exist in this native OS protection library crate; V2 section 17 marks such checks not-applicable."
+        },
+        {
+          "checkId": "CHECK-SEC-003",
+          "category": "SEC / Network egress and secret guards",
+          "scope": "Network egress of wallet tools",
+          "method": "Reviewed isolation network-denial code paths under SEC-009/SEC-010 instead",
+          "outcome": "not-applicable",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Crate has no HTTP/SDK requests; network restrictions it grants workers are evaluated under `CHECK-SEC-008`/`SEC-010` (partial). Wallet provider secret-guard checks do not apply."
+        },
+        {
+          "checkId": "CHECK-SEC-004",
+          "category": "SEC / Randomness, encryption, and authentication",
+          "scope": "Randomness and nonce/token generation (`staged_name`, Windows pipe nonce, RandomState)",
+          "method": "Source spot-check of `staged_name()` (`src/files.rs:633-637`)",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Crate performs no encryption/KDF/signature schemes. `staged_name()` hashes pid under a fresh `RandomState::new()` per call (64-bit hash name, `O_EXCL` collision loop `files.rs:651-661`) — adequate for collision-avoidance naming, not used as a cryptographic key. Full review of worker nonce generation on Windows not completed before stop."
+        },
+        {
+          "checkId": "CHECK-SEC-005",
+          "category": "SEC / Secret lifecycle and exceptional paths",
+          "scope": "Secret lifecycle, unwinding and exceptional paths",
+          "method": "Partial source reading of `Secret`/`SecretVec`/`Nfkd`/`Drop`/stack guards and prior register cross-check",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Partial only; local fault-injection tests and release abort consumer NOT run locally (CI ran `fault-injection` doc test and `abort_on_panic` on exact commit: CI `checks` step `Run a build that aborts on a panic on a terminal` 0 failed). Full lifecycle matrix not completed."
+        },
+        {
+          "checkId": "CHECK-SEC-006",
+          "category": "SEC / Browser injection, persistence, and sensitive APIs",
+          "scope": "Browser DOM/HTML injection and Web storage",
+          "method": "Display escaping reviewed under `CHECK-SEC-009`/fuzz scope instead",
+          "outcome": "not-applicable",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "No DOM, HTML or browser storage in crate. Terminal display escaping is checked under `display`/`terminal_filter` fuzz targets and input modules (partial read)."
+        },
+        {
+          "checkId": "CHECK-SEC-007",
+          "category": "SEC / Read-only guarantees and availability bounds",
+          "scope": "Availability bounds and input limits (read limits, frame caps, sequence caps)",
+          "method": "Partial reading of `read.rs` bounds (`saturating_add(1)`), `terminal_filter` 64-byte interior limit (`LONGEST=64`), fuzz target caps",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Not completed on whole snapshot; boundary caps reviewed in part (`terminal_filter.rs:13,43`, `read.rs:61`). Runtime boundary tests not run locally before stop. Candidate `console_unit` loop bound gap filed as `AUD-085-FUN001` under API-005."
+        },
+        {
+          "checkId": "CHECK-SEC-008",
+          "category": "SEC / Grants and mechanisms",
+          "scope": "Grants and mechanisms (runtime OS grants, descriptors, permissions, CI workflows and tokens)",
+          "method": "Grants table built from read code/docs/workflows; CI action pins verified locally (`action-pins` exit 0)",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Grants section has 16 entries, including narrow and bounded ones; full isolation-order walk of every grant and comparison with prior grants list was not completed because audit stopped. `action-pins` receipt exit 0 (`3bb85f43b7e4df13...`)."
+        },
+        {
+          "checkId": "CHECK-FUN-001",
+          "category": "FUN / BIP39, entropy, and seed interpretation",
+          "scope": "BIP39/entropy/seed",
+          "method": "None",
+          "outcome": "not-applicable",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Wallet-application surface (mnemonic/BIP39/HD paths/transactions/PSBT/SeedQR/SLIP-39/SSKR/discovery/providers) does not exist in this secret-protection library crate; V2 section 17 (line 515) marks such checks not-applicable."
+        },
+        {
+          "checkId": "CHECK-FUN-002",
+          "category": "FUN / HD derivation and every coin/profile",
+          "scope": "HD derivation/coins",
+          "method": "None",
+          "outcome": "not-applicable",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Wallet-application surface (mnemonic/BIP39/HD paths/transactions/PSBT/SeedQR/SLIP-39/SSKR/discovery/providers) does not exist in this secret-protection library crate; V2 section 17 (line 515) marks such checks not-applicable."
+        },
+        {
+          "checkId": "CHECK-FUN-003",
+          "category": "FUN / BIP85, BIP38, messages, and Silent Payments",
+          "scope": "BIP85/BIP38/messages/Silent Payments",
+          "method": "None",
+          "outcome": "not-applicable",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Wallet-application surface (mnemonic/BIP39/HD paths/transactions/PSBT/SeedQR/SLIP-39/SSKR/discovery/providers) does not exist in this secret-protection library crate; V2 section 17 (line 515) marks such checks not-applicable."
+        },
+        {
+          "checkId": "CHECK-FUN-004",
+          "category": "FUN / Scripts, descriptors, Miniscript, and multisig",
+          "scope": "Scripts/descriptors/multisig",
+          "method": "None",
+          "outcome": "not-applicable",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Wallet-application surface (mnemonic/BIP39/HD paths/transactions/PSBT/SeedQR/SLIP-39/SSKR/discovery/providers) does not exist in this secret-protection library crate; V2 section 17 (line 515) marks such checks not-applicable."
+        },
+        {
+          "checkId": "CHECK-FUN-005",
+          "category": "FUN / Transactions, PSBT version context, and commitments",
+          "scope": "Transactions/PSBT",
+          "method": "None",
+          "outcome": "not-applicable",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Wallet-application surface (mnemonic/BIP39/HD paths/transactions/PSBT/SeedQR/SLIP-39/SSKR/discovery/providers) does not exist in this secret-protection library crate; V2 section 17 (line 515) marks such checks not-applicable."
+        },
+        {
+          "checkId": "CHECK-FUN-006",
+          "category": "FUN / Recovery and backup formats",
+          "scope": "Wallet recovery/backup formats",
+          "method": "None",
+          "outcome": "not-applicable",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Wallet-application surface (mnemonic/BIP39/HD paths/transactions/PSBT/SeedQR/SLIP-39/SSKR/discovery/providers) does not exist in this secret-protection library crate; V2 section 17 (line 515) marks such checks not-applicable."
+        },
+        {
+          "checkId": "CHECK-FUN-007",
+          "category": "FUN / Discovery, providers, proofs, and accounting",
+          "scope": "Discovery/providers/accounting",
+          "method": "None",
+          "outcome": "not-applicable",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Wallet-application surface (mnemonic/BIP39/HD paths/transactions/PSBT/SeedQR/SLIP-39/SSKR/discovery/providers) does not exist in this secret-protection library crate; V2 section 17 (line 515) marks such checks not-applicable."
+        },
+        {
+          "checkId": "CHECK-API-001",
+          "category": "API / Actual dependency call contracts",
+          "scope": "Dependency and OS data contracts (`libc`, `windows-sys`, `landlock`, registry page-file list format, `zeroize`/`subtle`)",
+          "method": "Locked source reading (`zeroize`, `subtle`, checksums vs `.crate` archives) and cross-check of Windows registry `REG_MULTI_SZ` formats",
+          "outcome": "failed",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Finding `AUD-085-FUN002`: `ExistingPageFiles` entries passed through `PagingFiles` two-size stripping (`src/os/windows/swap.rs:32-40`, `src/swap.rs:167-189`). Critical dependency sources match verified `.crate` archives (865+ files across 7 crates, 0 mismatches, `dependency-source-integrity.json` local)."
+        },
+        {
+          "checkId": "CHECK-API-002",
+          "category": "API / Async state, cancellation, and revisions",
+          "scope": "Async/cancellation/deadline state (worker calls, deadlines, signal cancellations, `Worker::end`) `V2 async state mapped to worker cancellation/deadlines`",
+          "method": "Partial reading by reviewers of `worker.rs`, `signals.rs` and `Worker::end` docs (`src/worker.rs:511-521`)",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Sub-reviewers stopped before reporting async/deadline verdicts; local deadline/cancellation tests not run (CI `worker` suite passed on exact commit on native runners)."
+        },
+        {
+          "checkId": "CHECK-API-003",
+          "category": "API / Public export schema and monetary fidelity",
+          "scope": "Monetary export schemas CSV/XLSX/amounts",
+          "method": "None",
+          "outcome": "not-applicable",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Wallet-application surface (mnemonic/BIP39/HD paths/transactions/PSBT/SeedQR/SLIP-39/SSKR/discovery/providers) does not exist in this secret-protection library crate; V2 section 17 (line 515) marks such checks not-applicable."
+        },
+        {
+          "checkId": "CHECK-API-004",
+          "category": "API / Encoding and import/export interoperability",
+          "scope": "Encoding and text/byte interoperability (UTF-8/UTF-16, `Nfkd` NFKD, `displayable` escapes, non-UTF8 `OsStr`)",
+          "method": "Read `display.rs` (`displayable`, `displayable_os`, `undisplayable`, `read_back`), `nfkd.rs`, fuzz `page_files`/`mappings` targets",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "`display.rs` and `Nfkd` checked by reviewer 1 and coordinator (no defect found in read paths); official Unicode 18.0.0 `NormalizationTest.txt` vector run against public `Nfkd` was prepared but NOT executed (`selectedV3Checks`); local `nfkd::` test filter not run."
+        },
+        {
+          "checkId": "CHECK-BLD-001",
+          "category": "BLD / Manifest, flags, and feature composition",
+          "scope": "Manifest, flags and feature composition",
+          "method": "Local feature-composition `cargo check` matrix (`no-default-features`, `nfkd`, `fault-injection` on host, i686, wasm32) + MSRV check + manifest/lints read",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "9 feature-check receipts all exit 0 (`features-none*`, `features-nfkd*`, `features-fault-injection*` on host/i686/wasm) and `msrv-1.100.0` (`cargo +1.100.0 check --locked --all-targets --all-features`) exit 0 (logs (local, uncommitted evidence in `docs/audits/KIMI-AUD-085-evidence/`)). Full feature runtime suites (all-features vs default tests) not run locally; partial check -> blocked overall."
+        },
+        {
+          "checkId": "CHECK-BLD-002",
+          "category": "BLD / Matrix depth and runtime sampling",
+          "scope": "Matrix depth and runtime sampling of feature profiles",
+          "method": "Local tests not started",
+          "outcome": "not-run",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Host debug/release/all-features `cargo test` commands never started before early stop; CI on exact commit ran default tests plus focused feature doctests on native jobs (credited in Target matrix)."
+        },
+        {
+          "checkId": "CHECK-BLD-003",
+          "category": "BLD / Lockfiles, source provenance, and licenses",
+          "scope": "Lockfiles, source provenance and licenses (advisories, bans, sources, notices, hashes)",
+          "method": "SHA-256 check of all cached `.crate` archives against 3 lockfiles + byte comparison of unpacked sources of 7 critical crates + `notices_check.py` + local action pins",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "All registry `.crate` archives in 3 lockfiles (17 root, 26 fuzz, 15 wasm; 58 total) matched lock SHA-256 (0 mismatches); 7 critical crates' unpacked non-normalized files match tarballs (0 mismatches); `notices-verify` exit 0 (notice package/version pairs match `cargo tree`). `cargo deny` advisories/bans/sources and `cargo audit` were NOT run (supply stage never started) -> check blocked. `THIRD_PARTY_NOTICES.md` license terms spot-read (MIT/Apache present); full legal review partial."
+        },
+        {
+          "checkId": "CHECK-BLD-004",
+          "category": "BLD / Canonical WASM and Docker bytes",
+          "scope": "Canonical WASM and Docker bytes",
+          "method": "Read `wasm/Cargo.toml`, `wasm/run.mjs` groups and CI `wasm` job log on exact commit; local clippy/fmt on wasm manifest",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Local `cargo fmt --manifest-path wasm/Cargo.toml --check` and `clippy-wasm` exit 0; CI `wasm` job on exact commit built release `.wasm` and Node reported all groups 100% (9/9, 4/4, 7/7, 4/4, 13/13, 7/7, 7/7, 3/3, leftovers 6/6, floor walk 3264/3264). Crate ships no committed canonical `.wasm` binary or Docker reproducible build (`wasm/` is test checks module); canonical Docker check not-applicable (Docker build not configured in repo). Check blocked overall pending local wasm build/run and package hash comparison."
+        },
+        {
+          "checkId": "CHECK-BLD-005",
+          "category": "BLD / Artifacts, CI, and release workflows",
+          "scope": "Artifacts, CI and release workflows",
+          "method": "Read all 4 workflows and `TARGETS.md` reconciliation; verified `action-pins` locally; downloaded exact-commit CI logs; `cargo package` NOT run",
+          "outcome": "failed",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Finding `AUD-085-DOC002` (`TARGETS.md` names `error` target, `ci.yml` uses `dmsetup wipe_table`). Positive CI evidence on exact commit `8ef52aa`: all 12 jobs of run 51842304652 `success` (`ci-jobs-51842304652.json` local). Release artifact reproducibility (`cargo package` twice) and package attestation of `8ef52aa` not run (commit is untagged post-release commit; tag `v0.5.0` points to `af9e0ff`, signature verified)."
+        },
+        {
+          "checkId": "CHECK-UI-001",
+          "category": "UI / Real files and representative viewports",
+          "scope": "Browser UI viewports and files",
+          "method": "None",
+          "outcome": "not-applicable",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "The crate is a native library with no HTML pages or browser viewports (no browser UI exists in this crate; terminal behaviors are evaluated under API/SEC checks)."
+        },
+        {
+          "checkId": "CHECK-UI-002",
+          "category": "UI / Navigation, inputs, and state preservation",
+          "scope": "Browser navigation, inputs and tab state",
+          "method": "None",
+          "outcome": "not-applicable",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "No browser navigation, tabs or DOM state exists in this crate."
+        },
+        {
+          "checkId": "CHECK-UI-003",
+          "category": "UI / Secret visibility, help, QR, and accessibility",
+          "scope": "Browser secret visibility popovers/QR/accessibility",
+          "method": "None",
+          "outcome": "not-applicable",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "No browser reveal controls, QR popovers or ARIA tree exists in this crate."
+        },
+        {
+          "checkId": "CHECK-ARC-001",
+          "category": "ARC / Ownership, imports, and composition seams",
+          "scope": "Ownership, imports and composition seams",
+          "method": "Module map and exports read (`src/lib.rs` re-exports, module tree, `Cargo.toml` features); reviewers partly traced module callers",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Full resolved import/cycle and caller-seam audit not completed before stop (reviewers 1–3 stopped mid-review)."
+        },
+        {
+          "checkId": "CHECK-ARC-002",
+          "category": "ARC / Dead code, duplication, and false positives",
+          "scope": "Dead code, duplication and false positives",
+          "method": "Not executed separately",
+          "outcome": "not-run",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Whole-snapshot dead-code/duplication check not completed; Clippy default lints clean (no dead_code warnings) but rule requires manual review beyond lints -> recorded `not-run` for full task."
+        },
+        {
+          "checkId": "CHECK-ARC-003",
+          "category": "ARC / Comments, tests, and production-path fidelity",
+          "scope": "Comments, tests and production-path fidelity",
+          "method": "Partial spot-checks during findings (e.g. SAFETY comment on `console_unit` found inaccurate on success path -> `AUD-085-FUN001`)",
+          "outcome": "not-run",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Whole-snapshot comment/test fidelity review not completed; partial examples captured in findings (`console.rs:764` SAFETY comment says ReadConsoleW set last error on success path)."
+        },
+        {
+          "checkId": "CHECK-ARC-004",
+          "category": "ARC / Workspace coding rules on the whole snapshot",
+          "scope": "Workspace coding rules on the whole snapshot (CORE-*, RUST-*, TOOL-*)",
+          "method": "Measured CORE-15 file lengths on every `.rs` file in `src/`, `tests/`, `fuzz/fuzz_targets`, `wasm/src`, `examples`; scanned non-test `unsafe` placement; checked RUST-01 lints tables and `clippy.toml`",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "CORE-15: 0 files over 800 code lines without header `long:`/`CORE-15` exception (`core15-lines.json` local; files with `// long:` reason on line 1 such as `src/swap.rs` carry written exceptions); function 150-line gate enforced by `clippy::too_many_lines` in all 27 passing Clippy runs. RUST-01 lints tables present in root, `fuzz` (with written reason for fuzz unwrap/assert lints) and `wasm`. RUST-07 placement clean on measured non-test unsafe lines. RUST-16 CI runner coverage green on exact commit (`native` jobs run tests); RUST-18 fuzz-target review partial (`AUD-085-DOC001`). Full review of all CORE-* review rules incomplete -> blocked."
+        },
+        {
+          "checkId": "CHECK-DOC-001",
+          "category": "DOC / User-facing capability and safety descriptions",
+          "scope": "User-facing capability and safety descriptions (`README.md`, `SECURITY.md`, `CHANGELOG.md`, `docs/*.md`, rustdoc)",
+          "method": "Read `README`/`SECURITY` excerpts, `TARGETS.md`, `docs/API.md` and `docs/TECHNICAL.md` relevant sections against traced code; rustdoc built for host + all 13 other triples with `-D warnings` (14 rustdoc receipts exit 0)",
+          "outcome": "failed",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "New findings `AUD-085-API001` (rustdoc/TECHNICAL.md dot/space rationale contradicts `wide_path` threshold behavior), `AUD-085-DOC001` and `AUD-085-DOC002` (`TARGETS.md` mismatches). `rustdoc-host` and 13 cross `rustdoc-<triple>` all exit 0 with `RUSTDOCFLAGS=-D warnings` (`receipts-summary.json`). Full read of README/SECURITY/CHANGELOG not completed -> findings reported, remaining doc sweep incomplete."
+        },
+        {
+          "checkId": "CHECK-DOC-002",
+          "category": "DOC / Commands, metadata, links, and legal materials",
+          "scope": "Commands, metadata, links, legal materials and vulnerability channel",
+          "method": "Verified `Cargo.toml` repository/license/description, `dprint` links formatting via `dprint check` (0.67.1 and 0.63.0 exit 0), `action-pins` exit 0, notices match; signature verification with key `SHA256:lDODtP3Ip3KLwvWPChsX3XL4jKpw1sp6WhcmQuLBeko`",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Local relative-link sweep and GitHub private-vulnerability-reporting settings GET were not executed before stop; `THIRD_PARTY_NOTICES.md` package/version match passed (`notices-verify` exit 0; initial shell `notices` harness quoting error retained and superseded)."
+        },
+        {
+          "checkId": "CHECK-DOC-003",
+          "category": "DOC / Audit records and evidence consistency",
+          "scope": "Audit records and evidence consistency for this run's own records and receipts",
+          "method": "Programmatic validation of generated MD/JSON pair, IDs, 40 check IDs, 14 target rows, schemas, receipt hashes, evidence git-ignore status and privacy regex",
+          "outcome": "passed",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Validator results written to `report-validation.json` (local evidence) by the run that generated this record; shared `audit-report.schema.json` and `audit-version.schema.json` validation recorded there along with explicit Rust-profile `STOPPED` enum result. See `#### Checks` and `report-validation.json`."
+        },
+        {
+          "checkId": "CHECK-DOC-004",
+          "category": "DOC / Claims per target",
+          "scope": "Claims per target across README/guides/SECURITY.md",
+          "method": "Read `TARGETS.md` support/runner claims and CI job mapping for all 14 rows; partial mapping of docs claims to tests",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Target matrix maps each `TARGETS.md` row to Clippy receipts and exact-commit CI runner jobs. Full README/API/SECURITY per-claim test mapping on each named target not completed before stop (partial gaps recorded as `AUD-085-DOC001`/`AUD-085-DOC002`)."
+        },
+        {
+          "checkId": "CHECK-SEC-009",
+          "category": "SEC / Rust soundness on every target",
+          "scope": "Rust soundness on every target (unsafe ledger, sizes/casts, FFI, process state, secret copies, CT compare)",
+          "method": "Unsafe inventory over all `src/**/*.rs`, non-test unsafe placement filter, CORE-15 measurement, locked `subtle`/`zeroize` reading",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Inventory: 934 unsafe-mention lines across 55 files (`unsafe-lines.json` (local, uncommitted evidence in `docs/audits/KIMI-AUD-085-evidence/`)); non-test `unsafe` outside `src/os`/`src/os.rs` and allowed AGENTS items = 0 (verified by filtered line list; `session.rs` hits are test-only). Non-test `unsafe` blocks each preceded by SAFETY comments per clippy `undocumented_unsafe_blocks` (27 Clippy receipts exit 0). Constant-time host/32-bit assembly and MIR/IR reads planned under V3 SEC-011/012 were NOT run; Miri/ASan not run. Sub-reviewers' partial soundness reading not finished."
+        },
+        {
+          "checkId": "CHECK-SEC-010",
+          "category": "SEC / Processes, IPC and the same-user attacker",
+          "scope": "Processes, IPC and same-user attacker (endpoints, workers, pipes, `/proc/PID/fd`, ptrace/Yama, seccomp arch/x32)",
+          "method": "Partial reviewer reading of worker/channels/seccomp/syscalls and coordinator read of `channels`/`OpenChannels` docs and CI Yama steps",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Seccomp syscall-number cross-check was scripted by reviewer 3 in notes (not coordinator-reverified in full); pipe/DACL holder lifetime and post-fork async-signal-safety audit not finished. CI on exact commit ran `checks` Yama `ptrace_scope=0` step and worker tests on all native runners with 0 failures (see CI table). Local `named-*` userns/worker tests not run."
+        },
+        {
+          "checkId": "CHECK-API-005",
+          "category": "API / Platform fallbacks and boundary inputs",
+          "scope": "Platform fallbacks and boundary inputs (sizes, deadlines, EINTR/EAGAIN/EOF, trailing-dot/space names, OOM, non-UTF8 paths, wasm `Unsupported`)",
+          "method": "Partial source trace of Windows paths and console reads, fuzz `Unsupported` wasm checks from CI, feature checks locally",
+          "outcome": "failed",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Findings `AUD-085-API001` (Windows dot/space names shortened below 247 UTF-16 units on `new_private_*`/`Folder::create`) and `AUD-085-FUN001` (`console_unit` stale last error on 0-byte read -> `Interrupted`/loop on EOF). Local boundary test suites not run before stop."
+        },
+        {
+          "checkId": "CHECK-BLD-006",
+          "category": "BLD / Every target linked and run",
+          "scope": "Every target linked and run (lint, link, run separate; native CI exact commit)",
+          "method": "Local Clippy on all 14 TARGETS triples (27 receipts exit 0); exact-commit CI run 51842304652 all 12 jobs `success`; local host/i686/wasm tests not run before stop",
+          "outcome": "blocked",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Local link+run suites (debug/release host tests, i686 native tests via zig, local Node run, Wine subset) never started before stop -> recorded `not-run` locally; CI native link/run credited separately in Target matrix per V2 17.2. Per-target matrix has all 14 TARGETS triples; no failed matrix row."
+        },
+        {
+          "checkId": "CHECK-BLD-007",
+          "category": "BLD / Dynamic analysis minimum",
+          "scope": "Dynamic analysis minimum (Miri, sanitizers, fuzzing, feature combos, supply chain, lints beyond gate)",
+          "method": "Only partial local lints beyond gate started (non-enforced, interrupted); Miri/ASan/fuzzing/cargo audit/deny never started; fuzz target static review partial",
+          "outcome": "failed",
+          "snapshot": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+          "evidence": "Finding `AUD-085-DOC001` (`mappings` fuzz target skips LF inputs despite `TARGETS.md` 'any bytes' claim). Dynamic analysis NOT executed locally: **0 fuzz targets run**, **0 Miri runs**, **0 ASan runs**, 0 sanitizer crashes claimed. `lints-beyond-x86_64-unknown-linux-gnu` interrupted before receipt (log without exit code kept (local, uncommitted evidence in `docs/audits/KIMI-AUD-085-evidence/`), not credited). Lints `clippy-fuzz` (`--cfg fuzzing`) and `clippy-wasm` passed locally."
+        }
+      ],
+      "findings": [
+        {
+          "id": "AUD-085-API001",
+          "category": "API",
+          "kind": "finding",
+          "title": "On Windows private files, private folders and WritableFolder names ending in a dot or space can be created under another name",
+          "severity": "medium",
+          "status": "fixed",
+          "releaseBlocking": true,
+          "releaseBlockingReason": "Supported Windows public API can create a file or folder at a path other than the caller's `path` (or report `AlreadyExists` for a name that is free at `path`), breaking the path-identity contract that callers rely on when storing secrets; fix and native Windows regression needed.",
+          "affectedTargets": "Windows (`x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, `x86_64-pc-windows-gnu`), `#[cfg(windows)]` only",
+          "evidence": "Snapshot `8ef52aa1d7fef64f19c374b7750620205991fa0c` (reviewed tree unchanged after run). `src/os/windows/place.rs:755-768` (`plain_path` refuses only `device_name` and `:`; `plain` at `place.rs:599-609` refuses trailing dot/space, but `plain_path` does not call `plain`). `src/os/windows/folder.rs:52` sets `LONG_PATH = 248`; `wide_path` at `folder.rs:55-75` uses a verbatim `\\\\?\\` path only when the absolute path has at least 247 UTF-16 units, and otherwise returns an ordinary non-verbatim path. `private_folder` (`folder.rs:264-267`) and `create_private_file` (`folder.rs:289-297`, called by `private_file` at `folder.rs:283` and `src/files.rs:277-278`) call `plain_path(path)?` and then pass `wide_path(path)` to `CreateDirectoryW`/`CreateFileW`. `Folder::create` (`folder.rs:83-106`, called by `WritableFolder::create` at `src/protect/windows_folder.rs:26-28`) does not call `plain_path` at all and stores `path: path.to_owned()` in `hold` (`folder.rs:146-151`, returned by `path()` at `folder.rs:154-156`). The crate's own invariant is stated at `place.rs:595-598` ('An ordinary path loses those, while the `\\\\?\\` path a save works in keeps them') and `docs/TECHNICAL.md:199` justifies not refusing dot/space for `new_private_*` because that path keeps them, which is false below 247 units. Prior sibling `AUD-074-API001` fixed save targets (`SaveOptions`) through `plain` and did not cover these entry points (not a duplicate). Verification state: confirmed by source trace and Win32 path semantics cited by the crate itself; native Windows runtime regression was not run before the audit stopped. Local evidence references are uncommitted.",
+          "reproduction": "On Windows, in a directory whose canonical absolute path is shorter than 247 UTF-16 units (for example `C:\\spc-test`), create an existing file `C:\\spc-test\\backup` with another tool (or leave `backup` absent for case B), then call: A) `new_private_file(Path::new(r\"C:\\spc-test\\backup.\"))` or `new_private_folder(Path::new(r\"C:\\spc-test\\backup.\"))`; B) `WritableFolder::create(Path::new(r\"C:\\spc-test\\dir.\"))` (where `dir` does not exist) and read `folder.path()`. Use an ordinary relative/short path so `wide_path` stays non-verbatim. Native Windows execution of these exact calls is the remaining required probe.",
+          "expected": "`new_private_file` makes a new file at `path` and answers `AlreadyExists` only where something is at that `path` (`src/files.rs:264-278`, rustdoc 'A new file at `path`' and `AlreadyExists where something is there`); `new_private_folder` makes a new folder at `path` (`src/files.rs:281-285`); `WritableFolder::create` makes a folder at `path` (`src/protect/windows_folder.rs:20-28`). A name ending in a dot or space must either be created verbatim at that exact name or refused with `InvalidInput` before anything is made, never silently shortened.",
+          "observed": "By code path: for `path` ending in `.` or ` ` whose absolute UTF-16 length is below 247 units, `wide_path` returns a non-verbatim path; `CreateFileW`/`CreateDirectoryW` strip trailing dots and spaces from the last component. Case A with `backup` absent: creates `...\\backup` (not `...\\backup.`) and returns `Ok`. With `backup` present: returns `AlreadyExists` though `...\\backup.` is free on NTFS. `new_private_folder` then opens `name` non-verbatim and passes `is_made`, so it returns `Ok(())` for a folder actually named `backup`. `Folder::create` stores and returns `path()` ending in `dir.` even though the created directory is named `dir` without the dot (the unit test `a_folder_keeps_its_path_as_it_was_given` at `folder.rs:950-962` asserts `path()` equals the input string for trailing `\\.`, which also holds for the shortened name).",
+          "impact": "A caller asking for a secret file or folder at `path` can write it at a different filesystem name than reported, or have its later verbatim open/find miss it, and `AlreadyExists` can be reported for a name that is in fact free. No cross-user privilege bypass is claimed: on NTFS ACL checks still run on the folder actually opened, and `new_private_file` verifies the ACL of its handle.",
+          "recommendedFix": "Make `plain_path` refuse `Component::Normal(name)` components ending in `.` or ` ` (share `plain` rather than duplicating its rule: `plain_path` can call `plain(name)` for every `Normal` component, mapping `InvalidInput` with the path message or returning it directly), and call `plain_path(path)?` at the start of `Folder::create` as well (`src/os/windows/folder.rs:83`). Alternatively convert `wide_path` to verbatim `\\\\?\\` form for all local/UNC paths, but refusal matches `AUD-074-API001` and `plain`'s stated rule with smaller change surface. Update `docs/API.md` and `docs/TECHNICAL.md:199` so `new_private_file`, `new_private_folder` and `WritableFolder::create` all name the dot/space refusal consistently.",
+          "requiredVerification": "Add Windows unit tests alongside `a_name_windows_would_shorten_is_refused` and `a_folder_keeps_its_path_as_it_was_given`: short paths (absolute length < 247) ending in `.`, ` ` and `txt. ` for `new_private_file`, `new_private_folder` and `WritableFolder::create` must fail with `InvalidInput` and create zero entries (even when the shortened name already exists on NTFS); paths near the 247-unit boundary must behave identically. Run `cargo test --locked --all-features` on native `x86_64-pc-windows-msvc` and `x86_64-pc-windows-gnu` in CI on the fix commit."
+        },
+        {
+          "id": "AUD-085-FUN001",
+          "category": "FUN",
+          "kind": "finding",
+          "title": "On Windows console_unit treats a 0-byte successful read as Interrupted from stale last error, hanging or misreporting end of input",
+          "severity": "medium",
+          "status": "fixed",
+          "releaseBlocking": true,
+          "releaseBlockingReason": "Windows console input can loop indefinitely or return `Interrupted` instead of end of input after a prior aborted console read, breaking the documented `LineEnd::EndOfInput` contract on a core hidden/standard input path; fix and native Windows verification needed.",
+          "affectedTargets": "Windows (`#[cfg(windows)]`): `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, `x86_64-pc-windows-gnu`",
+          "evidence": "Snapshot `8ef52aa1d7fef64f19c374b7750620205991fa0c`. `src/os/windows/console.rs:755-768` (`console_unit`) calls `ReadConsoleW` at `console.rs:758-759` without resetting thread last error (`SetLastError(0)`) beforehand. When `done != 0` (success) and `read == 0`, `console.rs:765` tests `GetLastError() == ERROR_OPERATION_ABORTED` under a SAFETY comment claiming 'which ReadConsoleW set' — Win32 preserves the thread's prior last-error value on success returns that do not explicitly set it. `done == 0` at `console.rs:760-761` returns `io::Error::last_os_error()`, which reads last error without clearing it, so an earlier Ctrl+C/Ctrl+Break aborted read on the same thread leaves `ERROR_OPERATION_ABORTED` (995) set. Both callers loop on `ErrorKind::Interrupted`: `HiddenInput` path at `console.rs:371-391` (loops whenever `!(first && interruptible)`, with `first` still `true` because `first = false` only runs in the non-`Interrupted` arm at line 387) and the console `next_char` loop at `src/os/windows/input.rs:198-218` (on `Interrupted` sleeps `LOOK` for `LOOKS_AFTER_BREAK` passes and repeats the outer `loop` whenever `stopped()` stays false). Contracts: `docs/API.md:873` states `read_hidden_line` returns `LineEnd::EndOfInput` at the end of the input and `LineEnd::Cancelled` at Ctrl+C, and `docs/API.md:899` states Ctrl+D or Ctrl+Z on an empty line ends the input with `LineEnd::EndOfInput`. Verification state: confirmed by code trace against the Win32 GetLastError contract; native Windows reproduction not executed before stop.",
+          "reproduction": "On native Windows in a console process using the public hidden/standard input APIs: 1) on the calling thread cause a console `ReadConsoleW` failure with `GetLastError() == ERROR_OPERATION_ABORTED` (for example a Ctrl+C/Ctrl+Break aborting a processed-input console read whose error is caught by the caller) so thread last error is 995, and return to a loop where `interruptible` is false or `stopped()` is false; 2) next cause `ReadConsoleW` to complete with `done != 0` and `read == 0` (end of console input / 0-byte completion, the case line 765 is written for). Observe `console_unit` return `Err(Interrupted)` on every call instead of `Ok(false)`. Exact native Windows trace to be captured on a Windows runner.",
+          "expected": "`console_unit` returns `Ok(false)` ('false when it gave none', rustdoc `console.rs:753`) when `ReadConsoleW` completes without giving a unit and the completion was not an aborted read, so the public reader reaches end of input (`LineEnd::EndOfInput` per `docs/API.md:873,899`). `GetLastError()` is consulted only when the Win32 call failed (`done == 0`) or after `SetLastError(0)` established a known baseline.",
+          "observed": "`console_unit` returns `Err(io::ErrorKind::Interrupted)` whenever the thread's leftover last error happens to be `ERROR_OPERATION_ABORTED` and `read == 0`, regardless of whether this `ReadConsoleW` call was aborted. In `console.rs` with `interruptible == false` and in `input.rs` while `stopped()` stays false, the retry loops call `console_unit` again, receive `Interrupted` again from the unchanged stale last error and loop indefinitely instead of terminating on EOF.",
+          "impact": "A Windows program reading secrets with `read_hidden_line` or the console input source can hang indefinitely at end of input (or report `Interrupted` rather than `EndOfInput`), leaving the terminal mode switch active until restore and breaking prompt loops that expect a clean EOF exit. The mode restore guards (`HiddenInput` Drop/abort restore) still run on unwind, so this is an availability/correctness defect rather than a demonstrated secret leak.",
+          "recommendedFix": "In `console_unit` (`src/os/windows/console.rs:755-768`) clear last error immediately before `ReadConsoleW`: `unsafe { SetLastError(0) };` right before the call (with a SAFETY comment), keeping the `done == 0` branch on `io::Error::last_os_error()` and checking `GetLastError() == ERROR_OPERATION_ABORTED` only after `SetLastError(0)` established the baseline (or use `io::Error::last_os_error()` and inspect its raw OS error on the aborted completion if Windows documents one). Also bound the `LOOKS_AFTER_BREAK` retry loop in `src/os/windows/input.rs:200-218` so a repeating `Interrupted` cannot loop forever once `stopped()` stays false after the bounded grace.",
+          "requiredVerification": "Add a Windows console test (child role on a real console handle) that: first induces a `ReadConsoleW` `ERROR_OPERATION_ABORTED` failure on the thread (or directly `SetLastError(ERROR_OPERATION_ABORTED)` before the unit under test in a fault-injection test), then supplies a 0-byte EOF completion and asserts `Ok(false)`/`LineEnd::EndOfInput` within a bounded deadline rather than `Interrupted`/hang. Run native Windows MSVC and GNU CI jobs on the fix commit."
+        },
+        {
+          "id": "AUD-085-FUN002",
+          "category": "FUN",
+          "kind": "finding",
+          "title": "On Windows page_files strips size-like suffixes from ExistingPageFiles names that have no sizes",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "releaseBlockingReason": "Low finding with bounded impact: only pagefile paths ending in a space and up to two digit groups get a wrong path string in `unencrypted_swap`/`SwapState::Unencrypted`; the Safe/Off/Unencrypted classification itself is unaffected.",
+          "affectedTargets": "Windows only (`src/os/windows/swap.rs`); parser also built on non-Windows for tests and fuzzing (`#[cfg(any(windows, test, fuzzing))]` in `src/swap.rs:166`)",
+          "evidence": "Snapshot `8ef52aa1d7fef64f19c374b7750620205991fa0c`. `src/os/windows/swap.rs:32-40` reads `text_list(\"ExistingPageFiles\")?` first (falling back to `PagingFiles` only when `ExistingPageFiles` is absent) and passes whichever string list it got to `crate::swap::page_files(&named)`. `src/swap.rs:162-165` documents the formats: `ExistingPageFiles` names each page file without sizes (`\\\\??\\\\C:\\\\pagefile.sys`), while `PagingFiles` appends sizes (`C:\\\\pagefile.sys 0 0`). Yet `page_files` (`src/swap.rs:167-189`, stripping loop at `175-185`) cuts up to two trailing space+digits groups from EVERY string regardless of source value. `unencrypted_swap()` publicly returns `Result<Vec<PathBuf>, SwapError>` (`docs/API.md:1358`) and feeds `SwapState::Unencrypted(areas)` (`docs/API.md:580`). `fuzz/fuzz_targets/page_files.rs:16-25` checks only the same shared stripping rule on arbitrary multi-strings without distinguishing which registry value is modeled, so its oracle encodes the same assumption and cannot flag this input class (CORE-28). Unit test `swap.rs:1698` (`E:\\\\x 12` -> `E:\\\\x`) likewise pins suffix stripping without identifying the registry value. Confirmed by source reading; runtime on Windows not run.",
+          "reproduction": "On Windows (or in a unit test calling `page_files` on an `ExistingPageFiles` REG_MULTI_SZ): set a custom pagefile path whose filename ends in a space followed by digits (for example `D:\\swap 2` or `C:\\page 10`) in `PagingFiles`, let Windows create and list it in `HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\ExistingPageFiles` (strings there have no size columns, e.g. `\\??\\D:\\swap 2`), and call `unencrypted_swap()`. Parser-level deterministic check: `page_files` on the UTF-16 units of `\\??\\D:\\swap 2\\0\\0` returns `[D:\\swap]` instead of `[D:\\swap 2]`.",
+          "expected": "Every string of `ExistingPageFiles` is a complete object path (with optional `\\??\\` prefix removed per `src/swap.rs:163`) with its filename intact; only `PagingFiles` entries carry size columns to strip.",
+          "observed": "`page_files` treats the trailing ` 2` of `\\??\\D:\\swap 2` as a size column and removes it, returning `D:\\swap` (or also cutting a second trailing numeric word if present).",
+          "impact": "When a non-default pagefile name ends in space+digits, `unencrypted_swap()` and `SwapState::Unencrypted` report a path that is not the pagefile path. Impact is limited to the reported list: `page_file_state` computes `Off`/`Safe`/`Unencrypted` from list emptiness and the encryption/unchanged checks, not from opening these paths (`swap.rs:1605-1627` tests and `src/os/windows/swap.rs:32-42`).",
+          "recommendedFix": "Separate the two formats in `page_files` (or add a `sizes_follow: bool` parameter passed by the caller): for `ExistingPageFiles` strip only the leading `\\??\\` prefix and keep the entire remaining string; for `PagingFiles` (the fallback at `src/os/windows/swap.rs:35`) strip the two trailing size fields. Pass the value kind from `src/os/windows/swap.rs:32-36` rather than guessing by suffix.",
+          "requiredVerification": "Unit tests covering `ExistingPageFiles` strings ending in ` 2`, ` 0 0`, spaces in directories (`D:\\my files 2\\pagefile.sys`) and `?:` paths, verifying names are preserved byte-for-byte after `\\??\\`; a separate test for `PagingFiles` verifying `C:\\pagefile.sys 0 0` still strips sizes. Update `fuzz/fuzz_targets/page_files.rs` (and `src/fuzzing.rs:218` wrapper) to fuzz the `ExistingPageFiles` mode against a literal/reference rule that preserves every non-prefix unit, plus a `PagingFiles` mode with the two-size model, and run the target under CI fuzz budget on the fix commit."
+        },
+        {
+          "id": "AUD-085-DOC001",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "TARGETS.md claims mappings fuzzes user-chosen paths of any bytes, but the target skips every input containing LF",
+          "severity": "low",
+          "status": "verified",
+          "releaseBlocking": false,
+          "releaseBlockingReason": "Low documentation/target-description mismatch; V2 treats a TARGETS.md mismatch as a DOC finding and Low findings do not block release unless a reason is given.",
+          "affectedTargets": "Fuzz target `mappings` (`fuzz/Cargo.toml`); description in `docs/audits/TARGETS.md` (all hosts running the fuzz workspace on x86_64 Linux).",
+          "evidence": "Snapshot `8ef52aa1d7fef64f19c374b7750620205991fa0c`. `docs/audits/TARGETS.md:79` describes `mappings` as 'Linux maps and smaps headers, and smaps whole as the census reads it, with user-chosen paths of any bytes', and the target doc comment `fuzz/fuzz_targets/mappings.rs:1-2` repeats 'a known shared mapping with a user-chosen path of any bytes'. In code `fuzz/fuzz_targets/mappings.rs:14` executes `if input.contains(&b'\\n') { return; }` before the only asserted block (`mappings.rs:16-25`, which checks geometry, `unwrap()` and exact lossy path round-trip). The earlier calls at `mappings.rs:8-12` (`black_box(mapping_header(input))`, `black_box(shared_mappings(input))`, `black_box(mapping_header(&stack))`) have no property assertions (panic-freedom only). Per `FULL_AUDIT_GUIDE_V2.md` section 17 (line 515), a mismatch between `TARGETS.md` and the sources/workflows is a DOC finding. Related earlier register items `AUD-063-BLD005` (adding `mappings` target) and `AUD-069-BLD001` (raw non-UTF8 bytes reaching shared reader) are different defects and do not cover the LF exclusion. Not verified by a fuzz run in this audit (0 targets executed before stop).",
+          "reproduction": "Read `docs/audits/TARGETS.md:79` and `fuzz/fuzz_targets/mappings.rs:8-25` at commit `8ef52aa`. Alternatively run `cargo +nightly-2026-12-19 fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu mappings -- -runs=0` with a seed file containing `b\"/path/with\\nnewline\"` and instrument or inspect: line 14 returns before lines 16-25 for every input containing LF.",
+          "expected": "Either `TARGETS.md` and the target doc state accurately that the constructed path check covers bytes excluding LF (and why LF is excluded, e.g. record-separator semantics), or the target checks path handling for LF-containing inputs too (for example through the kernel's octal path-escape convention).",
+          "observed": "`TARGETS.md` promises user-chosen paths of any bytes without naming the LF exclusion, while line 14 unconditionally returns on inputs containing LF and the property assertions run only on LF-free inputs.",
+          "impact": "Audit and fuzz-coverage accounting overstates what `mappings` checks on path bytes; readers relying on `TARGETS.md` believe LF-containing path names were asserted when they were not. This finding does not claim a production `shared_mappings` defect on newline-containing names — none was established here.",
+          "recommendedFix": "Narrow `docs/audits/TARGETS.md:79` and `fuzz/fuzz_targets/mappings.rs:1-2` to name the exact asserted domain ('constructed paths containing any bytes except LF', with a reason if LF cannot appear unescaped in one smaps record), and optionally add a separate explicit case for how LF bytes or kernel-escaped `\\012` sequences are treated so the boundary is intentional and asserted.",
+          "requiredVerification": "Re-run the documentation/target reconciliation check in `TARGETS.md` against `fuzz/fuzz_targets/mappings.rs`; confirm every byte class named in `TARGETS.md` reaches the assertion block by a unit test invoking `fuzzing` helper logic with LF-containing inputs (asserting the intended behavior or intended skip)."
+        },
+        {
+          "id": "AUD-085-DOC002",
+          "category": "DOC",
+          "kind": "finding",
+          "title": "TARGETS.md says CI puts device-mapper's error target in a taken-out drive's place, but ci.yml uses wipe_table",
+          "severity": "low",
+          "status": "not-reproduced",
+          "releaseBlocking": false,
+          "releaseBlockingReason": "Low TARGETS.md/CI description mismatch; volume-removal tests themselves passed on CI on this commit.",
+          "affectedTargets": "CI job `checks` on `ubuntu-24.04` (`.github/workflows/ci.yml`) and `docs/audits/TARGETS.md` description of `drive_taken_out`.",
+          "evidence": "Snapshot `8ef52aa1d7fef64f19c374b7750620205991fa0c`. `docs/audits/TARGETS.md:44` states: 'CI runs it on FAT32 on Linux, with the device-mapper's `error` target in the drive's place, once with the volume still in the system's memory and once without'. In `.github/workflows/ci.yml:181` the `goes` script instead runs `sudo dmsetup wipe_table drive` (and `ci.yml:196` creates the linear table `0 $((64 * 2048)) linear $device 0`); no command loads the `error` target. An empty wiped table and the `error` target both fail I/O so `drive_taken_out` can pass, and CI run `51842304652` job `checks` (`160275653454`) on exact commit `8ef52aa1d7fef64f19c374b7750620205991fa0c` indeed passed `Take a FAT32 volume away during saves` (`2` libtest blocks, `2` passed, `0` failed, `0` ignored). V2 section 17 (`FULL_AUDIT_GUIDE_V2.md:515`) classifies a `TARGETS.md` mismatch with workflows as a DOC finding.",
+          "reproduction": "Compare `docs/audits/TARGETS.md:44` with `.github/workflows/ci.yml:177-209` (line 181 `sudo dmsetup wipe_table drive`) at commit `8ef52aa`, or read `dmsetup table drive` in the CI step while the drive is taken out (an empty table, not `0 131072 error`).",
+          "expected": "`TARGETS.md` names what CI actually executes to make the drive fail (wiping the device-mapper table so its mapping is empty), or CI loads the `error` target if that specific target is intended.",
+          "observed": "`TARGETS.md` names the `error` target while CI wipes the table, leaving no target table on `/dev/mapper/drive`.",
+          "impact": "Mechanism description in audit notes is inaccurate for future auditors reproducing or reasoning about the device-removal semantics (empty-table device behavior vs `error` target bio error handling). Functional tests passed on CI, so impact is documentation accuracy.",
+          "recommendedFix": "Edit `docs/audits/TARGETS.md:44` to say CI wipes the device-mapper table with `dmsetup wipe_table` (leaving an empty table that refuses I/O) once with cached pages kept and once after dropping caches, or change `ci.yml` `goes` to `dmsetup load drive --table '0 <sectors> error'` + `dmsetup resume drive` if `error` target semantics were intended — keeping `TARGETS.md` and `ci.yml` identical.",
+          "requiredVerification": "Diff the text of `TARGETS.md` `drive_taken_out` paragraph against `ci.yml` `goes` script, and confirm a CI `checks` run on the changed commit still passes both `Take a FAT32 volume away during saves` iterations with `2 passed, 0 ignored` each."
+        }
+      ],
+      "observations": [],
+      "informationalObservations": [
+        "Unconfirmed candidate (hypothesis, NOT a finding — no runtime probe run): `names_are_numbered` second-name cleanup identity. In `src/os/files/place.rs:814-841`, when `link_new` for trial second name `second` fails with a non-`AlreadyExists` error and `identity_at(dir, second)` also fails (`Unseen` look), `keep_second` at `place.rs:836` is called with `staged.identity.and(identity.ok())` = `None`, even when `staged.identity` is `Some` on a volume that keeps file identities. Later `Left::unstage` (`place.rs:1064-1069`) -> `unstage` (`src/os/files/removal.rs:288-307`) -> `still` (`removal.rs:86`) treats `identity: None` as wildcard and `remove_at` unlinks by name. Unit test `src/files/options.rs` `a_second_name_that_stays_is_told_and_removed_later` skips the replacement-preservation check (`records[0].remove()` must be false after swapping in `theirs`) specifically for `link_unanswered == Some(Unanswered::Unseen)`. Mitigating facts that keep this a bounded hypothesis rather than a confirmed finding: `second` lives in `staged.holder`, which on non-open volumes is a `0o700` private folder (or `0o700` `0o700`-checked destination folder for `stage_beside`, `place.rs:465-474`), so other UIDs cannot place a replacement file there; same-UID processes or the FUSE/network server itself could. Open-volume name-only removal is explicitly documented at `docs/API.md:1133`, and `docs/API.md:1129` says 'nothing that holds data of anyone else's is removed' before describing this second name. Next probe if resumed: add a scratch-only unit test through public `SaveOptions` + `remove_left()` with `MOUNT` mock (`swapped`/`link_unanswered=Unseen`/`trial_stays`) replacing `second` with another inode and observe whether `remove_left()` deletes it; candidate minimal fix is retrying `identity_at` or refusing removal when identity is unknown on non-open volumes (falling back to `staged.identity` only where shared-inode links apply).",
+        "Bounded design point re-checked (`after_trial` in `src/files/options.rs:168-188`): on `Taken`, `may_be_named` is true and `after_trial` calls `remove_empty(&path)`, which unlinks `path` if it is an empty file (`src/files.rs:519-527`). `path` is `folder.join(staged_name())` (random 64-bit `.staging-` name) and `remove_empty` refuses non-empty files (`found.len() == 0` guard). Only an empty file another process placed at our fresh random name between `free_name` and link would be removed; `may_be_named` doc explicitly cites false `Taken` on network filesystems that made a name and lost the answer. Not filed as a finding (narrow race, non-empty data protected by `len()==0`, documented network-FS rationale); coordinator notes threat-model sensitivity if an adversary can predict `staged_name()` (uses per-call `RandomState::new()`, not predictable from PID alone).",
+        "Rejected hypothesis verified clean against locked dependency source: wasm `heap::Typed` `Drop` (`src/protect/vec.rs:263-286`) truncates all elements and then calls `self.values.zeroize()`. It looked like an empty-Vec no-op, but locked `zeroize` 1.9.2 `impl Zeroize for Vec<Z>` (`zeroize/src/lib.rs:505-517`) calls `self.spare_capacity_mut().zeroize()` first, which at `len == 0` spans the entire allocation, then zeroes elements and clears. `from_vec` (`vec.rs:82-89`) likewise uses `Zeroizing<Vec>` after `Typed::append` set source len to 0, wiping whole spare capacity (`os/typed.rs:76-91` moves via `copy_nonoverlapping`). No residue defect there.",
+        "Rejected/verified clean items from coordinator reading: `Reading::cleared_stack`/`stack_margin`/`dropped` (`src/input.rs:90-127`) use `bytes > LEAST` else `LEAST`, which sets exactly `LEAST` at `bytes == LEAST` (no sticky previous value — not an off-by-one). `Nfkd` (`src/nfkd.rs:67-143`) keeps no heap secret buffer (`spare` is a `Secret` wiped on drop), `order` counting array `at[256]` indexes `canonical_combining_class` (max 240 < 256), counting/writing `last`/`unordered` state machines match `reorders` so `expect` cannot fail, and runs inside `with_cleared_stack`. `Sequence::step` (`src/input.rs:437-478`) control-key arm intentionally breaks sequences and passes control key per `ControlKeys`. `Left::remove` `Ok(false)` not retried by `remove_listed` matches `docs/API.md:1133` ('by no later one') and `files.rs:484-488`.",
+        "CI evidence on exact commit `8ef52aa` (GitHub Actions run 51842304652): all 12 jobs `completed`/`success`, every job's `head_sha` equals the audited commit. Counts in Target matrix and Checks come from ANSI-cleaned logs grouped by CI step (custom lines counted outside libtest `running`/`test result` blocks); nested child-process lines and focused reruns are NOT summed into a unique test total. Zero `FAILED` lines and zero non-`ok` libtest result blocks appear across all 12 job logs.",
+        "CI checks that left something out or partially unverified are reported from their `not checked here` / `... ok, but not checked here:` lines (TARGETS.md requires listing them): Linux `checks` reported unavailable AVX-512 registers, logind sleep inhibitor absent (`logind gave no inhibitor of sleep... outside a login session`), 1 partial custom check in `Run the tests`, and `Run the worker tests with Yama's ptrace_scope at 0` had 1 partial-ok custom line (exit 0). Linux ARM64 had 1 partial custom check in `Run the tests` (`the second PID namespace was refused; nested lock ownership was not exercised`) and logind inhibitor absent on `--nocapture` KeepAwake run. macOS ARM64/Intel and iOS simulator reported SVE or AVX-512 register groups absent; iOS simulator also reported `a socket opened as a file: path must be shorter than SUN_LEN` (expected simulator path constraint). Android API 34 and 35 each reported 5 distinct permission/path omissions (`a pipe opened as a file: Permission denied`, `a file open in its private folder: Permission denied`, etc. — exact strings retained in `ci-step-summary.json` in local evidence). Windows MSVC (`0x105` worker shadow-stack policy `reported Confirmed`), Windows ARM64 (`0x1` pointer-auth policy `reported Confirmed`) and Windows GNU (parent `0x100`, worker `0x105` `reported Confirmed`) printed their CET/PAC policy lines. Open-volume runs on CI: Linux FAT32 `umask=0022`, FAT32 `umask=0077` and ntfs-3g NTFS = 3 libtest blocks totaling 21 passed (`7` per run, `0` ignored); `drive_taken_out` FAT32 = 2 libtest blocks (`1` passed each, `forget=no` and `forget=yes`); macOS FAT32+ExFAT = 4 blocks totaling 16 passed (7 `open_volume` + 1 `drive_taken_out` per filesystem); Windows FAT32+ExFAT = 4 blocks per job with exact `passed/failed/ignored` counts `1/0/0, 5/0/0, 1/0/0, 5/0/0` (`open_volume` 5 and `drive_taken_out` 1 per filesystem, 0 ignored). exFAT on Linux is not run by any CI job (`TARGETS.md:44`).",
+        "Two prior findings remain status `fixed` without native real-mount verification in the version register at this commit and are carried (not renumbered or reissued) in JSON `register` and `remediation`: `AUD-082-FUN001` (macOS SMB share whose server offers no full flush) and `AUD-082-FUN009` (sshfs mount numbering each name separately), fix `9b24d62...` folded in this history as `c1532b6`. Mock/unit coverage (`no_full_flush`, `own_numbers`, `link_unanswered`) and CI tests pass on `8ef52aa`, but a real Mac SMB server without full flush and a real sshfs mount have not verified them.",
+        "Harness mistakes and execution adjustments kept visible (not counted as product defects or passes): (1) initial `notices` command exited 1 due to a bash quoting mistake in my inline `bash -c` script (`Invalid environment variable name...`), receipt `notices` exit 1 preserved in evidence; `notices` check was then implemented exactly in stdlib Python `notices_check.py` and passed as `notices-verify` (exit 0), and committed `static.sh` now calls `notices_check.py`. (2) `lints-beyond-x86_64-unknown-linux-gnu` (non-enforced informational lints) was in flight when the run was stopped: it has a `.log` without `.command.json` and no exit code and is not counted as passed. (3) During early static runs thermal pauses were active per CORE-53 (`fmt` 11s, `fmt-fuzz` 81.8s with 0 recorded thermal pauses in receipt, `dprint-0.67.1` 25.7s). At 20:47 UTC thermal pauses were disabled for subsequent KIMI-AUD-085 jobs (`run-capped --no-guard`, no SIGSTOP pauses, no temperature admission gate), retaining memory ceilings, timeouts and temperature sampling; only later static commands (`clippy-fuzz` etc.) ran under `--no-guard` before the run was stopped. Thermal pause history per command is in each `.command.json` (`thermalPauses`, `peakTempC`, `previousAttempts`). (4) The first background launch attempt exited 127 immediately because of an unused placeholder `exec bash docs_placeholder` in the wrapper command before `run-v2.sh` started; it executed zero audit commands and the clean `run-v2.sh` was launched immediately after. (5) Three read-only sub-reviewers (`kimi-code/k3.2-flash`, effort `max`) ran ~13 minutes and were stopped without final reports; only partial leads from their working logs were used as hints, and only candidates independently verified by the coordinator against `8ef52aa` source are in `findings`.",
+        "Concurrent repository movement after snapshot baseline (not part of reviewed commit): during report generation at about 20:58-20:59 UTC an external session committed follow-up fixup/record commits on local branch `main` on top of `8ef52aa` (`82cf16a`, `0d7c60c`, `fb94dfe` and `887c489`, moving local `HEAD` from `8ef52aa` to `887c4898a76abb503559f07957fd838b2d9364ad` while `origin/main` remained `8ef52aa`). That external commit also recorded concurrent audits `AUD-084` (documentation review, verdict `NOT RECORDED`, no findings filed) and `AUD-086` (9 findings on `8ef52aa`, all recorded `fixed` with verification under way) and included the `KIMI-AUD-085` index row in `docs/audits/README.md`; KIMI created no commit, tag, rebase or stage operation. Later commits are outside the reviewed snapshot `8ef52aa` and no finding of this report was marked `fixed` or `verified` because of them. Cross-check against the 9 `AUD-086` finding titles/evidence: none shares a root cause with the 5 `AUD-085` findings (nearest neighbours are `AUD-086-BLD001` on the independent editor fuzz model and rxvt `$` and `AUD-086-DOC004` on Ctrl+Break wait doc wording in `input/whole.rs` — distinct from `Sequence::step` production filtering or `console_unit` last-error handling). `887c489` also touches `docs/audits/TARGETS.md` and `fuzz/fuzz_targets/mappings.rs` (related to `AUD-085-DOC001`), unverified by this stopped audit.",
+        "Formatting binary version difference outside repository CI: workspace `AGENTS.md` names dprint 0.63.0 while `.github/workflows/ci.yml` pins `DPRINT: 0.67.1` with SHA-256. Both binaries were run on the exact snapshot (`dprint-0.67.1` and `dprint-0.63.0` receipts, both exit 0) because `dprint.json` pins plugin versions and hashes. Recorded as a workspace tooling-version note, not a repository finding."
+      ],
+      "remediation": [
+        {
+          "id": "AUD-082-FUN001",
+          "status": "fixed",
+          "fixCommit": "9b24d62c5d8afd3f7916742a600cada54e43e497 (folded into history as `c1532b6` in `8ef52aa1d7fef64f19c374b7750620205991fa0c` tree)",
+          "verificationCommit": null,
+          "evidence": "Carried unchanged from `docs/audits/json/0.5.0.json` register (`AUD-082`, status `fixed`). Fix code and mock tests present in `8ef52aa1d7fef64f19c374b7750620205991fa0c` and green in CI run 51842304652; still needs native real-mount run (macOS SMB without full flush for FUN001; sshfs for FUN009) on or after its fix revision to reach `verified`."
+        },
+        {
+          "id": "AUD-082-FUN009",
+          "status": "fixed",
+          "fixCommit": "9b24d62c5d8afd3f7916742a600cada54e43e497 (folded into history as `c1532b6` in `8ef52aa1d7fef64f19c374b7750620205991fa0c` tree)",
+          "verificationCommit": null,
+          "evidence": "Carried unchanged from `docs/audits/json/0.5.0.json` register (`AUD-082`, status `fixed`). Fix code and mock tests present in `8ef52aa1d7fef64f19c374b7750620205991fa0c` and green in CI run 51842304652; still needs native real-mount run (macOS SMB without full flush for FUN001; sshfs for FUN009) on or after its fix revision to reach `verified`."
+        },
+        {
+          "id": "AUD-085-API001",
+          "status": "fixed",
+          "fixCommit": "4d5ca217f91f0694e5b3c67f237cf188b7125cf5",
+          "verificationCommit": null,
+          "evidence": "`plain_path` refuses a path whose last name ends with a dot or a space, and `WritableFolder::create` and `rename_new` ask it too: `InvalidInput`, before anything is made. `rename_new` was not in the finding and had the same gap. A file's path that ends as a folder's, as `backup\\.`, led to the same shortened name and is refused too. `a_name_windows_would_shorten_is_refused` tries the four calls with each name, beside a taken shortened one too; `a_file_is_never_put_at_a_folders_path` tries the paths that end as a folder's. Under Wine both failed before the fix and pass after it."
+        },
+        {
+          "id": "AUD-085-FUN001",
+          "status": "fixed",
+          "fixCommit": "0b8bd3ec1dd3f47397977800c11cee1f92026bef",
+          "verificationCommit": null,
+          "evidence": "`console_unit` clears the thread's last error before ReadConsoleW, so that only an error of this call counts as an interruption. `a_read_that_gives_nothing_is_interrupted_only_by_its_own_error` leaves ERROR_OPERATION_ABORTED behind before a read that gives nothing; under Wine it failed before the fix with `Interrupted` and passes after it."
+        },
+        {
+          "id": "AUD-085-FUN002",
+          "status": "verified",
+          "fixCommit": "39c8ff23a55a9532dd67f8e0ac5b9e7e592710b4",
+          "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
+          "evidence": "`page_files` takes sizes off only for `PagingFiles`, which gives them; the names of `ExistingPageFiles` stay whole but for the prefix of object names. `a_page_file_in_use_keeps_its_whole_name` failed before the fix; `page_files_in_use_come_before_those_configured` holds which value is read with sizes; the fuzz target `page_files` compares both kinds, 285,289 runs in 28 seconds without a difference."
+        },
+        {
+          "id": "AUD-085-DOC001",
+          "status": "verified",
+          "fixCommit": "fb94dfe71cfb3e0c33f5fc5a94c4491cdacb7e72",
+          "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
+          "evidence": "docs/audits/TARGETS.md and the head of the fuzz target name the inputs with a line feed as left out. The review [AUD-084](#aud-084) had corrected the same two texts. Read against fuzz/fuzz_targets/mappings.rs."
+        },
+        {
+          "id": "AUD-085-DOC002",
+          "status": "not-reproduced",
+          "fixCommit": null,
+          "verificationCommit": null,
+          "evidence": "`dmsetup wipe_table` leaves no empty table: it loads the `error` target over the whole device and resumes it, so the text and the workflow agree. The text now names the command too. `_error_device` in libdm/dm-tools/dmsetup.c of LVM2, which the command's table names for `wipe_table`, adds the target `error`."
+        }
+      ],
+      "limitations": [
+        "Audit was stopped early before its release/completion criteria were met; verdict is `STOPPED` (`AUDIT_STANDARD.md`). It is NOT a PASS, INCOMPLETE release acceptance, or security certification, and proves no absence of vulnerabilities.",
+        "Local host `cargo test` (debug, release, `--all-features`), focused `nfkd` and `fault-injection` doc runs, prlimit lock-limit matrix, `keep` limits, userns/`named-*` runs, non-UTF-8 executable path runs and local `abort_on_panic` binary build/run did NOT execute locally (0 local test suites started). Native CI `Run the tests` and focused CI steps on exact commit `8ef52aa` are credited separately in Target matrix, never attributed to local execution.",
+        "Fuzzing executed **0 of 15 targets** (0 seconds of fuzz campaigns in this audit), despite the ordinary-audit 30 s per-target budget and the user's cap of at most 30 s. Local corpus minimization (`cmin`) also ran 0 times. `cargo fuzz` build never started. No fuzz run on commit `8ef52aa` exists in GitHub Actions either (`fuzz.yml` latest run is tag `v0.5.0` on commit `af9e0ff` for 30 minutes per target, conclusion `success` — a different snapshot, recorded as provenance only and never credited to `8ef52aa`; `release.yml` latest runs are also on tag `v0.5.0` `af9e0ff`).",
+        "Miri ran 0 times on host, i686 or s390x; AddressSanitizer host suite ran 0 times; ThreadSanitizer and `cargo careful` were not run. `cargo deny` and `cargo audit` ran 0 times on root/fuzz/wasm lockfiles; `cargo semver-checks` and `cargo package` (and archive reproducibility byte comparison) were not run.",
+        "Selected V3 deep checks (`SEC-011/012` machine code/MIR/IR, `SEC-013` timing and Memcheck, `API-006` release panics and panic-abort tests, `API-007` stack sizes, `API-008` GlobalAlloc failure, `ARC-005` bounded mutation, `ARC-006` units table, `FUN-008` official Unicode 18 NFKD vector replay, `BLD-010` tool-based lockfile agreement/semver) were prepared for scope but executed 0 times (`not-run`). Fuzz corpus coverage measurement (`CHECK-BLD-008`) is intentionally excluded by V2 (`FULL_AUDIT_GUIDE_V2.md:608`) and `audits.instructions.md:25` outside a V3 major-release audit.",
+        "Three parallel read-only sub-reviews were stopped after ~13 minutes without final reports. Unreviewed or partly reviewed areas remain substantial: complete worker IPC holder/DACL lifecycle on Windows and Unix, full seccomp BPF table/branch proof by coordinator, complete Landlock/isolation-step window walk, full terminal escape/screen/abort handler proof across macOS/Windows/Linux, full `/proc/swaps`/cgroup/smaps parsing review, and full CORE-* rule-by-rule manual review across all files. Native CI green on exact commit mitigates build/test gate risk only, not unreviewed logic.",
+        "Two earlier findings (`AUD-082-FUN001`, `AUD-082-FUN009`) remain `fixed` without real macOS SMB / sshfs mount verification, and `TARGETS.md` permanent gaps (ARM64 Android and iOS device runs without runners, real Windows sign-out/shutdown, real screen capture of excluded window, macOS ACL/non-UTF8 name probe gaps listed in `TARGETS.md:85`, exFAT on Linux run by no job, Intel macOS runner availability) still stand.",
+        "`audit-report-rust.schema.json` cannot validate a truthful `STOPPED` round (its `verdict` enum is `PASS`/`INCOMPLETE`/`FAIL` and its conditional rules tie missing required matrix results and open release-blocking findings to `FAIL`/`INCOMPLETE`). This record therefore validates against `audit-version.schema.json` (version envelope) and `audit-report.schema.json` (shared round envelope), and records the exact Rust-profile validation errors unedited in `report-validation.json` rather than relabeling the stopped audit as `FAIL`/`PASS` to please an enum."
+      ],
+      "procedureHashes": {
+        "FULL_AUDIT_GUIDE_V2.md": "5b91daaecf1ff57904fa4660b7a92a0284ee582e638f6e54f815ebd3f8bf876c",
+        "AUDIT_STANDARD.md": "0606a61d09f4470cf7d0b1f013ce9d201c40023e3e744aa77f5a59a2fc9aef62",
+        "AUDIT_TEMPLATE.md": "138f95882e06a90355186a5e96b737d66f6639030232ce0df16cf9e3620d3fe0",
+        "audit-report.schema.json": "49360df3a7e8e39657e10270f76f47bee5a1801f8e76941536415f35c0376fe5",
+        "audit-version.schema.json": "da21b88a7fba5e9fb51343eda61b2c33c42a123166d4a72f857f07cfe5212290",
+        "audit-report-rust.schema.json": "9a3c9114d1d4a2aa0eedb874b73186e583de898d712dcdb009b328287f7c3600",
+        "TARGETS.md": "7cd45d63fb68e7297f4f189374274b7a6711cc6c496894f3a977fb967d68b21c",
+        "AGENTS.md": "bfaa5e8ac76021d72906a599cca44d99ddf1e3d8bc267eac1ec56fe64b8f3a56",
+        "code-core.instructions.md": "f8bbac7611bc715ee5c1611b8c150c99c767b03f756f305404d527a9f622078d",
+        "code-rust.instructions.md": "11668e760d02353bf4b31211cdaefc210e0954602826f67a23dba3514d23fe74",
+        "code-tooling.instructions.md": "abefa3feb6f521165fe7d50935824724a6edb08696937788cac59389e7b1fc41",
+        "docs.instructions.md": "ade56c01ff91beaf129e7a1ae3433d317f7c78fc806718d1fcefe4861efa1f27",
+        "ci.instructions.md": "c7d6a12c1a43ff2d884c0bbf9db6eb71fe1a53a950ec654e8cb4e9f937bc858b",
+        "audits.instructions.md": "e071de9ae875f5e800e2d77ad5faeeb23856158c1c38b0f9e1eee543a97bb8c3",
+        "workspace/AGENTS.md": "1e8458a45992732fecdb838466517a4880c75b65a1b11e8abb4404fccf16e0fc",
+        "wallet-full-audit/SKILL.md": "9675f23836fe282cc5f4ed3f6438befcc52624ec6a5e67b6bfbd361e6a31cb7e",
+        "FULL_AUDIT_GUIDE_V3.md": "e55bec564572c5b754ee628e345ebdafc321c422fcafd465ba54b91a84412862"
+      },
+      "grants": [
+        {
+          "grant": "seccomp filter (`Options` isolation)",
+          "location": "`src/os/linux/seccomp.rs`, `src/os/linux.rs`",
+          "purpose": "Restrict syscalls/network/io_uring/exec/ptrace or signal scope after worker/program isolation as options request.",
+          "admits": "Filter admits its allowlist plus anything reachable through allowed syscalls (e.g. ioctls on kept descriptors, `fork`/`clone` where allowed); BPF arch check and x32 bit handling were read in part but full line-by-line table review did not finish before stop.",
+          "narrowestForm": "Keep only the syscall numbers and argument checks each selected protection requires, per target table (x86-64/AArch64 only).",
+          "whyNoNarrower": "Landlock/multithread syscalls and per-process CPU/memory management cannot all be blocked without breaking documented worker/input operations; where no narrower rule serves, TECHNICAL.md/API.md must say what stays allowed.",
+          "order": "Partial review: syscall numbers cross-checked by reviewer notes (not coordinator-reverified end-to-end); window analysis incomplete -> STOPPED.",
+          "findingId": null
+        },
+        {
+          "grant": "Landlock ruleset layer (best-effort ABI)",
+          "location": "`src/os/linux/landlock_layer.rs`, `landlock = 0.4.8` usage",
+          "purpose": "Restrict filesystem writes (and scoped rights by ABI) to granted folders and deny file changes elsewhere.",
+          "admits": "Best-effort ABI drops rights an older kernel lacks; allowed folder grants permit create/write/rename/unlink inside each granted folder; open descriptors already held stay usable where kernel does not restrict them.",
+          "narrowestForm": "Handle only rights supported by the running ABI that the contract requires (`landlock` ABI mask read from `landlock` 0.4.8); document best-effort status via `folder_writes` outcome.",
+          "whyNoNarrower": "An older kernel cannot enforce rights introduced in a newer ABI; reporting `Refused`/`Outcome` instead of assuming is required and implemented through `Protection` outcomes.",
+          "order": "Window not fully walked in this stopped audit; outcome reporting read at `src/os/linux.rs:1316` evidence strings.",
+          "findingId": null
+        },
+        {
+          "grant": "`Options::signals_to_self_only` pid filter rule",
+          "location": "`src/protect/options.rs:77-85` doc, `src/os/linux/seccomp.rs`",
+          "purpose": "Limit signal syscalls to the process's own PID and block fcntl owner commands / O_ASYNC signal I/O.",
+          "admits": "After `fork` a child inherits the rule naming its parent's PID and reports the protection missing until it isolates again with the option (documented in `src/protect/options.rs:78-81`); inherited rule then blocks child signals except matching PIDs.",
+          "narrowestForm": "PID-argument BPF comparison bound to `getpid` at filter build; reinstall per child on self-isolation (as documented).",
+          "whyNoNarrower": "BPF cannot retarget a compiled immediate PID after fork; self-isolation in child is the documented mechanism.",
+          "order": "Order documented at `src/protect/options.rs:77-85` (re-isolation required after fork); tests read in `tests/worker.rs` diff, not run locally.",
+          "findingId": null
+        },
+        {
+          "grant": "`Isolation::enter_for_window` keeps dumpable flag on Linux",
+          "location": "`src/os/linux.rs:352-363` (`enter_for_window`), `prepare_secret_pages()`",
+          "purpose": "Isolate a process with a window (desktop portal dialogs, no full network break) and prepare secret memory before toolkit threads start.",
+          "admits": "Keeping `PR_SET_DUMPABLE` unchanged lets same-user processes (subject to Yama) attach/read `/proc/PID/mem` of a window-isolated process; portal file dialogs need dumpable process (`linux.rs` comment lines 360-363).",
+          "narrowestForm": "Clearing dumpable would refuse xdg-desktop-portal's process check; alternative is keeping dumpable only for window mode and reporting `NoMemoryReading` absent (which `enter_for_window` reports as `Refused`/not confirmed per `docs/TECHNICAL.md`).",
+          "whyNoNarrower": "Portal requires non-zero dumpable; docs name that window grant per `docs/TECHNICAL.md`. Secret pages stay non-dumpable for children (`is_out_of_children`) per mode tests on CI.",
+          "order": "Order: `prepare_secret_pages()` now runs before `forbid_core_dumps` and toolkit threads (`linux.rs:355-358`) — closes first-secret thread-order gap; dumpable retained by design.",
+          "findingId": null
+        },
+        {
+          "grant": "Core dump limit `RLIMIT_CORE = 0` and dumpable clearing in full isolation",
+          "location": "`src/protect.rs`, `src/os/linux.rs` `record_dumps_and_reading`, `src/os/unix`",
+          "purpose": "Keep core dumps off and block same-user memory reads via `/proc/PID/mem`/ptrace where isolation grants it.",
+          "admits": "Where kernel/caller refuses dumpable clear or limit, outcome reports `Refused`; partial window before `enter` runs in the pre-isolation process by design (caller asked to isolate at a chosen point).",
+          "narrowestForm": "`setrlimit(RLIMIT_CORE, 0)` and `prctl(PR_SET_DUMPABLE, 0)` (plus read-back) — narrowest OS primitives.",
+          "whyNoNarrower": "Kernel enforces both globally per process; no narrower syscall exists.",
+          "order": "Before secret reads in worker start (CI worker tests on all native platforms green); local run not executed.",
+          "findingId": null
+        },
+        {
+          "grant": "Page locking `mlock`/`mlockall`/`VirtualLock` and `MADV_DONTNEED`/working-set calls",
+          "location": "`src/os.rs` (`Pages`), `src/os/linux.rs`, `src/os/unix.rs`, `src/os/windows.rs`, `src/memory.rs`",
+          "purpose": "Keep secret pages out of swap (`locked`) and report `UnlockedCounts` honestly.",
+          "admits": "Locks are best effort subject to `RLIMIT_MEMLOCK`/working-set limits; `kept` cache reuses pages and lock-retry depends on quota (`kept.rs` tests exercised under prlimit in past audits; not re-run here); on Windows locking pages requires keeping them accessible (`TARGETS.md:37`).",
+          "narrowestForm": "Per-page `mlock` on secret pages plus `kept` reuse bounded by `MOST` (`src/os/kept.rs`); lock-all only by explicit option.",
+          "whyNoNarrower": "OS page granularity and kernel working-set accounting prevent finer physical control.",
+          "order": "`kept` cache holds pages between allocations; `Drop` wipes used pages (`src/os/typed.rs:170` `wipe_any` read and confirmed).",
+          "findingId": null
+        },
+        {
+          "grant": "Guard pages around secret allocations (`PROT_NONE` / `PAGE_NOACCESS`)",
+          "location": "`src/os.rs` (`Pages`, `unsafe impl Send/Sync` at `os.rs:536,544,775`), `src/os/unix.rs`, `src/os/windows.rs`",
+          "purpose": "Detect linear buffer overflows/underflows by unmapping access around secret pages.",
+          "admits": "Adjacent guard pages trap stray pointers from other heap mappings on the same page only within mapping; `Send`/`Sync` of `Pages` means cross-thread pointer to mapping can fault another thread if buffer moved (`unsafe impl Send`/`Sync` read — fields are raw address+layout owned by `Pages`, standard RAII semantics).",
+          "narrowestForm": "Two guard pages per mapping (lowest/highest), standard guard-page design.",
+          "whyNoNarrower": "Hardware page protection is page-granular; byte-granular guards impossible without compiler sanitizer.",
+          "order": "Guard mapping before data pages; unmap whole mapping on drop; `move_between_guards` fix for `AUD-082-SEC001` present in `src/os/unix.rs` (CI green, local Miri not run).",
+          "findingId": null
+        },
+        {
+          "grant": "`ZeroingAllocator` public `GlobalAlloc` wrapper",
+          "location": "`src/os/allocator.rs`, re-export `src/lib.rs:58`",
+          "purpose": "Wipe heap blocks on deallocation/reallocation for callers that install it as their allocator.",
+          "admits": "Only wipes on normal `dealloc`/`realloc` through this allocator; does not wipe before OOM abort (`handle_alloc_error` skips Drop/dealloc of caller's old buffers) or process abort — documented in crate contracts.",
+          "narrowestForm": "`GlobalAlloc` trait methods `alloc`/`dealloc`/`realloc` only; no extra grants.",
+          "whyNoNarrower": "`GlobalAlloc` exposes no alloc-failure cleanup hook beyond std's abort.",
+          "order": "`AUD-082` asm review verified volatile wipe+barrier; local `asm` read not re-run (planned V2/V3 machine-code checks not executed).",
+          "findingId": null
+        },
+        {
+          "grant": "Inherited descriptors and `OpenChannels` inventory / `close_inherited`",
+          "location": "`src/channels.rs:75-100, 190-245`, `src/os.rs:333` (`own_descriptor_table`), `docs/API.md:513`",
+          "purpose": "Close inherited descriptors in child (`unsafe fn close_inherited`) and let caller verify only expected descriptors remain open.",
+          "admits": "Inventory compares descriptor numbers only (`docs/API.md:513`): an entry named in `expected` passes whatever object it is; a thread with its own fd table (`CLONE_FILES` off) is invisible unless process-wide isolation; a Unix socket peer can send new descriptors via `SCM_RIGHTS` after check — explicitly documented at `docs/API.md:513`. `InheritedError::Unreadable` leaves descriptors open when pre-close listing failed (`channels.rs:192-196`).",
+          "narrowestForm": "Close all fd numbers above `expected` up to table limit via `/proc/self/fd` or `close_range`; report unreadable entries without closing on failed pre-listing (`channels.rs` doc at `a34da96..8ef52aa`).",
+          "whyNoNarrower": "Kernel fd tables are per-thread without `CLONE_FILES`; numeric identity is the only portable fd comparison without `kcmp`.",
+          "order": "`close_inherited` in `src/channels.rs` (`unsafe` at 233/238 inside allowed exception); `own_descriptor_table` `unshare(CLONE_FILES)` at `src/os.rs:333` — CI `limits_come_only_from_the_process_own_folder` evidence run in CI passed with partial `not checked here` on ARM64 nested namespace (listed in observations).",
+          "findingId": null
+        },
+        {
+          "grant": "Save staging private folders, `0o700`/`0o600` modes, staging hard links and retry lists",
+          "location": "`src/files.rs`, `src/files/options.rs`, `src/os/files/place.rs`, `src/os/files/removal.rs`",
+          "purpose": "Stage saves privately and replace target names without clobbering pre-existing entries (`O_EXCL`, `RENAME_NOREPLACE`, hard link checks).",
+          "admits": "On open volumes (`allow_open_volume`) name alone tells staged entries so whatever lies at that name goes (`docs/API.md:1133`); `remove_left` records `Left` paths; `Replaced` doc promises 'Nothing that holds data of anyone else's is removed' (`files.rs:69`). `names_are_numbered` second-name `keep_second` can store `identity: None` after failed look (`place.rs:832-836`) — unconfirmed residual risk noted in observations, NOT a confirmed finding here.",
+          "narrowestForm": "`openat` relative to held directory fds, `O_NOFOLLOW`, `0o700` folders, identity `(dev, ino)` checks where volume keeps them (`removal.rs:86`).",
+          "whyNoNarrower": "Name-based unlink is unavoidable on filesystems without reliable file identifiers/open handle unlink; Unix cannot unlink by fd alone.",
+          "order": "Order: stage -> write+flush (`written_out` includes SMB fallback) -> look for stop signal -> link/rename -> `checked` look -> `finish` unstage/rmdir; `Left` recorded BEFORE writing (`files.rs:655`) — windows on lossy network FS explicitly documented at `docs/API.md:1129`.",
+          "findingId": null
+        },
+        {
+          "grant": "`Windows` named pipe, nonce and process/thread DACLs + AppContainer/low integrity worker",
+          "location": "`src/os/windows/worker.rs`, `src/os/windows/census.rs`, `src/channels.rs` (Windows), `src/os/windows/place.rs`",
+          "purpose": "Bind worker pipe to its nonce and restrict handles via access lists/low integrity/AppContainer so non-owner processes cannot open or inject into worker.",
+          "admits": "Access lists opened at creation restrict holders; inherited handles before narrowing or handles duplicated by a process holding `PROCESS_DUP_HANDLE` depend on access list order — partial read of worker Windows module before stop; `ci.yml:261` grants `ALL RESTRICTED APPLICATION PACKAGES` (`S-1-15-2-2`) RX on `target/` so AppContainer workers can execute test binaries.",
+          "narrowestForm": "Pipe ACL limited to owner + worker SID and `FILE_FLAG_FIRST_PIPE_INSTANCE` where used; process/thread DACLs limited to required access masks.",
+          "whyNoNarrower": "AppContainer worker needs execute/read on its binary and pipe/connect right on its channel; granting `S-1-15-2-2` RX on whole `target/` is CI build-output specific (binaries contain no secrets, public code).",
+          "order": "Partial: worker DACL and pipe handshake order not completely walked before stop (CI Windows MSVC/ARM64/GNU all green on exact commit, including AppContainer worker tests).",
+          "findingId": null
+        },
+        {
+          "grant": "CI workflow `GITHUB_TOKEN` permissions, triggers and concurrency",
+          "location": "`.github/workflows/ci.yml:6-22`, `audit.yml`, `fuzz.yml`, `release.yml`",
+          "purpose": "Run fast gates on push/PR/dispatch (`ci.yml`), RustSec audit (`audit.yml`), fuzz campaigns (`fuzz.yml`) and release packaging/attestation (`release.yml`).",
+          "admits": "`permissions: contents: read` top-level on `ci.yml`, `fuzz.yml`, `audit.yml` and `release.yml` (`release.yml` attest job adds `id-token: write`, `attestations: write` only for tag-push event); `release.yml` manual dispatch runs package job without attestation; paid hosted minutes spent per push/cancelled superseded runs.",
+          "narrowestForm": "Pin actions by full commit hash (verified by `action-pins` receipt exit 0 against CI-01 table); `persist-credentials: false` on checkout (checked in `ci.yml`); `cancel-in-progress: true` except `release.yml` `false`.",
+          "whyNoNarrower": "Attestation requires OIDC token (`id-token: write`) and `attestations: write` scoped to attest job only — narrowest form used.",
+          "order": "`release.yml` `package` has `needs: [checks, audit, fuzz]` so package cannot build on failed checks; `attest` has `if: github.event_name == 'push' && github.ref_type == 'tag'` and `needs: package`.",
+          "findingId": null
+        },
+        {
+          "grant": "CI artifact upload and package provenance attestation",
+          "location": "`.github/workflows/release.yml` (`package`, `attest` jobs), `.github/workflows/fuzz.yml` (`upload-artifact` on failure)",
+          "purpose": "Publish `release-package` artifact (`.crate` + SHA256SUMS) before tag and attest its build provenance on tag push; keep crash inputs on fuzz failure.",
+          "admits": "`upload-artifact` with `if-no-files-found: error` on release package and `if-no-files-found: ignore` on fuzz artifacts; downloaded artifact on attest step only from `needs: package` in same run — no cross-run artifact substitution; SHA256SUMS inside same artifact (transfer checksum, not signature — attestation is provenance).",
+          "narrowestForm": "`actions/upload-artifact`/`download-artifact`/`attest` pinned to CI-01 hashes (`action-pins` exit 0).",
+          "whyNoNarrower": "Reproducible `.crate` bytes attested from GitHub-hosted runner build; local reproducibility check of `.crate` was NOT run before stop (part of `supply.sh`, never reached).",
+          "order": "Package builds only after `checks`, `audit`, `fuzz` succeed; tag vs manifest version checked in `package` step before `cargo package`.",
+          "findingId": null
+        },
+        {
+          "grant": "Window capture exclusion (`SetWindowDisplayAffinity` / macOS sharing/capture policy)",
+          "location": "`src/window.rs:54-79`, `src/os/windows/capture.rs`, `src/os/apple/capture.rs`",
+          "purpose": "Exclude a named window from screen capture where OS supports it.",
+          "admits": "Exclusion hides window pixels from OS capture APIs, not from window hooks/DLLs in same process or screen-level capture paths the OS does not mediate; caller passes raw `NonNull<c_void>` window handle (`pub unsafe fn exclude_from_capture` allowed by AGENTS.md with caller contract).",
+          "narrowestForm": "Single display-affinity / sharing-state call on caller-owned window handle; `isKindOfClass:` class check on macOS (`R1-SEC004` verified in register).",
+          "whyNoNarrower": "Window server APIs take window handles/pointers; caller must own valid window (unsafe contract documented).",
+          "order": "Capability excluded on unsupported OS with `Unsupported`/reported status (wasm fallback tested in CI `wasm` job).",
+          "findingId": null
+        },
+        {
+          "grant": "`KeepAwake` inhibitors (systemd-inhibit child, macOS assertions, Windows power requests)",
+          "location": "`src/awake.rs`, `src/os/linux/awake.rs`, `src/os/apple/awake.rs`, `src/os/windows/awake.rs`",
+          "purpose": "Prevent sleep while secret computation/save runs so user interaction is not interrupted mid-write.",
+          "admits": "On Linux spawns `systemd-inhibit` child holding pipe (`linux/awake.rs` fields `child`, `input` read in reviewer notes); inherits process environment/fds at spawn before isolation (`KeepAwake` rustdoc tells caller to call before isolation); hold may be absent (`not checked here: the hold in logind's list` seen in CI `checks`, ARM64, i686 logs — system outside login session).",
+          "narrowestForm": "Inhibitor lock held only for lifetime of `KeepAwake` (drop closes pipe/terminates inhibitor child).",
+          "whyNoNarrower": "logind requires a D-Bus/inhibit client; `systemd-inhibit` child is the chosen transport and documented in rustdoc.",
+          "order": "Reported `KeepAwake` outcome checked by `awake::tests` with `--nocapture` on CI: `not checked here: logind gave no inhibitor of sleep` recorded on Linux runners without login session (listed explicitly).",
+          "findingId": null
+        },
+        {
+          "grant": "Saved file staging descriptor retention and `OpenChannels` after leftovers",
+          "location": "`src/channels.rs:75-90`, `src/files.rs` (`Left`, `_beside` fields), `docs/API.md:513`",
+          "purpose": "Keep staging holder and destination folder descriptors open so deferred cleanup (`remove_left`) can retry removal relative to held handles after failures or drive removal.",
+          "admits": "Leftover `Left` records hold folder fds until `remove_left` removes them (on Unix to end of program on taken-out drives, documented `channels.rs:84-90` and `API.md:513`); an unnoticed leftover narrows strict `OpenChannels::only` cleanliness if caller does not name/close — documented tradeoff with `only_since`.",
+          "narrowestForm": "Hold `Arc<File>` on private staging holder and destination folder only for records not yet removed (`place.rs` `Left` fields read).",
+          "whyNoNarrower": "Deferred removal after parent directory renames or unlinks needs an open directory handle to stay anchored (path strings alone race with rename).",
+          "order": "Records added before write (`note(place.left(&staged))` in `staged_file`), removed by `forget` only after `Left::remove` returns `Ok(true)` (`files.rs:624-627`); `Ok(false)` intentionally not retried and documented at `API.md:1133`.",
+          "findingId": null
+        }
+      ],
+      "verdict": "STOPPED",
+      "auditKind": "ordinary",
+      "releasePhase": null,
+      "targetMatrix": [
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-unknown-linux-gnu",
+          "profile": "CI as `ci.yml` defines (test profile + release stack tests on native jobs); local Clippy `test`/`all` checks",
+          "features": "default in CI `cargo test`; `--all-features` in Clippy/rustdoc; CI focused `fault-injection` doc and `nfkd` on host",
+          "environment": "GitHub Actions `ubuntu-24.04` native Linux x86-64 (kernel/page size in CI log; local tests not run)",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "GitHub Actions native/hosted runner on exact commit",
+          "checks": "checks: Run the tests: libtest blocks 8 (369p/0f/13i), non-libtest check lines 136 ok + 1 partial-ok + 4 ignored, failed 0; Run the KeepAwake tests with their output shown: libtest blocks 1 (4p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Run a build that aborts on a panic on a terminal: libtest blocks 0 (0p/0f/0i), non-libtest check lines 76 ok + 1 partial-ok + 2 ignored, failed 0; Run the stack- and register-clearing tests in the release profile: libtest blocks 1 (37p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Check that no terminal change waits for output: libtest blocks 1 (36p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Save on a FAT32 and an NTFS volume: libtest blocks 3 (21p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Take a FAT32 volume away during saves: libtest blocks 2 (2p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Run the worker tests with Yama's ptrace_scope at 0: libtest blocks 0 (0p/0f/0i), non-libtest check lines 0 ok + 1 partial-ok + 0 ignored, failed 0 (log-line counts per step from ANSI-cleaned logs; custom lines outside libtest blocks; overlapping focused steps listed separately, never summed into one unique total)",
+          "evidence": "Local Clippy receipts: clippy-host-default exit 0, log sha256 646dee3922f067e4..., clippy-host-all-features exit 0, log sha256 a6ecfaa7018d2f8a... (all local Clippy exit 0). Native/link/run from GitHub Actions run 51842304652, exact `head_sha` `8ef52aa1d7fef64f19c374b7750620205991fa0c`: jobs `checks` (id 160275653454, conclusion success) (local, uncommitted evidence in `docs/audits/KIMI-AUD-085-evidence/`) (`ci-logs/job-<id>.log` and `ci-step-summary.json`). Local host tests, local i686 tests and local Node run were NOT executed (pipeline stopped during static stage).",
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-unknown-linux-gnu",
+          "profile": "CI as `ci.yml` defines (test profile + release stack tests on native jobs); local Clippy `test`/`all` checks",
+          "features": "default in CI `cargo test`; `--all-features` in Clippy/rustdoc; CI focused `fault-injection` doc and `nfkd` on host",
+          "environment": "GitHub Actions `ubuntu-24.04-arm` native ARM64 Linux",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "GitHub Actions native/hosted runner on exact commit",
+          "checks": "native (ubuntu-24.04-arm, true): Run the tests: libtest blocks 5 (360p/0f/13i), non-libtest check lines 136 ok + 1 partial-ok + 4 ignored, failed 0; Run the KeepAwake tests with their output shown: libtest blocks 1 (4p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Run the stack- and register-clearing tests in the release profile: libtest blocks 1 (35p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0 (log-line counts per step from ANSI-cleaned logs; custom lines outside libtest blocks; overlapping focused steps listed separately, never summed into one unique total)",
+          "evidence": "Local Clippy receipts: clippy-all-aarch64-unknown-linux-gnu exit 0, log sha256 682504c971f92016... (all local Clippy exit 0). Native/link/run from GitHub Actions run 51842304652, exact `head_sha` `8ef52aa1d7fef64f19c374b7750620205991fa0c`: jobs `native (ubuntu-24.04-arm, true)` (id 160275653995, conclusion success) (local, uncommitted evidence in `docs/audits/KIMI-AUD-085-evidence/`) (`ci-logs/job-<id>.log` and `ci-step-summary.json`). Local host tests, local i686 tests and local Node run were NOT executed (pipeline stopped during static stage).",
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "i686-unknown-linux-gnu",
+          "profile": "CI as `ci.yml` defines (test profile + release stack tests on native jobs); local Clippy `test`/`all` checks",
+          "features": "default in CI `cargo test`; `--all-features` in Clippy/rustdoc; CI focused `fault-injection` doc and `nfkd` on host",
+          "environment": "GitHub Actions `ubuntu-24.04` x86-64 host with gcc-multilib 32-bit glibc (`i686-unknown-linux-gnu`)",
+          "required": false,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "GitHub Actions native/hosted runner on exact commit",
+          "checks": "linux-32: Run the tests: libtest blocks 5 (362p/0f/13i), non-libtest check lines 95 ok + 1 partial-ok + 6 ignored, failed 0; Run the KeepAwake tests with their output shown: libtest blocks 1 (4p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Run the stack- and register-clearing tests in the release profile: libtest blocks 1 (36p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0 (log-line counts per step from ANSI-cleaned logs; custom lines outside libtest blocks; overlapping focused steps listed separately, never summed into one unique total)",
+          "evidence": "Local Clippy receipts: clippy-all-i686-unknown-linux-gnu exit 0, log sha256 694c8b789425101a..., clippy-default-i686-unknown-linux-gnu exit 0, log sha256 36093fa7835af2b4... (all local Clippy exit 0). Native/link/run from GitHub Actions run 51842304652, exact `head_sha` `8ef52aa1d7fef64f19c374b7750620205991fa0c`: jobs `linux-32` (id 160275655650, conclusion success) (local, uncommitted evidence in `docs/audits/KIMI-AUD-085-evidence/`) (`ci-logs/job-<id>.log` and `ci-step-summary.json`). Local host tests, local i686 tests and local Node run were NOT executed (pipeline stopped during static stage).",
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "armv5te-unknown-linux-gnueabi",
+          "profile": "Clippy `--all-targets` (default and/or `--all-features`)",
+          "features": "default and all-features (per receipts)",
+          "environment": "Local Linux x86-64 cross `cargo clippy` (metadata check only); no CI runner link or run",
+          "required": false,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "runner": null,
+          "checks": "Clippy only; link and tests not run in CI or locally",
+          "evidence": "Local receipts (sha256 in evidence receipts): clippy-all-armv5te-unknown-linux-gnueabi exit 0, log sha256 ee396d3eea96713a..., clippy-default-armv5te-unknown-linux-gnueabi exit 0, log sha256 ab71ff86de036b0e.... Link/run not executed before audit stopped (and CI lints only, per TARGETS.md).",
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-darwin",
+          "profile": "CI as `ci.yml` defines (test profile + release stack tests on native jobs); local Clippy `test`/`all` checks",
+          "features": "default in CI `cargo test`; `--all-features` in Clippy/rustdoc; CI focused `fault-injection` doc and `nfkd` on host",
+          "environment": "GitHub Actions `macos-latest` Apple silicon macOS (16 KiB pages class; hardened runtime jobs included)",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "GitHub Actions native/hosted runner on exact commit",
+          "checks": "native (macos-latest): Run the tests: libtest blocks 5 (301p/0f/10i), non-libtest check lines 67 ok + 0 partial-ok + 1 ignored, failed 0; Run the KeepAwake tests with their output shown: libtest blocks 1 (1p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Run the stack- and register-clearing tests in the release profile: libtest blocks 1 (23p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Save on FAT32 and exFAT volumes (macOS): libtest blocks 4 (16p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Run the isolation and worker tests under the hardened runtime: libtest blocks 0 (0p/0f/0i), non-libtest check lines 62 ok + 0 partial-ok + 0 ignored, failed 0 (log-line counts per step from ANSI-cleaned logs; custom lines outside libtest blocks; overlapping focused steps listed separately, never summed into one unique total)",
+          "evidence": "Local Clippy receipts: clippy-all-aarch64-apple-darwin exit 0, log sha256 62084154af0eeac4..., clippy-default-aarch64-apple-darwin exit 0, log sha256 b1bea5e8ad62cc18... (all local Clippy exit 0). Native/link/run from GitHub Actions run 51842304652, exact `head_sha` `8ef52aa1d7fef64f19c374b7750620205991fa0c`: jobs `native (macos-latest)` (id 160275653666, conclusion success) (local, uncommitted evidence in `docs/audits/KIMI-AUD-085-evidence/`) (`ci-logs/job-<id>.log` and `ci-step-summary.json`). Local host tests, local i686 tests and local Node run were NOT executed (pipeline stopped during static stage).",
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-apple-darwin",
+          "profile": "CI as `ci.yml` defines (test profile + release stack tests on native jobs); local Clippy `test`/`all` checks",
+          "features": "default in CI `cargo test`; `--all-features` in Clippy/rustdoc; CI focused `fault-injection` doc and `nfkd` on host",
+          "environment": "GitHub Actions `macos-15-intel` Intel macOS (4 KiB pages; hardened runtime jobs included)",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "GitHub Actions native/hosted runner on exact commit",
+          "checks": "native (macos-15-intel): Run the tests: libtest blocks 5 (303p/0f/10i), non-libtest check lines 67 ok + 0 partial-ok + 1 ignored, failed 0; Run the KeepAwake tests with their output shown: libtest blocks 1 (1p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Run the stack- and register-clearing tests in the release profile: libtest blocks 1 (25p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Save on FAT32 and exFAT volumes (macOS): libtest blocks 4 (16p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Run the isolation and worker tests under the hardened runtime: libtest blocks 0 (0p/0f/0i), non-libtest check lines 62 ok + 0 partial-ok + 0 ignored, failed 0 (log-line counts per step from ANSI-cleaned logs; custom lines outside libtest blocks; overlapping focused steps listed separately, never summed into one unique total)",
+          "evidence": "Local Clippy receipts: clippy-all-x86_64-apple-darwin exit 0, log sha256 4d947ec161ed3fc3..., clippy-default-x86_64-apple-darwin exit 0, log sha256 4ce16993b33eefdd... (all local Clippy exit 0). Native/link/run from GitHub Actions run 51842304652, exact `head_sha` `8ef52aa1d7fef64f19c374b7750620205991fa0c`: jobs `native (macos-15-intel)` (id 160275653913, conclusion success) (local, uncommitted evidence in `docs/audits/KIMI-AUD-085-evidence/`) (`ci-logs/job-<id>.log` and `ci-step-summary.json`). Local host tests, local i686 tests and local Node run were NOT executed (pipeline stopped during static stage).",
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-pc-windows-msvc",
+          "profile": "CI as `ci.yml` defines (test profile + release stack tests on native jobs); local Clippy `test`/`all` checks",
+          "features": "default in CI `cargo test`; `--all-features` in Clippy/rustdoc; CI focused `fault-injection` doc and `nfkd` on host",
+          "environment": "GitHub Actions `windows-latest` MSVC x86-64 linked with `/CETCOMPAT`, RustFLAGS `-D warnings -C link-arg=/CETCOMPAT`",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "GitHub Actions native/hosted runner on exact commit",
+          "checks": "native (windows-latest, true, -D warnings -C link-arg=/CETCOMPAT): UNKNOWN STEP: libtest blocks 11 (290p/0f/7i), non-libtest check lines 54 ok + 0 partial-ok + 0 ignored, failed 0 (log-line counts per step from ANSI-cleaned logs; custom lines outside libtest blocks; overlapping focused steps listed separately, never summed into one unique total)",
+          "evidence": "Local Clippy receipts: clippy-all-x86_64-pc-windows-msvc exit 0, log sha256 3003c8e81df1bb67... (all local Clippy exit 0). Native/link/run from GitHub Actions run 51842304652, exact `head_sha` `8ef52aa1d7fef64f19c374b7750620205991fa0c`: jobs `native (windows-latest, true, -D warnings -C link-arg=/CETCOMPAT)` (id 160275653697, conclusion success) (local, uncommitted evidence in `docs/audits/KIMI-AUD-085-evidence/`) (`ci-logs/job-<id>.log` and `ci-step-summary.json`). Local host tests, local i686 tests and local Node run were NOT executed (pipeline stopped during static stage).",
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-pc-windows-msvc",
+          "profile": "CI as `ci.yml` defines (test profile + release stack tests on native jobs); local Clippy `test`/`all` checks",
+          "features": "default in CI `cargo test`; `--all-features` in Clippy/rustdoc; CI focused `fault-injection` doc and `nfkd` on host",
+          "environment": "GitHub Actions `windows-11-arm` native ARM64 Windows MSVC",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "GitHub Actions native/hosted runner on exact commit",
+          "checks": "native (windows-11-arm, true): Run the tests: libtest blocks 5 (248p/0f/7i), non-libtest check lines 54 ok + 0 partial-ok + 0 ignored, failed 0; Run the KeepAwake tests with their output shown: libtest blocks 1 (1p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Run the stack- and register-clearing tests in the release profile: libtest blocks 1 (25p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Save on FAT32 and exFAT volumes (Windows): libtest blocks 4 (12p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0 (log-line counts per step from ANSI-cleaned logs; custom lines outside libtest blocks; overlapping focused steps listed separately, never summed into one unique total)",
+          "evidence": "Local Clippy receipts: clippy-all-aarch64-pc-windows-msvc exit 0, log sha256 9bd5aff18809e735... (all local Clippy exit 0). Native/link/run from GitHub Actions run 51842304652, exact `head_sha` `8ef52aa1d7fef64f19c374b7750620205991fa0c`: jobs `native (windows-11-arm, true)` (id 160275653722, conclusion success) (local, uncommitted evidence in `docs/audits/KIMI-AUD-085-evidence/`) (`ci-logs/job-<id>.log` and `ci-step-summary.json`). Local host tests, local i686 tests and local Node run were NOT executed (pipeline stopped during static stage).",
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-pc-windows-gnu",
+          "profile": "CI as `ci.yml` defines (test profile + release stack tests on native jobs); local Clippy `test`/`all` checks",
+          "features": "default in CI `cargo test`; `--all-features` in Clippy/rustdoc; CI focused `fault-injection` doc and `nfkd` on host",
+          "environment": "GitHub Actions `windows-latest` MinGW `x86_64-pc-windows-gnu` native Windows",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "GitHub Actions native/hosted runner on exact commit",
+          "checks": "native (windows-latest, x86_64-pc-windows-gnu): Run the tests: libtest blocks 5 (250p/0f/7i), non-libtest check lines 54 ok + 0 partial-ok + 0 ignored, failed 0; Run the KeepAwake tests with their output shown: libtest blocks 1 (1p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Run the stack- and register-clearing tests in the release profile: libtest blocks 1 (27p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0; Save on FAT32 and exFAT volumes (Windows): libtest blocks 4 (12p/0f/0i), non-libtest check lines 0 ok + 0 partial-ok + 0 ignored, failed 0 (log-line counts per step from ANSI-cleaned logs; custom lines outside libtest blocks; overlapping focused steps listed separately, never summed into one unique total)",
+          "evidence": "Local Clippy receipts: clippy-all-x86_64-pc-windows-gnu exit 0, log sha256 082a7e828e557b89..., clippy-default-x86_64-pc-windows-gnu exit 0, log sha256 2db78f9bc31c9186... (all local Clippy exit 0). Native/link/run from GitHub Actions run 51842304652, exact `head_sha` `8ef52aa1d7fef64f19c374b7750620205991fa0c`: jobs `native (windows-latest, x86_64-pc-windows-gnu)` (id 160275653727, conclusion success) (local, uncommitted evidence in `docs/audits/KIMI-AUD-085-evidence/`) (`ci-logs/job-<id>.log` and `ci-step-summary.json`). Local host tests, local i686 tests and local Node run were NOT executed (pipeline stopped during static stage).",
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-linux-android",
+          "profile": "Clippy `--all-targets` (default and/or `--all-features`)",
+          "features": "default and all-features (per receipts)",
+          "environment": "Local Linux x86-64 cross `cargo clippy` (metadata check only); no CI runner link or run",
+          "required": false,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "runner": null,
+          "checks": "Clippy only; link and tests not run in CI or locally",
+          "evidence": "Local receipts (sha256 in evidence receipts): clippy-all-aarch64-linux-android exit 0, log sha256 0b67fe6451fc72ff..., clippy-default-aarch64-linux-android exit 0, log sha256 54f8f0f033c78845.... Link/run not executed before audit stopped (and CI lints only, per TARGETS.md).",
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "x86_64-linux-android",
+          "profile": "CI as `ci.yml` defines (test profile + release stack tests on native jobs); local Clippy `test`/`all` checks",
+          "features": "default in CI `cargo test`; `--all-features` in Clippy/rustdoc; CI focused `fault-injection` doc and `nfkd` on host",
+          "environment": "GitHub Actions `ubuntu-24.04` Android x86_64 emulator with KVM on API 34 and API 35, shell user `/data/local/tmp`, `CI=true RUST_TEST_THREADS=1`",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "GitHub Actions native/hosted runner on exact commit",
+          "checks": "android-emulator (34): Run the tests in the emulator: libtest blocks 4 (271p/0f/11i), non-libtest check lines 33 ok + 0 partial-ok + 0 ignored, failed 0 | android-emulator (35): Run the tests in the emulator: libtest blocks 4 (271p/0f/11i), non-libtest check lines 33 ok + 0 partial-ok + 0 ignored, failed 0 (log-line counts per step from ANSI-cleaned logs; custom lines outside libtest blocks; overlapping focused steps listed separately, never summed into one unique total)",
+          "evidence": "Local Clippy receipts: clippy-all-x86_64-linux-android exit 0, log sha256 945c13d06bb099ca..., clippy-default-x86_64-linux-android exit 0, log sha256 f0e668a1364bcf01... (all local Clippy exit 0). Native/link/run from GitHub Actions run 51842304652, exact `head_sha` `8ef52aa1d7fef64f19c374b7750620205991fa0c`: jobs `android-emulator (34)` (id 160275653758, conclusion success), `android-emulator (35)` (id 160275653741, conclusion success) (local, uncommitted evidence in `docs/audits/KIMI-AUD-085-evidence/`) (`ci-logs/job-<id>.log` and `ci-step-summary.json`). Local host tests, local i686 tests and local Node run were NOT executed (pipeline stopped during static stage).",
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-ios",
+          "profile": "Clippy `--all-targets` (default and/or `--all-features`)",
+          "features": "default and all-features (per receipts)",
+          "environment": "Local Linux x86-64 cross `cargo clippy` (metadata check only); no CI runner link or run",
+          "required": false,
+          "clippy": "passed",
+          "link": "not-run",
+          "run": "not-run",
+          "runner": null,
+          "checks": "Clippy only; link and tests not run in CI or locally",
+          "evidence": "Local receipts (sha256 in evidence receipts): clippy-all-aarch64-apple-ios exit 0, log sha256 9e94fc404b1d86c9..., clippy-default-aarch64-apple-ios exit 0, log sha256 bfe592674877721f.... Link/run not executed before audit stopped (and CI lints only, per TARGETS.md).",
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+        },
+        {
+          "package": "secret-protection-core",
+          "target": "aarch64-apple-ios-sim",
+          "profile": "CI as `ci.yml` defines (test profile + release stack tests on native jobs); local Clippy `test`/`all` checks",
+          "features": "default in CI `cargo test`; `--all-features` in Clippy/rustdoc; CI focused `fault-injection` doc and `nfkd` on host",
+          "environment": "GitHub Actions `macos-latest` booted iPhone simulator (`xcrun simctl spawn`, `SIMCTL_CHILD_CI=true`)",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "GitHub Actions native/hosted runner on exact commit",
+          "checks": "ios-simulator: Run the tests in the simulator: libtest blocks 4 (231p/0f/10i), non-libtest check lines 32 ok + 0 partial-ok + 0 ignored, failed 0 (log-line counts per step from ANSI-cleaned logs; custom lines outside libtest blocks; overlapping focused steps listed separately, never summed into one unique total)",
+          "evidence": "Local Clippy receipts: clippy-all-aarch64-apple-ios-sim exit 0, log sha256 837f1029e6b81f57..., clippy-default-aarch64-apple-ios-sim exit 0, log sha256 20ab12e50b184d65... (all local Clippy exit 0). Native/link/run from GitHub Actions run 51842304652, exact `head_sha` `8ef52aa1d7fef64f19c374b7750620205991fa0c`: jobs `ios-simulator` (id 160275654478, conclusion success) (local, uncommitted evidence in `docs/audits/KIMI-AUD-085-evidence/`) (`ci-logs/job-<id>.log` and `ci-step-summary.json`). Local host tests, local i686 tests and local Node run were NOT executed (pipeline stopped during static stage).",
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+        },
+        {
+          "package": "secret-protection-core (and `wasm/` checks module)",
+          "target": "wasm32-unknown-unknown",
+          "profile": "CI as `ci.yml` defines (test profile + release stack tests on native jobs)",
+          "features": "default in CI `cargo test`; `--all-features` in Clippy/rustdoc; CI focused `fault-injection` doc and `nfkd` on host",
+          "environment": "GitHub Actions `ubuntu-24.04` release wasm module run in Node 26.15.1 (CI-pinned), plus local Clippy only",
+          "required": true,
+          "clippy": "passed",
+          "link": "passed",
+          "run": "passed",
+          "runner": "Node 26.15.1 on GitHub Actions runner",
+          "checks": "CI wasm Node groups (54 checks total across groups: 9+4+7+4+13+7+7+3) plus leftovers/floor walk; local Node not run before stop: a cleared work's captures: 128 words of them on the stack, 64 its caller's array; buffers: 9 of 9 checks passed; fallbacks: 13 of 13 checks passed; fallible: 4 of 4 checks passed (log-line counts per step from ANSI-cleaned logs; custom lines outside libtest blocks; overlapping focused steps listed separately, never summed into one unique total)",
+          "evidence": "Local Clippy receipts: clippy-all-wasm32-unknown-unknown exit 0, log sha256 240ef2853e72044c..., clippy-default-wasm32-unknown-unknown exit 0, log sha256 daa7c17e74d454e7... (all local Clippy exit 0). Native/link/run from GitHub Actions run 51842304652, exact `head_sha` `8ef52aa1d7fef64f19c374b7750620205991fa0c`: jobs `wasm` (id 160275653699, conclusion success) (local, uncommitted evidence in `docs/audits/KIMI-AUD-085-evidence/`) (`ci-logs/job-<id>.log` and `ci-step-summary.json`). Local host tests, local i686 tests and local Node run were NOT executed (pipeline stopped during static stage).",
+          "revision": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+        }
+      ],
+      "selectedV3Checks": [
+        {
+          "checkId": "CHECK-SEC-011",
+          "outcome": "not-run",
+          "scope": "Secret paths (`Secret`, `SecretVec`, `SecretText`, `Nfkd`, `equal_bytes`, `TerminalFilter`) on host and i686 in release; library IR/MIR + LTO consumer artifact",
+          "evidence": "Planned via `deep-checks machine-code` (binary verified present at workspace `.github/audits/tools/deep-checks/target/release/deep-checks`), never executed because audit stopped before V3 stage. Existing V2 `asm` command not re-run either."
+        },
+        {
+          "checkId": "CHECK-SEC-012",
+          "outcome": "not-run",
+          "scope": "Same extracts for branches/divisions/selects/memory indices; `opt-level=z` not applicable (crate release profile sets no `opt-level=z`)",
+          "evidence": "Not executed (stopped before V3 stage). `equal_bytes` wrapper in `src/compare.rs` delegates to `subtle` slice `ct_eq` whose loop uses `black_box` volatile read barrier (`subtle` 2.6.1 `lib.rs:222-233, 313-331`, read as source evidence only, not compiled-code proof)."
+        },
+        {
+          "checkId": "CHECK-SEC-013",
+          "outcome": "not-run",
+          "scope": "`equal_bytes` two-class dudect timing >= 10^6 measurements on pinned idle core + Memcheck secret-marks with leaky `==` positive control",
+          "evidence": "Templates inspected (`deep-checks/templates/timing.rs` and `secret_marks.rs`) and Valgrind 3.26.0 binary/`VALGRIND_LIB` verified working earlier in session, but harness was never built or run (stopped before V3 stage). No timing/constant-time measurement claim is made."
+        },
+        {
+          "checkId": "CHECK-FUN-008",
+          "outcome": "not-run",
+          "scope": "`Nfkd` against official Unicode 18.0.0 `NormalizationTest.txt` c5 NFKD column and conformance invariants (independent of crate code and `unicode-normalization` iterator)",
+          "evidence": "Official vector file `NormalizationTest-18.0.0.txt` (Unicode 18.0.0 tables match `unicode-normalization` 0.1.26 `UNICODE_VERSION = (18, 0, 0)`) identified and hashed (SHA-256 `25a50d816764b04abfb4a646d3eb2b2a803284c3873d9a06757b94fe4513dde3`), but vector binary not built/run. Existing `nfkd` fuzz target uses `unicode-normalization` iterator (shared table ancestry, though credited by V3 as reference)."
+        },
+        {
+          "checkId": "CHECK-API-006",
+          "outcome": "not-run",
+          "scope": "`deep-checks panics` on release consumer binary + `RUSTFLAGS=-C panic=abort` nightly tests with `-Z panic-abort-tests`",
+          "evidence": "Never executed before stop."
+        },
+        {
+          "checkId": "CHECK-API-007",
+          "outcome": "not-run",
+          "scope": "`deep-checks stack-sizes` on nightly `-Z emit-stack-sizes` build for documented stack need (~134 KiB `with_cleared_stack` at `docs/API.md:816`)",
+          "evidence": "Never executed before stop; llvm-readobj from 1.100.1 toolchain present."
+        },
+        {
+          "checkId": "CHECK-API-008",
+          "outcome": "not-run",
+          "scope": "`alloc_failure` template on selected public paths with explicit contract-based allowed endings (`try_with_capacity` `[Returned]`, page-backed vs GlobalAlloc distinction documented)",
+          "evidence": "Never built or executed before stop. Source reading noted most native secret buffers allocate via OS page mappings rather than GlobalAlloc (`try_with_capacity` uses `Pages`/`Typed`, `src/protect/vec.rs:50` and `read.rs` `buffer`), so GlobalAlloc fault count on those paths would be small and must not be overclaimed as mmap OOM coverage."
+        },
+        {
+          "checkId": "CHECK-ARC-005",
+          "outcome": "not-run",
+          "scope": "Bounded mutation on scratch copy of `src/compare.rs`, `src/display.rs`, `src/terminal_filter.rs` with `deep-checks mutants-summary`",
+          "evidence": "Never started (stopped before V3 stage). No mutation executed in place on any checkout."
+        },
+        {
+          "checkId": "CHECK-ARC-006",
+          "outcome": "not-run",
+          "scope": "Preconditions/units table for 20+ internal boundaries (bytes/pages, KiB, UTF-8 vs UTF-16 units, CCC indices, `FRAME_LIMIT`, stack margins/steps)",
+          "evidence": "Never written or completed before stop."
+        },
+        {
+          "checkId": "CHECK-BLD-010",
+          "outcome": "not-run",
+          "scope": "`deep-checks lockfiles` + critical dependency reading (partial archive checksum/source-match evidence recorded under V2 `CHECK-BLD-003`)",
+          "evidence": "`deep-checks lockfiles` and `cargo semver-checks` were in `supply.sh` which never started. Partial manual evidence only: 58 `.crate` archives' SHA-256 match lockfiles and 7 critical crates' extracted sources match their verified archives; `zeroize` `Vec::zeroize` and `subtle` `ct_eq` code read."
+        }
+      ],
+      "executionEvidence": {
+        "startedUtc": "2026-12-25T20:35:10Z",
+        "completedUtc": "2026-12-25T20:58:12Z",
+        "stoppedEarly": true,
+        "stopReason": "Scope stopped early before execution stages after static checks and partial parallel source reviews",
+        "localReceiptsTotal": 61,
+        "localReceiptsExitZero": 60,
+        "localReceiptsNonZero": [
+          {
+            "name": "notices",
+            "exitCode": 1
+          }
+        ],
+        "interruptedReceiptWithoutExit": "lints-beyond-x86_64-unknown-linux-gnu (non-enforced lints run; log retained, no .command.json receipt, not credited as pass)",
+        "fuzzTargetsRun": 0,
+        "fuzzTargetsPlanned": 15,
+        "fuzzBudgetSecondsPerTarget": 30,
+        "fuzzInnerMaxTotalTimeSeconds": 27,
+        "fuzzOuterTimeoutSeconds": 29,
+        "fuzzHardKillSeconds": 30,
+        "miriRuns": 0,
+        "asanRuns": 0,
+        "localTestSuitesRun": 0,
+        "supplyAuditCommandsRun": 0,
+        "repositoryHeadAtHandoffNote": "Reviewed commit stays 8ef52aa (unchanged in history and verified reachable); external session moved local main HEAD to 887c4898a76abb503559f07957fd838b2d9364ad during wrap-up. Later commits not reviewed here.",
+        "ciRunId": 51842304652,
+        "ciRunHeadSha": "8ef52aa1d7fef64f19c374b7750620205991fa0c",
+        "ciJobsTotal": 12,
+        "ciJobsConclusionSuccess": 12,
+        "subReviewersStoppedWithoutFinalReport": 3,
+        "subReviewerModel": "kimi-code/k3.2-flash",
+        "subReviewerEffort": "max",
+        "coordinatorModel": "kimi-code/k3.1-pro",
+        "coordinatorEffort": "high",
+        "snapshotIntegrityAtStop": "All 449 tracked files in the command snapshot match commit tree and SHA-256 manifest, zero extra files (integrity-final.json)",
+        "snapshotDir": "workspace `tmp/kimi-aud085/src` (git-archive extraction of commit 8ef52aa)",
+        "workBuildDirRemovedAfterStop": "workspace `tmp/kimi-aud085-work` (~2.1 GB temporary build output removed after stopping to restore free disk space; logs and receipts retained in evidence)",
+        "procedureSchemaNote": "Verdict is STOPPED per AUDIT_STANDARD.md (report numbering: an audit stopped before its report has verdict STOPPED and a round in JSON). `audit-version.schema.json` and shared `audit-report.schema.json` validate this record; `audit-report-rust.schema.json` restricts `verdict` to PASS/INCOMPLETE/FAIL and forces FAIL for open releaseBlocking findings, so a truthful STOPPED round cannot validate against that profile. Exact validator output is recorded in `report-validation.json`."
+      }
+    },
+    {
+      "schemaVersion": 1,
       "auditId": "AUD-086",
       "auditNumber": 86,
       "date": "2026-12-25",
@@ -81031,7 +82133,7 @@
           "kind": "finding",
           "title": "The independent editor model treats an rxvt terminator as part of the next key",
           "severity": "medium",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": true,
           "evidence": "src/input.rs:459-469,718-724 and fuzz/fuzz_targets/editor.rs:85-93",
           "reproduction": "Run the existing Shift+Home, Shift+Delete and F21 fixture through keys and the library test at capacity 64.",
@@ -81047,7 +82149,7 @@
           "kind": "finding",
           "title": "The API guide test accepts a variant from another enum",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/api_description.rs:681-685,706-712",
           "reproduction": "Ask Description::names for Failed::Late::at in a section naming Failed with the span Other::Late { at }.",
@@ -81063,7 +82165,7 @@
           "kind": "finding",
           "title": "The API description test omits fuzz-only items",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/api_description.rs:15-17,45-49 and src/fuzzing.rs",
           "reproduction": "Compare the source filter with the 23 public declarations in the module and the Fuzz builds only section.",
@@ -81079,7 +82181,7 @@
           "kind": "finding",
           "title": "The memory estimate test assumes a positive Windows result",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/memory.rs:84-95,224-241 and src/os/windows/memory.rs:28-43,64-85",
           "reproduction": "Trace an exhausted process limit or a limit with unavailable usage into the minimum of the memory figures.",
@@ -81095,7 +82197,7 @@
           "kind": "finding",
           "title": "A directory move into itself is reported as unsupported on Linux",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/files.rs:289-295 and src/os/files.rs:113-139",
           "reproduction": "Use rename_new for a valid directory move, then try moving the directory beneath itself on the same volume.",
@@ -81111,7 +82213,7 @@
           "kind": "finding",
           "title": "The Unix nonblocking input description omits data and EOF",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/input/whole.rs:19, src/os/unix/input.rs:55-86 and docs/API.md StandardInput",
           "reproduction": "Read a nonblocking pipe containing one byte, an empty open pipe and one whose writer closed.",
@@ -81127,7 +82229,7 @@
           "kind": "finding",
           "title": "The Windows indefinite wait boundary omits fractional milliseconds",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/worker.rs:499-505, src/os/windows/worker.rs:240-248 and docs/API.md set_end_grace",
           "reproduction": "Evaluate the conversion for 4294967294 ms and for that interval plus one nanosecond.",
@@ -81143,7 +82245,7 @@
           "kind": "finding",
           "title": "A stack test says it establishes that no thread starts",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/stack.rs:1475-1496 and src/os/windows.rs:1576-1598,1638-1642",
           "reproduction": "Compare the assertion with the Windows thread startup sequence.",
@@ -81159,7 +82261,7 @@
           "kind": "finding",
           "title": "The console wait description omits Ctrl+Break",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/input/whole.rs:19-21, docs/API.md StandardInput and src/os/windows/input.rs:194-214",
           "reproduction": "Compare the wait description with console_unit and on_event in src/os/windows/console.rs and signals.rs.",
@@ -81236,65 +82338,65 @@
         },
         {
           "id": "AUD-086-BLD001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "0d7c60c0ee640d20b5c0a22f22a367c258621949",
-          "verificationCommit": null,
+          "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
           "evidence": "The model ends a key of rxvt at its `$`. It moved to tests/support/typed_line.rs, where the unit tests of src/input.rs compare the crate with it too. `rxvt-lines.sh`: at `8ef52aa` the two lines with keys of rxvt are read differently, in UTF-8 and in UTF-16, and after the fix alike; the two lines with a terminal's answers are read alike at both. `keys_edit_a_line_until_enter` and `every_short_escape_sequence_is_read_as_the_model_reads_it` fail with the model as it was."
         },
         {
           "id": "AUD-086-BLD002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "0d7c60c0ee640d20b5c0a22f22a367c258621949",
-          "verificationCommit": null,
-          "evidence": "tests/api_description.rs follows the path before a name: a field or a member that another type's path leads to does not count. `a_field_is_looked_for_beside_its_own_variant` has the span `Other::Late { at }` and failed before the fix, as did `a_member_named_by_another_types_path_is_not_the_owners`, the same gap for functions."
+          "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
+          "evidence": "tests/api_description.rs follows the path before a name: a field or a member that another type's path leads to does not count. `a_field_is_looked_for_beside_its_own_variant` has the span `Other::Late { at }` and failed before the fix, as did `a_member_named_by_another_types_path_is_not_the_owners`, the same gap for functions. Completed in `17b2d4a`."
         },
         {
           "id": "AUD-086-BLD003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "0d7c60c0ee640d20b5c0a22f22a367c258621949",
-          "verificationCommit": null,
+          "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
           "evidence": "The check reads src/fuzzing.rs too, its items as members of `fuzzing`. `a_fuzz_item_left_out_of_the_guide_is_missed` takes each of the 23 names out of the guide in turn and finds that one alone missed."
         },
         {
           "id": "AUD-086-BLD004",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "0d7c60c0ee640d20b5c0a22f22a367c258621949",
-          "verificationCommit": null,
+          "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
           "evidence": "The test asks for a figure, not for one above zero, and the choice of the least figure is a function of its own. `the_least_room_told_counts`: no figure, one limit used up and one whose use is not known."
         },
         {
           "id": "AUD-086-API001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "82cf16ad982852ee55e8638400ea4901ed023d21",
-          "verificationCommit": null,
-          "evidence": "`rename_new` answers `InvalidInput` where a folder would go into itself, on every system, and the guide says so. `a_folder_moved_into_itself_is_invalid` failed with `Unsupported` before the fix; it passes on Linux and under Wine."
+          "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
+          "evidence": "`rename_new` answers `InvalidInput` where a folder would go into itself, on every system, and the guide says so. `a_folder_moved_into_itself_is_invalid` failed with `Unsupported` before the fix; it passes on Linux and under Wine. Completed in `4d5ca21`."
         },
         {
           "id": "AUD-086-DOC001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "fb94dfe71cfb3e0c33f5fc5a94c4491cdacb7e72",
-          "verificationCommit": null,
+          "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
           "evidence": "docs/API.md and src/input/whole.rs name the three answers of a nonblocking read: bytes, zero at the end, `WouldBlock` only where it would have to wait. Read against `read` in src/os/unix/input.rs; the audit's own run of the three pipes gave the same."
         },
         {
           "id": "AUD-086-DOC002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "fb94dfe71cfb3e0c33f5fc5a94c4491cdacb7e72",
-          "verificationCommit": null,
-          "evidence": "docs/API.md and src/worker.rs name the bound after rounding: more than 4,294,967,294 ms. Read against the conversion in src/os/windows/worker.rs."
+          "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
+          "evidence": "docs/API.md and src/worker.rs name the bound after rounding: more than 4,294,967,294 ms. Read against the conversion in src/os/windows/worker.rs. Completed in `8a880fa`."
         },
         {
           "id": "AUD-086-DOC003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "0d7c60c0ee640d20b5c0a22f22a367c258621949",
-          "verificationCommit": null,
+          "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
           "evidence": "The test is named `a_refused_stack_never_runs_the_work`, and its comment says that Windows checks on the new thread. Read against src/os/windows.rs; the assertion is unchanged."
         },
         {
           "id": "AUD-086-DOC004",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "fb94dfe71cfb3e0c33f5fc5a94c4491cdacb7e72",
-          "verificationCommit": null,
+          "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
           "evidence": "docs/API.md and src/input/whole.rs name Ctrl+Break beside Ctrl+C. Read against src/os/windows/input.rs, console.rs and signals.rs."
         }
       ],
@@ -85910,9 +87012,82 @@
       "evidence": "docs/API.md:1276, src/fuzzing.rs:16, src/terminal_filter.rs:409-412,702 Fixed in `b2c9751`: `filter_any` in src/fuzzing.rs runs a filter of each of the three forms and checks what is told to be left up, so the description in docs/audits/TARGETS.md holds. Shown by: `what_passes_the_filter_passes_it_again`, which fails with either of two mistakes put into the handling of a single screen."
     },
     {
-      "id": "AUD-086-BLD001",
+      "id": "AUD-085-API001",
       "severity": "medium",
       "status": "fixed",
+      "title": "On Windows private files, private folders and WritableFolder names ending in a dot or space can be created under another name",
+      "foundIn": {
+        "auditId": "AUD-085",
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+      },
+      "fixCommits": [
+        "4d5ca217f91f0694e5b3c67f237cf188b7125cf5"
+      ],
+      "verificationCommit": null,
+      "evidence": "`plain_path` and `Folder::create` in src/os/windows/place.rs and folder.rs. Fixed in `4d5ca21`: `plain_path` refuses a path whose last name ends with a dot or a space, and `WritableFolder::create` and `rename_new` ask it too: `InvalidInput`, before anything is made. `rename_new` was not in the finding and had the same gap. A file's path that ends as a folder's, as `backup\\.`, led to the same shortened name and is refused too. Shown by: `a_name_windows_would_shorten_is_refused` tries the four calls with each name, beside a taken shortened one too; `a_file_is_never_put_at_a_folders_path` tries the paths that end as a folder's. Under Wine both failed before the fix and pass after it."
+    },
+    {
+      "id": "AUD-085-FUN001",
+      "severity": "medium",
+      "status": "fixed",
+      "title": "On Windows console_unit treats a 0-byte successful read as Interrupted from stale last error, hanging or misreporting end of input",
+      "foundIn": {
+        "auditId": "AUD-085",
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+      },
+      "fixCommits": [
+        "0b8bd3ec1dd3f47397977800c11cee1f92026bef"
+      ],
+      "verificationCommit": null,
+      "evidence": "`console_unit` in src/os/windows/console.rs. Fixed in `0b8bd3e`: `console_unit` clears the thread's last error before ReadConsoleW, so that only an error of this call counts as an interruption. Shown by: `a_read_that_gives_nothing_is_interrupted_only_by_its_own_error` leaves ERROR_OPERATION_ABORTED behind before a read that gives nothing; under Wine it failed before the fix with `Interrupted` and passes after it."
+    },
+    {
+      "id": "AUD-085-FUN002",
+      "severity": "low",
+      "status": "verified",
+      "title": "On Windows page_files strips size-like suffixes from ExistingPageFiles names that have no sizes",
+      "foundIn": {
+        "auditId": "AUD-085",
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+      },
+      "fixCommits": [
+        "39c8ff23a55a9532dd67f8e0ac5b9e7e592710b4"
+      ],
+      "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
+      "evidence": "`page_files` in src/swap.rs. Fixed in `39c8ff2`: `page_files` takes sizes off only for `PagingFiles`, which gives them; the names of `ExistingPageFiles` stay whole but for the prefix of object names. Shown by: `a_page_file_in_use_keeps_its_whole_name` failed before the fix; `page_files_in_use_come_before_those_configured` holds which value is read with sizes; the fuzz target `page_files` compares both kinds, 285,289 runs in 28 seconds without a difference."
+    },
+    {
+      "id": "AUD-085-DOC001",
+      "severity": "low",
+      "status": "verified",
+      "title": "TARGETS.md claims mappings fuzzes user-chosen paths of any bytes, but the target skips every input containing LF",
+      "foundIn": {
+        "auditId": "AUD-085",
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+      },
+      "fixCommits": [
+        "fb94dfe71cfb3e0c33f5fc5a94c4491cdacb7e72"
+      ],
+      "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
+      "evidence": "docs/audits/TARGETS.md:79 and fuzz/fuzz_targets/mappings.rs. Fixed in `fb94dfe`: docs/audits/TARGETS.md and the head of the fuzz target name the inputs with a line feed as left out. The review [AUD-084](#aud-084) had corrected the same two texts. Shown by: Read against fuzz/fuzz_targets/mappings.rs."
+    },
+    {
+      "id": "AUD-085-DOC002",
+      "severity": "low",
+      "status": "not-reproduced",
+      "title": "TARGETS.md says CI puts device-mapper's error target in a taken-out drive's place, but ci.yml uses wipe_table",
+      "foundIn": {
+        "auditId": "AUD-085",
+        "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
+      },
+      "fixCommits": [],
+      "verificationCommit": null,
+      "evidence": "docs/audits/TARGETS.md:44 and .github/workflows/ci.yml:181. `dmsetup wipe_table` leaves no empty table: it loads the `error` target over the whole device and resumes it, so the text and the workflow agree. The text now names the command too. Shown by: `_error_device` in libdm/dm-tools/dmsetup.c of LVM2, which the command's table names for `wipe_table`, adds the target `error`."
+    },
+    {
+      "id": "AUD-086-BLD001",
+      "severity": "medium",
+      "status": "verified",
       "title": "The independent editor model treats an rxvt terminator as part of the next key",
       "foundIn": {
         "auditId": "AUD-086",
@@ -85921,28 +87096,29 @@
       "fixCommits": [
         "0d7c60c0ee640d20b5c0a22f22a367c258621949"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
       "evidence": "src/input.rs:459-469,718-724 and fuzz/fuzz_targets/editor.rs:85-93 Fixed in `0d7c60c`: The model ends a key of rxvt at its `$`. It moved to tests/support/typed_line.rs, where the unit tests of src/input.rs compare the crate with it too. Shown by: `rxvt-lines.sh`: at `8ef52aa` the two lines with keys of rxvt are read differently, in UTF-8 and in UTF-16, and after the fix alike; the two lines with a terminal's answers are read alike at both. `keys_edit_a_line_until_enter` and `every_short_escape_sequence_is_read_as_the_model_reads_it` fail with the model as it was."
     },
     {
       "id": "AUD-086-BLD002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The API guide test accepts a variant from another enum",
       "foundIn": {
         "auditId": "AUD-086",
         "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
       },
       "fixCommits": [
-        "0d7c60c0ee640d20b5c0a22f22a367c258621949"
+        "0d7c60c0ee640d20b5c0a22f22a367c258621949",
+        "17b2d4aad7ea598875078c4c2b0e5e77078f50f6"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
       "evidence": "tests/api_description.rs:681-685,706-712 Fixed in `0d7c60c`: tests/api_description.rs follows the path before a name: a field or a member that another type's path leads to does not count. Shown by: `a_field_is_looked_for_beside_its_own_variant` has the span `Other::Late { at }` and failed before the fix, as did `a_member_named_by_another_types_path_is_not_the_owners`, the same gap for functions."
     },
     {
       "id": "AUD-086-BLD003",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The API description test omits fuzz-only items",
       "foundIn": {
         "auditId": "AUD-086",
@@ -85951,13 +87127,13 @@
       "fixCommits": [
         "0d7c60c0ee640d20b5c0a22f22a367c258621949"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
       "evidence": "tests/api_description.rs:15-17,45-49 and src/fuzzing.rs Fixed in `0d7c60c`: The check reads src/fuzzing.rs too, its items as members of `fuzzing`. Shown by: `a_fuzz_item_left_out_of_the_guide_is_missed` takes each of the 23 names out of the guide in turn and finds that one alone missed."
     },
     {
       "id": "AUD-086-BLD004",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The memory estimate test assumes a positive Windows result",
       "foundIn": {
         "auditId": "AUD-086",
@@ -85966,28 +87142,29 @@
       "fixCommits": [
         "0d7c60c0ee640d20b5c0a22f22a367c258621949"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
       "evidence": "src/memory.rs:84-95,224-241 and src/os/windows/memory.rs:28-43,64-85 Fixed in `0d7c60c`: The test asks for a figure, not for one above zero, and the choice of the least figure is a function of its own. Shown by: `the_least_room_told_counts`: no figure, one limit used up and one whose use is not known."
     },
     {
       "id": "AUD-086-API001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "A directory move into itself is reported as unsupported on Linux",
       "foundIn": {
         "auditId": "AUD-086",
         "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
       },
       "fixCommits": [
-        "82cf16ad982852ee55e8638400ea4901ed023d21"
+        "82cf16ad982852ee55e8638400ea4901ed023d21",
+        "4d5ca217f91f0694e5b3c67f237cf188b7125cf5"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
       "evidence": "src/files.rs:289-295 and src/os/files.rs:113-139 Fixed in `82cf16a`: `rename_new` answers `InvalidInput` where a folder would go into itself, on every system, and the guide says so. Shown by: `a_folder_moved_into_itself_is_invalid` failed with `Unsupported` before the fix; it passes on Linux and under Wine."
     },
     {
       "id": "AUD-086-DOC001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The Unix nonblocking input description omits data and EOF",
       "foundIn": {
         "auditId": "AUD-086",
@@ -85996,28 +87173,29 @@
       "fixCommits": [
         "fb94dfe71cfb3e0c33f5fc5a94c4491cdacb7e72"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
       "evidence": "src/input/whole.rs:19, src/os/unix/input.rs:55-86 and docs/API.md StandardInput Fixed in `fb94dfe`: docs/API.md and src/input/whole.rs name the three answers of a nonblocking read: bytes, zero at the end, `WouldBlock` only where it would have to wait. Shown by: Read against `read` in src/os/unix/input.rs; the audit's own run of the three pipes gave the same."
     },
     {
       "id": "AUD-086-DOC002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The Windows indefinite wait boundary omits fractional milliseconds",
       "foundIn": {
         "auditId": "AUD-086",
         "commit": "8ef52aa1d7fef64f19c374b7750620205991fa0c"
       },
       "fixCommits": [
-        "fb94dfe71cfb3e0c33f5fc5a94c4491cdacb7e72"
+        "fb94dfe71cfb3e0c33f5fc5a94c4491cdacb7e72",
+        "8a880fa538493c8d4d2af85978920758d7d8e7c9"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
       "evidence": "src/worker.rs:499-505, src/os/windows/worker.rs:240-248 and docs/API.md set_end_grace Fixed in `fb94dfe`: docs/API.md and src/worker.rs name the bound after rounding: more than 4,294,967,294 ms. Shown by: Read against the conversion in src/os/windows/worker.rs."
     },
     {
       "id": "AUD-086-DOC003",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "A stack test says it establishes that no thread starts",
       "foundIn": {
         "auditId": "AUD-086",
@@ -86026,13 +87204,13 @@
       "fixCommits": [
         "0d7c60c0ee640d20b5c0a22f22a367c258621949"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
       "evidence": "src/stack.rs:1475-1496 and src/os/windows.rs:1576-1598,1638-1642 Fixed in `0d7c60c`: The test is named `a_refused_stack_never_runs_the_work`, and its comment says that Windows checks on the new thread. Shown by: Read against src/os/windows.rs; the assertion is unchanged."
     },
     {
       "id": "AUD-086-DOC004",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The console wait description omits Ctrl+Break",
       "foundIn": {
         "auditId": "AUD-086",
@@ -86041,7 +87219,7 @@
       "fixCommits": [
         "fb94dfe71cfb3e0c33f5fc5a94c4491cdacb7e72"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8a880fa538493c8d4d2af85978920758d7d8e7c9",
       "evidence": "src/input/whole.rs:19-21, docs/API.md StandardInput and src/os/windows/input.rs:194-214 Fixed in `fb94dfe`: docs/API.md and src/input/whole.rs name Ctrl+Break beside Ctrl+C. Shown by: Read against src/os/windows/input.rs, console.rs and signals.rs."
     }
   ],
