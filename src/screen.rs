@@ -382,7 +382,7 @@ fn acts_on(terminal: bool, term: Option<&std::ffi::OsStr>) -> bool {
 /// Puts back the terminal that a [`crate::HiddenInput`] or [`crate::read_hidden_line`] switched,
 /// and stops a private screen's writes. On Unix, from a signal handler: only the calls that one may
 /// make, no lock, no allocation, and a wait of 100 ms at most where another thread is at a call
-/// that switches the terminal. On Windows, from a console control handler: it waits up to
+/// that switches the terminal or reads from it. On Windows, from a console control handler: it waits up to
 /// 50 ms for the console's turn and leaves the mode as it is past that. It writes nothing to the
 /// screen; only the process that entered or switched acts (docs/API.md).
 pub fn restore_terminal_on_signal() {
@@ -403,7 +403,7 @@ pub fn restore_terminal_on_signal() {
 /// drop of theirs runs then. From this call on no hidden reading, hidden echo or private screen
 /// opens (they answer an error), and none switches the terminal again. It puts back the settings a
 /// [`crate::HiddenInput`], [`crate::read_hidden_line`] or [`crate::HiddenEcho`] switched and the
-/// console modes of [`ControlSequences`], and leaves a private screen that is up, within a second
+/// console modes of [`ControlSequences`], and leaves a private screen that is up, within about a second
 /// in all, whichever thread calls it, one that panicked in the middle of a reading too. A command
 /// that still runs keeps the terminal and may switch it after: end it first. An error where the
 /// screen's clearing, the settings or a mode did not take, as from a thread that has a descriptor

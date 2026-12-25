@@ -330,7 +330,8 @@ impl HiddenTerminal {
     /// came before the wait or on another thread, once for all of them and before a key that came
     /// meanwhile; within a character the read goes on.
     /// Once a signal handler has put the settings back, every reading is `Interrupted`. A handler
-    /// of this thread runs only while the reading waits, never between a look at its mark and a read.
+    /// of this thread runs only while the reading waits, never between a look at its mark and a
+    /// read.
     pub(crate) fn next_char(&mut self, interruptible: bool) -> io::Result<Option<char>> {
         let (input, lease) = (self.input, self.lease);
         let cancelled = move || cancelled_in(lease);
@@ -366,23 +367,23 @@ impl HiddenTerminal {
                     }
                     Waited::Signal | Waited::Time => continue,
                 }
-                // SAFETY: read writes at most one byte, into `byte`, which lives for the call.
-                let read = unsafe { libc::read(input, std::ptr::from_mut(byte).cast(), 1) };
-                let error = io::Error::last_os_error();
+                let read = read_unless(input, cancelled, std::slice::from_mut(byte));
                 drop(blocked);
-                if cancelled() {
+                let read = match read {
+                    Some(read) if !cancelled() => read,
                     // A key that came after another thread's handler put the settings back.
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
+                    _ => return Err(io::ErrorKind::Interrupted.into()),
+                };
                 match read {
-                    1 => {
+                    Ok(0) => return Ok(false),
+                    Ok(_) => {
                         first = false;
                         return Ok(true);
                     }
-                    0 => return Ok(false),
-                    _ if error.kind() == io::ErrorKind::Interrupted
-                        && !(first && interruptible) => {}
-                    _ => return Err(error),
+                    Err(error)
+                        if error.kind() == io::ErrorKind::Interrupted
+                            && !(first && interruptible) => {}
+                    Err(error) => return Err(error),
                 }
             }
         })
@@ -730,18 +731,13 @@ fn drop_waiting(input: RawFd, budget: usize, stop: impl Fn() -> bool) -> Option<
         let Ok(blocked) = SignalsBlocked::new() else {
             return None;
         };
-        if stop() {
-            return None;
-        }
         if left == 0 {
-            return (!waiting(input)).then_some(ctrl_c);
+            return (!stop() && !waiting(input)).then_some(ctrl_c);
         }
         let most = sink.len().min(left);
-        // SAFETY: read writes at most `most` bytes, within the buffer, which lives for the call.
-        let read = unsafe { libc::read(input, sink.as_mut_ptr().cast(), most) };
-        let error = io::Error::last_os_error();
+        let read = read_unless(input, &stop, sink.get_mut(..most).unwrap_or_default())?;
         drop(blocked);
-        match usize::try_from(read) {
+        match read {
             Ok(0) => return Some(ctrl_c),
             Ok(read) => {
                 // Every byte looked at, without stopping at the first: the others may be a
@@ -752,7 +748,7 @@ fn drop_waiting(input: RawFd, budget: usize, stop: impl Fn() -> bool) -> Option<
                     .fold(false, |seen, &byte| seen | (byte == CTRL_C));
                 left = left.saturating_sub(read);
             }
-            Err(_) => match error.kind() {
+            Err(error) => match error.kind() {
                 io::ErrorKind::Interrupted => {}
                 // Nothing waiting, where another program set the input not to wait.
                 io::ErrorKind::WouldBlock => return Some(ctrl_c),
@@ -760,6 +756,24 @@ fn drop_waiting(input: RawFd, budget: usize, stop: impl Fn() -> bool) -> Option<
             },
         }
     }
+}
+
+/// Reads what waits on `input` into `into`, for a caller that has blocked this thread's signals;
+/// `None`, and nothing read, where `stop` says so. A handler on another thread waits for it, as
+/// for a switch: one that put the terminal back between the look and the read would leave the read
+/// waiting for a whole line.
+fn read_unless(
+    input: RawFd,
+    stop: impl Fn() -> bool,
+    into: &mut [u8],
+) -> Option<io::Result<usize>> {
+    let _counted = Counted::enter()?;
+    if stop() {
+        return None;
+    }
+    // SAFETY: read writes at most as many bytes as `into` has, which lives for the call.
+    let read = unsafe { libc::read(input, into.as_mut_ptr().cast(), into.len()) };
+    Some(usize::try_from(read).map_err(|_| io::Error::last_os_error()))
 }
 
 /// Whether input waits on `input`, asked of `poll` without waiting; a failed poll counts as yes.
@@ -936,17 +950,34 @@ impl HandlerSlot {
     }
 }
 
-/// The calls of a hidden reading that set its terminal, from their look at the claim's mark to
-/// their end: a handler marks the claim, then waits for the one at work.
+/// The calls of a hidden reading that set its terminal or read from it, from their look at the
+/// claim's mark to their end: a handler marks the claim, then waits for the one at work.
 static SWITCHES: Busy = Busy::new();
+
+/// One such call, counted while this lives.
+struct Counted;
+
+impl Counted {
+    fn enter() -> Option<Self> {
+        SWITCHES.enter().then_some(Self)
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        SWITCHES.leave();
+    }
+}
 
 /// How many steps of 10 ms a handler waits for such a call, which takes far less: 100 ms in all.
 const SWITCH_STEPS: u32 = 10;
 
-/// One such call's turn. A handler of its own thread, which could not wait for it, runs before or
-/// after: every signal is blocked meanwhile but SIGTTOU, which still stops a job put into the
-/// background since [`come_to_front`].
+/// The turn of a call that sets the terminal. A handler of its own thread, which could not wait
+/// for it, runs before or after: every signal is blocked meanwhile but SIGTTOU, which still stops
+/// a job put into the background since [`come_to_front`].
 struct SwitchTurn {
+    // Dropped first: a handler that runs once the signals are open waits for nothing.
+    _counted: Counted,
     _blocked: Option<SignalsBlocked>,
 }
 
@@ -954,18 +985,12 @@ impl SwitchTurn {
     /// `None` once a handler took the restore of the claim `lease` up.
     fn take(lease: Option<usize>) -> Option<Self> {
         let blocked = SignalsBlocked::for_output().ok();
-        if !SWITCHES.enter() {
-            return None;
-        }
-        let turn = Self { _blocked: blocked };
+        let turn = Self {
+            _counted: Counted::enter()?,
+            _blocked: blocked,
+        };
         // Counted first: a handler that finds no call counted has shut this one out.
         (!cancelled_in(lease)).then_some(turn)
-    }
-}
-
-impl Drop for SwitchTurn {
-    fn drop(&mut self) {
-        SWITCHES.leave();
     }
 }
 
@@ -996,7 +1021,7 @@ fn size_of(descriptor: std::os::fd::RawFd) -> Option<(u16, u16)> {
 /// handler: atomics, getpid, getpgrp, tcgetpgrp, pthread_sigmask, fcntl, fstat,
 /// tcflush, tcgetattr, tcsetattr, poll and close only, which a handler may call; no lock and no
 /// allocation, and a wait of [`SWITCH_STEPS`] at most, for a call of the reading's own at work on
-/// the settings. The keys waiting to be read are dropped first, as at the end of a reading.
+/// the terminal. The keys waiting to be read are dropped first, as at the end of a reading.
 pub(crate) fn restore_on_signal() {
     // getpid may be called in a handler. Not counted, it does not act: a new claim or a release
     // would not wait for it.
@@ -2577,6 +2602,74 @@ mod tests {
             .is_none()
         );
         assert_eq!(waiting(&reader), 1);
+    }
+
+    /// A handler on another thread that comes between a reading's look at its claim and the read
+    /// after it leaves none waiting: back in line mode, and flushed, the terminal would give that
+    /// read nothing before a whole line. A drain and the read of a key, with Enter pressed late
+    /// for one that waits all the same. A round whose look a busy machine drew out past the
+    /// handler's wait shows nothing.
+    #[test]
+    fn a_restore_between_a_look_and_a_read_leaves_no_read_waiting() -> io::Result<()> {
+        let _one = one_reading();
+        let (controller, terminal) = pseudo_terminal();
+        let descriptor = terminal.as_raw_fd();
+        let within = |time: Duration, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + time;
+            while !done() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            done()
+        };
+        // Whether the read waited, and how long its look took.
+        let round = |drain: bool| -> io::Result<(bool, Duration)> {
+            let mut hidden = holding_the_slot(descriptor)?;
+            if drain {
+                hidden.switch(&hidden.draining.unwrap())?;
+            } else {
+                type_keys(&controller, b"k");
+                assert!(within(Duration::from_secs(5), &|| waiting(&terminal) == 1));
+            }
+            let (lease, ended) = (hidden.lease, AtomicBool::new(false));
+            let looked = std::cell::OnceCell::new();
+            let waited = std::thread::scope(|scope| {
+                let look = || {
+                    let start = Instant::now();
+                    let cancelled = cancelled_in(lease);
+                    let handler = scope.spawn(restore_on_signal);
+                    assert!(within(Duration::from_secs(5), &|| cancelled_in(lease)));
+                    within(Duration::from_millis(20), &|| handler.is_finished());
+                    looked.get_or_init(|| start.elapsed());
+                    cancelled
+                };
+                let enter = scope.spawn(|| {
+                    let ended = within(Duration::from_secs(2), &|| ended.load(Ordering::SeqCst));
+                    if !ended {
+                        type_keys(&controller, b"\r");
+                    }
+                    !ended
+                });
+                if drain {
+                    drop_waiting(descriptor, 1, look);
+                } else {
+                    let _ = read_unless(descriptor, look, &mut [0]);
+                }
+                ended.store(true, Ordering::SeqCst);
+                enter.join().unwrap()
+            });
+            hidden.restore()?;
+            Ok((waited, looked.into_inner().unwrap()))
+        };
+        let whole = Duration::from_millis(10) * SWITCH_STEPS;
+        for drain in [true, false] {
+            let shown = (0..50).find_map(|_| match round(drain) {
+                Ok((_, looked)) if looked >= whole => None,
+                shown => Some(shown),
+            });
+            let (waited, _) = shown.expect("every look took longer than the handler waits")?;
+            assert!(!waited, "a read waited for a line (drain: {drain})");
+        }
+        Ok(())
     }
 
     /// Once a signal handler has put the settings back, every reading of that terminal is

@@ -39,6 +39,7 @@
 - **Values moved into a `SecretVec`.** `SecretVec::from_vec` left a copy of a value on the stack. The values now go straight into the protected memory.
 - **Late Ctrl+Z.** On Unix, a Ctrl+Z that came just before a `HiddenInput` began to wait for a key was noticed only at the next key, and one that came together with a key only after that key was read. Both now end the wait.
 - **Input after Ctrl+C.** On Unix, after a Ctrl+C handler on another thread had put the terminal back, a `HiddenInput` that was still waiting could take the first letter of the next line typed. The whole line now goes to the next reader.
+- **Waiting after Ctrl+C.** On Unix, a Ctrl+C handled on another thread at the very moment a hidden reading opened, closed or took a key could leave the program waiting until Enter was pressed. The reading now ends at once.
 - **Ctrl+Z around a command.** On Unix, a Ctrl+Z that the program had not answered yet was forgotten once `run_passing_stop_signals` returned, even if nothing had stopped. The program now still learns of it.
 - **Echo after Ctrl+C.** On Unix, a Ctrl+C at the very moment a hidden reading switched the terminal could leave the echo off after the program had ended.
 - **Arguments in the journal.** On Linux, `restart_without_swap` let systemd write the program's whole command line to the user's journal. It no longer does.

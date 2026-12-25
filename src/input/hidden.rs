@@ -16,8 +16,8 @@ pub enum CtrlC {
     /// On Unix a handler on the reading thread ends the reading at once, one on another thread
     /// within 100 ms, and what is typed after the restore stays for the next reader; on Windows
     /// `key_within` ends within 100 ms, a wait for a character at the next key, which is taken and
-    /// reaches no later reader. On both a restore just between a look and its read leaves that read
-    /// waiting for Enter, and it takes the first of what was typed.
+    /// reaches no later reader, and a restore just between a look and its read leaves that read
+    /// waiting for Enter, to take the first of what was typed.
     Signal,
 }
 
