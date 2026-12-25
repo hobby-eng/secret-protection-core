@@ -39,7 +39,7 @@ pub(crate) use windows::on_held_stack;
 #[cfg(windows)]
 pub(crate) use windows::stack_end;
 #[cfg(windows)]
-pub(crate) use windows::{hibernation_possible, memory_figures, swap_state};
+pub(crate) use windows::{hibernation_possible, memory_figures, plain, swap_state};
 
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 pub(crate) use files::is_empty;
@@ -49,7 +49,7 @@ pub(crate) use files::{
     written_out,
 };
 #[cfg(all(unix, test))]
-pub(crate) use files::{MOUNT, Mount};
+pub(crate) use files::{MOUNT, Mount, Unanswered};
 #[cfg(unix)]
 pub(crate) use files::{gone_with_its_folder, remove_folder};
 #[cfg(any(unix, windows))]

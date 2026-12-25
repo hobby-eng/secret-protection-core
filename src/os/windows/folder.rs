@@ -280,14 +280,14 @@ pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
 /// A new file at `path`, for writing, that this user alone may open; `AlreadyExists` where
 /// something is there.
 pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
-    create_private_file(path, 0, false)
+    create_private_file(path, false)
 }
 
-/// [`private_file`], its handle with the rights `more` too, and shared with no one while open; on
-/// an `open` volume, which keeps no access lists, a file as the volume makes it.
-pub(super) fn create_private_file(path: &Path, more: u32, open: bool) -> io::Result<std::fs::File> {
+/// [`private_file`], its handle with the right to rename and remove it, and shared with no one
+/// while open; on an `open` volume, which keeps no access lists, a file as the volume makes it.
+pub(super) fn create_private_file(path: &Path, open: bool) -> io::Result<std::fs::File> {
     use windows_sys::Win32::Foundation::GENERIC_WRITE;
-    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, FILE_ATTRIBUTE_NORMAL};
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, DELETE, FILE_ATTRIBUTE_NORMAL};
     plain_path(path)?;
     let name = wide_path(path)?;
     let descriptor = only_user()?;
@@ -297,7 +297,7 @@ pub(super) fn create_private_file(path: &Path, more: u32, open: bool) -> io::Res
     let raw = unsafe {
         CreateFileW(
             name.as_ptr(),
-            GENERIC_WRITE | READ_CONTROL | more,
+            GENERIC_WRITE | READ_CONTROL | DELETE,
             0,
             &raw const attributes,
             CREATE_NEW,
@@ -319,8 +319,8 @@ pub(super) fn create_private_file(path: &Path, more: u32, open: bool) -> io::Res
     match alone {
         Ok(true) => Ok(std::fs::File::from(held)),
         kept => {
-            drop(held);
-            let _ = std::fs::remove_file(path);
+            // Gone as its handle closes here, wherever it lies by then.
+            let _ = super::place::mark_deleted(&held);
             Err(kept.err().unwrap_or_else(not_private))
         }
     }
@@ -945,6 +945,21 @@ mod tests {
         assert!(!folder.still_new());
         drop(folder);
         std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    /// The path kept is the one given, with a separator or a `.` at its end too, and leads to the
+    /// folder all the same.
+    #[test]
+    fn a_folder_keeps_its_path_as_it_was_given() {
+        let path = std::env::temp_dir().join(format!("spc-given-{}", std::process::id()));
+        for end in ["", r"\", "/", r"\."] {
+            let given = format!("{}{end}", path.display());
+            let folder = Folder::create(Path::new(&given)).unwrap();
+            assert_eq!(folder.path().as_os_str(), given.as_str());
+            assert!(folder.still_new(), "{given}");
+            drop(folder);
+            std::fs::remove_dir(&path).unwrap();
+        }
     }
 
     /// A folder whose access list someone widened after it was made is no longer granted, while

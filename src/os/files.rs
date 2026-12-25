@@ -307,7 +307,7 @@ mod place;
 #[cfg(unix)]
 pub(crate) use place::{Left, MadeAs, Place, Staged, Within};
 #[cfg(all(unix, test))]
-pub(crate) use place::{MOUNT, Mount};
+pub(crate) use place::{MOUNT, Mount, Unanswered};
 #[cfg(unix)]
 mod removal;
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]

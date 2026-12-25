@@ -17,8 +17,8 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use super::super::unix::wide;
 use super::removal::{
@@ -62,12 +62,18 @@ pub(crate) struct Staged {
     /// and on a FAT volume whose drive was taken out finds it no more.
     beside: Option<Arc<File>>,
     refused: Refused,
+    second: Second,
 }
 
 /// Whether the drive refused to take the last removal of what was staged, known to the save and to
 /// its record alike. A later look finds nothing then, though the drive may hold it still, and the
 /// next flush, with nothing left to write, succeeds: a system tells once that a write failed.
 type Refused = Arc<AtomicBool>;
+
+/// The second name that [`Place::names_are_numbered`] gave a file in the save's private folder and
+/// could not remove, and what it leads to, `None` where nothing tells it but its name: known to the
+/// save and to its record alike, as the folder goes only after it.
+type Second = Arc<OnceLock<(CString, Option<Identity>)>>;
 
 /// The private folder of a save: its name in the place, and what it was made as.
 #[derive(Clone)]
@@ -96,6 +102,7 @@ pub(crate) struct Left {
     /// Never read: held as [`Staged::beside`] is.
     _beside: Option<Arc<File>>,
     refused: Refused,
+    second: Second,
     path: PathBuf,
 }
 
@@ -177,6 +184,10 @@ pub(super) fn identity_at(dir: libc::c_int, name: &CStr) -> io::Result<Identity>
     reason = "the types of st_dev and st_ino differ between systems; MetadataExt casts the same way"
 )]
 fn identity_in(found: &wide::stat) -> Identity {
+    #[cfg(test)]
+    if MOUNT.get().one_number {
+        return (found.st_dev as u64, 1);
+    }
     (found.st_dev as u64, u128::from(found.st_ino))
 }
 
@@ -232,10 +243,31 @@ pub(crate) struct Mount {
     /// Each name of a file shows a number of its own, as with sshfs: what a hard link would name is
     /// a file of its own here.
     pub(crate) own_numbers: bool,
+    /// The server gives a name, and its answer is lost: any name, but with `own_numbers` a file's
+    /// second one alone, which shows how the mount numbers names.
+    pub(crate) link_unanswered: Option<Unanswered>,
+    /// Everything shows one number, as from a server that knows none.
+    pub(crate) one_number: bool,
     /// A file cannot be cut to a length, as macOS's sandbox says of one open since before it.
     pub(crate) uncut: bool,
     /// The volume knows no full flush, all that Apple's `sync_all` asks for, and answers it so.
     pub(crate) no_full_flush: Option<libc::c_int>,
+}
+
+/// What the save finds out itself about a file's second name whose answer was lost.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unanswered {
+    /// A look finds it.
+    Seen,
+    /// The look fails too, as the connection is still broken.
+    Unseen,
+}
+
+/// What a call answers whose connection to the server broke.
+#[cfg(test)]
+fn broken() -> io::Error {
+    io::Error::from_raw_os_error(libc::EIO)
 }
 
 /// What another program puts at a folder's name.
@@ -264,6 +296,8 @@ impl Mount {
         put: None,
         keeps_open: false,
         own_numbers: false,
+        link_unanswered: None,
+        one_number: false,
         uncut: false,
         no_full_flush: None,
     };
@@ -290,6 +324,10 @@ const NEW_FILE: libc::c_int = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | li
 pub(super) const FOLDER: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
 
 pub(super) fn identity_of(found: &std::fs::Metadata) -> Identity {
+    #[cfg(test)]
+    if MOUNT.get().one_number {
+        return (found.dev(), 1);
+    }
     (found.dev(), u128::from(found.ino()))
 }
 
@@ -379,7 +417,7 @@ fn keeps_rights(folder: &File, path: &Path) -> io::Result<bool> {
 }
 
 /// Removes what a trial of the volume made, by its name, which that trial made up: the empty file
-/// of [`keeps_rights`], or the second name of [`names_are_numbered`].
+/// of [`keeps_rights`], or the second name of [`Place::names_are_numbered`].
 fn remove_trial(dir: libc::c_int, name: &CStr) -> io::Result<()> {
     #[cfg(test)]
     if let Some(kind) = MOUNT.get().trial_stays {
@@ -528,6 +566,7 @@ impl Place {
                         identity,
                         beside,
                         refused: Refused::default(),
+                        second: Second::default(),
                     },
                 ))
             }
@@ -542,6 +581,7 @@ impl Place {
                     identity: None,
                     beside: None,
                     refused: Refused::default(),
+                    second: Second::default(),
                 };
                 if self.remove(&staged).is_ok() {
                     return Err(error);
@@ -601,10 +641,14 @@ impl Place {
         let given = match link_new(staged.holder.as_raw_fd(), &staged.name, self.dir(), &to) {
             Ok(()) => Given::Linked,
             Err(error) if no_hard_links(&error) => {
-                self.rename_new(staged, &to, false)?;
+                self.rename_new(staged, &to, false)
+                    .or_else(|error| self.given_unanswered(staged, file, &to, error))?;
                 Given::Renamed
             }
-            Err(error) => return Err(between_folders(error)),
+            Err(error) => {
+                self.given_unanswered(staged, file, &to, between_folders(error))?;
+                Given::Linked
+            }
         };
         #[cfg(test)]
         tests::swap_where_asked(self.dir(), &to, false);
@@ -618,8 +662,30 @@ impl Place {
         let to = c_name(name)?;
         // Held over the rename: an open volume may number again what nothing holds.
         let held = open_at(staged.holder.as_raw_fd(), &staged.name, LOOK)?;
-        self.rename_new(staged, &to, true)?;
+        self.rename_new(staged, &to, true)
+            .or_else(|error| self.given_unanswered(staged, &held, &to, error))?;
         Ok(self.checked(staged, &to, made_as(staged, &held), Given::Renamed))
+    }
+
+    /// The `error` of a step that was to give what was staged, held as `held`, the name `to`, or
+    /// nothing where the name leads to it all the same: the server of a network file system gave
+    /// it and its answer was lost, or it refused the call sent a second time as one for a taken
+    /// name. A look that fails, or a number of the name's own, leaves the error, and so does a
+    /// server that shows the folder it is staged in by the same number, which tells nothing apart.
+    fn given_unanswered(
+        &self,
+        staged: &Staged,
+        held: &File,
+        to: &CStr,
+        error: io::Error,
+    ) -> io::Result<()> {
+        let given = made_as(staged, held).and_then(|made| {
+            if made == identity_of(&staged.holder.metadata()?) {
+                return Err(moved());
+            }
+            still(self.dir(), to, Some(made))
+        });
+        given.map_or(Err(error), |_| Ok(()))
     }
 
     /// Renames what is staged, a `folder` or a file, to `to` in the place, refused where that is
@@ -628,7 +694,12 @@ impl Place {
         #[cfg(test)]
         let renameat_new = |from, name: &CStr, dir, to: &CStr| match MOUNT.get().plain_renames {
             true => Err(io::ErrorKind::Unsupported.into()),
-            false => renameat_new(from, name, dir, to),
+            false => {
+                renameat_new(from, name, dir, to).and_then(|()| match MOUNT.get().link_unanswered {
+                    Some(_) => Err(broken()),
+                    None => Ok(()),
+                })
+            }
         };
         match renameat_new(staged.holder.as_raw_fd(), &staged.name, self.dir(), to) {
             Err(error) if error.kind() == io::ErrorKind::Unsupported && self.reserve => {
@@ -660,7 +731,10 @@ impl Place {
         #[cfg(test)]
         let from = if MOUNT.get().stuck { -1 } else { from };
         // SAFETY: C strings that live for the call, relative to folders held open.
-        if unsafe { libc::renameat(from, name, self.dir(), to.as_ptr()) } == 0 {
+        let renamed = unsafe { libc::renameat(from, name, self.dir(), to.as_ptr()) } == 0;
+        #[cfg(test)]
+        let renamed = renamed && MOUNT.get().link_unanswered.is_none();
+        if renamed {
             return Ok(());
         }
         let error = io::Error::last_os_error();
@@ -725,7 +799,7 @@ impl Place {
             Err(error)
                 if matches!(given, Given::Linked)
                     && is_moved(&error)
-                    && names_are_numbered(staged).unwrap_or(false) =>
+                    && self.names_are_numbered(staged).unwrap_or(false) =>
             {
                 given
             }
@@ -733,9 +807,64 @@ impl Place {
         }
     }
 
+    /// Whether the mount gives each name of a file a number of its own, as sshfs does, and any FUSE
+    /// file system that leaves the numbers to its library: seen on a second name of what was
+    /// staged, beside the first, where no one else changes a name but on an open volume. An error
+    /// where that cannot be told, or where the second name stays, which is kept for a cleanup then.
+    fn names_are_numbered(&self, staged: &Staged) -> io::Result<bool> {
+        let dir = staged.holder.as_raw_fd();
+        let second = c_name(&crate::files::staged_name())?;
+        let linked = link_new(dir, &staged.name, dir, &second);
+        let numbers = [&staged.name, &second].map(|name| identity_at(dir, name));
+        #[cfg(test)]
+        let numbers = match (MOUNT.get().link_unanswered, numbers) {
+            (Some(Unanswered::Unseen), [first, _]) => [first, Err(broken())],
+            (_, numbers) => numbers,
+        };
+        if let Err(error) = linked {
+            let none = matches!(&numbers[1], Err(look) if look.kind() == io::ErrorKind::NotFound);
+            // Someone else's name, or none; one that a server made though its answer was lost, as
+            // where the connection broke meanwhile, is or may be there and is removed below.
+            if error.kind() == io::ErrorKind::AlreadyExists || none {
+                return Err(error);
+            }
+        }
+        if let Err(error) = remove_trial(dir, &second) {
+            let [_, identity] = numbers;
+            // Its name alone tells it on an open volume, as it does what was staged, and where the
+            // look failed: the save made the name up, where no one else changes one.
+            self.keep_second(staged, second, staged.identity.and(identity.ok()));
+            return Err(error);
+        }
+        let [first, second] = numbers;
+        Ok(first? != second?)
+    }
+
+    /// Records the second name `name` of what was staged, which leads to `identity`, for a cleanup:
+    /// in the private folder with the record of that, else in a record of its own, as the one of
+    /// what was staged beside the name ends once that is removed.
+    fn keep_second(&self, staged: &Staged, name: CString, identity: Option<Identity>) {
+        if staged.container.is_some() {
+            // Empty until now: a save looks how names are numbered once, after its name was given.
+            let _ = staged.second.set((name, identity));
+            return;
+        }
+        let holder = Arc::clone(&staged.holder);
+        let beside = open_at(holder.as_raw_fd(), &name, LOOK).ok().map(Arc::new);
+        crate::files::note(self.left(&Staged {
+            holder,
+            container: None,
+            name,
+            identity,
+            beside,
+            refused: Refused::default(),
+            second: Second::default(),
+        }));
+    }
+
     /// Removes the private folder, where the save has one, once a name was given: the staged name,
     /// where a hard link left it, and then the folder, empty; one no longer at its name counts as
-    /// removed.
+    /// removed. One that holds a second name too ([`Second`]) stays, for the cleanup.
     pub(crate) fn finish(&self, staged: &Staged) -> io::Result<()> {
         unstage(&staged.holder, &staged.name, staged.identity)?;
         match &staged.container {
@@ -770,23 +899,10 @@ impl Place {
             identity: staged.identity,
             _beside: staged.beside.clone(),
             refused: Arc::clone(&staged.refused),
+            second: Arc::clone(&staged.second),
             path: self.path_of(staged),
         }
     }
-}
-
-/// Whether the mount gives each name of a file a number of its own, as sshfs does, and any FUSE
-/// file system that leaves the numbers to its library: seen on a second name of what was staged,
-/// beside the first, where no one else changes a name but on an open volume. An error where that
-/// cannot be told, or where the second name stays.
-fn names_are_numbered(staged: &Staged) -> io::Result<bool> {
-    let dir = staged.holder.as_raw_fd();
-    let second = c_name(&crate::files::staged_name())?;
-    link_new(dir, &staged.name, dir, &second)?;
-    let numbers = [&staged.name, &second].map(|name| identity_at(dir, name));
-    remove_trial(dir, &second)?;
-    let [first, second] = numbers;
-    Ok(first? != second?)
 }
 
 /// What was staged as `staged`: as it was made, or on an open volume, which may number it again as
@@ -807,10 +923,19 @@ fn link_new(from_dir: libc::c_int, from: &CStr, to_dir: libc::c_int, to: &CStr) 
     #[cfg(test)]
     if MOUNT.get().own_numbers {
         let mut linked = open_at(from_dir, from, libc::O_RDONLY)?;
-        return io::copy(&mut linked, &mut open_at(to_dir, to, NEW_FILE)?).map(drop);
+        io::copy(&mut linked, &mut open_at(to_dir, to, NEW_FILE)?)?;
+        let second = to.to_bytes().starts_with(b".staging-");
+        return match MOUNT.get().link_unanswered.is_some() && second {
+            true => Err(broken()),
+            false => Ok(()),
+        };
     }
     // SAFETY: C strings that live for the call; flags 0 follow no link.
     if unsafe { libc::linkat(from_dir, from.as_ptr(), to_dir, to.as_ptr(), 0) } == 0 {
+        #[cfg(test)]
+        if MOUNT.get().link_unanswered.is_some() {
+            return Err(broken());
+        }
         Ok(())
     } else {
         Err(io::Error::last_os_error())
@@ -893,19 +1018,19 @@ impl Left {
         &self.path
     }
 
-    /// Removes it, through its private folder held, and then that folder where its name in the
-    /// place still leads to it: `Ok(true)` once both are gone, `Ok(false)` where the name leads to
-    /// something else now or the folder holds more, an error where a removal failed or may not have
-    /// reached the drive. Once the drive refused one, a copy that a look no longer finds stays:
-    /// only one found again and removed is gone.
+    /// Removes it, through its private folder held, with the second name it may have there, and
+    /// then that folder where its name in the place still leads to it: `Ok(true)` once all are
+    /// gone, `Ok(false)` where a name leads to something else now or the folder holds more, an
+    /// error where a removal failed or may not have reached the drive. Once the drive refused one,
+    /// a copy that a look no longer finds stays: only one found again and removed is gone.
     pub(crate) fn remove(&self) -> io::Result<bool> {
-        let unstaged = match unstage(&self.holder, &self.name, self.identity) {
-            // Something else lies in it now: the folder and what it holds are left alone.
-            Err(error) if is_moved(&error) => return Ok(false),
-            unstaged => unstaged?,
+        let Some(unstaged) = self.unstage(&self.name, self.identity)? else {
+            return Ok(false);
         };
-        if self.refused.load(Ordering::Relaxed) && matches!(unstaged, Unstaged::NotFound) {
-            return Err(unanswered());
+        if let Some((second, identity)) = self.second.get()
+            && self.unstage(second, *identity)?.is_none()
+        {
+            return Ok(false);
         }
         settled(self.holder.as_raw_fd(), c".", |folder| {
             let flushed = flushed(folder);
@@ -931,6 +1056,16 @@ impl Left {
                 Unstaged::Removed | Unstaged::NotFound => Ok(false),
             },
             Err(error) => Err(error),
+        }
+    }
+
+    /// Removes `name`, made as `identity`, from what holds it; `None` where something else lies at
+    /// it now, which is left alone with the folder it lies in.
+    fn unstage(&self, name: &CStr, identity: Option<Identity>) -> io::Result<Option<Unstaged>> {
+        match unstage(&self.holder, name, identity) {
+            Err(error) if is_moved(&error) => Ok(None),
+            Ok(Unstaged::NotFound) if self.refused.load(Ordering::Relaxed) => Err(unanswered()),
+            unstaged => unstaged.map(Some),
         }
     }
 }

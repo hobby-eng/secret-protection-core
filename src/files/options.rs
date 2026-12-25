@@ -156,7 +156,8 @@ impl SaveOptions {
     /// could not be removed. The file goes too where the save failed after it gave the name, or a
     /// look at the name failed; where it stays then, the answer is the save's own failure alone.
     /// What stays, the empty file and what it was staged with, [`crate::remove_left`] tries again
-    /// either way.
+    /// either way; it does not know of an empty file whose naming a network file system answered
+    /// with an error though it was done, where no look could tell.
     pub fn try_folder(self, folder: &Path) -> Result<Saved, PublishError> {
         // Asked before the name is made, which takes the process's number: WebAssembly has none,
         // and the standard library ends the program there rather than say so.
@@ -568,25 +569,33 @@ mod tests {
     }
 
     /// On a mount where each name of a file has a number of its own, as with sshfs, no save is said
-    /// to be replaced, whichever option it has, and nothing stays beside what it saved. Where the
-    /// numbers do tell a file, another put at the name just after it was given is told.
+    /// to be replaced, whichever option it has, and nothing stays beside what it saved, also where
+    /// the answer to the second name that shows those numbers was lost. Where the numbers do tell a
+    /// file, another put at the name just after it was given is told.
     #[cfg(unix)]
     #[test]
     fn a_file_is_saved_where_each_of_its_names_has_a_number_of_its_own() {
-        use crate::os::{MOUNT, Mount};
+        use crate::os::{MOUNT, Mount, Unanswered};
         let folder = scratch("own-numbers");
         let plain = SaveOptions::new();
-        for options in [
-            plain,
-            plain.allow_open_volume(),
-            plain.reserve_name(),
-            plain.stage_beside(),
+        for (options, link_unanswered) in [
+            (plain, None),
+            (plain, Some(Unanswered::Seen)),
+            (plain.allow_open_volume(), None),
+            (plain.reserve_name(), None),
+            (plain.stage_beside(), None),
+            (plain.stage_beside(), Some(Unanswered::Seen)),
         ] {
-            MOUNT.set(Mount {
+            let numbered = Mount {
                 own_numbers: true,
                 ..Mount::default()
-            });
+            };
+            MOUNT.set(numbered);
             let tried = options.try_folder(&folder);
+            MOUNT.set(Mount {
+                link_unanswered,
+                ..numbered
+            });
             let both = save_both(options, &folder);
             MOUNT.set(Mount::default());
             for saved in both.iter().chain([&tried]) {
@@ -615,41 +624,158 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// Where the second name that shows how such a mount numbers files cannot be removed, the save
-    /// does not say that all went well: that name leads to what was saved, too.
+    /// Where a server gave the name and its answer was lost, a look tells what lies there: the save
+    /// went through, whole and with nothing beside it, and so did a trial, while a name that was
+    /// taken before is still refused.
     #[cfg(unix)]
     #[test]
-    fn a_second_name_that_stays_is_not_passed_over() {
-        use crate::os::{MOUNT, Mount};
-        let folder = fs::canonicalize(scratch("second-name")).unwrap();
+    fn a_name_given_without_an_answer_is_found() {
+        use crate::os::{MOUNT, Mount, Unanswered};
+        let folder = scratch("unanswered");
         let plain = SaveOptions::new();
-        for options in [plain, plain.stage_beside()] {
+        let reserved = plain.reserve_name();
+        for (options, plain_renames) in [
+            (plain, false),
+            (reserved, false),
+            (reserved, true),
+            (plain.stage_beside(), false),
+        ] {
             MOUNT.set(Mount {
-                own_numbers: true,
-                trial_stays: Some(io::ErrorKind::PermissionDenied),
+                link_unanswered: Some(Unanswered::Seen),
+                plain_renames,
                 ..Mount::default()
             });
-            let saved = options.publish_file(&folder.join("saved"), |file| {
-                file.write_all(b"public words")
+            let tried = options.try_folder(&folder);
+            let left = entries(&folder);
+            let both = save_both(options, &folder);
+            let again = save_both(options, &folder);
+            MOUNT.set(Mount::default());
+            assert!(tried.is_ok(), "{options:?}: {tried:?}");
+            assert_eq!(left, 0, "{options:?}");
+            for saved in both {
+                assert!(saved.is_ok(), "{options:?}: {saved:?}");
+            }
+            for taken in again {
+                assert!(matches!(taken, Err(PublishError::Taken(_))), "{taken:?}");
+            }
+            saved_whole(&folder);
+            fs::remove_file(folder.join("saved")).unwrap();
+            fs::remove_dir_all(folder.join("export")).unwrap();
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A server that shows one number for everything tells no file from another: a name taken while
+    /// the save was written is refused there too, and what took it stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_taken_meanwhile_is_refused_where_all_numbers_are_one() {
+        use crate::os::{MOUNT, Mount};
+        let folder = scratch("one-number");
+        let (file, export) = (folder.join("saved"), folder.join("export"));
+        let plain = SaveOptions::new();
+        for options in [plain, plain.reserve_name(), plain.stage_beside()] {
+            MOUNT.set(Mount {
+                one_number: true,
+                ..Mount::default()
+            });
+            let saved = options.publish_file(&file, |to| {
+                fs::write(&file, b"theirs").unwrap();
+                to.write_all(b"ours")
+            });
+            let exported = options.publish_folder(&export, |within| {
+                fs::create_dir(&export).unwrap();
+                fs::write(export.join("theirs"), b"theirs").unwrap();
+                within.new_file("ours").map(drop)
             });
             MOUNT.set(Mount::default());
-            assert!(matches!(saved, Err(PublishError::Replaced(_))), "{saved:?}");
-            fs::remove_file(folder.join("saved")).unwrap();
-            let one_in = |folder: &Path| {
-                let mut names = fs::read_dir(folder).unwrap();
-                let one = names.next().unwrap().unwrap().path();
-                assert!(names.next().is_none());
-                one
-            };
-            let left = one_in(&folder);
-            // A private folder stays recorded with it, for `remove_left`.
-            let recorded = crate::files::noted(&left).is_some();
-            assert_eq!(recorded, !options.0.beside);
-            let second = if recorded { one_in(&left) } else { left };
-            assert_eq!(fs::read(&second).unwrap(), b"public words");
-            fs::remove_file(&second).unwrap();
-            if recorded {
-                fs::remove_dir(second.parent().unwrap()).unwrap();
+            for taken in [saved, exported.map(|(_, saved)| saved)] {
+                assert!(
+                    matches!(taken, Err(PublishError::Taken(_))),
+                    "{options:?}: {taken:?}"
+                );
+            }
+            assert_eq!(fs::read(&file).unwrap(), b"theirs");
+            assert_eq!(entries(&export), 1);
+            assert_eq!(entries(&folder), 2, "{options:?}");
+            fs::remove_file(&file).unwrap();
+            fs::remove_dir_all(&export).unwrap();
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Where the second name that shows how such a mount numbers files cannot be removed, the save
+    /// does not say that all went well, as that name leads to what was saved, too, and the cleanup
+    /// knows of it, in the private folder and beside the name, also where the server's answer to
+    /// its making was lost, and where the look at it failed too: it names what stays, keeps what it
+    /// could not remove for a later try, leaves alone what took the name meanwhile where a look had
+    /// told what was made, and leaves nothing once it may remove it.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_name_that_stays_is_told_and_removed_later() {
+        use crate::os::{MOUNT, Mount, Unanswered};
+        use std::os::unix::fs::PermissionsExt;
+        let folder = fs::canonicalize(scratch("second-name")).unwrap();
+        let plain = SaveOptions::new();
+        let refuses = crate::os::modes_refuse("a second name that cannot go yet");
+        for options in [plain, plain.stage_beside()] {
+            // Whether the second name was made after all, where no look could tell.
+            for (link_unanswered, made) in [
+                (None, true),
+                (Some(Unanswered::Seen), true),
+                (Some(Unanswered::Unseen), true),
+                (Some(Unanswered::Unseen), false),
+            ] {
+                MOUNT.set(Mount {
+                    own_numbers: true,
+                    link_unanswered,
+                    trial_stays: Some(io::ErrorKind::PermissionDenied),
+                    ..Mount::default()
+                });
+                let saved = options.publish_file(&folder.join("saved"), |file| {
+                    file.write_all(b"public words")
+                });
+                MOUNT.set(Mount::default());
+                assert!(matches!(saved, Err(PublishError::Replaced(_))), "{saved:?}");
+                fs::remove_file(folder.join("saved")).unwrap();
+                let one_in = |folder: &Path| {
+                    let mut names = fs::read_dir(folder).unwrap();
+                    let one = names.next().unwrap().unwrap().path();
+                    assert!(names.next().is_none());
+                    one
+                };
+                let left = one_in(&folder);
+                let second = match options.0.beside {
+                    true => left.clone(),
+                    false => one_in(&left),
+                };
+                assert_eq!(fs::read(&second).unwrap(), b"public words");
+                let mut records = vec![crate::files::noted(&left).expect("no record")];
+                if !made {
+                    fs::remove_file(&second).unwrap();
+                }
+                if refuses && made {
+                    let holder = second.parent().unwrap();
+                    fs::set_permissions(holder, fs::Permissions::from_mode(0o500)).unwrap();
+                    for _ in 0..2 {
+                        let (stay, again) = crate::files::remove_listed(records);
+                        assert_eq!((stay, again.len()), (vec![left.clone()], 1));
+                        assert!(second.exists());
+                        records = again;
+                    }
+                    fs::set_permissions(holder, fs::Permissions::from_mode(0o700)).unwrap();
+                }
+                if link_unanswered != Some(Unanswered::Unseen) {
+                    let away = folder.join("away");
+                    fs::rename(&second, &away).unwrap();
+                    fs::write(&second, b"theirs").unwrap();
+                    assert!(!records[0].remove().unwrap());
+                    assert_eq!(fs::read(&second).unwrap(), b"theirs");
+                    fs::rename(&away, &second).unwrap();
+                }
+                let (stay, again) = crate::files::remove_listed(records);
+                assert_eq!((stay, again.len()), (Vec::new(), 0));
+                assert_eq!(entries(&folder), 0, "{options:?}");
             }
         }
         fs::remove_dir_all(&folder).unwrap();

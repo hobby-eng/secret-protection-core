@@ -40,17 +40,21 @@ pub enum PublishError {
     /// A stop signal had come when the writing ended, where the save looks for one
     /// ([`crate::stop_signal`]); nothing was published.
     Stopped,
-    /// The system refused, or the writing failed; nothing was published.
+    /// The system refused, or the writing failed; nothing was published. On a network file system
+    /// look at the name before saving again: where the server's answer to the naming was lost, and
+    /// no look could tell what lies there, the name can have been given, and so with
+    /// [`PublishError::Taken`].
     Io(io::Error),
     /// The save failed, and its staged copy, which may hold what was written, stays, as it could
-    /// not be removed or its drive was taken out: it lies in the private folder at `staging`, or at
-    /// `staging` itself where it was staged beside the name ([`SaveOptions::stage_beside`]) or is
-    /// an empty file, the one of [`SaveOptions::try_folder`] or the one that shows on Unix what the
-    /// volume keeps, for [`SaveOptions::allow_open_volume`] and `WritableFolder::fill`, and
-    /// [`remove_left`] tries again. It does not know of the other two: `staging` is a
-    /// [`ReservedFile`] that could not be emptied, of which [`ReservedFile::fill`] says more, or a
-    /// `WritableFolder` that was being filled, in which something of what the writer made stays, or
-    /// something else lies at a name it gave.
+    /// not be removed or its drive was taken out: it lies in the private folder at `staging`, or on
+    /// Unix at `staging` itself where it was staged beside the name
+    /// ([`SaveOptions::stage_beside`]), which Windows never does, or is an empty file, the one of
+    /// [`SaveOptions::try_folder`] or the one that shows on Unix what the volume keeps, for
+    /// [`SaveOptions::allow_open_volume`] and `WritableFolder::fill`, and [`remove_left`] tries
+    /// again. It does not know of the other two: `staging` is a [`ReservedFile`] that could not be
+    /// emptied, of which [`ReservedFile::fill`] says more, or a `WritableFolder` that was being
+    /// filled, in which something of what the writer made stays, or something else lies at a name
+    /// it gave.
     LeftCopy {
         /// Where the copy lies.
         staging: PathBuf,
@@ -62,24 +66,28 @@ pub enum PublishError {
     /// there: the name leads to something else, as when someone who may change the folder's entries
     /// moved what was published and put something else there, or the look failed, as when the name
     /// is gone or the system refused the look, and what the save made may still lie at the name.
-    /// Nothing that holds data of anyone else's is removed; what the save wrote, private, may lie
-    /// at the name or elsewhere in the folder. Its private staging folder is removed, as on
-    /// success, where it can be, on Unix by its name, so that an empty folder someone put at that
-    /// name just then goes instead where the place's permissions allow, a limit accepted; else it
-    /// stays for [`remove_left`]. A save gives this on Unix only: on Windows it holds what it named
-    /// until then and reads no name back. Nor does it come from a mount that gives each name of a
-    /// file a number of its own, as sshfs does, for a file put at the name just then: the save
-    /// cannot tell it from its own there. A `WritableFolder` filled gives it on Windows too, where
-    /// its path does not lead to the folder at the start, and nothing was written.
+    /// Nothing that holds data of anyone else's is removed; what the save wrote, private but on a
+    /// volume that keeps no access rights, may lie at the name or wherever it was moved. Its
+    /// private staging folder is removed, as on success, where it can be, on Unix by its name, so
+    /// that an empty folder someone put at that name just then goes instead where the place's
+    /// permissions allow, a limit accepted; else it stays for [`remove_left`], and so does another
+    /// name of the file, in that folder or beside the name, that the save made to learn how the
+    /// mount numbers names and could not remove: call it after this answer. A save gives this on
+    /// Unix only: on Windows it holds what it named until then and reads no name back. Nor does it
+    /// come from a mount that gives each name of a file a number of its own, as sshfs does, for a
+    /// file put at the name just then: the save cannot tell it from its own there. A
+    /// `WritableFolder` filled gives it on Windows too, where its path does not lead to the folder
+    /// at the start, and nothing was written.
     Replaced(PathBuf),
     /// The file or folder was published, whole, but the private folder it was staged in, which
-    /// may hold a second name of the same file, or that second name alone where it was staged
-    /// beside the first ([`SaveOptions::stage_beside`]), could not be removed: [`remove_left`]
-    /// tries again.
+    /// may hold a second name of the same file, or on Unix that second name alone where it was
+    /// staged beside the first ([`SaveOptions::stage_beside`]), could not be removed:
+    /// [`remove_left`] tries again.
     LeftStagingLink {
         /// What was saved.
         saved: PathBuf,
-        /// Where the private folder it was staged in lies, or its second name beside the first.
+        /// Where the private folder it was staged in lies, or on Unix its second name beside the
+        /// first.
         staging: PathBuf,
     },
     /// The save failed after it took its name with an empty file or folder
@@ -261,10 +269,11 @@ fn one_name(name: &OsStr) -> io::Result<&OsStr> {
 /// and nothing written there after goes into the file. Until the move it can hold a closed
 /// stream's number: a program that closed one and writes to it from another thread meanwhile
 /// opens `/dev/null` in its place first. A file that does not read back as this user's alone is
-/// refused (`PermissionDenied`) and removed again, on Unix only while `path` still leads to it: what
-/// someone who may change the folder's entries puts there between that look and the removal, which
-/// Unix does by name alone, goes instead. Where the removal fails, it stays, empty, and the error
-/// does not say so.
+/// refused (`PermissionDenied`) and removed again, on Windows through its handle, which has the
+/// right to rename and remove the file and is shared with no one, on Unix only while `path` still
+/// leads to it: what someone who may change the folder's entries puts there between that look and
+/// the removal, which Unix does by name alone, goes instead. Where the removal fails, it stays,
+/// empty, and the error does not say so.
 pub fn new_private_file(path: &Path) -> io::Result<File> {
     crate::os::private_file(path)
 }
@@ -314,9 +323,7 @@ fn save_file(
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> Result<Saved, PublishError> {
     file_shaped(path)?;
-    if is_taken(path) {
-        return Err(PublishError::Taken(path.to_owned()));
-    }
+    free_name(path)?;
     let (place, name) = Place::of(path, allowed)?;
     let (file, staged) = staged_file(&place, &name)?;
     // A panic of `write` closes the file and then unwinds past the cleanup below: the guard
@@ -354,6 +361,20 @@ fn save_file(
 /// which a look finds no file and follows a link.
 fn is_taken(path: &Path) -> bool {
     fs::symlink_metadata(path.components().as_path()).is_ok()
+}
+
+/// Refuses the name that a save at `path` gives where it is taken. On Windows a name that no save
+/// gives is refused before that look, which would find a device at one, and at one that ends with a
+/// dot or a space the file without that end.
+fn free_name(path: &Path) -> Result<(), PublishError> {
+    #[cfg(windows)]
+    if let Some(name) = path.file_name() {
+        crate::os::plain(name)?;
+    }
+    if is_taken(path) {
+        return Err(PublishError::Taken(path.to_owned()));
+    }
+    Ok(())
 }
 
 /// Refuses a name that is taken, on Unix, before anything is made in its folder: where that takes
@@ -408,9 +429,7 @@ fn save_folder<T>(
     allowed: Allowed,
     write: impl FnOnce(&StagedFolder) -> io::Result<T>,
 ) -> Result<(T, Saved), PublishError> {
-    if is_taken(target) {
-        return Err(PublishError::Taken(target.to_owned()));
-    }
+    free_name(target)?;
     let (place, name) = Place::of(target, allowed)?;
     let staged = staged_folder(&place, &name)?;
     let guard = Unwinding(&place, &staged);
@@ -465,13 +484,14 @@ fn finished(
 /// Removes every private folder a save left, with what was staged in it, for a process about to end
 /// after a stop signal, and returns those that stay: one whose staged name now leads to something
 /// else is left alone, whole; in one that also holds anything else, what was staged is removed and
-/// the folder stays with the rest; one whose removal failed stays recorded, for a later call. On a
-/// Unix volume that keeps no access rights the name alone tells what was staged, and whatever lies
-/// at it goes. What lies on a drive taken out stays: on Windows a call removes it once the drive is
-/// back, on Unix, where a drive put back is mounted anew, no call does. The empty files of a trial
-/// ([`SaveOptions::try_folder`], [`SaveOptions::allow_open_volume`]) that could not be removed are
-/// tried again and returned in the same way. It takes the records of saves still running on other
-/// threads too: call it once no save is under way.
+/// the folder stays with the rest; one whose removal failed stays recorded, for a later call, which
+/// names the other two no more. On a Unix volume that keeps no access rights the name alone tells
+/// what was staged, and whatever lies at it goes. What lies on a drive taken out stays: on Windows
+/// a call removes it once the drive is back, on Unix, where a drive put back is mounted anew, no
+/// call does. The empty files of a trial ([`SaveOptions::try_folder`],
+/// [`SaveOptions::allow_open_volume`]) that could not be removed are tried again by their paths, so
+/// also once the drive is back, and returned in the same way. It takes the records of saves still
+/// running on other threads too: call it once no save is under way.
 pub fn remove_left() -> Vec<PathBuf> {
     let held = || {
         STAGED
@@ -961,12 +981,26 @@ mod tests {
     }
 
     /// A name that ends with a dot or a space is refused and nothing is made: Windows drops both
-    /// from an ordinary path, so what was saved would not be found at the path given.
+    /// from an ordinary path, so what was saved would not be found at the path given. So is a
+    /// device's. The name is refused as one no save gives, not as a taken one, also where the file
+    /// lies there that Windows finds at it.
     #[cfg(windows)]
     #[test]
     fn a_name_windows_would_shorten_is_refused() {
         let folder = scratch("shortened");
-        for name in ["backup.", "backup ", "backup.txt. "] {
+        for there in ["taken", "taken.txt"] {
+            fs::write(folder.join(there), b"theirs").unwrap();
+        }
+        let names = [
+            "backup.",
+            "backup ",
+            "backup.txt. ",
+            "taken.",
+            "taken ",
+            "taken.txt. ",
+            "nul",
+        ];
+        for name in names {
             let path = folder.join(name);
             let file = publish_new_file(&path, |written| written.write_all(b"x"));
             let made = publish_new_folder(&path, |_| Ok(()));
@@ -978,7 +1012,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
         fs::remove_dir_all(&folder).unwrap();
     }
 

@@ -1,5 +1,6 @@
 //! The place a save goes into on Windows: its folder held open, a private folder of the save in it,
-//! and what the save stages in that, made, given its name and removed through handles.
+//! and what the save stages in that, made and given its name through handles, and removed through
+//! them or, beneath the private folder held, by name.
 #![allow(
     unsafe_code,
     reason = "CreateFileW, SetFileInformationByHandle and GetSecurityInfo are foreign functions"
@@ -90,9 +91,9 @@ pub(super) fn is_folder(handle: &OwnedHandle) -> io::Result<bool> {
     )
 }
 
-/// A new private folder at `wide`, held open with `access`, without the right to move or remove
-/// it shared: taken only where it is a folder, this user's alone, but on an `open` volume; else
-/// removed again and refused.
+/// A new private folder at `path`, held open with `access`, without the right to move or remove
+/// it shared: taken only where it is a folder, empty and this user's alone, but on an `open`
+/// volume; else removed again, by its name, and refused.
 fn new_held_folder(path: &Path, access: u32, open: bool) -> io::Result<OwnedHandle> {
     let wide = wide_path(path)?;
     create_folder(&wide)?;
@@ -125,6 +126,20 @@ fn new_identified_folder(path: &Path, open: bool) -> io::Result<(OwnedHandle, Ma
     }
 }
 
+/// A new private file at `path`, for writing, and what it was made as; removed again where nothing
+/// tells that.
+fn new_identified_file(path: &Path, open: bool) -> io::Result<(std::fs::File, MadeAs)> {
+    let file = create_private_file(path, open)?;
+    match identity_of(file.as_handle()) {
+        Ok(made) => Ok((file, made)),
+        Err(error) => {
+            // Gone as its handle closes here.
+            let _ = mark_deleted(&file);
+            Err(error)
+        }
+    }
+}
+
 /// Whether the folder `handle` holds, opened with READ_CONTROL at `path`, is as one this crate just
 /// made: a folder and no link, on a volume that keeps access lists, this user's alone, also for
 /// what is made in it, or on an `open` volume, which keeps none, and empty.
@@ -138,7 +153,7 @@ pub(super) fn is_made(handle: &OwnedHandle, path: &Path, open: bool) -> io::Resu
 
 /// Marks what `handle`, opened with DELETE, holds for deletion: it goes once its last handle is
 /// closed.
-fn mark_deleted(handle: &impl AsRawHandle) -> io::Result<()> {
+pub(super) fn mark_deleted(handle: &impl AsRawHandle) -> io::Result<()> {
     let gone = FILE_DISPOSITION_INFO {
         DeleteFile: u8::from(true),
     };
@@ -272,7 +287,7 @@ impl Place {
     /// A new file named `name` in the place itself, private where the volume keeps that, which its
     /// handle may remove.
     pub(crate) fn make_file(&self, name: &OsStr) -> io::Result<std::fs::File> {
-        create_private_file(&self.path.join(name), DELETE, self.open)
+        create_private_file(&self.path.join(name), self.open)
     }
 
     /// A new folder named `name` in the place itself, private where the volume keeps that.
@@ -309,12 +324,7 @@ impl Place {
         name: &OsStr,
     ) -> io::Result<(std::fs::File, Staged)> {
         let held = self.new_container(container)?;
-        let path = self.path.join(container).join(name);
-        let made = create_private_file(&path, DELETE, self.open).and_then(|file| {
-            let identity = identity_of(file.as_handle())?;
-            Ok((file, identity))
-        });
-        match made {
+        match new_identified_file(&self.path.join(container).join(name), self.open) {
             Ok((file, identity)) => Ok((
                 file,
                 Staged {
@@ -325,10 +335,7 @@ impl Place {
                     identity,
                 },
             )),
-            Err(error) => {
-                let _ = std::fs::remove_file(&path);
-                Err(self.abandoned(held, container, name, error))
-            }
+            Err(error) => Err(self.abandoned(held, container, name, error)),
         }
     }
 
@@ -589,7 +596,7 @@ fn path_of_held(folder: &OwnedHandle) -> io::Result<PathBuf> {
 /// `:`, which names a stream of a file, and with no dot or space at its end. An ordinary path
 /// loses those, while the `\\?\` path a save works in keeps them, so what was saved would not be
 /// found at the path given, nor opened by other programs.
-fn plain(name: &OsStr) -> io::Result<&OsStr> {
+pub(crate) fn plain(name: &OsStr) -> io::Result<&OsStr> {
     let bytes = name.as_encoded_bytes();
     let refused = if device_name(name) || bytes.contains(&b':') {
         "a name Windows gives to a device or a stream"
@@ -631,16 +638,7 @@ impl Within {
 
     /// A new private file named `name` in the folder, open for writing.
     pub(crate) fn new_file(&self, name: &OsStr) -> io::Result<(std::fs::File, MadeAs)> {
-        let path = self.path.join(plain(name)?);
-        let file = create_private_file(&path, 0, self.open)?;
-        match identity_of(file.as_handle()) {
-            Ok(made) => Ok((file, made)),
-            Err(error) => {
-                drop(file);
-                let _ = std::fs::remove_file(&path);
-                Err(error)
-            }
-        }
+        new_identified_file(&self.path.join(plain(name)?), self.open)
     }
 
     /// A new private folder named `name` in the folder, held as made: a folder, this user's
