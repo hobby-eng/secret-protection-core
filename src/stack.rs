@@ -1471,10 +1471,10 @@ mod threads {
         }
     }
 
-    /// A stack that lacks what is asked for, or cannot be made, starts no thread, and what the
-    /// work captured is dropped.
+    /// If the stack cannot be made or lacks a required property, the work never runs and its
+    /// captures are dropped. Windows checks the properties on the new thread.
     #[test]
-    fn a_refused_stack_starts_no_thread() {
+    fn a_refused_stack_never_runs_the_work() {
         // The work says what it was told, so nothing comes from one that did not run, and the
         // channel ends once what it captured is gone.
         let (say, said) = mpsc::channel();

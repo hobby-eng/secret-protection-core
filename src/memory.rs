@@ -91,6 +91,11 @@ pub fn available_memory() -> Option<u64> {
         windows
     )))]
     let figures: [Option<u64>; 0] = [];
+    least(figures)
+}
+
+/// The least of the figures the system told: zero where a limit leaves no room.
+fn least<const N: usize>(figures: [Option<u64>; N]) -> Option<u64> {
     figures.into_iter().flatten().min()
 }
 
@@ -162,8 +167,14 @@ fn first_user_namespace() -> Option<bool> {
 
 /// The room under a process limit, from its use: `None` without a limit; a use that cannot be
 /// read takes the whole limit.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", test))]
-fn room(limit: Option<u64>, used: Option<u64>) -> Option<u64> {
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows,
+    test
+))]
+pub(crate) fn room(limit: Option<u64>, used: Option<u64>) -> Option<u64> {
     let limit = limit?;
     Some(limit.saturating_sub(used.unwrap_or(limit)))
 }
@@ -222,6 +233,17 @@ mod tests {
 
     /// The figure is no more than the system's free memory, where it gives one.
     #[test]
+    /// The least figure told counts, a limit used up as zero, and nothing told is no figure.
+    #[test]
+    fn the_least_room_told_counts() {
+        assert_eq!(least([]), None);
+        assert_eq!(least([None, None]), None);
+        assert_eq!(least([Some(7), None, Some(3), Some(5)]), Some(3));
+        let spent = [room(Some(10), Some(12)), room(Some(10), None)];
+        assert_eq!(spent, [Some(0); 2]);
+        assert_eq!(least([Some(7), spent[0], None]), Some(0));
+    }
+
     fn the_figure_is_within_the_free_memory() {
         let figure = available_memory();
         #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -235,7 +257,8 @@ mod tests {
             );
         }
         #[cfg(any(target_vendor = "apple", windows))]
-        assert!(figure.is_some_and(|figure| figure > 0));
+        assert!(figure.is_some());
+        // Zero is an answer too, as where the job of a Windows process leaves it no room.
         #[cfg(target_arch = "wasm32")]
         assert_eq!(figure, None);
     }

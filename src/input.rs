@@ -21,6 +21,11 @@ mod state;
 #[cfg(any(unix, windows))]
 mod whole;
 
+/// What a line of typed keys becomes, worked out apart from [`edit`].
+#[cfg(all(test, any(unix, windows)))]
+#[path = "../tests/support/typed_line.rs"]
+mod typed_line;
+
 #[cfg(any(unix, windows))]
 pub use hidden::{CtrlC, HiddenInput};
 #[cfg(all(fuzzing, any(unix, windows)))]
@@ -687,7 +692,8 @@ mod tests {
         typed_with(keys, capacity, ControlKeys::Refuse)
     }
 
-    /// As [`typed`], with control keys as `controls` says.
+    /// As [`typed`], with control keys as `controls` says. The model that the fuzz target `editor`
+    /// holds the crate to must say the same, so that every line expected here is checked on both.
     #[cfg(any(unix, windows))]
     fn typed_with(
         keys: &str,
@@ -695,9 +701,34 @@ mod tests {
         controls: ControlKeys,
     ) -> (Result<LineEnd, std::io::ErrorKind>, String) {
         let mut line = SecretLine::with_capacity(capacity);
-        let mut keys = keys.chars();
-        let ended = edit(&mut line, controls, || Ok(keys.next())).map_err(|error| error.kind());
-        (ended, line.as_str().to_owned())
+        let mut left = keys.chars();
+        let ended = edit(&mut line, controls, || Ok(left.next())).map_err(|error| error.kind());
+        let found = (ended, line.as_str().to_owned());
+        let text: Vec<char> = keys.chars().collect();
+        let model = typed_line::expected(&text, false, capacity, controls);
+        assert_eq!(found, model, "{keys:?}: the crate, and the model of it");
+        found
+    }
+
+    /// The crate and the model agree on every short escape sequence, whatever comes in it, with a
+    /// key and Enter after it.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn every_short_escape_sequence_is_read_as_the_model_reads_it() {
+        const KEYS: [char; 13] = [
+            '[', 'O', 'M', '$', ';', '?', '7', '~', 'a', ' ', '\u{1b}', '\u{7f}', '\u{9b}',
+        ];
+        let mut sequences = vec!["\u{1b}".to_owned()];
+        for _ in 0..4 {
+            let longer = sequences
+                .iter()
+                .flat_map(|sequence| KEYS.iter().map(move |key| format!("{sequence}{key}")));
+            sequences = longer.collect();
+            for sequence in &sequences {
+                let _ = typed_with(&format!("{sequence}x\r"), 64, ControlKeys::Keep);
+            }
+        }
+        assert_eq!(sequences.len(), KEYS.len().pow(4));
     }
 
     /// Enter takes the line; Backspace and Ctrl+U edit it; the keys that send escape sequences

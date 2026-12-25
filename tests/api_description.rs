@@ -12,8 +12,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// The source files that build only for the fuzz targets, whose items the description names by
-/// their module alone, as it says ("Fuzz builds only").
+/// The source file of the module that only fuzz builds have. The guide lists its items under
+/// "Fuzz builds only", as members of `fuzzing`.
 const FUZZ_ONLY: &str = "fuzzing.rs";
 
 /// One public item: the type, enum or trait that owns it, if any, the variant of that enum whose
@@ -43,15 +43,7 @@ fn every_public_item_is_named_in_the_api_description() {
     let description = Description::of(&text_of(&root.join("docs/API.md")));
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
-    let items: BTreeSet<Item> = files
-        .iter()
-        .filter(|file| !file.ends_with(FUZZ_ONLY))
-        .flat_map(|file| {
-            let text = text_of(file);
-            let shown = file.strip_prefix(root).unwrap().display().to_string();
-            public_items(&text, &shown)
-        })
-        .collect();
+    let items: BTreeSet<Item> = files.iter().flat_map(|file| items_of(root, file)).collect();
     // The reading finds the items it must: a few the crate is sure to have, of each kind, each
     // in a file of its own.
     for (owner, name, kind) in [
@@ -66,6 +58,8 @@ fn every_public_item_is_named_in_the_api_description() {
         (Some("SecretError"), "capacity", "field"),
         (Some("Step"), "BYTES", "const"),
         (None, "Step16K", "struct"),
+        (Some("fuzzing"), "terminal_filter", "fn"),
+        (Some("fuzzing"), "PIPE_PREFIX", "const"),
     ] {
         assert!(
             items.iter().any(|item| item.owner.as_deref() == owner
@@ -82,6 +76,19 @@ fn every_public_item_is_named_in_the_api_description() {
         missing.is_empty(),
         "docs/API.md names none of these public items in its inline code: {missing:#?}"
     );
+}
+
+/// The public items of the source file `file`: those of the module of the fuzz builds as its
+/// members, since their short names, such as `answer`, name other things elsewhere in the guide.
+fn items_of(root: &Path, file: &Path) -> Vec<Item> {
+    let shown = file.strip_prefix(root).unwrap().display().to_string();
+    let mut items = public_items(&text_of(file), &shown);
+    if file.ends_with(FUZZ_ONLY) {
+        for item in &mut items {
+            item.owner.get_or_insert_with(|| "fuzzing".to_owned());
+        }
+    }
+    items
 }
 
 /// A file's text with one kind of line end: Git gives a checkout on Windows the other.
@@ -309,10 +316,67 @@ fn a_field_is_looked_for_beside_its_own_variant() {
         "`Failed`: `TooLate { at }`",
         "`Failed`: `Late` and `at`",
         "`Other`: `Late { at }`",
+        "`Failed` and `Other::Late { at }`",
+        "`Failed`: `Other::Late { at }`, as `Late { why }`",
         "`Failed`: `Late` is `{ at }`",
     ] {
         assert!(!Description::of(other).names(&field), "{other}");
     }
+    // Its own enum before it is no other, also where another's variant comes first in the span.
+    for own in [
+        "`Failed::Late { at }`",
+        "`Failed`: `Other::Late { why } or Late { at }`",
+    ] {
+        assert!(Description::of(own).names(&field), "{own}");
+    }
+}
+
+/// A member that a section names by another type's path is that type's, though the section names
+/// the owner too.
+#[test]
+fn a_member_named_by_another_types_path_is_not_the_owners() {
+    let push = item(Some("Secret"), "push", "fn", "src/protect.rs");
+    for other in ["`Secret` or `Line::push`", "`Secret`: `Line::push(key)`"] {
+        assert!(!Description::of(other).names(&push), "{other}");
+    }
+    for own in ["`Secret`: `push`", "`Secret`: `Line::push`, `push(byte)`"] {
+        assert!(Description::of(own).names(&push), "{own}");
+    }
+}
+
+/// Each item of the fuzz builds is missed where the guide leaves it out, and no other is.
+#[test]
+fn a_fuzz_item_left_out_of_the_guide_is_missed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let guide = text_of(&root.join("docs/API.md"));
+    let items = items_of(root, &root.join("src").join(FUZZ_ONLY));
+    assert!(items.len() >= 23, "{items:?}");
+    let missing = |guide: &str| -> Vec<String> {
+        let description = Description::of(guide);
+        let missing = items.iter().filter(|item| !description.names(item));
+        missing.map(|item| item.name.clone()).collect()
+    };
+    assert_eq!(missing(&guide), Vec::<String>::new());
+    for item in &items {
+        assert_eq!(
+            missing(&without_word(&guide, &item.name)),
+            [item.name.as_str()]
+        );
+    }
+}
+
+/// `text` with every `word` that stands by itself in it taken out.
+fn without_word(text: &str, word: &str) -> String {
+    let mut left = String::new();
+    let mut from = 0;
+    for (at, _) in text.match_indices(word) {
+        let (before, after) = (&text[..at], &text[at + word.len()..]);
+        if !before.ends_with(in_name) && !after.starts_with(in_name) {
+            left.push_str(&text[from..at]);
+            from = at + word.len();
+        }
+    }
+    left + &text[from..]
 }
 
 /// Every `.rs` file under `folder`, in a stable order.
@@ -673,7 +737,8 @@ impl Description {
 
     /// Whether the description names `item`: an item of its own by its name, a member as
     /// `Owner::name` or by its name in a section that names its owner, a variant's field between
-    /// the braces after its variant's name in such a section.
+    /// the braces after its variant's name in such a section. A name that another type's path
+    /// leads to counts for neither.
     fn names(&self, item: &Item) -> bool {
         let Some(owner) = &item.owner else {
             return self.all.contains(&item.name);
@@ -681,39 +746,52 @@ impl Description {
         if let Some(variant) = &item.variant {
             return self.spans.iter().any(|(section, span)| {
                 self.sections[*section].contains(owner)
-                    && fields_shown(span, variant).any(|field| field == item.name)
+                    && fields_shown(span, owner, variant).any(|field| field == item.name)
             });
         }
         let path = format!("{owner}::{}", item.name);
-        let as_path = self.spans.iter().any(|(_, span)| {
-            span.match_indices(&path).any(|(at, _)| {
-                let after = span[at + path.len()..].chars().next();
-                let before = span[..at].chars().next_back();
-                let in_name = |c: char| c.is_alphanumeric() || c == '_';
-                !before.is_some_and(in_name) && !after.is_some_and(in_name)
-            })
-        });
-        as_path
-            || self
-                .sections
-                .iter()
-                .any(|section| section.contains(owner) && section.contains(&item.name))
+        self.spans.iter().any(|(section, span)| {
+            let as_path = span.match_indices(&path).any(|(at, _)| {
+                !span[..at].ends_with(in_name) && !span[at + path.len()..].starts_with(in_name)
+            });
+            let beside_owner = || {
+                span.match_indices(&item.name).any(|(at, _)| {
+                    may_be_of(owner, &span[..at])
+                        && !span[at + item.name.len()..].starts_with(in_name)
+                })
+            };
+            as_path || (self.sections[*section].contains(owner) && beside_owner())
+        })
+    }
+}
+
+/// Whether a name that comes after `before` in a span may be one of `owner`'s: it is no part of a
+/// longer name, and no other type's path leads to it.
+fn may_be_of(owner: &str, before: &str) -> bool {
+    match before.strip_suffix("::") {
+        Some(path) => path.rsplit(|c| !in_name(c)).next() == Some(owner),
+        None => !before.ends_with(in_name),
     }
 }
 
 /// The identifiers between the braces that follow `variant` in `span`, as `Early { at, why }` shows
-/// two of `Early`; none where a longer name ends with it.
-fn fields_shown(span: &str, variant: &str) -> impl Iterator<Item = String> {
+/// two of `Early`; none where a longer name ends with it, or it is another enum's by its path.
+fn fields_shown(span: &str, owner: &str, variant: &str) -> impl Iterator<Item = String> {
     let opening = format!("{variant} {{");
     let shown = span
-        .split_once(&opening)
-        .filter(|(before, _)| !before.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
-    let fields = shown.and_then(|(_, after)| after.split('}').next());
-    identifiers(fields.unwrap_or_default())
+        .match_indices(&opening)
+        .filter(|(at, _)| may_be_of(owner, &span[..*at]));
+    let fields = shown.filter_map(|(at, _)| span[at + opening.len()..].split('}').next());
+    fields.flat_map(identifiers).collect::<Vec<_>>().into_iter()
+}
+
+/// Whether an identifier may hold `c`.
+fn in_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 fn identifiers(span: &str) -> impl Iterator<Item = String> + '_ {
-    span.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+    span.split(|c: char| !in_name(c))
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
 }

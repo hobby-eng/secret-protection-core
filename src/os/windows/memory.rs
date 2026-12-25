@@ -63,10 +63,8 @@ fn job_rooms() -> [Option<u64>; 2] {
     }
     let flags = limits.BasicLimitInformation.LimitFlags;
     let committed = committed();
-    let room = |limit: usize, used: Option<u64>| {
-        let limit = u64::try_from(limit).ok()?;
-        Some(limit.saturating_sub(used.unwrap_or(limit)))
-    };
+    let room =
+        |limit: usize, used: Option<u64>| crate::memory::room(u64::try_from(limit).ok(), used);
     let process = (flags & JOB_OBJECT_LIMIT_PROCESS_MEMORY != 0)
         .then(|| room(limits.ProcessMemoryLimit, committed))
         .flatten();
