@@ -2,14 +2,14 @@
 //! with no link followed, and whether what was removed is gone from the drive too.
 #![allow(
     unsafe_code,
-    reason = "unlinkat, fcntl, lseek, fdopendir, readdir, statx, fstat and fstatfs are foreign \
-              functions"
+    reason = "unlinkat, fcntl, fsync, lseek, fdopendir, readdir, statx, fstat and fstatfs are \
+              foreign functions"
 )]
 
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -253,6 +253,18 @@ pub(super) fn remove_made(
     remove_found(dir, name, folder)
 }
 
+/// Removes the folder made as `made` at `name` in the folder `parent`, where it is empty and the
+/// name still leads to it, and has the drive take that. `NotFound` says that nothing is at the
+/// name, whether on its drive or on what lies there once that is gone ([`gone_with_its_folder`]).
+pub(crate) fn remove_folder(parent: &OwnedFd, name: &CStr, made: Identity) -> io::Result<()> {
+    let dir = parent.as_raw_fd();
+    match remove_made(dir, name, Some(made), true) {
+        Ok(()) => settled(dir, c".", flushed),
+        Err(error) if is_moved(&error) => Err(io::Error::other("the path leads to another folder")),
+        Err(error) => Err(error),
+    }
+}
+
 /// `NotFound` counts as done.
 pub(super) fn gone(removed: io::Result<()>) -> io::Result<()> {
     match removed {
@@ -390,6 +402,8 @@ pub(super) fn settled(
     let removed = name == c"." && was_removed(dir);
     let folder = match open_at(dir, name, FOLDER) {
         Err(error) if removed || error.kind() == io::ErrorKind::PermissionDenied => return Ok(()),
+        // The caller would take it for its own answer, that nothing is at the name removed.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(unanswered()),
         folder => folder?,
     };
     flush(&folder)?;
@@ -399,22 +413,59 @@ pub(super) fn settled(
     Ok(())
 }
 
-/// Has the drive take what was changed in `object`, a file or a folder: an error where it does not,
-/// but on a file system that flushes none of its kind, or not this way.
-pub(crate) fn flushed(object: &File) -> io::Result<()> {
+/// Has the drive take what `file` holds: an error where it does not, or where nothing says so.
+/// Apple's `sync_all` asks for a full flush alone (`F_FULLFSYNC`), which a volume may not know, as
+/// an SMB share whose server does not offer it: a plain one counts there. Elsewhere `sync_all` is
+/// that already, and asked again answers the same.
+pub(crate) fn written_out(file: &File) -> io::Result<()> {
+    match fully_flushed(file) {
+        Err(error) if not_this_way(&error) => plainly_flushed(file),
+        flushed => flushed,
+    }
+}
+
+fn fully_flushed(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(answer) = MOUNT.get().no_full_flush {
+        return Err(io::Error::from_raw_os_error(answer));
+    }
     #[cfg(test)]
     if MOUNT.get().unwritten {
         return Err(io::Error::from_raw_os_error(libc::EIO));
     }
-    match object.sync_all() {
-        Err(error)
-            if matches!(
-                error.raw_os_error(),
-                Some(libc::EINVAL | libc::ENOTSUP | libc::ENOTTY | libc::ENOSYS)
-            ) =>
-        {
-            Ok(())
+    file.sync_all()
+}
+
+fn plainly_flushed(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    if MOUNT.get().unwritten {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
+    loop {
+        // SAFETY: takes a descriptor, held for the call.
+        if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+            return Ok(());
         }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// Whether `error` says that the file system knows no such flush, not that one failed.
+fn not_this_way(error: &io::Error) -> bool {
+    let codes = [libc::EINVAL, libc::ENOTSUP, libc::ENOTTY, libc::ENOSYS];
+    error
+        .raw_os_error()
+        .is_some_and(|code| codes.contains(&code))
+}
+
+/// Has the drive take what was changed in `object`, a file or a folder: an error where it does not,
+/// but on a file system that flushes none of its kind.
+pub(crate) fn flushed(object: &File) -> io::Result<()> {
+    match written_out(object) {
+        Err(error) if not_this_way(&error) => Ok(()),
         flushed => flushed,
     }
 }
@@ -437,17 +488,44 @@ pub(crate) fn remove_reserved(file: &File, path: &Path) -> io::Result<()> {
     let elsewhere = match std::fs::symlink_metadata(path) {
         Ok(found) if identity_of(&found) == identity_of(&file.metadata()?) => {
             std::fs::remove_file(path)?;
-            let folder = c_path(crate::files::folder_of(path))?;
-            return settled(libc::AT_FDCWD, &folder, flushed);
+            return gone_from_drive(crate::files::folder_of(path));
         }
         Ok(_) => moved(),
         Err(error) => error,
     };
-    if file.metadata()?.nlink() == 0 {
-        Ok(())
-    } else {
-        Err(elsewhere)
+    let held = file.metadata()?;
+    if held.nlink() != 0 {
+        return Err(elsewhere);
     }
+    // Someone else removed it.
+    gone_with_its_folder(path, held.dev())
+}
+
+/// Whether what was made at `path` on the volume `made_on`, and is not there now, is gone from the
+/// drive too: its folder tells whether the drive took that or, where that went with it, the nearest
+/// one above. One on another volume does not, as where a drive taken out was mounted; nor, though
+/// the drive is there, one of an overlay that numbers its files by the layers they lie in.
+pub(crate) fn gone_with_its_folder(path: &Path, made_on: u64) -> io::Result<()> {
+    // A relative path ends in an empty one: the current folder.
+    let mut above = path.ancestors().skip(1).map(|folder| match folder {
+        folder if folder.as_os_str().is_empty() => Path::new("."),
+        folder => folder,
+    });
+    let there = above.find_map(|folder| {
+        let found = std::fs::metadata(folder).ok()?;
+        Some((folder, found.dev()))
+    });
+    match there {
+        Some((folder, volume)) if volume == made_on => gone_from_drive(folder),
+        _ => Err(unanswered()),
+    }
+}
+
+/// Whether what was removed from `folder`, or not found there, is gone from the drive too, as
+/// [`settled`] tells of a folder held.
+pub(crate) fn gone_from_drive(folder: &Path) -> io::Result<()> {
+    // By the `.` in it, so that a link to the folder is followed.
+    settled(libc::AT_FDCWD, &c_path(&folder.join("."))?, flushed)
 }
 
 #[cfg(test)]
@@ -466,6 +544,18 @@ mod tests {
             assert_eq!(entries(&held).unwrap(), [c"made".to_owned()]);
         }
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A path without a folder in front lies in the current one, which tells of its drive too. Not
+    /// in the iOS simulator, whose current folder may lie on a volume that takes no writes.
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    fn a_name_alone_is_gone_from_the_current_folder() {
+        use std::os::unix::fs::MetadataExt;
+        let volume = std::fs::metadata(".").unwrap().dev();
+        for path in ["spc-nothing", "spc-nothing/within"] {
+            gone_with_its_folder(Path::new(path), volume).unwrap();
+        }
     }
 
     /// A removal of what a look just found is no success where it finds nothing: an error of

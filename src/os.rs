@@ -45,10 +45,13 @@ pub(crate) use windows::{hibernation_possible, memory_figures, swap_state};
 pub(crate) use files::is_empty;
 pub(crate) use files::{
     Allowed, Given, Left, Leftover, MadeAs, Place, ReservationLeft, Staged, Within, flushed,
-    private_file, private_folder, remove_reserved, rename_new, still_at,
+    gone_from_drive, private_file, private_folder, remove_reserved, rename_new, still_at,
+    written_out,
 };
 #[cfg(all(unix, test))]
 pub(crate) use files::{MOUNT, Mount};
+#[cfg(unix)]
+pub(crate) use files::{gone_with_its_folder, remove_folder};
 #[cfg(any(unix, windows))]
 pub(crate) use kept::clear as give_back_kept;
 pub(crate) use registers::clear_registers;
@@ -141,6 +144,8 @@ pub(crate) use unix::give_up_terminal;
 pub(crate) use unix::keeping_sigpipe;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub(crate) use unix::lock_limit;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use unix::{Drive, alone, is_alone, screen_pause, stop_output_for_test};
 #[cfg(all(test, unix))]
 pub(crate) use unix::{
     ErrorTo, PAUSE, WAIT_GATE, modes_refuse, pipe_at, pseudo_terminal, relay_turn,
@@ -155,8 +160,6 @@ pub(crate) use unix::{
     screen_close, screen_mode_back, screen_open, screen_prepare, screen_text, screen_write,
     spawn_on_stack, starts_clean, terminal_size, worker_streams, write_secret,
 };
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use unix::{alone, is_alone, screen_pause, stop_output_for_test};
 #[cfg(unix)]
 pub(crate) use unix::{
     children_kept, command_starting, handle_stop_signals, on_stop_signal, pass_stop_signals_to,

@@ -9,7 +9,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::os::{Allowed, Given, Left, Leftover, Place, ReservationLeft, Staged, Within};
+use crate::os::{
+    Allowed, Given, Left, Leftover, Place, ReservationLeft, Staged, Within, gone_from_drive,
+    written_out,
+};
 
 #[cfg_attr(
     not(any(unix, windows)),
@@ -51,7 +54,8 @@ pub enum PublishError {
     LeftCopy {
         /// Where the copy lies.
         staging: PathBuf,
-        /// Why the save failed.
+        /// Why the save failed: [`PublishError::LeftReservation`] where the empty file or folder
+        /// that held the name may stay too, as on a drive taken out.
         cause: Box<PublishError>,
     },
     /// The save gave the name what it made, and the look at the name just after did not find it
@@ -63,7 +67,9 @@ pub enum PublishError {
     /// success, where it can be, on Unix by its name, so that an empty folder someone put at that
     /// name just then goes instead where the place's permissions allow, a limit accepted; else it
     /// stays for [`remove_left`]. A save gives this on Unix only: on Windows it holds what it named
-    /// until then and reads no name back. A `WritableFolder` filled gives it on Windows too, where
+    /// until then and reads no name back. Nor does it come from a mount that gives each name of a
+    /// file a number of its own, as sshfs does, for a file put at the name just then: the save
+    /// cannot tell it from its own there. A `WritableFolder` filled gives it on Windows too, where
     /// its path does not lead to the folder at the start, and nothing was written.
     Replaced(PathBuf),
     /// The file or folder was published, whole, but the private folder it was staged in, which
@@ -77,10 +83,11 @@ pub enum PublishError {
         staging: PathBuf,
     },
     /// The save failed after it took its name with an empty file or folder
-    /// ([`SaveOptions::reserve_name`]), which could not be removed, as on a drive taken out, or of
-    /// which a look at the name could not tell whether it is there still: it may stay at
-    /// `reserved`, empty. The save removes nothing it cannot tell for its own; what is there and
-    /// not empty is someone else's.
+    /// ([`SaveOptions::reserve_name`]), which could not be removed, or of which a look at the name
+    /// could not tell whether it is there still: it may stay at `reserved`, empty. Where the staged
+    /// copy stays too, as on a drive taken out, this is the `cause` of a
+    /// [`PublishError::LeftCopy`]. The save removes nothing it cannot tell for its own; what is
+    /// there and not empty is someone else's.
     LeftReservation {
         /// The name, with the empty file or folder.
         reserved: PathBuf,
@@ -491,13 +498,12 @@ pub fn remove_left() -> Vec<PathBuf> {
 /// One not found is gone where the folder it lay in is there, and not taken away with the drive.
 fn remove_empty(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
-        Ok(found) if found.is_file() && found.len() == 0 => fs::remove_file(path).map(|()| true),
-        Ok(_) => Ok(false),
-        Err(error) if error.kind() == io::ErrorKind::NotFound && folder_of(path).is_dir() => {
-            Ok(true)
-        }
-        Err(error) => Err(error),
+        Ok(found) if found.is_file() && found.len() == 0 => fs::remove_file(path)?,
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
+    gone_from_drive(folder_of(path)).map(|()| true)
 }
 
 /// The folder that `path` lies in: the current one for a name alone.
@@ -548,7 +554,7 @@ fn filled(
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> (File, Result<(), PublishError>) {
     let written = write(&mut file)
-        .and_then(|()| file.sync_all())
+        .and_then(|()| written_out(&file))
         .map_err(PublishError::Io);
     (file, written)
 }
@@ -1176,6 +1182,22 @@ mod tests {
         assert!(!empty.exists() && filled.exists());
         let away = vec![folder.join("away").join("empty")];
         assert_eq!(remove_tried(away.clone()), (away.clone(), away));
+        // Nor is one gone that a drive taken out may hold still, whether a look finds it or not.
+        #[cfg(unix)]
+        for unwritten in [true, false] {
+            use crate::os::{MOUNT, Mount};
+            fs::write(&empty, b"").unwrap();
+            for tried in [vec![empty.clone()], vec![folder.join("gone")]] {
+                MOUNT.set(Mount {
+                    unwritten,
+                    unread: !unwritten,
+                    ..Mount::default()
+                });
+                let stays = remove_tried(tried.clone());
+                MOUNT.set(Mount::default());
+                assert_eq!(stays, (tried.clone(), tried), "{unwritten}");
+            }
+        }
         #[cfg(unix)]
         if crate::os::modes_refuse("an empty file of a trial that cannot go yet") {
             use std::os::unix::fs::PermissionsExt;

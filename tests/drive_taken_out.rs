@@ -122,6 +122,10 @@ fn saves_whose_drive_is_taken_out_say_that_their_copies_stay() {
     for _ in 0..2 {
         assert_eq!(left(), copies);
     }
+    // Nor is the folder said to be removed, though the system may find it empty.
+    let granted_at = granted.path().to_owned();
+    let removed = granted.remove();
+    assert!(removed.is_err(), "{}", granted_at.display());
 
     run("SECRET_PROTECTION_CORE_DRIVE_RETURNS");
     // Beside the name, but on Windows in a private folder all the same.
@@ -134,7 +138,7 @@ fn saves_whose_drive_is_taken_out_say_that_their_copies_stay() {
         exported.join("export").join("part"),
         staged(&beside, "beside.txt"),
         staged(&topmost, "topmost.txt"),
-        folder.join("granted").join("part"),
+        granted_at.join("part"),
     ] {
         assert_eq!(fs::read(&copy).unwrap(), WORDS, "{}", copy.display());
     }
@@ -146,6 +150,5 @@ fn saves_whose_drive_is_taken_out_say_that_their_copies_stay() {
         assert!(copies.iter().all(|copy| copy.exists()), "{copies:?}");
         fs::remove_file(&topmost).unwrap();
     }
-    drop(granted);
     fs::remove_dir_all(&folder).unwrap();
 }

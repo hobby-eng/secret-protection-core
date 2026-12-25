@@ -52,13 +52,13 @@ pub(crate) use terminal::{
     HiddenTerminal, QuietTerminal, SavedTerminal, handlers_done, restore_input_finally,
     restore_on_signal as restore_input_on_signal, terminal_size,
 };
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use test_support::{Drive, alone, has_pidfd_spawn, is_alone, stop_output_for_test};
 #[cfg(test)]
 pub(crate) use test_support::{
     ErrorTo, LetThrough, WAIT_GATE, modes_refuse, pipe_at, pseudo_terminal, relay_turn,
     set_nonblocking_for_test, waiting_command,
 };
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use test_support::{alone, has_pidfd_spawn, is_alone, stop_output_for_test};
 pub(crate) use worker::WorkerProcess;
 
 impl Pages {

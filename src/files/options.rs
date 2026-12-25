@@ -534,6 +534,180 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// Where the drive goes once a new folder has taken the name, both what was staged and that
+    /// empty one may stay on it: one answer carries the other.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_and_a_name_that_both_stay_are_both_told() {
+        use crate::os::{MOUNT, Mount};
+        let folder = scratch("both-stay");
+        let path = folder.join("export");
+        let saved = SaveOptions::new()
+            .reserve_name()
+            .publish_folder(&path, |staged| {
+                staged.new_file("part")?.write_all(b"public words")?;
+                MOUNT.set(Mount {
+                    plain_renames: true,
+                    stuck: true,
+                    unwritten: true,
+                    ..Mount::default()
+                });
+                Ok(())
+            });
+        MOUNT.set(Mount::default());
+        let Err(PublishError::LeftCopy { staging, cause }) = saved else {
+            panic!("{saved:?}")
+        };
+        assert!(crate::files::noted(&staging).is_some(), "{staging:?}");
+        let PublishError::LeftReservation { reserved, cause } = *cause else {
+            panic!("{cause:?}")
+        };
+        assert_eq!(reserved, path);
+        assert!(matches!(*cause, PublishError::Io(_)), "{cause:?}");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// On a mount where each name of a file has a number of its own, as with sshfs, no save is said
+    /// to be replaced, whichever option it has, and nothing stays beside what it saved. Where the
+    /// numbers do tell a file, another put at the name just after it was given is told.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_saved_where_each_of_its_names_has_a_number_of_its_own() {
+        use crate::os::{MOUNT, Mount};
+        let folder = scratch("own-numbers");
+        let plain = SaveOptions::new();
+        for options in [
+            plain,
+            plain.allow_open_volume(),
+            plain.reserve_name(),
+            plain.stage_beside(),
+        ] {
+            MOUNT.set(Mount {
+                own_numbers: true,
+                ..Mount::default()
+            });
+            let tried = options.try_folder(&folder);
+            let both = save_both(options, &folder);
+            MOUNT.set(Mount::default());
+            for saved in both.iter().chain([&tried]) {
+                assert!(saved.is_ok(), "{options:?}: {saved:?}");
+            }
+            saved_whole(&folder);
+            fs::remove_file(folder.join("saved")).unwrap();
+            fs::remove_dir_all(folder.join("export")).unwrap();
+            MOUNT.set(Mount {
+                swapped: true,
+                ..Mount::default()
+            });
+            let [swapped, _] = save_both(options, &folder);
+            MOUNT.set(Mount::default());
+            assert!(
+                matches!(swapped, Err(PublishError::Replaced(_))),
+                "{options:?}: {swapped:?}"
+            );
+            for (name, holds) in [("saved", &b"theirs"[..]), ("moved", b"public words")] {
+                assert_eq!(fs::read(folder.join(name)).unwrap(), holds);
+                fs::remove_file(folder.join(name)).unwrap();
+            }
+            fs::remove_dir_all(folder.join("export")).unwrap();
+            assert_eq!(entries(&folder), 0, "{options:?}");
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Where the second name that shows how such a mount numbers files cannot be removed, the save
+    /// does not say that all went well: that name leads to what was saved, too.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_name_that_stays_is_not_passed_over() {
+        use crate::os::{MOUNT, Mount};
+        let folder = fs::canonicalize(scratch("second-name")).unwrap();
+        let plain = SaveOptions::new();
+        for options in [plain, plain.stage_beside()] {
+            MOUNT.set(Mount {
+                own_numbers: true,
+                trial_stays: Some(io::ErrorKind::PermissionDenied),
+                ..Mount::default()
+            });
+            let saved = options.publish_file(&folder.join("saved"), |file| {
+                file.write_all(b"public words")
+            });
+            MOUNT.set(Mount::default());
+            assert!(matches!(saved, Err(PublishError::Replaced(_))), "{saved:?}");
+            fs::remove_file(folder.join("saved")).unwrap();
+            let one_in = |folder: &Path| {
+                let mut names = fs::read_dir(folder).unwrap();
+                let one = names.next().unwrap().unwrap().path();
+                assert!(names.next().is_none());
+                one
+            };
+            let left = one_in(&folder);
+            // A private folder stays recorded with it, for `remove_left`.
+            let recorded = crate::files::noted(&left).is_some();
+            assert_eq!(recorded, !options.0.beside);
+            let second = if recorded { one_in(&left) } else { left };
+            assert_eq!(fs::read(&second).unwrap(), b"public words");
+            fs::remove_file(&second).unwrap();
+            if recorded {
+                fs::remove_dir(second.parent().unwrap()).unwrap();
+            }
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A volume that knows no full flush, as macOS says of an SMB share whose server offers none,
+    /// takes every save all the same, by a plain one; where the drive refuses that, or the full one
+    /// for another reason, nothing is said to be saved.
+    #[cfg(unix)]
+    #[test]
+    fn a_volume_without_a_full_flush_is_saved_on() {
+        use crate::os::{MOUNT, Mount};
+        let folder = scratch("no-full-flush");
+        let options = SaveOptions::new();
+        let save = |mount| {
+            let mut reserved = options.reserve_file(&folder.join("reserved")).unwrap();
+            MOUNT.set(mount);
+            let saved = options.publish_file(&folder.join("saved"), |file| {
+                file.write_all(b"public words")
+            });
+            let tried = options.try_folder(&folder);
+            let filled = reserved.fill(|file| file.write_all(b"public words"));
+            MOUNT.set(Mount::default());
+            [("saved", saved), ("tried", tried), ("reserved", filled)]
+        };
+        for answer in [libc::ENOTSUP, libc::ENOTTY, libc::EINVAL] {
+            let plain = Mount {
+                no_full_flush: Some(answer),
+                ..Mount::default()
+            };
+            for (name, saved) in save(plain) {
+                assert!(saved.is_ok(), "{answer} {name}: {saved:?}");
+            }
+            for name in ["saved", "reserved"] {
+                assert_eq!(fs::read(folder.join(name)).unwrap(), b"public words");
+                fs::remove_file(folder.join(name)).unwrap();
+            }
+            let taken_out = Mount {
+                unwritten: true,
+                ..plain
+            };
+            for (name, saved) in save(taken_out) {
+                assert!(saved.is_err(), "{answer} {name}: {saved:?}");
+            }
+            assert!(!folder.join("saved").exists());
+            fs::remove_dir_all(&folder).unwrap();
+            fs::create_dir(&folder).unwrap();
+        }
+        let refused = save(Mount {
+            no_full_flush: Some(libc::EIO),
+            ..Mount::default()
+        });
+        for (name, saved) in refused {
+            assert!(saved.is_err(), "{name}: {saved:?}");
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
     /// Whether this process holds what lies at `path` open.
     #[cfg(target_os = "linux")]
     fn held_open(path: &Path) -> bool {

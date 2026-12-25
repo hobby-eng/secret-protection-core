@@ -313,12 +313,28 @@ mod removal;
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 pub(crate) use removal::is_empty;
 #[cfg(unix)]
-pub(crate) use removal::{flushed, remove_reserved, still_at};
+pub(crate) use removal::{
+    flushed, gone_from_drive, gone_with_its_folder, remove_folder, remove_reserved, still_at,
+    written_out,
+};
 
 /// Has the drive take what was changed in `file`: an error where it does not.
 #[cfg(not(unix))]
-pub(crate) fn flushed(file: &std::fs::File) -> io::Result<()> {
+pub(crate) fn written_out(file: &std::fs::File) -> io::Result<()> {
     file.sync_all()
+}
+#[cfg(not(unix))]
+pub(crate) use written_out as flushed;
+
+/// Whether what was removed from `folder`, or not found there, is gone: not where the folder went
+/// too, as with its drive.
+#[cfg(not(unix))]
+pub(crate) fn gone_from_drive(folder: &Path) -> io::Result<()> {
+    if folder.is_dir() {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::NotFound.into())
+    }
 }
 
 /// Whether a link failed because the file system has no hard links, such as FAT and exFAT, or a

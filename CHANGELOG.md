@@ -28,6 +28,8 @@
 ### Fixed
 
 - **Memory of other threads on Linux.** Making a secret could overwrite memory that another thread had just been given, so that the program crashed or lost data. It took more secrets than the system lets the user lock in memory (`ulimit -l`) and other threads that asked for memory at the same moment. Every version since 0.1.0 has this error.
+- **Saving to a network share from a Mac.** A save to an SMB share always failed, because such a share does not support the way macOS flushes a file to the drive. The save now uses the ordinary flush there.
+- **Saving over sshfs.** A save to a folder mounted with sshfs wrote the file and still answered that another program had replaced it. It now answers `Ok`.
 - **Clearing the stack on Android 15.** `clear_stack` and `with_cleared_stack` could crash a thread that had little stack left, because Android 15 counts the closed pages at the end of a stack as part of it. The clearing now stops above them.
 - **Values moved into a `SecretVec`.** `SecretVec::from_vec` left a copy of a value on the stack. The values now go straight into the protected memory.
 - **Late Ctrl+Z.** On Unix, a Ctrl+Z that came just before a `HiddenInput` began to wait for a key was noticed only at the next key, and one that came together with a key only after that key was read. Both now end the wait.

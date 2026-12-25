@@ -191,6 +191,54 @@ pub(crate) fn has_pidfd_spawn() -> bool {
     !unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"pidfd_spawn".as_ptr()) }.is_null()
 }
 
+/// A folder on a second volume, as a drive shows one.
+#[cfg(target_os = "linux")]
+pub(crate) struct Drive {
+    path: std::path::PathBuf,
+    /// What shows at its path once it is taken out.
+    beneath: std::path::PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl Drive {
+    /// `None`, and said so, where this system has no second volume that anyone may write to.
+    pub(crate) fn new(name: &str) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let shared = std::path::Path::new("/dev/shm");
+        let beneath = crate::fixture_root(&format!("beneath-{name}"));
+        let drive = Self {
+            path: shared.join(format!("spc-{name}-{}", std::process::id())),
+            beneath,
+        };
+        let volume = |path| Some(std::fs::metadata(path).ok()?.dev());
+        let second = volume(shared).is_some_and(|found| volume(&drive.beneath) != Some(found));
+        if second && std::fs::create_dir(&drive.path).is_ok() {
+            return Some(drive);
+        }
+        not_checked("another volume in the place of a drive: this system has no second one");
+        None
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// From now on the volume beneath shows at its path.
+    pub(crate) fn take_out(&self) {
+        std::fs::remove_dir_all(&self.path).unwrap();
+        std::os::unix::fs::symlink(&self.beneath, &self.path).unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Drive {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_dir_all(&self.path);
+        let _ = std::fs::remove_dir_all(&self.beneath);
+    }
+}
+
 /// Whether [`alone`] started this process, for one test that changes what is the whole process's.
 pub(crate) fn is_alone() -> bool {
     std::env::var_os(ALONE).is_some()

@@ -300,6 +300,73 @@ mod tests {
         fs::remove_dir_all(&place).unwrap();
     }
 
+    /// A folder that may lie on a drive taken out still is not said to be removed: where the system
+    /// removes it in its memory alone, where it finds nothing in the folder above, and where it
+    /// finds nothing at all. `NotFound` says that nothing is at its path, on a drive that is there.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_on_a_drive_taken_out_is_not_said_to_be_removed() {
+        use crate::os::{MOUNT, Mount};
+        let there = Mount::default();
+        let unread = Mount {
+            unread: true,
+            ..there
+        };
+        let unwritten = Mount {
+            unwritten: true,
+            ..there
+        };
+        let finds_nothing = Mount {
+            finds_nothing: true,
+            ..there
+        };
+        for (mount, gone_before, ends) in [
+            (there, false, Ok(())),
+            (there, true, Err(io::ErrorKind::NotFound)),
+            (unread, false, Err(io::ErrorKind::Other)),
+            (unread, true, Err(io::ErrorKind::Other)),
+            (
+                unwritten,
+                true,
+                Err(io::Error::from_raw_os_error(libc::EIO).kind()),
+            ),
+            (
+                unwritten,
+                false,
+                Err(io::Error::from_raw_os_error(libc::EIO).kind()),
+            ),
+            (finds_nothing, false, Err(io::ErrorKind::Other)),
+        ] {
+            let (place, folder) = granted("unremoved");
+            if gone_before {
+                fs::remove_dir(place.join("results")).unwrap();
+            }
+            MOUNT.set(mount);
+            let removed = folder.remove().map_err(|error| error.kind());
+            MOUNT.set(there);
+            assert_eq!(removed, ends, "{gone_before} {mount:?}");
+            fs::remove_dir_all(&place).unwrap();
+        }
+    }
+
+    /// Nor where another volume shows at the path of its drive, or of the folder above it: there
+    /// is nothing at the path, but not as its own drive would tell.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_volume_in_the_place_of_the_drive_tells_of_no_folder() {
+        for within in ["results", "above/results"] {
+            let Some(drive) = crate::os::Drive::new("folder") else {
+                return;
+            };
+            let path = drive.path().join(within);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let folder = WritableFolder::create(&path).unwrap();
+            drive.take_out();
+            let removed = folder.remove().map_err(|error| error.kind());
+            assert_eq!(removed, Err(io::ErrorKind::Other), "{within}");
+        }
+    }
+
     /// What the filling of a folder answers that another program removes meanwhile, on a volume
     /// that is as `mount` from then on.
     #[cfg(unix)]

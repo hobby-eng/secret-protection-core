@@ -229,6 +229,13 @@ pub(crate) struct Mount {
     /// The removal of a file that is still open gives it another name in its folder, as on NFS and
     /// many FUSE file systems, which remove that once the file is closed.
     pub(crate) keeps_open: bool,
+    /// Each name of a file shows a number of its own, as with sshfs: what a hard link would name is
+    /// a file of its own here.
+    pub(crate) own_numbers: bool,
+    /// A file cannot be cut to a length, as macOS's sandbox says of one open since before it.
+    pub(crate) uncut: bool,
+    /// The volume knows no full flush, all that Apple's `sync_all` asks for, and answers it so.
+    pub(crate) no_full_flush: Option<libc::c_int>,
 }
 
 /// What another program puts at a folder's name.
@@ -256,6 +263,9 @@ impl Mount {
         finds_nothing: false,
         put: None,
         keeps_open: false,
+        own_numbers: false,
+        uncut: false,
+        no_full_flush: None,
     };
 }
 
@@ -368,7 +378,8 @@ fn keeps_rights(folder: &File, path: &Path) -> io::Result<bool> {
     Ok(own_alone(&found?, 0o600) && !ignored)
 }
 
-/// Removes the empty file that [`keeps_rights`] made, by its name, which that call made up.
+/// Removes what a trial of the volume made, by its name, which that trial made up: the empty file
+/// of [`keeps_rights`], or the second name of [`names_are_numbered`].
 fn remove_trial(dir: libc::c_int, name: &CStr) -> io::Result<()> {
     #[cfg(test)]
     if let Some(kind) = MOUNT.get().trial_stays {
@@ -595,7 +606,9 @@ impl Place {
             }
             Err(error) => return Err(between_folders(error)),
         };
-        Ok(self.checked(&to, made_as(staged, file), given))
+        #[cfg(test)]
+        tests::swap_where_asked(self.dir(), &to, false);
+        Ok(self.checked(staged, &to, made_as(staged, file), given))
     }
 
     /// Gives the staged folder the name `name` in the place by a rename from where it is staged,
@@ -606,7 +619,7 @@ impl Place {
         // Held over the rename: an open volume may number again what nothing holds.
         let held = open_at(staged.holder.as_raw_fd(), &staged.name, LOOK)?;
         self.rename_new(staged, &to, true)?;
-        Ok(self.checked(&to, made_as(staged, &held), Given::Renamed))
+        Ok(self.checked(staged, &to, made_as(staged, &held), Given::Renamed))
     }
 
     /// Renames what is staged, a `folder` or a file, to `to` in the place, refused where that is
@@ -697,10 +710,25 @@ impl Place {
     /// `given` where the name `to` leads to `identity`, else `Replaced`: the name leads to
     /// something else, as when someone who may change the place's entries moved what was named
     /// and put something else there, or the look failed, gone or refused, and what was named may
-    /// still lie there. The `identity` is read once the name is given ([`made_as`]).
-    fn checked(&self, to: &CStr, identity: io::Result<Identity>, given: Given) -> Given {
+    /// still lie there. The `identity` is read once the name is given ([`made_as`]). On a mount
+    /// that numbers each name of a file by itself another number says nothing: the link refused a
+    /// taken name, and who took the name since goes unseen there.
+    fn checked(
+        &self,
+        staged: &Staged,
+        to: &CStr,
+        identity: io::Result<Identity>,
+        given: Given,
+    ) -> Given {
         match identity.and_then(|identity| still(self.dir(), to, Some(identity))) {
             Ok(_) => given,
+            Err(error)
+                if matches!(given, Given::Linked)
+                    && is_moved(&error)
+                    && names_are_numbered(staged).unwrap_or(false) =>
+            {
+                given
+            }
             Err(_) => Given::Replaced,
         }
     }
@@ -747,6 +775,20 @@ impl Place {
     }
 }
 
+/// Whether the mount gives each name of a file a number of its own, as sshfs does, and any FUSE
+/// file system that leaves the numbers to its library: seen on a second name of what was staged,
+/// beside the first, where no one else changes a name but on an open volume. An error where that
+/// cannot be told, or where the second name stays.
+fn names_are_numbered(staged: &Staged) -> io::Result<bool> {
+    let dir = staged.holder.as_raw_fd();
+    let second = c_name(&crate::files::staged_name())?;
+    link_new(dir, &staged.name, dir, &second)?;
+    let numbers = [&staged.name, &second].map(|name| identity_at(dir, name));
+    remove_trial(dir, &second)?;
+    let [first, second] = numbers;
+    Ok(first? != second?)
+}
+
 /// What was staged as `staged`: as it was made, or on an open volume, which may number it again as
 /// it is written and as it is renamed, as `held`, a handle of it, tells now.
 fn made_as(staged: &Staged, held: &File) -> io::Result<Identity> {
@@ -761,6 +803,11 @@ fn link_new(from_dir: libc::c_int, from: &CStr, to_dir: libc::c_int, to: &CStr) 
     #[cfg(test)]
     if MOUNT.get().plain_renames {
         return Err(io::Error::from_raw_os_error(libc::EPERM));
+    }
+    #[cfg(test)]
+    if MOUNT.get().own_numbers {
+        let mut linked = open_at(from_dir, from, libc::O_RDONLY)?;
+        return io::copy(&mut linked, &mut open_at(to_dir, to, NEW_FILE)?).map(drop);
     }
     // SAFETY: C strings that live for the call; flags 0 follow no link.
     if unsafe { libc::linkat(from_dir, from.as_ptr(), to_dir, to.as_ptr(), 0) } == 0 {
@@ -1185,7 +1232,7 @@ mod tests {
         // Something else at a name is told as replaced.
         let other = c_name(OsStr::new("export")).unwrap();
         assert!(matches!(
-            place.checked(&other, Ok((0, 0)), Given::Renamed),
+            place.checked(&staged, &other, Ok((0, 0)), Given::Renamed),
             Given::Replaced
         ));
         drop(place);

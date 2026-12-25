@@ -57,15 +57,7 @@ impl WritableFolder {
         // Without a final `/` or `/.`, after which a check of the path would follow a link there.
         let path: PathBuf = path.as_ref().components().collect();
         let path = path.as_path();
-        let name = path.file_name().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "the path names no folder")
-        })?;
-        let parent = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        };
-        let parent = open_at(libc::AT_FDCWD, parent.as_os_str().as_bytes(), HOLD)?;
-        let name = CString::new(name.as_bytes())?;
+        let (parent, name) = parent_of(path)?;
         // SAFETY: a NUL-terminated name, relative to the parent held. mkdirat refuses a name
         // that exists and follows no symbolic link at it.
         if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
@@ -195,17 +187,24 @@ impl WritableFolder {
 
     /// Removes the folder where no [`WritableFolder::fill`] succeeded, it is empty and its path
     /// still leads to it, through no link at its name; an error where it was not removed, as
-    /// `NotFound` where nothing is at its path. A filled one stays, and that is no error. An
-    /// isolation that granted it refuses its removal, and it stays, empty. Dropped, the folder
-    /// stays.
+    /// `NotFound` where nothing is at its path, or may not have been, as on a drive taken out. A
+    /// filled one stays, and that is no error. An isolation that granted it refuses its removal,
+    /// and it stays, empty. Dropped, the folder stays.
     pub fn remove(self) -> io::Result<()> {
         if self.filled {
             return Ok(());
         }
-        if !self.at_its_path()? {
-            return Err(io::Error::other("the path leads to another folder"));
+        let (device, inode) = self.identity;
+        let removed = parent_of(&self.path).and_then(|(parent, name)| {
+            crate::os::remove_folder(&parent, &name, (device, inode.into()))
+        });
+        match removed {
+            // Said only where its own drive tells so.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                crate::os::gone_with_its_folder(&self.path, device).and(Err(error))
+            }
+            removed => removed,
         }
-        std::fs::remove_dir(&self.path)
     }
 }
 
@@ -228,6 +227,16 @@ impl fmt::Debug for WritableFolder {
             .field("private", &self.private)
             .finish_non_exhaustive()
     }
+}
+
+/// The folder that `path` lies in, held open, and the name that it has there.
+fn parent_of(path: &Path) -> io::Result<(OwnedFd, CString)> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no folder"))?;
+    let parent = crate::files::folder_of(path).as_os_str().as_bytes();
+    let parent = open_at(libc::AT_FDCWD, parent, HOLD)?;
+    Ok((parent, CString::new(name.as_bytes())?))
 }
 
 /// Opens `name`, relative to `directory`, as a directory: an owned descriptor.
