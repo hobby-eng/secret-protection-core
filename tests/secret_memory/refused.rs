@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use libc::{c_int, c_void};
 use secret_protection_core::Secret;
 
-use super::linux::{Mapping, in_secret_memory, mappings, need_a_lock_limit};
-use crate::support::skip_role;
+use super::linux::{Mapping, in_secret_memory, lower_lock_limit, mappings, need_a_lock_limit};
+use crate::support::{not_checked, skip_role};
 
 /// The call that the stand-ins refuse now: none, the mapping of a file, or a mapping's move.
 static REFUSED: AtomicU8 = AtomicU8::new(NOTHING);
@@ -134,18 +134,24 @@ unsafe extern "C" fn mremap(
 
 /// The `refused` role: where the kernel refuses to map secret memory, or to move it between its
 /// guard pages, the secret takes ordinary pages, and what another thread was given at that moment
-/// stays that thread's, with what it holds. Nothing of the refused mapping stays.
+/// stays that thread's, with what it holds. Nothing of the refused mapping stays. A kernel that
+/// charges secret memory when it is mapped comes to the move only where the lock limit has room
+/// left beside the first secret: four pages of 4 KiB find it even under a limit of 64 KiB.
 pub(super) fn a_refusal_takes_nothing_from_another_thread() {
-    const BYTES: usize = 64 << 10;
+    let bytes = 4 * super::page_size();
     // The first secret, made alone: from now on the process takes secret memory.
     let sample = Secret::with_capacity(16);
     if !in_secret_memory(sample.as_bytes().as_ptr().addr()) {
         skip_role("the first buffer got no secret memory: its refusal is not checked");
     }
     for call in [FILE_MAPPED, MAPPING_MOVED] {
+        if call == MAPPING_MOVED && refuses_at_mmap(bytes) != Some(false) {
+            not_checked("a refused move of secret memory: the lock limit leaves no room to map it");
+            continue;
+        }
         let before = kept_by_the_crate();
         REFUSED.store(call, Ordering::Release);
-        let secret = Secret::with_capacity(BYTES);
+        let secret = Secret::with_capacity(bytes);
         REFUSED.store(NOTHING, Ordering::Release);
         let given = std::mem::take(&mut *GIVEN.lock().unwrap());
         assert!(!given.is_empty(), "call {call} was not made");
@@ -195,12 +201,7 @@ pub(super) fn secrets_past_the_limit_leave_other_threads_memory() {
     static DONE: AtomicBool = AtomicBool::new(false);
     need_a_lock_limit();
     drop(Secret::with_capacity(16));
-    let limit = libc::rlimit {
-        rlim_cur: 64 << 10,
-        rlim_max: 64 << 10,
-    };
-    // SAFETY: setrlimit reads the struct, which lives for the call.
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) }, 0);
+    lower_lock_limit(64 << 10);
     match refuses_at_mmap(BYTES) {
         Some(true) => {}
         Some(false) => skip_role(

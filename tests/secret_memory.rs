@@ -764,6 +764,28 @@ mod linux {
         }
     }
 
+    /// Sets the lock limit, soft and hard, to `most` bytes, or to the hard limit where that is
+    /// lower already, as a process may lower its hard limit, not raise it; gives what it is now.
+    #[allow(
+        clippy::useless_conversion,
+        reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ARM"
+    )]
+    pub(super) fn lower_lock_limit(most: u64) -> u64 {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes the struct, which lives for the call.
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) };
+        assert_eq!(read, 0);
+        let lowered = u64::from(limit.rlim_max).min(most);
+        limit.rlim_cur = lowered.try_into().unwrap();
+        limit.rlim_max = lowered.try_into().unwrap();
+        // SAFETY: setrlimit reads the struct, which lives for the call.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) }, 0);
+        lowered
+    }
+
     /// The capability lifts the limit in the first user namespace alone; a thread without it, or
     /// in another namespace, has a limit whatever else is unknown.
     pub(super) fn the_lock_capability_counts_in_the_first_user_namespace_alone() {
@@ -796,26 +818,10 @@ mod linux {
     /// lock too. Secret memory is charged page by page when it is made, at most the lock limit; a
     /// process that may lock without limit locks every page when it makes it, and so cannot show
     /// this.
-    #[allow(
-        clippy::useless_conversion,
-        reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ARM"
-    )]
     pub(super) fn buffers_let_go_unwritten() {
         const BYTES: usize = 256 << 20;
         need_a_lock_limit();
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: getrlimit writes the struct, which lives for the call.
-        let read = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) };
-        assert_eq!(read, 0);
-        // A process may lower its hard limit, not raise it.
-        let lowered = u64::from(limit.rlim_max).min(HIGHEST_LOCK_LIMIT);
-        limit.rlim_cur = lowered.try_into().unwrap();
-        limit.rlim_max = lowered.try_into().unwrap();
-        // SAFETY: setrlimit reads the struct, which lives for the call.
-        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) }, 0);
+        let lowered = lower_lock_limit(HIGHEST_LOCK_LIMIT);
         // Twice what the limit lets secret memory charge, and 4 MiB for the rest of the process.
         let allowed = 2 * (lowered >> 10) + 4096;
         let grown = [
@@ -1267,7 +1273,9 @@ mod linux {
             .args(["/bin/cat", "/proc/self/cgroup"])
             .output()
             .unwrap();
-        let Some(above) = Above::the_scope(&String::from_utf8_lossy(&output.stdout)) else {
+        // A scope was just made the same way: a command that fails in it now fails the check.
+        let group = unified_group(&output).unwrap();
+        let Some(above) = group.as_deref().and_then(Above::the_scope) else {
             crate::support::not_checked("no groups of cgroup v2 to read: the start without swap");
             return;
         };
@@ -1311,6 +1319,21 @@ mkdir "$group"
 echo $$ > "$group/cgroup.procs"
 exec "$0" "$@""#;
 
+    /// The group that `/proc/self/cgroup`, as a command wrote it out, names under cgroup v2 alone,
+    /// without its first `/`; `None` where the system has groups of v1. A command that failed tells
+    /// neither: how it ended and what it said.
+    fn unified_group(output: &Output) -> Result<Option<String>, String> {
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("{}: {}", output.status, said.trim()));
+        }
+        let membership = String::from_utf8_lossy(&output.stdout);
+        let group = membership.trim_end().strip_prefix("0::/");
+        Ok(group
+            .filter(|group| !group.contains('\n'))
+            .map(str::to_owned))
+    }
+
     /// What the groups above a scope of the user's say about its memory, read by this test itself.
     #[derive(Debug)]
     struct Above {
@@ -1321,11 +1344,10 @@ exec "$0" "$@""#;
     }
 
     impl Above {
-        /// `membership` is what `/proc/self/cgroup` says in the scope.
-        fn the_scope(membership: &str) -> Option<Self> {
+        /// `group` is the scope's, from the root of cgroup v2 down.
+        fn the_scope(group: &str) -> Option<Self> {
             let root = std::path::Path::new("/sys/fs/cgroup");
-            let group = membership.trim_end().strip_prefix("0::/")?;
-            if group.contains('\n') || !root.join("cgroup.controllers").exists() {
+            if !root.join("cgroup.controllers").exists() {
                 return None;
             }
             // The number the kernel gives the first namespace of groups.
@@ -1414,7 +1436,8 @@ exec "$0" "$@""#;
     }
 
     /// Only a scope the system does not make leaves the measure out: a role that fails, or tells
-    /// no figure within the limit, fails the check.
+    /// no figure within the limit, fails the check. The same goes for the groups: only a system
+    /// without cgroup v2 leaves them out, not a command that failed.
     pub(super) fn a_failed_measure_is_not_taken_for_a_missing_scope() {
         use std::os::unix::process::ExitStatusExt;
         let ended = |code: i32, said: &str| Output {
@@ -1441,6 +1464,25 @@ exec "$0" "$@""#;
             let told = figure_up_to(100, &ended(code, said));
             assert!(told.is_err(), "{code} {said:?}: {told:?}");
         }
+        let wrote = |membership: &str| Output {
+            stdout: membership.as_bytes().to_vec(),
+            ..ended(0, "")
+        };
+        let scope = Some("user.slice/run-1.scope".to_owned());
+        assert_eq!(
+            unified_group(&wrote("0::/user.slice/run-1.scope\n")),
+            Ok(scope)
+        );
+        assert_eq!(unified_group(&wrote("0::/\n")), Ok(Some(String::new())));
+        for v1 in [
+            "4:memory:/user\n0::/user\n",
+            "0::/user\n4:memory:/user\n",
+            "",
+        ] {
+            assert_eq!(unified_group(&wrote(v1)), Ok(None), "{v1:?}");
+        }
+        let failed = unified_group(&ended(1, "cat: no such file\n")).unwrap_err();
+        assert!(failed.ends_with("cat: no such file"), "{failed}");
     }
 
     /// In a scope of the user's limited to 256 MiB the figure is no more than that, and more than
@@ -1517,26 +1559,9 @@ exec "$0" "$@""#;
     /// The `cache-mixed` role: under a lock limit of four pages, or the hard limit where it is
     /// lower, which a kernel that charges secret memory apart from locked pages fills with both,
     /// the cache keeps the pages of secret memory and gives the ordinary locked ones back.
-    #[allow(
-        clippy::useless_conversion,
-        reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ARM"
-    )]
     pub(super) fn the_cache_keeps_no_lesser_page() {
         need_a_lock_limit();
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: getrlimit writes the struct, which lives for the call.
-        let read = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) };
-        assert_eq!(read, 0);
-        // A process may lower its hard limit, not raise it.
-        let four = u64::try_from(4 * super::page_size()).unwrap();
-        let lowered = u64::from(limit.rlim_max).min(four);
-        limit.rlim_cur = lowered.try_into().unwrap();
-        limit.rlim_max = lowered.try_into().unwrap();
-        // SAFETY: setrlimit reads the struct, which lives for the call.
-        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) }, 0);
+        lower_lock_limit(u64::try_from(4 * super::page_size()).unwrap());
         let counts = super::small_secrets_take_kept_pages();
         if counts.is_some_and(|(locked, taken)| locked == taken) {
             eprintln!(

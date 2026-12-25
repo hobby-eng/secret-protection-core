@@ -68,18 +68,12 @@ pub fn unlocked_counts() -> UnlockedCounts {
 /// before isolation, which may refuse /proc and /sys.
 pub fn available_memory() -> Option<u64> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    let figures = {
-        let status = std::fs::read("/proc/self/status").unwrap_or_default();
-        let [data, address] = crate::os::data_and_address_limits();
-        [
-            std::fs::read("/proc/meminfo")
-                .ok()
-                .and_then(|meminfo| kib_field(&meminfo, b"MemAvailable:")),
-            crate::swap::cgroup::memory_room(),
-            room(data, kib_field(&status, b"VmData:")),
-            room(address, kib_field(&status, b"VmSize:")),
-        ]
-    };
+    let figures = linux_figures(
+        &std::fs::read("/proc/meminfo").unwrap_or_default(),
+        &std::fs::read("/proc/self/status").unwrap_or_default(),
+        crate::swap::cgroup::memory_room(),
+        crate::os::data_and_address_limits(),
+    );
     #[cfg(target_vendor = "apple")]
     let figures = [crate::os::free_memory()];
     #[cfg(windows)]
@@ -92,6 +86,24 @@ pub fn available_memory() -> Option<u64> {
     )))]
     let figures: [Option<u64>; 0] = [];
     least(figures)
+}
+
+/// What Linux and Android tell: the system's free memory from /proc/meminfo, the room `group` that
+/// the process's groups leave, and the room under its limits of data and of addresses, whose use
+/// /proc/self/status gives.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn linux_figures(
+    meminfo: &[u8],
+    status: &[u8],
+    group: Option<u64>,
+    [data, address]: [Option<u64>; 2],
+) -> [Option<u64>; 4] {
+    [
+        kib_field(meminfo, b"MemAvailable:"),
+        group,
+        room(data, kib_field(status, b"VmData:")),
+        room(address, kib_field(status, b"VmSize:")),
+    ]
 }
 
 /// The least of the figures the system told: zero where a limit leaves no room.
@@ -244,22 +256,38 @@ mod tests {
         assert_eq!(least([Some(7), spent[0], None]), Some(0));
     }
 
-    /// The figure is no more than the system's free memory, where it gives one.
+    /// On Linux and Android the figure is the least of the free memory, the groups' room and what
+    /// the process's use leaves of either limit, worked out here by hand from one set of files.
     #[test]
-    fn the_figure_is_within_the_free_memory() {
+    fn the_figure_is_the_least_of_what_linux_tells() {
+        const MIB: u64 = 1 << 20;
+        let meminfo = b"MemTotal: 4194304 kB\nMemFree: 8 kB\nMemAvailable: 1048576 kB\n";
+        let status = b"VmPeak:\t 9 kB\nVmSize:\t  204800 kB\nVmData:\t  102400 kB\n";
+        let least_of = |group, limits| least(linux_figures(meminfo, status, group, limits));
+        assert_eq!(least_of(None, [None; 2]), Some(1024 * MIB));
+        // Each limit is lower than the free memory only by what the process uses of it.
+        let (data, address) = (Some(1100 * MIB), Some(1200 * MIB));
+        assert_eq!(least_of(None, [data, None]), Some(1000 * MIB));
+        assert_eq!(least_of(None, [None, address]), Some(1000 * MIB));
+        assert_eq!(least_of(Some(900 * MIB), [data, address]), Some(900 * MIB));
+        assert_eq!(least_of(Some(2048 * MIB), [None; 2]), Some(1024 * MIB));
+        // A use that is not told takes the whole limit; free memory not told leaves the others.
+        let untold = linux_figures(b"", b"", Some(MIB), [data, None]);
+        assert_eq!(untold, [None, Some(MIB), Some(0), None]);
+    }
+
+    /// Every system but WebAssembly gives a figure. How large it is changes from one moment to the
+    /// next, so no second reading bounds it here.
+    #[test]
+    fn a_figure_is_told_where_the_system_has_one() {
         let figure = available_memory();
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        {
-            let meminfo = std::fs::read("/proc/meminfo").unwrap();
-            let free = kib_field(&meminfo, b"MemAvailable:").unwrap();
-            // Others take or give memory between the two readings.
-            assert!(
-                figure.is_some_and(|figure| figure <= free + (64 << 20)),
-                "{figure:?}"
-            );
-        }
         // Zero is an answer too, as where the job of a Windows process leaves it no room.
-        #[cfg(any(target_vendor = "apple", windows))]
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            windows
+        ))]
         assert!(figure.is_some());
         #[cfg(target_arch = "wasm32")]
         assert_eq!(figure, None);
