@@ -330,6 +330,34 @@ pub(crate) fn unmasked_role() {
     assert!(secret.is_out_of_dumps() && secret.is_out_of_children());
 }
 
+/// The `window-secrets` role: a program with a window isolates itself while it has one thread, and
+/// its first secret, made once it has another, still gets secret memory, as after a full isolation.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_endian = "little"
+))]
+pub(crate) fn window_secrets_role() {
+    // Whether the kernel gives any: asked in a child, as a process decides once whether it may.
+    // SAFETY: the process has one thread, so the child may go on as any process.
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        let given = is_secret_memory(&Secret::with_capacity(1));
+        // SAFETY: ends the child at once, without the parent's exit handlers.
+        unsafe { libc::_exit(if given { 0 } else { 3 }) };
+    }
+    match child_code(child) {
+        0 => {}
+        3 => crate::support::skip_role("the kernel gives this process no secret memory"),
+        code => panic!("the child that asks for secret memory ended with {code}"),
+    }
+    let _ = Isolation::enter_for_window();
+    let other = std::thread::spawn(std::thread::park);
+    let secret = Secret::with_capacity(1);
+    assert!(is_secret_memory(&secret));
+    other.thread().unpark();
+    other.join().unwrap();
+}
+
 /// The `policed` role: someone else's policy refuses just what the probes try, a socket, an
 /// io_uring, a program and a file lock, and no filter of this crate's goes in. None of
 /// these reads as confirmed, and a program that requires one stops.

@@ -228,6 +228,7 @@ fn run_filter_role(role: &str) -> bool {
         "policed" => linux::policed_role(),
         "undumpable-refused" => linux::undumpable_refused_role(),
         "own-pids" => linux::own_pids_role(),
+        "window-secrets" => linux::window_secrets_role(),
         "relayered" => linux::relayered_role(),
         "unmasked" => linux::unmasked_role(),
         "speculating" => linux::speculation_role(true),
@@ -300,6 +301,10 @@ fn linux_role_checks() {
     run(
         "a secret made where signals cannot be blocked takes no secret memory",
         || linux::role_ends_well("unmasked"),
+    );
+    run(
+        "a program with a window may make its first secret once it has threads",
+        || linux::role_ends_well("window-secrets"),
     );
     run(
         "a refused Landlock layer is not reported as a signal scope",

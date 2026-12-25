@@ -352,6 +352,10 @@ fn record_dumps_and_reading(found: &mut Findings, core_limit: bool, dumpable: bo
 /// limit at 0, on Android the dumpable flag cleared, and whether a user ID is root's; nothing that
 /// the window needs, as its sockets, its files and on Linux the portal of its dialogs.
 pub(crate) fn enter_for_window() -> Isolation {
+    // Asked for now, as in a full isolation: a window's toolkit starts threads before the program
+    // makes its first secret.
+    #[cfg(target_os = "linux")]
+    prepare_secret_pages();
     let core_limit = super::unix::forbid_core_dumps();
     // On Linux the dumpable flag stays as it is: xdg-desktop-portal, through which a sandboxed
     // program opens its file dialogs, refuses a process that is not dumpable, as it cannot open
@@ -1312,8 +1316,8 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
              only in the granted forms"
         }
         (P::FolderWrites, O::Refused) => {
-            "a folder was no longer the new, empty one made, Landlock refused its rule or is \
-             missing, or an earlier filter or layer keeps every write closed"
+            "a folder was no longer the new, empty one made, Landlock refused its rule, Landlock or \
+             this crate's filter is missing, or an earlier filter or layer keeps every write closed"
         }
         (P::MemoryLocked, O::Confirmed) => "mlockall was accepted in this process",
         (P::MemoryLocked, O::Refused) => "mlockall was refused",
