@@ -214,9 +214,9 @@ pub fn uid_map(map: &str, id: u32) -> Option<u32> {
 }
 
 /// The page files a REG_MULTI_SZ value of Windows names, as `unencrypted_swap` reads
-/// `ExistingPageFiles` and `PagingFiles`.
-pub fn page_files(multi: &[u16]) -> Vec<Vec<u16>> {
-    crate::swap::page_files(multi)
+/// `ExistingPageFiles` and, where `sized`, `PagingFiles`, which gives sizes after each name.
+pub fn page_files(multi: &[u16], sized: bool) -> Vec<Vec<u16>> {
+    crate::swap::page_files(multi, sized)
 }
 
 /// A worker's channel in memory: it reads `input` and keeps what is written.

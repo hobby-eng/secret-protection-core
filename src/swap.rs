@@ -160,11 +160,12 @@ pub(crate) fn written_since_start(written: u64, now: u64, running: u64) -> bool 
 }
 
 /// The page files a REG_MULTI_SZ value of Windows names, each as UTF-16: its strings end with a
-/// NUL, and a NUL follows the last. `ExistingPageFiles` names each as `\??\C:\pagefile.sys`, the
-/// prefix of the system's object names, and `PagingFiles` as `C:\pagefile.sys 0 0`, its sizes
-/// after it; both are taken off, and `?:` for a drive Windows chooses stays.
+/// NUL, and a NUL follows the last. `ExistingPageFiles` names each as `\??\C:\pagefile.sys`, with
+/// the prefix of the system's object names, which is taken off, and `PagingFiles`, which is
+/// `sized`, as `C:\pagefile.sys 0 0`, whose sizes are taken off too; in the other a name may end as
+/// they do. `?:` for a drive Windows chooses stays.
 #[cfg(any(windows, test, fuzzing))]
-pub(crate) fn page_files(multi: &[u16]) -> Vec<Vec<u16>> {
+pub(crate) fn page_files(multi: &[u16], sized: bool) -> Vec<Vec<u16>> {
     let space = u16::from(b' ');
     let prefix: Vec<u16> = r"\??\".encode_utf16().collect();
     multi
@@ -173,7 +174,7 @@ pub(crate) fn page_files(multi: &[u16]) -> Vec<Vec<u16>> {
         .map(|text| {
             let mut path = text.strip_prefix(prefix.as_slice()).unwrap_or(text);
             // At most the two sizes, each a number after a space.
-            for _ in 0..2 {
+            for _ in 0..if sized { 2 } else { 0 } {
                 if let Some(at) = path.iter().rposition(|&unit| unit == space)
                     && path[at + 1..]
                         .iter()
@@ -186,6 +187,19 @@ pub(crate) fn page_files(multi: &[u16]) -> Vec<Vec<u16>> {
             path.to_vec()
         })
         .collect()
+}
+
+/// The page files Windows has, as [`page_files`] names them, from the values that `list` reads by
+/// their names: those in use, an empty list where none is, or where that value is not there those
+/// configured, which alone are given with sizes.
+#[cfg(any(windows, test))]
+pub(crate) fn page_files_of(
+    list: impl Fn(&str) -> Result<Option<Vec<u16>>, SwapError>,
+) -> Result<Vec<Vec<u16>>, SwapError> {
+    Ok(match list("ExistingPageFiles")? {
+        Some(used) => page_files(&used, false),
+        None => page_files(&list("PagingFiles")?.unwrap_or_default(), true),
+    })
 }
 
 /// Whether the control group of this process, or one above it, lets it use no swap now: cgroup
@@ -1678,6 +1692,53 @@ mod tests {
         assert!(!written_since_start(0, 5, u64::MAX));
     }
 
+    /// A page file in use is named whole but for the prefix of object names, also where its name
+    /// ends as a size does.
+    #[test]
+    fn a_page_file_in_use_keeps_its_whole_name() {
+        let wide = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+        let value = wide(concat!(
+            "\\??\\C:\\pagefile.sys\0\\??\\D:\\swap 2\0",
+            "\\??\\D:\\my 0 0\0\\??\\E:\\my files 2\\page 10\0\0",
+        ));
+        assert_eq!(
+            page_files(&value, false),
+            [
+                wide("C:\\pagefile.sys"),
+                wide("D:\\swap 2"),
+                wide("D:\\my 0 0"),
+                wide("E:\\my files 2\\page 10"),
+            ]
+        );
+        assert_eq!(
+            page_files(&wide("D:\\swap 2 0 0\0\0"), true),
+            [wide("D:\\swap 2")]
+        );
+    }
+
+    /// The page files in use come first, whole and also where there are none; those configured
+    /// stand in only where that value is missing, and lose their sizes; a value unread is no
+    /// answer.
+    #[test]
+    fn page_files_in_use_come_before_those_configured() {
+        let wide = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+        let of = |used: Result<Option<&str>, SwapError>, configured: Option<&str>| {
+            page_files_of(|name| match name {
+                "ExistingPageFiles" => used.map(|text| text.map(wide)),
+                "PagingFiles" => Ok(configured.map(wide)),
+                _ => panic!("{name}"),
+            })
+        };
+        let configured = Some("D:\\swap 2 0 0\0\0");
+        let used = Ok(Some("\\??\\C:\\swap 1\0\0"));
+        assert_eq!(of(used, configured), Ok(vec![wide("C:\\swap 1")]));
+        assert_eq!(of(Ok(Some("\0")), configured), Ok(Vec::new()));
+        assert_eq!(of(Ok(None), configured), Ok(vec![wide("D:\\swap 2")]));
+        assert_eq!(of(Ok(None), None), Ok(Vec::new()));
+        let unread = Err(SwapError::Unreadable);
+        assert_eq!(of(unread, configured), Err(SwapError::Unreadable));
+    }
+
     /// A page file is named without the prefix of object names or its sizes, as Windows writes
     /// both values, a path with a space in it whole, and nothing for an empty value.
     #[test]
@@ -1687,15 +1748,15 @@ mod tests {
             "\\??\\C:\\pagefile.sys\0D:\\swap files\\pagefile.sys 1024 4096\0?:\\pagefile.sys\0\0",
         );
         assert_eq!(
-            page_files(&value),
+            page_files(&value, true),
             [
                 wide("C:\\pagefile.sys"),
                 wide("D:\\swap files\\pagefile.sys"),
                 wide("?:\\pagefile.sys"),
             ]
         );
-        assert!(page_files(&[0, 0]).is_empty());
-        assert_eq!(page_files(&wide("E:\\x 12\0\0")), [wide("E:\\x")]);
-        assert_eq!(page_files(&wide("E:\\ 12\0")), [wide("E:\\")]);
+        assert!(page_files(&[0, 0], true).is_empty());
+        assert_eq!(page_files(&wide("E:\\x 12\0\0"), true), [wide("E:\\x")]);
+        assert_eq!(page_files(&wide("E:\\ 12\0"), true), [wide("E:\\")]);
     }
 }

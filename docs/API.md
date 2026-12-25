@@ -1298,7 +1298,7 @@ Compiling the crate with `--cfg fuzzing` additionally exposes `secret_protection
 | `uid_map(map: &str, id: u32) -> Option<u32>`                                       | Linux: the ID that `id` maps to through the text of a `/proc/self/uid_map`, as `NotAdministrator` reads the IDs of a process that started in a user namespace of its own.                                                                                                                                                                                                     |
 | `mapping_header(bytes: &[u8]) -> Option<SharedMapping>`                            | Linux fuzz builds exercise the stack map reader and parse a shared mapping header, replacing invalid UTF-8 with U+FFFD.                                                                                                                                                                                                                                                       |
 | `shared_mappings(bytes: &[u8]) -> Option<Vec<SharedMapping>>`                      | Linux only. Reads a `/proc/self/smaps` snapshot, keeping shared mappings marked `sh` and `mw` and excluding the crate’s own recognized secret mappings. A header without matching `VmFlags` or flags without a header give `None`. A complete scan can yield an empty vector.                                                                                                 |
-| `page_files(multi: &[u16]) -> Vec<Vec<u16>>`                                       | The page files a Windows REG_MULTI_SZ value names, each without the object names' prefix and the sizes after it, as `unencrypted_swap` reads `ExistingPageFiles` and `PagingFiles`.                                                                                                                                                                                           |
+| `page_files(multi: &[u16], sized: bool) -> Vec<Vec<u16>>`                          | The page files a Windows REG_MULTI_SZ value names, each without the object names' prefix, as `unencrypted_swap` reads `ExistingPageFiles` and, where `sized`, `PagingFiles`, without the sizes after each name.                                                                                                                                                               |
 
 ```rust
 use secret_protection_core::{fuzzing, Isolation};
@@ -1762,7 +1762,7 @@ Requires `cfg(fuzzing)`.
 | `pub fn edit_utf8(input: &[u8], capacity: usize, controls: ControlKeys) -> (io::Result<LineEnd>, String)`        | Unix and Windows |
 | `pub fn mapping_header(bytes: &[u8]) -> Option<SharedMapping>`                                                   | Linux            |
 | `pub fn options_again(bits: u64) -> u64`                                                                         | All              |
-| `pub fn page_files(multi: &[u16]) -> Vec<Vec<u16>>`                                                              | All              |
+| `pub fn page_files(multi: &[u16], sized: bool) -> Vec<Vec<u16>>`                                                 | All              |
 | `pub fn read_back(shown: &str) -> Option<Vec<u8>>`                                                               | All              |
 | `pub fn report(bytes: &[u8]) -> Option<Isolation>`                                                               | All              |
 | `pub fn report_bytes(isolation: Isolation) -> Vec<u8>`                                                           | All              |
