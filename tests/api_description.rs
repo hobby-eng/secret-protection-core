@@ -336,7 +336,11 @@ fn a_field_is_looked_for_beside_its_own_variant() {
 #[test]
 fn a_member_named_by_another_types_path_is_not_the_owners() {
     let push = item(Some("Secret"), "push", "fn", "src/protect.rs");
-    for other in ["`Secret` or `Line::push`", "`Secret`: `Line::push(key)`"] {
+    for other in [
+        "`Secret` or `Line::push`",
+        "`Secret`: `Line::push(key)`",
+        "`Secret`: `ClosedSecret::push`",
+    ] {
         assert!(!Description::of(other).names(&push), "{other}");
     }
     for own in ["`Secret`: `push`", "`Secret`: `Line::push`, `push(byte)`"] {
