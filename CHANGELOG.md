@@ -47,7 +47,9 @@
 - **A drive pulled out during a save.** If a USB stick was taken out while a save to it ran, the error could say that nothing was left, although the unfinished copy was still on the stick. The save now answers `LeftCopy` with its path. On Windows `remove_left` removes the copy once the stick is back. On Linux and macOS remove it yourself.
 - **Saves to NTFS drives on Linux.** A save to an NTFS drive mounted with ntfs-3g saved the file but left an empty private folder beside it and answered `LeftStagingLink`. It now removes the folder and answers `Ok`. The same goes for NFS folders, where a deleted file also stays while a program has it open.
 - **A pipe in the place of a new folder.** On Unix, `new_private_folder` could wait forever if another program put a named pipe at the folder's name just after the folder was made. It now refuses the pipe.
+- **Closed pipes after a failed restart.** On Linux, if `restart_without_swap` could not start the program again, a later write to a closed pipe ended the program. It now returns an error, as before the call.
 - **Large files on 32-bit Linux.** A save failed once its file grew past 2 GiB. `open_channels` could not tell what an open file of that size was, and `close_inherited` closed it even with `Keep::ReadOnly`.
+- **Ctrl+Space on Windows.** `HiddenInput::key_within` did not count Ctrl+Space as a key, although `next_char` returns it. It now does on the US keyboard layout and others that type this character with Ctrl and Shift.
 - **Folder paths that end with a slash.** In a folder without write access, `publish_new_folder("name/")` reported a missing permission even if a file called `name` was already there. It now returns `Taken`, as it does for `name`.
 
 ## 0.5.0 (2026-12-22)

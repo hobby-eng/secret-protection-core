@@ -362,13 +362,19 @@ mod restart {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos());
         let name = format!("--unit=no-swap-{}-{started}", std::process::id());
-        // Comes back only where the start failed.
-        let _ = scope(Some(name), literal)
-            .arg(program)
-            .args(std::env::args_os().skip(1))
-            .env(marker, "1")
-            .exec();
+        in_place_of_this(
+            scope(Some(name), literal)
+                .arg(program)
+                .args(std::env::args_os().skip(1))
+                .env(marker, "1"),
+        );
         NoSwap::NotStarted
+    }
+
+    /// Starts `command` in this program's place: comes back only where that failed, as for a list
+    /// of arguments too long with the scope's own.
+    fn in_place_of_this(command: &mut Command) {
+        let _ = crate::os::keeping_sigpipe(|| command.exec());
     }
 
     #[cfg(test)]
@@ -384,6 +390,31 @@ mod restart {
                 [LITERAL, "--unit=name", "--"]
             );
             assert_eq!(scope(None, false).get_args().last(), Some("--".as_ref()));
+        }
+
+        #[test]
+        fn a_start_that_fails_leaves_a_closed_pipe_an_error_in_a_process_of_its_own() {
+            crate::os::alone(
+                module_path!(),
+                "a_start_that_fails_leaves_a_closed_pipe_an_error",
+            );
+        }
+
+        /// The program goes on after a start that failed: a write to a pipe no one reads is still
+        /// the error it was, and does not end it.
+        #[test]
+        #[ignore = "run in a process of its own by the check above"]
+        fn a_start_that_fails_leaves_a_closed_pipe_an_error() {
+            use std::io::Write;
+            if !crate::os::is_alone() {
+                return;
+            }
+            let (reader, mut writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let mut broken = || writer.write(b"x").map_err(|error| error.kind());
+            assert_eq!(broken(), Err(std::io::ErrorKind::BrokenPipe));
+            in_place_of_this(&mut Command::new("/nonexistent/program"));
+            assert_eq!(broken(), Err(std::io::ErrorKind::BrokenPipe));
         }
 
         /// The program is started again only from a path to the very file running: not from a

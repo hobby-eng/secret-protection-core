@@ -27,9 +27,9 @@ use windows_sys::Win32::System::Console::{
     CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
     ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
     FlushConsoleInputBuffer, GetConsoleMode, GetNumberOfConsoleInputEvents, GetStdHandle,
-    INPUT_RECORD, KEY_EVENT, KEY_EVENT_RECORD, PeekConsoleInputW, ReadConsoleInputW, ReadConsoleW,
-    STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode,
-    WriteConsoleW,
+    INPUT_RECORD, KEY_EVENT, KEY_EVENT_RECORD, LEFT_CTRL_PRESSED, PeekConsoleInputW,
+    RIGHT_CTRL_PRESSED, ReadConsoleInputW, ReadConsoleW, SHIFT_PRESSED, STD_ERROR_HANDLE,
+    STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode, WriteConsoleW,
 };
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
@@ -665,15 +665,37 @@ fn ctrl_c_waiting(input: HANDLE) -> bool {
     seen
 }
 
-/// The Alt key, `VK_MENU` of winuser.h.
+/// The Shift key, `VK_SHIFT` of winuser.h.
+const VK_SHIFT: u16 = 0x10;
+/// The Alt key, `VK_MENU` of winuser.h; Ctrl lies between the two.
 const VK_MENU: u16 = 0x12;
 
-/// Whether a key event types a character: a key pressed that has one, or the release of Alt,
-/// which brings the character whose code was typed on the numeric keypad while Alt was held.
+/// Whether a key event types a character: a key pressed that has one or stands for U+0000, or the
+/// release of Alt, which brings the character whose code was typed on the numeric keypad while Alt
+/// was held.
 fn types_a_character(key: &KEY_EVENT_RECORD) -> bool {
+    let pressed = key.bKeyDown != 0;
     // SAFETY: the character of a key event, as UTF-16, is a plain unit, compared where it lies.
-    let has_one = unsafe { key.uChar.UnicodeChar != 0 };
-    has_one && (key.bKeyDown != 0 || key.wVirtualKeyCode == VK_MENU)
+    if unsafe { key.uChar.UnicodeChar != 0 } {
+        pressed || key.wVirtualKeyCode == VK_MENU
+    } else {
+        pressed && stands_for_nul(key)
+    }
+}
+
+/// Whether the press `key`, which has no character, stands for U+0000. So the console host queues
+/// Ctrl+Space and Ctrl+@ where it takes virtual-terminal input: as the key that types U+0000 on the
+/// keyboard's layout, with the scan code 0, which no key of a keyboard has. A reading gets it only
+/// with the very Shift, Ctrl and Alt of that layout, which an older host does not always put there,
+/// and would wait for the next key where this told it of one it does not get. The layout is
+/// user32.dll's to tell, which is not loaded for this, so the one of the US layout counts, with
+/// Ctrl and Shift.
+fn stands_for_nul(key: &KEY_EVENT_RECORD) -> bool {
+    let held = |keys| key.dwControlKeyState & keys != 0;
+    key.wVirtualScanCode == 0
+        && !(VK_SHIFT..=VK_MENU).contains(&key.wVirtualKeyCode)
+        && held(SHIFT_PRESSED)
+        && held(LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)
 }
 
 /// The looks of [`HiddenTerminal::key_within`], with the console's calls given: `count` tells how
@@ -1602,23 +1624,41 @@ mod tests {
     }
 
     /// A press that has a character types it, and so does the release of Alt after a code typed
-    /// on the numeric keypad; other releases and keys without a character type none.
+    /// on the numeric keypad; other releases and keys without a character type none, but for the
+    /// press that the console makes of Ctrl+@: no keyboard's key, with Ctrl and Shift.
     #[test]
     fn a_key_types_when_pressed_or_when_alt_brings_its_character() {
+        const VK_CONTROL: u16 = 0x11;
+        const VK_2: u16 = 0x32;
         const VK_R: u16 = 0x52;
-        for (down, code, unit, types) in [
-            (true, VK_R, u16::from(b'r'), true),
-            (false, VK_R, u16::from(b'r'), false),
-            (true, VK_MENU, 0, false),
-            (false, VK_MENU, 0, false),
-            (false, VK_MENU, 0xe9, true),
+        const BOTH: u32 = LEFT_CTRL_PRESSED | SHIFT_PRESSED;
+        for (down, code, scan, held, unit, types) in [
+            (true, VK_R, 0x13, 0, u16::from(b'r'), true),
+            (false, VK_R, 0x13, 0, u16::from(b'r'), false),
+            (true, VK_MENU, 0x38, 0, 0, false),
+            (false, VK_MENU, 0x38, 0, 0, false),
+            (false, VK_MENU, 0x38, 0, 0xe9, true),
+            (true, VK_2, 0, BOTH, 0, true),
+            (true, VK_2, 0, RIGHT_CTRL_PRESSED | SHIFT_PRESSED, 0, true),
+            (false, VK_2, 0, BOTH, 0, false),
+            (true, VK_2, 0x03, BOTH, 0, false),
+            (true, VK_2, 0, LEFT_CTRL_PRESSED, 0, false),
+            (true, VK_2, 0, SHIFT_PRESSED, 0, false),
+            (true, VK_SHIFT, 0, BOTH, 0, false),
+            (true, VK_CONTROL, 0, BOTH, 0, false),
         ] {
             // SAFETY: an all-zero key event is valid; what matters is filled in below.
             let mut key: KEY_EVENT_RECORD = unsafe { std::mem::zeroed() };
             key.bKeyDown = i32::from(down);
             key.wVirtualKeyCode = code;
+            key.wVirtualScanCode = scan;
+            key.dwControlKeyState = held;
             key.uChar.UnicodeChar = unit;
-            assert_eq!(types_a_character(&key), types, "{down} {code:#x} {unit:#x}");
+            assert_eq!(
+                types_a_character(&key),
+                types,
+                "{down} {code:#x} {scan:#x} {held:#x} {unit:#x}"
+            );
         }
     }
 

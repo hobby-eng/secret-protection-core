@@ -381,6 +381,21 @@ fn action_of(signal: libc::c_int) -> Option<libc::sigaction> {
     }
 }
 
+/// Runs `work`, a start of a program in this one's place, and where that comes back has SIGPIPE do
+/// what it did before: the standard library's `exec` sets it to end the process first and leaves it
+/// so where the start fails, and then a write to a pipe that no one reads would end this program,
+/// with nothing put back, where it was an error.
+#[cfg(target_os = "linux")]
+pub(crate) fn keeping_sigpipe<T>(work: impl FnOnce() -> T) -> T {
+    let before = action_of(libc::SIGPIPE);
+    let result = work();
+    if let Some(before) = before {
+        // SAFETY: sigaction reads the action an earlier call gave, which lives for the call.
+        unsafe { libc::sigaction(libc::SIGPIPE, &raw const before, std::ptr::null_mut()) };
+    }
+    result
+}
+
 /// What SIGTSTP does, which is the whole process's, in the turn of whoever changes it.
 struct Suspension {
     /// What it did before [`on_signal`] took it, to be given back; `None` while it is not taken.

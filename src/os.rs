@@ -137,6 +137,8 @@ pub(crate) use unix::above_streams;
 pub(crate) use unix::data_and_address_limits;
 #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 pub(crate) use unix::give_up_terminal;
+#[cfg(target_os = "linux")]
+pub(crate) use unix::keeping_sigpipe;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub(crate) use unix::lock_limit;
 #[cfg(all(test, unix))]
@@ -153,13 +155,13 @@ pub(crate) use unix::{
     screen_close, screen_mode_back, screen_open, screen_prepare, screen_text, screen_write,
     spawn_on_stack, starts_clean, terminal_size, worker_streams, write_secret,
 };
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use unix::{alone, is_alone, screen_pause, stop_output_for_test};
 #[cfg(unix)]
 pub(crate) use unix::{
     children_kept, command_starting, handle_stop_signals, on_stop_signal, pass_stop_signals_to,
     passing_refused, stop_job, wait_unreaped,
 };
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use unix::{screen_pause, stop_output_for_test};
 #[cfg(not(any(unix, windows)))]
 pub(crate) use unsupported::{
     StackThread, WorkerProcess, leave_terminal, open_channels, run_on_stack, spawn_on_stack,

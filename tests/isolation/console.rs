@@ -29,8 +29,8 @@ use windows_sys::Win32::System::Console::{
     ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_OUTPUT,
     ENABLE_VIRTUAL_TERMINAL_PROCESSING, FlushConsoleInputBuffer, GenerateConsoleCtrlEvent,
     GetConsoleMode, GetNumberOfConsoleInputEvents, GetStdHandle, HPCON, INPUT_RECORD, KEY_EVENT,
-    STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode,
-    SetStdHandle, WriteConsoleInputW,
+    LEFT_CTRL_PRESSED, SHIFT_PRESSED, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    SetConsoleCtrlHandler, SetConsoleMode, SetStdHandle, WriteConsoleInputW,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
@@ -118,10 +118,7 @@ pub(crate) fn console_keys_role() {
             }
         }
     }
-    // Alt's release brings the character whose code was typed on the numeric keypad meanwhile.
-    put_records(input, &[key_record(false, VK_MENU, 0xe9)]);
-    assert!(keys.key_within(Duration::ZERO).unwrap());
-    assert_eq!(keys.next_char().unwrap(), Some('\u{e9}'));
+    keys_that_type_otherwise(&mut keys, input);
     // Releases that keep coming while such a look runs: it looks at those waiting when it was
     // called, so it ends, and finds a character among them.
     // A look can end within one time slice of the other thread: then no release came while it
@@ -253,6 +250,20 @@ pub(crate) fn console_keys_role() {
         (handed, repeated_stop_signal()),
         (StopSignal::Interrupt, Some(StopSignal::Interrupt))
     );
+}
+
+/// Keys that type a character otherwise than by a press that has it: Alt's release brings the one
+/// whose code was typed on the numeric keypad meanwhile, and Ctrl+Shift+2, which types U+0000 on a
+/// US keyboard, whose layout this needs, is queued without a character.
+fn keys_that_type_otherwise(keys: &mut HiddenInput, input: HANDLE) {
+    let mut nul = key_record(true, 0x32, 0);
+    nul.Event.KeyEvent.wVirtualScanCode = 3;
+    nul.Event.KeyEvent.dwControlKeyState = LEFT_CTRL_PRESSED | SHIFT_PRESSED;
+    for (record, typed) in [(key_record(false, VK_MENU, 0xe9), '\u{e9}'), (nul, '\0')] {
+        put_records(input, &[record]);
+        assert!(keys.key_within(Duration::ZERO).unwrap(), "{typed:?}");
+        assert_eq!(keys.next_char().unwrap(), Some(typed));
+    }
 }
 
 /// Puts `releases` key releases into the console's input, then a press of `typed` where one is
