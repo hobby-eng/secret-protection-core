@@ -17,6 +17,12 @@
               check panics, as in a test harness"
 )]
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "secret_memory/refused.rs"]
+mod refused;
 #[path = "support/run.rs"]
 mod support;
 use support::run;
@@ -56,6 +62,12 @@ fn main() {
         Ok("no-swap") => return linux::restarted_without_swap(),
         Ok("memory") => return linux::tells_available_memory(),
         Ok("memory-data") => return linux::tells_available_memory_under_a_data_limit(),
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        Ok("refused") => return refused::a_refusal_takes_nothing_from_another_thread(),
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        Ok("past-the-limit") => {
+            return refused::secrets_past_the_limit_leave_other_threads_memory();
+        }
         _ => {}
     }
     // WebAssembly has no pages of its own to give a secret: it is a heap buffer there.
@@ -91,6 +103,11 @@ fn main() {
         "no forked child inherits a descriptor of secret memory",
         linux::no_forked_child_inherits_secret_memory,
     );
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    refused_secret_memory();
     #[cfg(target_os = "linux")]
     run(
         "a process that had threads before its first secret takes no secret memory",
@@ -175,6 +192,23 @@ fn main() {
         a_secret_beyond_the_system_ends_the_program,
     );
     support::finish();
+}
+
+/// The checks of what other threads keep where the kernel refuses secret memory, on the systems
+/// where the crate asks for it.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn refused_secret_memory() {
+    run(
+        "a refusal of secret memory takes nothing that another thread was given meanwhile",
+        || linux::role_ends_well("refused"),
+    );
+    run(
+        "secrets past the lock limit leave the memory of other threads alone",
+        || linux::role_ends_well("past-the-limit"),
+    );
 }
 
 /// The checks of a start without swap and of what the memory still to be had or locked depends on.
@@ -717,7 +751,7 @@ mod linux {
 
     /// Ends the role where no limit holds what this thread locks, and, as a reason of its own,
     /// where /proc does not tell whether one does.
-    fn need_a_lock_limit() {
+    pub(super) fn need_a_lock_limit() {
         match no_lock_limit() {
             Some(false) => {}
             Some(true) => crate::support::skip_role(
@@ -911,6 +945,16 @@ mod linux {
         pub(super) fn range(&self) -> Range<usize> {
             self.range.clone()
         }
+
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        pub(super) fn is_secret_memory(&self) -> bool {
+            self.name.starts_with("/secretmem")
+        }
+
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        pub(super) fn refuses_every_access(&self) -> bool {
+            !["rd", "wr", "ex"].iter().any(|access| self.has(access))
+        }
     }
 
     pub(super) fn mappings() -> Vec<Mapping> {
@@ -1068,8 +1112,13 @@ mod linux {
         values.push(2).unwrap();
         area.as_mut_slice()[0] = 1;
         area.as_mut_slice()[1] = 2;
+        // One made from values counts as one filled later does; one made from none does not.
+        let from = |values| drop(SecretVec::<u64>::from_vec(values));
+        from(Vec::with_capacity(4));
+        assert_eq!(protect::unlocked_counts().buffers - before.buffers, 3);
+        from(vec![1, 2]);
         let after = protect::unlocked_counts();
-        assert_eq!(after.buffers - before.buffers, 3);
+        assert_eq!(after.buffers - before.buffers, 4);
         assert_eq!(after.work_areas - before.work_areas, 1);
         assert_eq!(after.stacks, before.stacks);
     }

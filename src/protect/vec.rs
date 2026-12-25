@@ -76,18 +76,15 @@ impl<T: Zeroize> SecretVec<T> {
         }
     }
 
-    /// The values of `values`, moved into pages of their own; the vector's allocation is wiped
-    /// before it is freed, its spare room included. Copies made before are the caller's.
+    /// The values of `values`, moved into pages of their own, none of them by way of the stack;
+    /// the vector's allocation is wiped before it is freed, its spare room included. Copies made
+    /// before are the caller's.
     pub fn from_vec(values: Vec<T>) -> Self {
         // Wiped when dropped, its spare room included, also where making the room unwinds.
         let mut values = zeroize::Zeroizing::new(values);
         let mut kept = Self::with_capacity(values.len());
-        for value in values.drain(..) {
-            // The room holds every value: none comes back.
-            if let Err(mut value) = kept.0.push(value) {
-                value.zeroize();
-            }
-        }
+        // The room is made for them all.
+        kept.0.append(&mut values);
         kept
     }
 
@@ -213,6 +210,18 @@ mod heap {
             }
             self.values.push(value);
             Ok(())
+        }
+
+        /// Moves `values` after the others, or leaves them all where the room lacks.
+        pub(super) fn append(&mut self, values: &mut Vec<T>) {
+            if values.is_empty() || values.len() > self.capacity - self.values.len() {
+                return;
+            }
+            if !self.used {
+                self.used = true;
+                crate::memory::count_unlocked(crate::memory::Unlocked::Buffer);
+            }
+            self.values.append(values);
         }
 
         pub(super) fn as_slice(&self) -> &[T] {

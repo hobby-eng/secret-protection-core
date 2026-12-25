@@ -27,6 +27,9 @@
 
 ### Fixed
 
+- **Memory of other threads on Linux.** Making a secret could overwrite memory that another thread had just been given, so that the program crashed or lost data. It took more secrets than the system lets the user lock in memory (`ulimit -l`) and other threads that asked for memory at the same moment. Every version since 0.1.0 has this error.
+- **Clearing the stack on Android 15.** `clear_stack` and `with_cleared_stack` could crash a thread that had little stack left, because Android 15 counts the closed pages at the end of a stack as part of it. The clearing now stops above them.
+- **Values moved into a `SecretVec`.** `SecretVec::from_vec` left a copy of a value on the stack. The values now go straight into the protected memory.
 - **Late Ctrl+Z.** On Unix, a Ctrl+Z that came just before a `HiddenInput` began to wait for a key was noticed only at the next key, and one that came together with a key only after that key was read. Both now end the wait.
 - **Input after Ctrl+C.** On Unix, after a Ctrl+C handler on another thread had put the terminal back, a `HiddenInput` that was still waiting could take the first letter of the next line typed. The whole line now goes to the next reader.
 - **Ctrl+Z around a command.** On Unix, a Ctrl+Z that the program had not answered yet was forgotten once `run_passing_stop_signals` returned, even if nothing had stopped. The program now still learns of it.

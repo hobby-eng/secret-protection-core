@@ -471,8 +471,14 @@ jobs:
     timeout-minutes: 45
     env:
       RUSTFLAGS: -D warnings
+      # The oldest version the programs are linked for, whatever the image.
       API: "34"
-      IMAGE: system-images;android-34;default;x86_64
+      IMAGE: system-images;android-${{ matrix.system }};default;x86_64
+    strategy:
+      fail-fast: false
+      matrix:
+        # Android 14, and 15, the first whose C library counts 16 KiB of guard as a thread's stack.
+        system: ["34", "35"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

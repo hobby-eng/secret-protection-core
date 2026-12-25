@@ -1,7 +1,8 @@
-//! How far down a clearing of the calling thread's stack may write on Linux and Android: the C
-//! library's answer for a thread it made; for the first thread the kernel's own rule, read from
-//! /proc/self/maps, and no more than a page or a step, the larger, below what that stack has
-//! reached, so that a clearing makes it grow by that, a step and the frame that stops at most.
+//! How far down a clearing of the calling thread's stack may write on Linux and Android: for a
+//! thread that the C library made, down to the lowest page that can be read of the stack it names;
+//! for the first thread the kernel's own rule, read from /proc/self/maps, and no more than a page
+//! or a step, the larger, below what that stack has reached, so that a clearing makes it grow by
+//! that, a step and the frame that stops at most.
 
 use std::cell::Cell;
 use std::sync::OnceLock;
@@ -67,16 +68,11 @@ impl Stack {
     /// step, the larger, below the lowest page the stack has reached, as the pages under that
     /// never held anything; where mincore does not answer, below the stack's start as it was read.
     fn end(self, here: usize, step: usize) -> StackEnd {
+        let page = crate::os::unix::page_size();
         match self {
             // A stack the C library made has no limit to read.
-            Self::Made { end, .. } => StackEnd::at(end),
-            Self::First { .. } => self.end_with(
-                here,
-                step,
-                stack_limit(),
-                crate::os::unix::page_size(),
-                reached,
-            ),
+            Self::Made { end, .. } => StackEnd::at(open_from(end, here, page)),
+            Self::First { .. } => self.end_with(here, step, stack_limit(), page, reached),
         }
     }
 
@@ -125,14 +121,19 @@ pub(crate) fn stack_end(here: usize, step: usize) -> Option<StackEnd> {
         static KNOWN: Cell<Option<Stack>> = const { Cell::new(None) };
     }
     let main_known = || MAIN.get().is_some() && main_thread();
-    match choose(KNOWN.get(), here, || lookup(here), main_known) {
-        Bound::Stack(stack) => {
-            KNOWN.set(Some(stack));
-            Some(stack.end(here, step))
-        }
-        Bound::Nothing => Some(StackEnd::at(here)),
-        Bound::Default => crate::os::unread_end(here),
-    }
+    let mut end = None;
+    // The caller may read errno after the work it clears up behind, for a call that failed there.
+    crate::os::keeping_errno(|| {
+        end = match choose(KNOWN.get(), here, || lookup(here), main_known) {
+            Bound::Stack(stack) => {
+                KNOWN.set(Some(stack));
+                Some(stack.end(here, step))
+            }
+            Bound::Nothing => Some(StackEnd::at(here)),
+            Bound::Default => crate::os::unread_end(here),
+        };
+    });
+    end
 }
 
 /// The bound of a clearing from `here`: the thread's known stack decides alone, holding the caller
@@ -340,6 +341,36 @@ fn mapped(from: usize, to: usize, page: usize) -> Option<bool> {
     Some(true)
 }
 
+/// Where the pages of a stack that can be read begin, from `end` up to the caller at `here`. The
+/// lowest ones that the C library names may be closed: Android counts a thread's guard as its
+/// stack, 16 KiB since Android 15, as glibc did before 2.27, and a Java runtime closes a page above
+/// that once it knows the thread, so each clearing looks again.
+fn open_from(end: usize, here: usize, page: usize) -> usize {
+    let mut from = end;
+    while from < here && !readable(from) {
+        from = (from - from % page).saturating_add(page);
+    }
+    from
+}
+
+/// Whether what lies at `address` can be read. The kernel tells: it copies a signal mask from there
+/// before it refuses the call for its first argument, which names no change of the mask.
+fn readable(address: usize) -> bool {
+    let mask = std::ptr::without_provenance::<libc::c_void>(address);
+    let unknown: libc::c_int = -1;
+    // SAFETY: the kernel reads 8 bytes, or answers EFAULT where it cannot, and changes nothing.
+    let answer = unsafe {
+        libc::syscall(
+            libc::SYS_rt_sigprocmask,
+            unknown,
+            mask,
+            std::ptr::null_mut::<libc::c_void>(),
+            8_usize,
+        )
+    };
+    answer == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EFAULT)
+}
+
 /// The start and size of the calling thread's stack as pthread_getattr_np gives them, or `None`
 /// where it gives nothing.
 fn read_stack() -> Option<(usize, usize)> {
@@ -518,6 +549,42 @@ mod tests {
             };
             assert_eq!(found, expected, "{page} {limit:?}");
         }
+    }
+
+    /// The pages that can be read begin above the closed ones, wherever in a page the stack is said
+    /// to end; with none closed they begin at that end, and with all closed at the caller, which
+    /// clears nothing.
+    #[test]
+    fn a_stack_begins_above_the_pages_closed_at_its_end() {
+        let page = crate::os::unix::page_size();
+        // SAFETY: a new private mapping, owned here.
+        let base = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                8 * page,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(base, libc::MAP_FAILED);
+        let end = base.addr();
+        let here = end + 7 * page + 100;
+        for closed in [0, 1, 3, 7] {
+            // SAFETY: the lowest pages of that mapping, which nothing else uses.
+            let shut = unsafe { libc::mprotect(base, closed * page, libc::PROT_NONE) };
+            assert_eq!(shut, 0);
+            let open = end + closed * page;
+            assert_eq!(open_from(end, here, page), open);
+            assert_eq!(open_from(end + 24, here, page), open.max(end + 24));
+        }
+        // SAFETY: as above, all of it.
+        let shut = unsafe { libc::mprotect(base, 8 * page, libc::PROT_NONE) };
+        assert_eq!(shut, 0);
+        assert!(open_from(end, here, page) >= here);
+        // SAFETY: the mapping made above, given back once.
+        assert_eq!(unsafe { libc::munmap(base, 8 * page) }, 0);
     }
 
     /// Where the lookup fails and no stack is known, a clearing writes nothing.

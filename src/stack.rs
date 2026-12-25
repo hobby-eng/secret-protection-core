@@ -465,7 +465,8 @@ fn clear_steps<S: Step>(steps: usize) -> usize {
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[allow(
     unsafe_code,
-    reason = "mach_vm_read_overwrite and ReadProcessMemory are foreign functions"
+    reason = "mach_vm_read_overwrite, ReadProcessMemory, mmap, munmap, close and the pthread \
+              calls that make a thread on a stack given to it are foreign functions"
 )]
 mod clearing {
     use super::*;
@@ -694,18 +695,18 @@ mod clearing {
     #[test]
     fn a_margin_is_at_least_the_least_and_a_larger_one_stops_higher() {
         let on_a_small_stack = |margin: usize| {
+            let clearing = move || clear_stack_steps::<Step4K>(usize::MAX, margin);
+            #[cfg(target_os = "linux")]
+            {
+                let (room, cleared) = on_a_painted_stack(0, &clearing);
+                let kept = margin.max(STACK_END_MARGIN_BYTES);
+                assert!(room > kept - (2 << 10), "{margin}: {room}");
+                cleared
+            }
+            #[cfg(not(target_os = "linux"))]
             std::thread::Builder::new()
                 .stack_size(256 << 10)
-                .spawn(move || {
-                    let cleared = clear_stack_steps::<Step4K>(usize::MAX, margin);
-                    #[cfg(target_os = "linux")]
-                    {
-                        let (room, page) = untouched_above_the_end();
-                        let kept = margin.max(STACK_END_MARGIN_BYTES);
-                        assert!(room + page > kept - (2 << 10), "{margin}: {room}");
-                    }
-                    cleared
-                })
+                .spawn(clearing)
                 .unwrap()
                 .join()
                 .unwrap()
@@ -798,64 +799,137 @@ mod clearing {
     /// at every offset of its frames from the floor, for every step: the margin walks a step and
     /// 4 KiB more in 16 bytes, which moves the floor over every place a frame can stop at. A frame
     /// past the stack's end would end this test program at the guard page; on Linux the lowest
-    /// page the clearings touched shows the room they left, less a frame's own bytes.
+    /// byte the clearings wrote shows the room they left, less a frame's own bytes, above pages
+    /// too that are closed though the C library names them as stack: Android counts its guard so,
+    /// a page of it, or four since Android 15, and its Java runtime closes one more above that.
     #[test]
     fn a_clearing_at_every_offset_from_the_floor_keeps_the_margin_free() {
-        fn walk<S: Step>() {
+        fn walk<S: Step>() -> usize {
+            let mut margin = STACK_END_MARGIN_BYTES;
+            while margin < STACK_END_MARGIN_BYTES + S::BYTES + (4 << 10) {
+                let cleared = clear_stack_steps::<S>(usize::MAX, margin);
+                assert!(cleared > 0, "{} bytes, margin {margin}", S::BYTES);
+                margin += 16;
+            }
+            margin
+        }
+        fn on_small_stacks<S: Step + 'static>() {
+            #[cfg(target_os = "linux")]
+            for closed in [0, 1, 4, 5] {
+                let (room, _) = on_a_painted_stack(closed, &walk::<S>);
+                assert!(
+                    room > STACK_END_MARGIN_BYTES - (2 << 10),
+                    "{} bytes, {closed} pages closed: {room} untouched",
+                    S::BYTES
+                );
+            }
+            #[cfg(not(target_os = "linux"))]
             std::thread::Builder::new()
                 .stack_size(256 << 10)
-                .spawn(|| {
-                    let mut margin = STACK_END_MARGIN_BYTES;
-                    while margin < STACK_END_MARGIN_BYTES + S::BYTES + (4 << 10) {
-                        let cleared = clear_stack_steps::<S>(usize::MAX, margin);
-                        assert!(cleared > 0, "{} bytes, margin {margin}", S::BYTES);
-                        margin += 16;
-                    }
-                    #[cfg(target_os = "linux")]
-                    {
-                        let (room, page) = untouched_above_the_end();
-                        assert!(
-                            room + page > STACK_END_MARGIN_BYTES - (2 << 10),
-                            "{} bytes: {room} untouched",
-                            S::BYTES
-                        );
-                    }
-                })
+                .spawn(walk::<S>)
                 .unwrap()
                 .join()
                 .unwrap();
         }
-        walk::<Step1K>();
-        walk::<Step2K>();
-        walk::<Step4K>();
-        walk::<Step8K>();
-        walk::<Step16K>();
+        on_small_stacks::<Step1K>();
+        on_small_stacks::<Step2K>();
+        on_small_stacks::<Step4K>();
+        on_small_stacks::<Step8K>();
+        on_small_stacks::<Step16K>();
     }
 
-    /// How many bytes above the calling thread's stack end, as the clearing reads it, nothing has
-    /// touched, in whole pages that mincore does not find resident, and the page's size.
+    /// Runs `work` on a thread with 256 KiB of stack above `closed` pages that refuse every access,
+    /// all of it what the C library names as the thread's stack, and returns how many bytes above
+    /// those pages nothing wrote, with what the work returned. The pages are closed once the thread
+    /// has cleared a first step, as a Java runtime closes its own on a thread that it meets later.
     #[cfg(target_os = "linux")]
-    fn untouched_above_the_end() -> (usize, usize) {
-        let here = 0_u8;
-        let here = black_box(&raw const here) as usize;
-        let end = crate::os::stack_end(here, Step4K::BYTES).unwrap().end;
+    fn on_a_painted_stack(closed: usize, work: &(dyn Fn() -> usize + Sync)) -> (usize, usize) {
+        const PAINT: u8 = 0xa5;
+        struct Job<'a> {
+            stack: *mut libc::c_void,
+            closed: usize,
+            work: &'a (dyn Fn() -> usize + Sync),
+            returned: Option<usize>,
+        }
+        extern "C" fn run(job: *mut libc::c_void) -> *mut libc::c_void {
+            // SAFETY: the job that the caller below made and keeps until this thread has ended.
+            let job = unsafe { &mut *job.cast::<Job<'_>>() };
+            let (stack, closed, work) = (job.stack, job.closed, job.work);
+            job.returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                assert_eq!(clear_stack_bytes(1), Step4K::BYTES);
+                // SAFETY: the lowest pages of this thread's stack, which nothing has used.
+                assert_eq!(unsafe { libc::mprotect(stack, closed, libc::PROT_NONE) }, 0);
+                work()
+            }))
+            .ok();
+            std::ptr::null_mut()
+        }
         // SAFETY: sysconf reads a setting of the system.
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
-        let start = end.next_multiple_of(page);
-        let pages = (here - start) / page;
-        let mut resident = vec![0_u8; pages];
-        // SAFETY: mincore looks the pages from `start` up and writes a byte for each into
-        // `resident`, which holds one for each; it touches none of the pages.
-        let answer = unsafe {
-            libc::mincore(
-                std::ptr::without_provenance_mut(start),
-                pages * page,
-                resident.as_mut_ptr(),
+        let closed = closed * page;
+        let size = closed + (256 << 10);
+        // SAFETY: a new private mapping, owned here, given back below.
+        let stack = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                size,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
             )
         };
-        assert_eq!(answer, 0, "{}", io::Error::last_os_error());
-        let untouched = resident.iter().position(|&state| state & 1 != 0);
-        (start - end + untouched.unwrap_or(pages) * page, page)
+        assert_ne!(stack, libc::MAP_FAILED, "{}", io::Error::last_os_error());
+        // SAFETY: the mapping just made, all of it.
+        unsafe { stack.cast::<u8>().write_bytes(PAINT, size) };
+        let mut job = Job {
+            stack,
+            closed,
+            work,
+            returned: None,
+        };
+        let mut attributes = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
+        let mut thread = std::mem::MaybeUninit::<libc::pthread_t>::uninit();
+        // SAFETY: attributes made and destroyed here; the stack is this mapping, and the thread is
+        // joined before the job and the mapping go.
+        unsafe {
+            assert_eq!(libc::pthread_attr_init(attributes.as_mut_ptr()), 0);
+            let attributes = attributes.assume_init_mut();
+            assert_eq!(libc::pthread_attr_setstack(attributes, stack, size), 0);
+            let made = libc::pthread_create(
+                thread.as_mut_ptr(),
+                attributes,
+                run,
+                (&raw mut job).cast::<libc::c_void>(),
+            );
+            assert_eq!(made, 0);
+            assert_eq!(
+                libc::pthread_join(thread.assume_init(), std::ptr::null_mut()),
+                0
+            );
+            assert_eq!(libc::pthread_attr_destroy(attributes), 0);
+        }
+        // SAFETY: the part of the mapping above its closed pages, which no thread uses any more.
+        let open = unsafe {
+            std::slice::from_raw_parts(stack.cast::<u8>().wrapping_add(closed), size - closed)
+        };
+        let room = open.iter().take_while(|&&byte| byte == PAINT).count();
+        // SAFETY: the mapping made above, given back once.
+        assert_eq!(unsafe { libc::munmap(stack, size) }, 0);
+        (room, job.returned.expect("the work panicked"))
+    }
+
+    /// A clearing leaves `errno` as it finds it, whatever it asks the system on its way: a caller
+    /// may read it after the work, for a call that failed there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_clearing_leaves_errno_as_it_was() {
+        let failed = with_cleared_stack(|| {
+            // SAFETY: a descriptor that is none, which close refuses.
+            unsafe { libc::close(-1) }
+        });
+        let error = io::Error::last_os_error();
+        assert_eq!((failed, error.raw_os_error()), (-1, Some(libc::EBADF)));
     }
 
     /// On a large stack, where each frame's surplus over its 4 KiB adds up past the margin, the
@@ -940,6 +1014,59 @@ mod clearing {
             Some(&returned(MARK))
         );
         assert!(!stack_holds(!MARK));
+    }
+
+    /// The values of a vector go into pages of their own past no frame of the move: none of them
+    /// stays on the stack. One taken by value on the way shows that the reading finds it.
+    #[test]
+    fn values_moved_into_pages_of_their_own_leave_no_copy_on_the_stack() {
+        const SEEN: u64 = 0x5350_435f_5645_4321; // "SPC_VEC!"
+        const MARK: u64 = 0x5350_435f_4d4f_5621; // "SPC_MOV!"
+        type Rows<const N: usize> = Vec<[u64; N]>;
+        type Kept<const N: usize> = crate::SecretVec<[u64; N]>;
+
+        /// Rows of the word of `mark`, put on the heap a word at a time.
+        #[inline(never)]
+        fn rows<const N: usize>(mark: u64) -> Rows<N> {
+            let mut rows = vec![[0; N]; 4];
+            rows.iter_mut()
+                .flatten()
+                .for_each(|word| *word = black_box(inside(mark)));
+            rows
+        }
+        /// Runs `work` 8 KiB down, so that the reading's own frames write over nothing it left.
+        #[inline(never)]
+        fn deeper<const N: usize>(work: fn(Rows<N>) -> Kept<N>, rows: Rows<N>) -> Kept<N> {
+            let mut frame = [0_u8; 8 << 10];
+            black_box(&mut frame);
+            let kept = black_box(work)(rows);
+            black_box(&mut frame);
+            kept
+        }
+        #[inline(never)]
+        fn by_value<const N: usize>(rows: Rows<N>) -> Kept<N> {
+            let mut kept = crate::SecretVec::with_capacity(rows.len());
+            for mut row in zeroize::Zeroizing::new(rows).drain(..) {
+                black_box(&mut row);
+                kept.push(row).unwrap();
+            }
+            kept
+        }
+        fn check<const N: usize>() {
+            let seen = rows::<N>(SEEN);
+            clear_stack();
+            let kept = deeper(by_value, seen);
+            assert!(stack_holds(!SEEN), "rows of {N}: the control left nothing");
+            drop(kept);
+            let moved = rows::<N>(MARK);
+            clear_stack();
+            let kept = deeper(crate::SecretVec::from_vec, moved);
+            assert!(!stack_holds(!MARK), "rows of {N}");
+            assert!(kept.iter().flatten().all(|&word| !word == returned(MARK)));
+        }
+        check::<4>();
+        check::<32>();
+        check::<128>();
     }
 
     /// Whether the cleared window below this frame holds the word whose complement is given:

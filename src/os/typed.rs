@@ -53,15 +53,41 @@ impl<T: Zeroize> Typed<T> {
         if self.len == self.capacity {
             return Err(value);
         }
-        if !self.used && !self.is_locked() && self.pages.here() {
-            crate::memory::count_unlocked(crate::memory::Unlocked::Buffer);
-        }
-        self.used = true;
+        self.note_use();
         // SAFETY: `len` is below `capacity`, so the slot lies within the pages, aligned and holding
         // no value; a zero-sized `T` takes no bytes.
         unsafe { self.first().add(self.len).write(value) };
         self.len += 1;
         Ok(())
+    }
+
+    /// Moves `values` after the others, or leaves them all where the room lacks. Their bytes go
+    /// from the vector straight into the pages, where a value moved by itself would pass through
+    /// this thread's stack and leave a copy there. The vector's allocation keeps them, as no
+    /// values any more, for its owner to wipe.
+    pub(crate) fn append(&mut self, values: &mut Vec<T>) {
+        let count = values.len();
+        if count == 0 || count > self.capacity - self.len {
+            return;
+        }
+        self.note_use();
+        let from = values.as_ptr();
+        // SAFETY: the vector's first `count` slots hold values, which it counts no more from here
+        // on, so that the pages alone own them; `count` more slots are free there, aligned, in
+        // memory apart from the vector's; nothing between the two steps can unwind.
+        unsafe {
+            values.set_len(0);
+            std::ptr::copy_nonoverlapping(from, self.first().add(self.len), count);
+        }
+        self.len += count;
+    }
+
+    /// Before the first value: pages the system did not lock count among the unlocked.
+    fn note_use(&mut self) {
+        if !self.used && !self.is_locked() && self.pages.here() {
+            crate::memory::count_unlocked(crate::memory::Unlocked::Buffer);
+        }
+        self.used = true;
     }
 
     /// The values written.

@@ -3,8 +3,8 @@
 //! of its start and the secret writer. The parent's side of a worker is in `worker`.
 #![allow(
     unsafe_code,
-    reason = "mmap, mprotect, mlock, getrlimit, setrlimit, madvise, minherit, munmap, sysconf and \
-              write are foreign functions"
+    reason = "mmap, mprotect, mlock, getrlimit, setrlimit, madvise, minherit, mremap, munmap, \
+              sysconf and write are foreign functions"
 )]
 
 use std::fs::File;
@@ -260,6 +260,46 @@ pub(super) fn release(start: NonNull<u8>, bytes: usize) {
     let total = bytes.next_multiple_of(page) + 2 * page;
     // SAFETY: the reservation belongs to the caller alone and nothing borrows it any more.
     unsafe { libc::munmap(start.as_ptr().wrapping_sub(page).cast(), total) };
+}
+
+/// Moves `found`, a new mapping of `bytes` bytes that nothing refers to yet, between two guard
+/// pages, as [`reserve`] leaves them, and returns where it starts then. Where the system refuses,
+/// none of it stays.
+#[cfg(target_os = "linux")]
+pub(super) fn move_between_guards(found: *mut libc::c_void, bytes: usize) -> Option<NonNull<u8>> {
+    let Some(start) = reserve(bytes) else {
+        // SAFETY: the caller's mapping, which nothing refers to.
+        unsafe { libc::munmap(found, bytes) };
+        return None;
+    };
+    // SAFETY: moves the caller's mapping over the pages between the guards of the reservation just
+    // made, which nothing refers to and which it replaces there.
+    let moved = unsafe {
+        libc::mremap(
+            found,
+            bytes,
+            bytes,
+            libc::MREMAP_MAYMOVE | libc::MREMAP_FIXED,
+            start.as_ptr().cast::<libc::c_void>(),
+        )
+    };
+    if moved != libc::MAP_FAILED {
+        return Some(start);
+    }
+    // The kernel may take away what lay between the guards before it refuses the move, and another
+    // thread may have been given that place since: of the reservation only the guards are given
+    // back. Where it refused before that, the addresses between them stay taken, with no memory
+    // behind them.
+    let page = page_size();
+    let past = start.as_ptr().wrapping_add(bytes.next_multiple_of(page));
+    // SAFETY: the caller's mapping, which stays where it was when its move is refused, and the
+    // two guards of the reservation made above: nothing refers to any of them.
+    unsafe {
+        libc::munmap(found, bytes);
+        libc::munmap(start.as_ptr().wrapping_sub(page).cast(), page);
+        libc::munmap(past.cast(), page);
+    }
+    None
 }
 
 /// Raises the soft RLIMIT_MEMLOCK to the hard one, where it is lower, once in the process before

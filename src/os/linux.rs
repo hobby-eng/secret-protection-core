@@ -60,23 +60,25 @@ pub(super) fn secret_pages(bytes: usize) -> Option<NonNull<u8>> {
     if unsafe { libc::ftruncate(file.as_raw_fd(), size) } != 0 {
         return None;
     }
-    let start = super::unix::reserve(bytes)?;
-    // SAFETY: a shared mapping of that file, between the guard pages of the reservation just
-    // made, which nothing else refers to and which it replaces there.
-    let mapped = unsafe {
+    // Where the kernel chooses, not over a reservation at once: a refused `mmap` with MAP_FIXED may
+    // have taken away what lay there, as kernels do that refuse past the lock limit here, and the
+    // place then goes to whichever thread asks next.
+    // SAFETY: a new shared mapping of that file, which takes no memory that anything else owns.
+    let found = unsafe {
         libc::mmap(
-            start.as_ptr().cast(),
+            std::ptr::null_mut(),
             bytes,
             libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_SHARED | libc::MAP_FIXED,
+            libc::MAP_SHARED,
             file.as_raw_fd(),
             0,
         )
     };
-    if mapped == libc::MAP_FAILED {
-        super::unix::release(start, bytes);
+    if found == libc::MAP_FAILED {
         return None;
     }
+    let start = super::unix::move_between_guards(found, bytes)?;
+    let mapped = start.as_ptr().cast();
     // The mapping is shared, so a child process would share the secret: it gets no mapping
     // instead, or the pages are given back and anonymous ones taken.
     // SAFETY: madvise marks the pages of the mapping just made and changes no content.
