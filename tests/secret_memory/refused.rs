@@ -3,6 +3,7 @@
 //! call on until a role asks for a refusal: a kernel that charges secret memory at the first touch
 //! refuses neither.
 
+use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
@@ -149,7 +150,8 @@ pub(super) fn a_refusal_takes_nothing_from_another_thread() {
             not_checked("a refused move of secret memory: the lock limit leaves no room to map it");
             continue;
         }
-        let before = kept_by_the_crate();
+        let secret_before = places(Mapping::is_secret_memory);
+        let refusing_before = places(Mapping::refuses_every_access);
         REFUSED.store(call, Ordering::Release);
         let secret = Secret::with_capacity(bytes);
         REFUSED.store(NOTHING, Ordering::Release);
@@ -177,20 +179,41 @@ pub(super) fn a_refusal_takes_nothing_from_another_thread() {
             }
         }
         drop(secret);
-        assert_eq!(kept_by_the_crate(), before, "call {call}: something stays");
+        assert_eq!(places(Mapping::is_secret_memory), secret_before);
+        // By address and not by their sum: an allocator, as AddressSanitizer's, opens pages for
+        // itself in what it reserved without access.
+        let refusing = places(Mapping::refuses_every_access);
+        for first in secret_before {
+            let guards = vec![first.start - 1..first.start, first.end..first.end + 1];
+            assert!(
+                outside(guards, &refusing).is_empty(),
+                "call {call}: a guard is gone"
+            );
+        }
+        let stay = outside(refusing, &refusing_before);
+        assert!(stay.is_empty(), "call {call}: guards stay at {stay:x?}");
+        let gone = outside(refusing_before, &places(|_| true));
+        assert!(gone.is_empty(), "call {call}: {gone:x?} was given back");
     }
 }
 
-/// The bytes of secret memory mapped now, and of pages that refuse every access, as guards do.
-fn kept_by_the_crate() -> (usize, usize) {
-    let bytes = |counts: fn(&Mapping) -> bool| {
-        let mapped = mappings().into_iter().filter(counts);
-        mapped.map(|mapping| mapping.range().len()).sum()
-    };
-    (
-        bytes(Mapping::is_secret_memory),
-        bytes(Mapping::refuses_every_access),
-    )
+/// Where the mappings lie now that `counts` takes.
+fn places(counts: fn(&Mapping) -> bool) -> Vec<Range<usize>> {
+    let mapped = mappings().into_iter().filter(counts);
+    mapped.map(|mapping| mapping.range()).collect()
+}
+
+/// What of `ranges` lies in none of `others`.
+fn outside(ranges: Vec<Range<usize>>, others: &[Range<usize>]) -> Vec<Range<usize>> {
+    others.iter().fold(ranges, |left, other| {
+        let beside = left.into_iter().flat_map(|range| {
+            [
+                range.start..range.end.min(other.start),
+                range.start.max(other.end)..range.end,
+            ]
+        });
+        beside.filter(|range| !range.is_empty()).collect()
+    })
 }
 
 /// The `past-the-limit` role, on a kernel that refuses secret memory past the lock limit when it is
