@@ -3,10 +3,13 @@
 //! secret for each candidate it weighs many times the search itself.
 #![allow(
     unsafe_code,
-    reason = "a page given to be kept is wiped through a raw pointer (RUST-07: the os modules only)"
+    reason = "a page given to be kept is wiped through a raw pointer, and the kept pages are \
+              reached through a flag that lets one caller in (RUST-07: the os modules only)"
 )]
 
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::cell::UnsafeCell;
+use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::Pages;
 
@@ -14,16 +17,53 @@ use super::Pages;
 /// 5.16, which a refused lock takes back ([`clear`]).
 const MOST: usize = 16;
 
-static KEPT: Mutex<Vec<Pages>> = Mutex::new(Vec::new());
+static KEPT: Kept = Kept {
+    held: AtomicBool::new(false),
+    pages: UnsafeCell::new(Vec::new()),
+};
+
+/// The kept pages, and whether a caller has them now. A flag and no `Mutex`: nobody waits for
+/// them, and on macOS and iOS a `Mutex` asks the heap for memory when it is first locked, and ends
+/// the process where it gets none, also for a secret whose maker asked for an error then.
+struct Kept {
+    held: AtomicBool,
+    pages: UnsafeCell<Vec<Pages>>,
+}
+
+// SAFETY: the pages, which are `Send`, are reached through `Held` alone, and the flag lets one
+// exist at a time.
+unsafe impl Sync for Kept {}
+
+/// The kept pages while the caller alone has them.
+struct Held(&'static Kept);
+
+impl Deref for Held {
+    type Target = Vec<Pages>;
+
+    fn deref(&self) -> &Vec<Pages> {
+        // SAFETY: this is the only `Held`, so nothing changes the pages while it is borrowed.
+        unsafe { &*self.0.pages.get() }
+    }
+}
+
+impl DerefMut for Held {
+    fn deref_mut(&mut self) -> &mut Vec<Pages> {
+        // SAFETY: this is the only `Held`, borrowed alone here.
+        unsafe { &mut *self.0.pages.get() }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.held.store(false, Ordering::Release);
+    }
+}
 
 /// The kept pages, unless another thread has them now, or had them at the `fork` that made this
 /// process: the caller then goes without, and never waits.
-fn kept() -> Option<MutexGuard<'static, Vec<Pages>>> {
-    match KEPT.try_lock() {
-        Ok(kept) => Some(kept),
-        Err(TryLockError::Poisoned(kept)) => Some(kept.into_inner()),
-        Err(TryLockError::WouldBlock) => None,
-    }
+fn kept() -> Option<Held> {
+    // Made only where the flag was free: a `Held` that is dropped frees it.
+    (!KEPT.held.swap(true, Ordering::Acquire)).then(|| Held(&KEPT))
 }
 
 /// Whether `pages` may serve the next secret: this process's, locked, and as protected as new
@@ -152,6 +192,30 @@ pub(super) mod stack_locks {
 mod tests {
     use super::{clear, kept, retried};
     use std::cell::Cell;
+
+    /// One caller at a time has the kept pages, whichever thread asks, and the next one has them
+    /// once it let go, also where it panicked. Other tests take them meanwhile, for a moment.
+    #[test]
+    fn one_caller_at_a_time_has_the_kept_pages() {
+        let taken = || {
+            loop {
+                if let Some(kept) = kept() {
+                    return kept;
+                }
+                std::thread::yield_now();
+            }
+        };
+        let kept_here = taken();
+        assert!(kept().is_none());
+        assert!(std::thread::spawn(|| kept().is_none()).join().unwrap());
+        drop(kept_here);
+        let panicked = std::panic::catch_unwind(|| {
+            let _kept_here = taken();
+            std::panic::resume_unwind(Box::new(()));
+        });
+        assert!(panicked.is_err());
+        drop(taken());
+    }
 
     /// The attempts a lock gets: one where it holds or nothing was kept; where kept pages went
     /// back after a refusal exactly one more, which holds or is refused again. A lock the limit

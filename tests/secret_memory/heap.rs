@@ -8,13 +8,13 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use secret_protection_core::{
-    ClosedSecret, Secret, SecretError, SecretText, SecretVec, with_cleared_stack,
+    ClosedSecret, Secret, SecretError, SecretText, SecretVec, WorkArea, with_cleared_stack,
 };
 
 /// The variable that starts this program again to make one call: which, and the allocation refused.
 const CALL: &str = "SECRET_PROTECTION_CORE_TEST_HEAP_CALL";
-/// How a child ends whose call made fewer allocations than that.
-const NOT_REACHED: i32 = 3;
+/// How a child ends whose call made fewer allocations than that: a code no abort ends with.
+const NOT_REACHED: i32 = 42;
 
 /// The system's heap, which refuses the allocation that this number counts down to; at 0, none.
 struct Heap;
@@ -50,7 +50,7 @@ fn other_reason<T>(answer: Result<T, SecretError>) -> bool {
 type Call = (&'static str, fn() -> bool);
 
 /// The calls. That of a cleared stack promises no error, yet it is part of others that do.
-const CALLS: [Call; 8] = [
+const CALLS: &[Call] = &[
     ("Secret::try_with_capacity", || {
         other_reason(Secret::try_with_capacity(64))
     }),
@@ -73,7 +73,17 @@ const CALLS: [Call; 8] = [
         Secret::read_from(&b"public"[..], 64, &[])
             .is_err_and(|error| error.kind() != ErrorKind::OutOfMemory)
     }),
+    ("WorkArea::locked", || {
+        WorkArea::locked(64)
+            .is_err_and(|error| !matches!(error, SecretError::NoMemory | SecretError::NotLocked))
+    }),
     ("with_cleared_stack", || with_cleared_stack(|| false)),
+    // On Windows the standard library starts the thread, which asks the heap as any Rust does.
+    #[cfg(unix)]
+    ("run_on_protected_stack", || {
+        let required = secret_protection_core::StackProperties::default();
+        secret_protection_core::run_on_protected_stack(64 << 10, required, || ()).is_err()
+    }),
 ];
 
 /// Makes the call that the variable asks of this process, if it does, and tells how to end.
@@ -81,6 +91,10 @@ pub(super) fn call_asked() -> Option<i32> {
     let asked = std::env::var(CALL).ok()?;
     let (call, refused) = asked.split_once(' ').unwrap();
     let (_, call) = CALLS[call.parse::<usize>().unwrap()];
+    // The heap does refuse: a request that may be refused says so.
+    REFUSED.store(1, Ordering::Relaxed);
+    let mut block = Vec::<u8>::new();
+    assert!(std::hint::black_box(&mut block).try_reserve(64).is_err());
     REFUSED.store(refused.parse().unwrap(), Ordering::Relaxed);
     let other = call();
     let reached = REFUSED.swap(0, Ordering::Relaxed) == 0;
