@@ -299,6 +299,41 @@ pub fn with_cleared_stack_steps<S: Step, const CUSHION: usize, T>(
     unsafe { slot.take() }
 }
 
+crate::os::thread_word! {
+    /// 1 on a thread while a [`with_cleared_stack_once`] on it runs work that it clears up after.
+    static ONCE;
+}
+
+/// As [`with_cleared_stack`], for a call made of others that clear the stack themselves: of such
+/// calls one inside another on a thread, the outermost alone clears it, once, at its end. In strict
+/// work ([`crate::strict`]) none does, as the whole stack is wiped after it, on Windows down to the
+/// margin a clearing leaves above its end. A library puts it around each of its calls on secrets,
+/// and a program around many small ones. Until the end what the calls left stays on the stack, and
+/// what lies deeper than [`CLEARED_STACK_BYTES`] then stays after it. The other calls that clear
+/// the stack do so inside it too. Its mark takes no heap memory whose lack could end the process,
+/// but in a library that a program for Linux loads while it runs. A thread's first clearing may ask
+/// the heap, and clears nothing where that refuses.
+#[inline(always)]
+pub fn with_cleared_stack_once<T>(work: impl FnOnce() -> T) -> T {
+    /// Takes the mark back, also where the work panics.
+    struct Inside;
+    impl Drop for Inside {
+        fn drop(&mut self) {
+            // Where the mark could not be set there is none to take back.
+            let _kept = ONCE.set(0);
+        }
+    }
+    if ONCE.get() != 0 || crate::strict_active() {
+        return work();
+    }
+    with_cleared_stack(|| {
+        let _inside = Inside;
+        // Where the system cannot keep the mark, each call inside clears the stack itself.
+        let _kept = ONCE.set(1);
+        work()
+    })
+}
+
 /// Runs `work` below `CUSHION` bytes of this frame, never written: a clearing that starts in this
 /// frame's caller overwrites all the work's frames, its locals among them.
 #[inline(never)]
@@ -983,6 +1018,42 @@ mod clearing {
         assert_eq!(work(MARK), returned(MARK));
         clear_stack();
         assert!(!stack_holds(!MARK));
+    }
+
+    /// Of such calls one inside another the outermost alone clears, at its end; also after a panic
+    /// that ended one before, and on each thread for itself.
+    #[test]
+    fn of_calls_inside_each_other_the_outermost_clears_once() {
+        const INNER: u64 = 0x5350_435f_4f4e_4321; // "SPC_ONC!"
+        const AFTER: u64 = 0x5350_435f_4146_5421; // "SPC_AFT!"
+        const OTHER: u64 = 0x5350_435f_4f54_4821; // "SPC_OTH!"
+        clear_stack();
+        with_cleared_stack_once(|| {
+            assert_eq!(with_cleared_stack_once(|| work(INNER)), returned(INNER));
+            assert!(stack_holds(!INNER), "the inner call cleared");
+            let other = std::thread::spawn(|| {
+                assert_eq!(with_cleared_stack_once(|| work(OTHER)), returned(OTHER));
+                stack_holds(!OTHER)
+            });
+            assert!(!other.join().unwrap(), "another thread was not cleared");
+        });
+        assert!(!stack_holds(!INNER));
+        let caught = std::panic::catch_unwind(|| with_cleared_stack_once(|| panic!("the work's")));
+        assert!(caught.is_err());
+        assert_eq!(with_cleared_stack_once(|| work(AFTER)), returned(AFTER));
+        assert!(!stack_holds(!AFTER));
+    }
+
+    /// In strict work such a call leaves the clearing to the wiping of the whole stack.
+    #[test]
+    fn in_strict_work_a_call_made_of_others_clears_nothing() {
+        const MARK: u64 = 0x5350_435f_5354_5221; // "SPC_STR!"
+        let held = crate::strict(&[], 512 << 10, || {
+            clear_stack();
+            let done = with_cleared_stack_once(|| work(MARK));
+            (stack_holds(!MARK), done)
+        });
+        assert_eq!(held.unwrap(), (true, returned(MARK)));
     }
 
     /// Locals of the closure itself, which an optimized build keeps in the frame that runs it,

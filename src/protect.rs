@@ -31,7 +31,7 @@ pub(crate) use patience::fork_patience;
 pub use patience::{LEAST_FORK_PATIENCE, raise_fork_patience};
 #[cfg(all(test, any(unix, windows)))]
 pub(crate) use strict::refusing;
-pub use strict::{StrictError, strict, strict_refused, strict_required};
+pub use strict::{StrictError, strict, strict_active, strict_refused, strict_required};
 pub use text::SecretText;
 pub use vec::SecretVec;
 #[cfg(windows)]

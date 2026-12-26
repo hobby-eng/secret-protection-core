@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### New features
+
+- **One clearing for many calls.** `with_cleared_stack_once` clears the stack once after a call made of others that use it too, and leaves it to strict work inside that.
+- **Asking for strict work.** `strict_active` tells whether strict work runs on this thread, without memory from the heap.
+
 ### Fixed
 
 - **Saving to a Samba share set up for Macs.** With `SaveOptions::reserve_name`, a save from a Mac wrote the file or folder and still answered that another program had replaced it. It now answers `Ok`.

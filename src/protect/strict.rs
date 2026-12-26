@@ -168,8 +168,16 @@ pub(crate) fn requires(guarantee: Guarantee) -> bool {
     Now::get().required & bit(guarantee) != 0
 }
 
+/// Whether strict work runs on this thread, also one that requires nothing: its stack is a
+/// protected one, wiped after the work. Unlike [`strict_required`] it takes nothing from the heap.
+pub fn strict_active() -> bool {
+    Now::get().required & ACTIVE != 0
+}
+
 /// The guarantees the strict work on this thread requires; none outside strict work. A thread it
-/// starts passes them to [`strict`], so that its buffers are held to them too.
+/// starts passes them to [`strict`], so that its buffers are held to them too. The list is on the
+/// heap, and a full heap ends the process: to learn only whether strict work runs, ask
+/// [`strict_active`].
 pub fn strict_required() -> Vec<Guarantee> {
     let bits = Now::get().required;
     ALL.into_iter()
@@ -296,6 +304,24 @@ mod tests {
         assert_eq!(admit(false, false, false), Ok(()));
         assert!(strict_required().is_empty());
         assert_eq!(strict_refused(), None);
+    }
+
+    /// A thread tells whether strict work runs on it, also one that requires nothing, until the
+    /// outermost ends, by a panic too; a thread the work starts is not strict.
+    #[test]
+    fn a_thread_tells_whether_strict_work_runs_on_it() {
+        assert!(!strict_active());
+        let inside = within(0, || {
+            assert!(strict_required().is_empty());
+            let nested = within(0, strict_active).unwrap();
+            #[cfg(any(unix, windows))]
+            assert!(!std::thread::spawn(strict_active).join().unwrap());
+            nested && strict_active()
+        });
+        assert!(inside.unwrap());
+        assert!(!strict_active());
+        let panicked = catch_unwind(|| within::<()>(0, || panic!("the work's own")));
+        assert!(panicked.is_err() && !strict_active());
     }
 
     /// The first guarantee a buffer lacks is the answer, from an error or an unwind alike; a

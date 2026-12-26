@@ -61,7 +61,7 @@ pub use protect::WritableFolder;
 pub use protect::{
     ClosedSecret, Guarantee, Isolation, LEAST_FORK_PATIENCE, Measure, Missing, Options, Outcome,
     Protection, Reach, Secret, SecretError, SecretText, SecretVec, StrictError, WorkArea,
-    core_dumps_off, hardened_signature, raise_fork_patience, strict, strict_refused,
+    core_dumps_off, hardened_signature, raise_fork_patience, strict, strict_active, strict_refused,
     strict_required,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -83,7 +83,7 @@ pub use stack::{
     StackError, StackProperties, StackRun, Step, Step1K, Step2K, Step4K, Step8K, Step16K,
     clear_stack, clear_stack_bytes, clear_stack_steps, run_on_protected_stack,
     run_on_protected_stack_with, spawn_on_protected_stack, with_cleared_stack,
-    with_cleared_stack_steps,
+    with_cleared_stack_once, with_cleared_stack_steps,
 };
 pub use swap::{
     NoSwap, SwapError, SwapState, hibernation_possible, restart_without_swap, swap_forbidden,

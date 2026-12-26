@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use secret_protection_core::{
     ClosedSecret, Guarantee, Secret, SecretError, SecretText, SecretVec, StackError,
     StackProperties, StrictError, WorkArea, run_on_protected_stack, spawn_on_protected_stack,
-    strict, with_cleared_stack,
+    strict, strict_active, with_cleared_stack, with_cleared_stack_once,
 };
 
 /// The variable that starts this program again to make one call: which, the allocation refused, and
@@ -177,6 +177,9 @@ const CALLS: &[Call] = &[
             .is_err_and(|error| !matches!(error, SecretError::NoMemory | SecretError::NotLocked))
     }),
     ("with_cleared_stack", || with_cleared_stack(|| false)),
+    ("with_cleared_stack_once", || {
+        with_cleared_stack_once(|| with_cleared_stack_once(strict_active))
+    }),
     ("run_on_protected_stack", || {
         run_on_protected_stack(STACK, StackProperties::default(), || ())
             .is_err_and(|error| other_stack_reason(&error))
@@ -193,6 +196,7 @@ const CALLS: &[Call] = &[
     ("strict", || {
         other_strict_reason(strict(&[], STACK, || {
             with_cleared_stack(|| ());
+            assert!(with_cleared_stack_once(strict_active));
             assert!(!other_reason(Secret::try_with_capacity(64)));
         }))
     }),
