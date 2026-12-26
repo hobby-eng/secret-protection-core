@@ -24,9 +24,15 @@ pub(super) fn wait_no_longer() {
 }
 
 /// How many steps of 10 ms a program that was continued, and still lies behind, goes on before it
-/// stops again: 100 ms, in which a signal that came with the SIGCONT, as from `kill %1` in a shell
-/// or from `timeout`, reaches its handler and [`wait_no_longer`], whichever thread it takes.
-const STEPS: u32 = 10;
+/// stops again: a second, in which a signal that came with the SIGCONT, as from `kill %1` in a
+/// shell or from `timeout`, reaches its handler and [`wait_no_longer`], whichever thread it takes.
+/// Stopped before that, the program would stay so: nobody continues it again. A machine under load
+/// has needed more than 100 ms to give that thread a turn.
+const STEPS: u32 = 100;
+
+/// The same where the system does not say who is in front, as under the filter of an isolated
+/// program: 100 ms, as one brought to the front waits them out too before it goes on.
+const STEPS_UNTOLD: u32 = 10;
 
 /// Comes back once this program may change `terminal`. Behind another group of processes it stops
 /// here with its group, as the system stops it at the change itself, but with the thread's own
@@ -51,8 +57,9 @@ pub(super) fn come_to_front(terminal: RawFd, before: usize) -> io::Result<()> {
         if !stopped_behind(terminal) {
             return Ok(());
         }
-        for _ in 0..STEPS {
-            if asked() != before || in_front(terminal) {
+        for step in 0..STEPS {
+            let front = group_in_front(terminal);
+            if asked() != before || is_own(front) || (front < 0 && step >= STEPS_UNTOLD) {
                 break;
             }
             pause();
@@ -69,8 +76,13 @@ pub(super) fn group_in_front(terminal: RawFd) -> libc::pid_t {
 
 /// Whether this process's group is known to be in front on `terminal`. Safe in a handler.
 fn in_front(terminal: RawFd) -> bool {
+    is_own(group_in_front(terminal))
+}
+
+/// Whether `group` is this process's own. Safe in a handler.
+fn is_own(group: libc::pid_t) -> bool {
     // SAFETY: getpgrp only answers.
-    group_in_front(terminal) == unsafe { libc::getpgrp() }
+    group == unsafe { libc::getpgrp() }
 }
 
 /// Whether SIGTTOU, which a change from behind brings, is neither ignored nor blocked on this

@@ -7,10 +7,11 @@
     reason = "setsid, ioctl, tcsetpgrp, tcsetattr, waitpid, kill and alarm are foreign functions"
 )]
 
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use secret_protection_core::{
@@ -37,7 +38,11 @@ const READS_BACK: Duration = Duration::from_millis(50);
 pub(crate) fn a_program_behind_another_is_ended_or_brought_to_the_front() {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.env(crate::ROLE, "background").stdin(Stdio::null());
-    crate::support::Started::new("background", &mut command).ends("every program of the shell");
+    let mut shell = crate::support::Started::new("background", &mut command);
+    // Two steps, each with a limit of its own: a program continued behind the shell takes a second
+    // to stop again.
+    shell.reaches("the programs that a signal ends");
+    shell.ends("the programs brought to the front, or behind at their end");
 }
 
 /// What a program did last, as its shell is told.
@@ -210,6 +215,7 @@ fn shell_role() {
     ending.push(("hiding", Did::EndBy(libc::SIGTERM)));
     ending.push(("restarting-hiding", Did::End(143)));
     ending.extend(handled.map(|role| (role, Did::End(143))));
+    ending.push(("slow", Did::End(143)));
     if isolated {
         ending.push(("isolated-plain", Did::EndBy(libc::SIGTERM)));
         ending.push(("isolated-second-plain", Did::EndBy(libc::SIGTERM)));
@@ -256,6 +262,8 @@ fn shell_role() {
         assert!(cleared, "{last:?}");
     }
     stops_writes(false);
+    io::stdout().write_all(b".").unwrap();
+    io::stdout().flush().unwrap();
 
     in_front_again(&controller, &terminal, shell, isolated);
     behind_at_the_end(&terminal, shell, isolated);
@@ -424,6 +432,35 @@ fn handle(stops: StopHandling, isolated: bool) {
     .unwrap();
 }
 
+/// How long the `slow` program is about its signal: more than a machine under load has taken to
+/// give the thread that takes it a turn.
+const SLOW: Duration = Duration::from_millis(400);
+
+/// Reads on a second thread, and takes SIGTERM on this one only [`SLOW`] after the program was
+/// first continued, as on a machine that has no turn for the thread earlier. Where a `bg` came
+/// before the signal, that time is over by then and the signal is taken at once.
+fn read_and_take_the_signal_late(line: &mut SecretLine) {
+    static CONTINUED: AtomicBool = AtomicBool::new(false);
+    extern "C" fn continued(_: libc::c_int) {
+        CONTINUED.store(true, Ordering::SeqCst);
+    }
+    crate::support::set_mask(libc::SIG_BLOCK, &[libc::SIGTERM]);
+    handle_masking();
+    let note = continued as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: signal takes a number and a handler that only stores a flag.
+    assert_ne!(unsafe { libc::signal(libc::SIGCONT, note) }, libc::SIG_ERR);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let read = read_hidden_line("", line).map_err(|error| error.kind());
+            assert_eq!(read.unwrap_err(), io::ErrorKind::Interrupted);
+        });
+        until("the program continued", || CONTINUED.load(Ordering::SeqCst));
+        std::thread::sleep(SLOW);
+        crate::support::set_mask(libc::SIG_UNBLOCK, &[libc::SIGTERM]);
+        std::thread::sleep(WITHIN);
+    });
+}
+
 /// Handles SIGTERM as a program may by itself: every signal waits while its handler runs.
 fn handle_masking() {
     extern "C" fn put_back_and_end(_: libc::c_int) {
@@ -491,6 +528,7 @@ fn program_role(role: &str) {
             assert_eq!(read.unwrap_err(), io::ErrorKind::Interrupted);
             std::thread::sleep(WITHIN);
         }
+        "slow" => read_and_take_the_signal_late(&mut line),
         "screen-plain" | "screen-handled" => {
             let _screen = PrivateScreen::enter();
             std::thread::sleep(WITHIN);
