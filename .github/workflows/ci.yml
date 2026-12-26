@@ -338,6 +338,8 @@ jobs:
       # file by its name. On Apple silicon alone, as Homebrew builds its packages for that. Samba
       # makes a folder under another name and renames it over an empty one without any rights,
       # which macOS refuses its owner: `vfs mkdir use tmp name` turns that off.
+      # The server ends its whole process group with itself: it must have one of its own, as it
+      # makes unless told not to, or it ends the runner.
       - name: Save on the shares of a Samba server (macOS)
         if: matrix.os == 'macos-latest'
         timeout-minutes: 12
@@ -376,8 +378,8 @@ jobs:
           E
           word=$(uuidgen | tr -d -)
           printf '%s\n%s\n' "$word" "$word" | pdbedit --configfile="$conf" -t -a -u "$USER" > /dev/null
-          "$(brew --prefix samba)/sbin/samba-dot-org-smbd" -F --no-process-group \
-            --configfile="$conf" --debug-stdout > "$base/log" 2>&1 < /dev/null &
+          "$(brew --prefix samba)/sbin/samba-dot-org-smbd" -F --configfile="$conf" \
+            --debug-stdout > "$base/log" 2>&1 < /dev/null &
           server=$!
           trap 'if [ $? -ne 0 ]; then tail -80 "$base/log"; fi; kill "$server" || true' EXIT
           for try in $(seq 30); do
