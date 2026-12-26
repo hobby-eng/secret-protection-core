@@ -978,8 +978,12 @@ pub(crate) fn attaching_restricted() -> bool {
 /// How many threads the process has, as the kernel counts them ("Threads:" of
 /// /proc/self/status): a listing of /proc/self/task can miss one that another ends meanwhile.
 fn thread_count() -> Option<usize> {
-    let status = std::fs::read("/proc/self/status").ok()?;
-    let count = status_field(&status, b"Threads:")?.trim_ascii();
+    threads_in(&std::fs::read("/proc/self/status").ok()?)
+}
+
+/// [`thread_count`] from the bytes of the process's status.
+pub(crate) fn threads_in(status: &[u8]) -> Option<usize> {
+    let count = status_field(status, b"Threads:")?.trim_ascii();
     std::str::from_utf8(count).ok()?.parse().ok()
 }
 

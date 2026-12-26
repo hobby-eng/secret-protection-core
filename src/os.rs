@@ -22,6 +22,10 @@ mod windows;
 #[cfg(all(fuzzing, target_os = "linux"))]
 pub(crate) use linux::{check_stack_map, mapping_header, mappings_in};
 
+/// The count of threads in a status file, for its fuzz target.
+#[cfg(all(fuzzing, any(target_os = "linux", target_os = "android")))]
+pub(crate) use linux::threads_in;
+
 /// The reading of a `uid_map`, for its fuzz target.
 #[cfg(all(fuzzing, target_os = "linux"))]
 pub(crate) use unix::map_id;

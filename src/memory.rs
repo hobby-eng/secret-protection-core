@@ -159,7 +159,7 @@ pub(crate) fn lock_limit_lifted() -> Option<bool> {
 /// bit 14, which lets that thread lock past the limit in the first user namespace
 /// ([`first_user_namespace`]); not where they cannot be read.
 #[cfg(any(target_os = "linux", target_os = "android", test))]
-fn locks_without_limit(status: &[u8]) -> bool {
+pub(crate) fn locks_without_limit(status: &[u8]) -> bool {
     const CAP_IPC_LOCK: u32 = 14;
     (status.split(|&byte| byte == b'\n'))
         .find_map(|line| line.strip_prefix(b"CapEff:"))
@@ -195,7 +195,7 @@ pub(crate) fn room(limit: Option<u64>, used: Option<u64>) -> Option<u64> {
 
 /// The value of a /proc line "Name:   1234 kB", in bytes.
 #[cfg(any(target_os = "linux", target_os = "android", test))]
-fn kib_field(text: &[u8], name: &[u8]) -> Option<u64> {
+pub(crate) fn kib_field(text: &[u8], name: &[u8]) -> Option<u64> {
     let line = text
         .split(|&byte| byte == b'\n')
         .find_map(|line| line.strip_prefix(name))?;

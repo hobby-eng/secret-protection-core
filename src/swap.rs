@@ -7,10 +7,11 @@
 //! Linux and Android both read what the kernel writes, /proc/swaps, /proc/self/cgroup and
 //! /proc/self/mountinfo, whose group names and mount points a user may choose; a form they do not
 //! expect answers the cautious way. The swap check reads `vm.swapusage` and `vm.swapfileprefix` on
-//! macOS and the registry's page files and their setting on Windows. The cgroup files have the
-//! `cgroup` fuzz target and the registry's list of page files `page_files` (RUST-18). The kernel
-//! writes `/proc/swaps` from the areas an administrator gave `swapon`, no input an attacker of the
-//! program writes, so it has none.
+//! macOS and the registry's page files and their setting on Windows. The lists of groups and mounts
+//! have the `cgroup` fuzz target, the numbers in a group's own files and the mount's in fdinfo
+//! `proc_numbers`, and the registry's list of page files `page_files` (RUST-18). The kernel writes
+//! `/proc/swaps` from the areas an administrator gave `swapon`, no input an attacker of the program
+//! writes, so it has none.
 
 use std::path::PathBuf;
 
@@ -646,7 +647,7 @@ pub(crate) mod cgroup {
 
     /// The room one group leaves, from its files as [`memory_room_with`] names them: `None` for a
     /// group without a limit. A use that cannot be read takes the whole limit.
-    fn room(version: Version, files: &[Option<Vec<u8>>]) -> Option<u64> {
+    pub(crate) fn room(version: Version, files: &[Option<Vec<u8>>]) -> Option<u64> {
         let text = |at: usize| files.get(at).and_then(Option::as_deref);
         let (limit, used, stat, cache) = match version {
             Version::V2 => (number(text(0)?)?, text(1), text(2), &b"inactive_file"[..]),
@@ -700,7 +701,11 @@ pub(crate) mod cgroup {
     /// The ID of the mount `file` lies on, from this thread's fdinfo, as mountinfo numbers mounts.
     pub(super) fn mount_of_file(file: &File) -> Option<u64> {
         use std::os::fd::AsRawFd;
-        let info = std::fs::read(format!("/proc/thread-self/fdinfo/{}", file.as_raw_fd())).ok()?;
+        mount_id(&std::fs::read(format!("/proc/thread-self/fdinfo/{}", file.as_raw_fd())).ok()?)
+    }
+
+    /// The mount's ID in the text of a file of fdinfo.
+    pub(crate) fn mount_id(info: &[u8]) -> Option<u64> {
         let line = info
             .split(|&byte| byte == b'\n')
             .find_map(|line| line.strip_prefix(b"mnt_id:"))?;

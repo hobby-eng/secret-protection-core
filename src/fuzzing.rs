@@ -191,6 +191,40 @@ pub fn cgroup_memory_place(
     })
 }
 
+/// The room that one memory control group leaves, as `available_memory` reads its files, each
+/// `None` where the group lacks it: `memory.max`, `memory.current` and `memory.stat`, or where `v1`
+/// `memory.stat` and `memory.usage_in_bytes`; `None` for a group without a limit.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn cgroup_room(v1: bool, files: &[Option<Vec<u8>>]) -> Option<u64> {
+    use crate::swap::cgroup::Version;
+    let version = if v1 { Version::V1 } else { Version::V2 };
+    crate::swap::cgroup::room(version, files)
+}
+
+/// The ID of the mount that a file lies on, from the text of its file in /proc/self/fdinfo, as the
+/// readings of a control group's files hold each to the group's mount.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn mount_id(fdinfo: &[u8]) -> Option<u64> {
+    crate::swap::cgroup::mount_id(fdinfo)
+}
+
+/// The bytes that the line `name` of /proc/meminfo or of a status file gives in kB, as
+/// `available_memory` and `lockable_bytes` read them.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn kib_field(text: &[u8], name: &[u8]) -> Option<u64> {
+    crate::memory::kib_field(text, name)
+}
+
+/// The number of threads and whether `CAP_IPC_LOCK` is effective, from the text of a status file,
+/// whose first line holds a name the program chooses.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn status_numbers(status: &[u8]) -> (Option<usize>, bool) {
+    (
+        crate::os::threads_in(status),
+        crate::memory::locks_without_limit(status),
+    )
+}
+
 /// Exercises the stack map reader on raw bytes, and the shared mapping parser on a line of them
 /// as the reader of the smaps file takes each: a byte that is not UTF-8 reads as U+FFFD.
 #[cfg(target_os = "linux")]
