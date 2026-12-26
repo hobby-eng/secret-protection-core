@@ -165,6 +165,22 @@ jobs:
           SECRET_PROTECTION_CORE_OPEN_VOLUME="$RUNNER_TEMP/ntfs" \
             cargo test --locked --test open_volume -- --ignored --nocapture
           sudo umount "$RUNNER_TEMP/ntfs"
+      # A folder of another machine's, as a program meets it: sshfs numbers each name of a file
+      # apart. OpenSSH's own file server answers it through a pipe, so that no login is needed.
+      - name: Save on a folder mounted with sshfs
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q && sudo apt-get install -y -q sshfs openssh-sftp-server
+          printf '#!/bin/sh\nexec /usr/lib/openssh/sftp-server\n' > "$RUNNER_TEMP/sftp"
+          chmod +x "$RUNNER_TEMP/sftp"
+          mkdir "$RUNNER_TEMP/far" "$RUNNER_TEMP/sshfs"
+          sshfs --version
+          sshfs -o ssh_command="$RUNNER_TEMP/sftp" "far:$RUNNER_TEMP/far" "$RUNNER_TEMP/sshfs"
+          grep "$RUNNER_TEMP/sshfs" /proc/mounts
+          SECRET_PROTECTION_CORE_NETWORK_FOLDER="$RUNNER_TEMP/sshfs" \
+            cargo test --locked --test network_folder -- --ignored --nocapture --test-threads=1
+          fusermount3 -u -z "$RUNNER_TEMP/sshfs"
+          test -z "$(ls -A "$RUNNER_TEMP/far")"
       # As a stick pulled out: from then on the device-mapper fails every access, the second time
       # with nothing of the volume left in memory. What returns is a copy of the image, so that the
       # drive is read, and not what the system still has of it.
@@ -316,6 +332,64 @@ jobs:
               cargo test --locked --test open_volume --test drive_taken_out -- --ignored --nocapture
             "$RUNNER_TEMP/goes"
             rm "$RUNNER_TEMP/open.dmg"
+          done
+      # A network share as a Mac meets it: macOS's own client on a Samba server on this machine,
+      # which offers no full flush, neither as it comes nor set up for Macs. On Apple silicon alone,
+      # as Homebrew builds its packages for that.
+      - name: Save on the shares of a Samba server (macOS)
+        if: matrix.os == 'macos-latest'
+        timeout-minutes: 12
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: |
+          set -euo pipefail
+          brew install --quiet samba
+          base="$RUNNER_TEMP/samba"
+          conf="$base/smb.conf"
+          mkdir -p "$base/state/ncalrpc" "$base/plain" "$base/fruit" "$base/mount"
+          cat > "$conf" <<E
+          [global]
+          server role = standalone server
+          smb ports = 4450
+          interfaces = lo0
+          bind interfaces only = yes
+          load printers = no
+          disable spoolss = yes
+          lock directory = $base/state
+          state directory = $base/state
+          cache directory = $base/state
+          pid directory = $base/state
+          private dir = $base/state
+          ncalrpc dir = $base/state/ncalrpc
+          [plain]
+          path = $base/plain
+          read only = no
+          [fruit]
+          path = $base/fruit
+          read only = no
+          vfs objects = catia fruit streams_xattr
+          E
+          word=$(uuidgen | tr -d -)
+          printf '%s\n%s\n' "$word" "$word" | pdbedit --configfile="$conf" -t -a -u "$USER" > /dev/null
+          "$(brew --prefix samba)/sbin/samba-dot-org-smbd" -F --no-process-group \
+            --configfile="$conf" --debug-stdout > "$base/log" 2>&1 < /dev/null &
+          server=$!
+          trap 'if [ $? -ne 0 ]; then tail -80 "$base/log"; fi; kill "$server" || true' EXIT
+          for try in $(seq 30); do
+            smbclient --configfile="$conf" -p 4450 -U "$USER%$word" //127.0.0.1/plain -c ls && break
+            test "$try" -lt 30
+            sleep 1
+          done
+          for share in plain fruit; do
+            echo "== the share $share"
+            mount_smbfs -N "//$USER:$word@127.0.0.1:4450/$share" "$base/mount" < /dev/null
+            smbutil statshares -m "$base/mount" || true
+            SECRET_PROTECTION_CORE_NETWORK_FOLDER="$base/mount" \
+              cargo test --locked --test network_folder -- --ignored --nocapture --test-threads=1
+            umount "$base/mount" || diskutil unmount force "$base/mount"
+            ls -lA "$base/$share"
           done
       - name: Save on FAT32 and exFAT volumes (Windows)
         if: runner.os == 'Windows'

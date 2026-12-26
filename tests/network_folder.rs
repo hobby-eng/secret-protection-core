@@ -1,0 +1,208 @@
+//! Saves on a real network folder, which the variable `SECRET_PROTECTION_CORE_NETWORK_FOLDER`
+//! names: run with `--ignored` once one is mounted, as the workflow does with sshfs on Linux and
+//! with the share of a Samba server on macOS. The unit tests stand in for what such a folder
+//! answers; this one meets a real one, and fails where the folder is not of the kind it is for.
+#![cfg(unix)]
+#![allow(
+    clippy::print_stdout,
+    reason = "the run's log tells what the real folder keeps and refuses"
+)]
+
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::path::{Path, PathBuf};
+
+use secret_protection_core::{PublishError, SaveOptions, StagedFolder, WritableFolder};
+
+const WORDS: &[u8] = b"public words";
+
+/// A new folder on the mount, removed with what it holds when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let mounted = std::env::var_os("SECRET_PROTECTION_CORE_NETWORK_FOLDER")
+            .expect("SECRET_PROTECTION_CORE_NETWORK_FOLDER names a folder on the mount");
+        let folder = Path::new(&mounted).join(format!("{name}-{}", std::process::id()));
+        // This user's alone, whatever the umask: a save beside the name asks for that.
+        let made = fs::DirBuilder::new().mode(0o700).create(&folder);
+        made.unwrap();
+        Self(folder)
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(&self.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            // macOS keeps attributes beside a file there, in one of its own.
+            .filter(|name| !name.starts_with("._"))
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One way to save, by its name, and whether it holds the name with an empty file or folder first.
+type Way = (&'static str, SaveOptions, bool);
+
+/// The ways to save here, on a folder that keeps no access rights with those allowed to be missing,
+/// which a save without that must refuse.
+fn ways(scratch: &Scratch) -> [Way; 4] {
+    let mut base = SaveOptions::new();
+    match base.try_folder(&scratch.0) {
+        Err(PublishError::Io(error)) if error.kind() == ErrorKind::PermissionDenied => {
+            println!("the folder keeps no access rights: {error}");
+            base = base.allow_open_volume();
+        }
+        answer => println!("the folder keeps access rights, a try of it answers {answer:?}"),
+    }
+    [
+        ("by itself", base, false),
+        ("beside the name", base.stage_beside(), false),
+        ("name reserved", base.reserve_name(), true),
+        (
+            "name reserved, beside it",
+            base.reserve_name().stage_beside(),
+            true,
+        ),
+    ]
+}
+
+/// Whether the folder has no way to refuse a taken name, for which `reserve_name` is there.
+fn needs_a_reservation<T>(answer: &Result<T, PublishError>) -> bool {
+    matches!(answer, Err(PublishError::Io(error)) if error.kind() == ErrorKind::Unsupported)
+}
+
+/// What the checks here are for: on Linux a mount that gives each name of a file a number of its
+/// own, as sshfs does, on macOS a share whose server offers no full flush, which is all that
+/// `File::sync_all` asks for there.
+#[test]
+#[ignore = "needs a network folder"]
+fn the_folder_is_of_the_kind_the_checks_are_for() {
+    let scratch = Scratch::new("kind");
+    let path = scratch.0.join("words.txt");
+    let mut file = fs::File::create_new(&path).unwrap();
+    file.write_all(WORDS).unwrap();
+    let flushed = file.sync_all();
+    println!("a full flush answers {flushed:?}");
+    if cfg!(target_vendor = "apple") {
+        assert!(flushed.is_err(), "the server offers a full flush");
+    } else {
+        flushed.unwrap();
+        let link = scratch.0.join("link.txt");
+        fs::hard_link(&path, &link).unwrap();
+        let numbers = [&path, &link].map(|name| fs::symlink_metadata(name).unwrap().ino());
+        println!("one file, its two names numbered {numbers:?}");
+        assert_ne!(numbers[0], numbers[1], "the names of a file share a number");
+    }
+}
+
+#[test]
+#[ignore = "needs a network folder"]
+fn a_file_is_saved_in_every_way() {
+    let scratch = Scratch::new("files");
+    for (way, options, reserves) in ways(&scratch) {
+        let path = scratch.0.join("words.txt");
+        let save = |words: &[u8]| options.publish_file(&path, |file| file.write_all(words));
+        let tried = options.try_folder(&scratch.0);
+        let saved = save(WORDS);
+        println!("a file, {way}: tried {tried:?}, saved {saved:?}");
+        if needs_a_reservation(&tried) {
+            // sshfs has hard links, which refuse a taken name.
+            assert!(!reserves && !cfg!(target_os = "linux"), "{way}");
+            assert!(needs_a_reservation(&saved), "{way}");
+            assert_eq!(scratch.names(), [""; 0], "{way}");
+            continue;
+        }
+        tried.unwrap();
+        saved.unwrap();
+        let again = save(b"other words");
+        assert!(
+            matches!(again, Err(PublishError::Taken(_))),
+            "{way}: {again:?}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), WORDS, "{way}");
+        let failed = options.publish_file(&scratch.0.join("failed.txt"), |file| {
+            file.write_all(WORDS)?;
+            Err(ErrorKind::Other.into())
+        });
+        assert!(
+            matches!(&failed, Err(PublishError::Io(error)) if error.kind() == ErrorKind::Other),
+            "{way}: {failed:?}"
+        );
+        assert_eq!(scratch.names(), ["words.txt"], "{way}");
+        fs::remove_file(&path).unwrap();
+    }
+    assert!(secret_protection_core::remove_left().is_empty());
+}
+
+/// What a writer puts into a folder. It flushes nothing: `File::sync_all` fails on a share without
+/// a full flush, as the guide says.
+fn fill(folder: &StagedFolder) -> std::io::Result<()> {
+    folder.new_file("words")?.write_all(WORDS)?;
+    folder
+        .new_folder("inner")?
+        .new_file("words")?
+        .write_all(WORDS)
+}
+
+fn is_filled(folder: &Path) {
+    for name in ["words", "inner/words"] {
+        assert_eq!(fs::read(folder.join(name)).unwrap(), WORDS, "{name}");
+    }
+}
+
+#[test]
+#[ignore = "needs a network folder"]
+fn a_folder_is_saved_in_every_way() {
+    let scratch = Scratch::new("folders");
+    for (way, options, reserves) in ways(&scratch) {
+        let path = scratch.0.join("export");
+        let saved = options.publish_folder(&path, fill);
+        println!("a folder, {way}: {saved:?}");
+        if needs_a_reservation(&saved) {
+            assert!(!reserves, "{way}");
+            assert_eq!(scratch.names(), [""; 0], "{way}");
+            continue;
+        }
+        saved.unwrap();
+        is_filled(&path);
+        let again = options.publish_folder(&path, fill);
+        assert!(
+            matches!(again, Err(PublishError::Taken(_))),
+            "{way}: {again:?}"
+        );
+        assert_eq!(scratch.names(), ["export"], "{way}");
+        fs::remove_dir_all(&path).unwrap();
+    }
+    assert!(secret_protection_core::remove_left().is_empty());
+}
+
+#[test]
+#[ignore = "needs a network folder"]
+fn a_reserved_file_and_a_granted_folder_are_filled() {
+    let scratch = Scratch::new("held");
+    let (_, options, _) = ways(&scratch)[0];
+    let path = scratch.0.join("words.txt");
+    let mut reserved = options.reserve_file(&path).unwrap();
+    reserved.fill(|file| file.write_all(WORDS)).unwrap();
+    drop(reserved);
+    assert_eq!(fs::read(&path).unwrap(), WORDS);
+    drop(
+        options
+            .reserve_file(&scratch.0.join("dropped.txt"))
+            .unwrap(),
+    );
+    let mut granted = WritableFolder::create(scratch.0.join("granted")).unwrap();
+    granted.fill(fill).unwrap();
+    is_filled(&scratch.0.join("granted"));
+    assert_eq!(scratch.names(), ["granted", "words.txt"]);
+    assert!(secret_protection_core::remove_left().is_empty());
+}
