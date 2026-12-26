@@ -330,16 +330,19 @@ fn number_shown(inode: u128) -> u128 {
     }
 }
 
-/// Gives what just got the name `name` in the folder `dir` the number of that name, where a test's
-/// mount does so.
+/// Gives what just got the name `name` in the folder `dir`, made or renamed, the number of that
+/// name in that folder, where a test's mount does so.
 #[cfg(test)]
 fn renumber_where_asked(dir: libc::c_int, name: &CStr) {
     use std::hash::{DefaultHasher, Hash, Hasher};
     if MOUNT.get().renumbers {
         let named = open_at(dir, name, LOOK).unwrap().metadata().unwrap();
-        let file = Path::new(OsStr::from_bytes(name.to_bytes())).file_name();
+        let path = Path::new(OsStr::from_bytes(name.to_bytes()));
+        // The folder counts too: what is staged in a private folder has its last name there.
+        let folder = c_path(&Path::new(".").join(path.parent().unwrap())).unwrap();
+        let folder = open_at(dir, &folder, LOOK).unwrap().metadata().unwrap();
         let mut number = DefaultHasher::new();
-        file.hash(&mut number);
+        (folder.ino(), path.file_name()).hash(&mut number);
         // Past every inode.
         let number = u128::from(number.finish()) << 64;
         NUMBERS.with_borrow_mut(|numbers| numbers.insert(u128::from(named.ino()), number));
@@ -372,6 +375,9 @@ fn new_file_at(dir: libc::c_int, name: &CStr, open: bool) -> io::Result<(File, O
     let file = open_at(dir, name, NEW_FILE)?;
     #[cfg(test)]
     as_mounted(&file);
+    // Also as its inode may be that of a file removed since, whose number it would show.
+    #[cfg(test)]
+    renumber_where_asked(dir, name);
     if open {
         return Ok((file, None));
     }
@@ -400,6 +406,8 @@ pub(super) fn new_folder_at(
     }
     #[cfg(test)]
     tests::put_where_asked(dir, name);
+    #[cfg(test)]
+    renumber_where_asked(dir, name);
     // As its folder lists it now: what is taken back, also where it cannot be opened.
     let listed = identity_at(dir, name).ok();
     let made = open_at(dir, name, FOLDER).and_then(|folder| {
@@ -762,8 +770,6 @@ impl Place {
         } else {
             new_file_at(self.dir(), to, self.open)?.0
         };
-        #[cfg(test)]
-        renumber_where_asked(self.dir(), to);
         match self.leads_to(to, &held, 0) {
             // A file that holds something is another's, also where it shows the same number, as on
             // a share that numbers by the name ([`Place::named`]).
