@@ -92427,6 +92427,74 @@
           "evidence": "It compares the addresses of the guard pages, not their sum. Failed three times of three under AddressSanitizer before and passes after; five faults put in on purpose each fail it."
         }
       ]
+    },
+    {
+      "id": "R6",
+      "date": "2026-12-26",
+      "commit": "b2abcd0d8373de7e061706266794f00471ec3678",
+      "summary": "What showed on a full heap after the replaced release",
+      "findings": [
+        {
+          "id": "R6-FUN001",
+          "title": "On Windows run_on_protected_stack and strict ended the program where the heap was full",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R6",
+            "commit": "b2abcd0d8373de7e061706266794f00471ec3678"
+          },
+          "fixCommits": [
+            "8cd1e377c455a3efcff20ff028b26f5d36e491c6"
+          ],
+          "verificationCommit": "923feabeae0c4419226a607c0f451b68f80313fe",
+          "evidence": "The thread is started with `CreateThread`, as Rust's own threads first take memory that cannot be refused, and the work runs only where the clearing after it has its lower bound. `a call that promises an error comes back whatever the heap refuses it` failed under Wine before, and passes on the three Windows jobs."
+        },
+        {
+          "id": "R6-FUN002",
+          "title": "On every system spawn_on_protected_stack ended the program where the heap was full",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R6",
+            "commit": "b2abcd0d8373de7e061706266794f00471ec3678"
+          },
+          "fixCommits": [
+            "8cd1e377c455a3efcff20ff028b26f5d36e491c6"
+          ],
+          "verificationCommit": "923feabeae0c4419226a607c0f451b68f80313fe",
+          "evidence": "The work and the record of the thread go into boxes that may be refused, and the call answers `System` with `OutOfMemory`. `a call that promises an error comes back whatever the heap refuses it` failed on Linux and under Wine before, and passes on every system."
+        },
+        {
+          "id": "R6-FUN003",
+          "title": "On Android, macOS, iOS and Windows with the GNU toolchain a thread's first buffer, strict work or clearing ended the program where the heap was full",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R6",
+            "commit": "b2abcd0d8373de7e061706266794f00471ec3678"
+          },
+          "fixCommits": [
+            "8cd1e377c455a3efcff20ff028b26f5d36e491c6"
+          ],
+          "verificationCommit": "923feabeae0c4419226a607c0f451b68f80313fe",
+          "evidence": "Rust's `thread_local!` allocates there at a thread's first use, on Apple's systems in the loader. The words of a thread lie under pthread or `Tls` keys now. `a call that promises an error comes back whatever the heap refuses it` failed before with a standard library built without native thread-locals, as Android's is. What Apple's loader takes that test cannot see: it was read in the loader's source. `protected work is refused where the system keeps no word for its thread` takes every key first and wants `OutOfMemory`. Both pass on Android 14 and 15, macOS, the iOS simulator and Windows with the GNU toolchain."
+        },
+        {
+          "id": "R6-FUN004",
+          "title": "On Linux a process whose heap was full at its first secret had no later one in secret memory",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R6",
+            "commit": "b2abcd0d8373de7e061706266794f00471ec3678"
+          },
+          "fixCommits": [
+            "8cd1e377c455a3efcff20ff028b26f5d36e491c6"
+          ],
+          "verificationCommit": "923feabeae0c4419226a607c0f451b68f80313fe",
+          "evidence": "The threads are counted from a buffer on the stack, so that the one look at them needs no heap. `a heap that is full at the first secret costs no later one its secret memory`, on the three Linux jobs. The buffers were locked all the same."
+        }
+      ]
     }
   ]
 }
