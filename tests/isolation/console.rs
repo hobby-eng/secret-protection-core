@@ -474,7 +474,10 @@ fn in_a_small_working_set() -> bool {
 /// Ctrl+Z, and a Ctrl+C ends a reading in the middle of a line.
 pub(crate) fn a_console_is_read_whole() {
     let mut console = OnConsole::start("console-whole");
-    console.type_after("[break]", "abc\x03");
+    // The console shows what is typed once a read waits for the line: a Ctrl+C before that ends no
+    // read, and the reader need not notice it until Enter.
+    console.type_after("[break]", "abc#");
+    console.type_after("#", "\x03");
     console.type_after("[whole]", "z\u{e4}\u{1f600} \x1a\rsecond\r\x1a rest\r");
     console.type_after("[after]", "third\r");
     let (code, shown) = console.end();
