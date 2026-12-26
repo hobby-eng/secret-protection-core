@@ -746,7 +746,8 @@ impl Left {
     /// there, and a second look does not find it either, as the drive may come back after the
     /// first. A folder above it tells the volume, also where the one it lay in went too. Another
     /// drive that has its letter now does not count, unless it bears the same serial number, as a
-    /// copy of the whole drive does, nor does a volume that nothing told.
+    /// copy of the whole drive does and another disk behind one share of a server may, nor does a
+    /// volume that nothing told.
     fn is_gone(&self) -> bool {
         let there = self.volume.is_some_and(|made_on| {
             let mut above = self.path.ancestors().skip(1);
