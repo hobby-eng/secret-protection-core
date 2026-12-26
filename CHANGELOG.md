@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-26)
+
+This release replaces the first 0.5.0, published on GitHub on 2026-12-22, under the same version and tag. The entries here say what changed since then; those of the first 0.5.0 follow below. If you have it, [get the new one](docs/API.md#add-the-dependency).
 
 ### New features
 
@@ -30,10 +32,9 @@
 ### Fixed
 
 - **Memory of other threads on Linux.** Making a secret could overwrite memory that another thread had just been given, so that the program crashed or lost data. It took more secrets than the system lets the user lock in memory (`ulimit -l`) and other threads that asked for memory at the same moment. Every version since 0.1.0 has this error.
+- **A full heap.** `Secret::try_with_capacity` and the other calls that return an error when there is no memory could still end the program when the heap was full: on Linux and Android for a few bytes read from `/proc`, on macOS and iOS for a lock. They now come back.
 - **Saving to a network share from a Mac.** A save could fail on SMB servers that do not support the full macOS flush. For those servers the save now falls back to `fsync` when the full flush reports an unsupported operation.
 - **Saving over sshfs.** A save to a folder mounted with sshfs wrote the file and still answered that another program had replaced it. It now answers `Ok`.
-- **A full heap.** `Secret::try_with_capacity` and the other calls that return an error when there is no memory could still end the program when the heap was full: on Linux and Android for a few bytes read from `/proc`, on macOS and iOS for a lock. They now come back.
-- **Missing memory on Linux.** `Secret::try_with_capacity` and the other calls that return an error when there is no memory could still end the program, if the heap had no room for the few bytes they read from `/proc`. They now come back.
 - **Saving over a poor network connection.** On Linux and macOS, a save to a network folder could answer that it failed, or that the name was taken, although the file was saved: the server's answer was lost on the way. The save now looks at the name, and answers `Ok` if it finds its file there. Where it cannot tell, it still answers with an error, so look at the name before you save again.
 - **Moving a folder into itself.** `rename_new` answered on Linux and macOS that the file system cannot do such a move at all (`Unsupported`). It now answers `InvalidInput`, on Windows too.
 - **Names that Windows shortens.** Windows drops a dot or a space at the end of a name. `new_private_file`, `new_private_folder`, `rename_new` and `WritableFolder::create` then made `backup` when asked for `backup.` and reported success. They now answer `InvalidInput`, as saves already do. A file's path that ends in `\.` is refused too, and `rename_new` also refuses device names such as `nul` and names with a `:`. `WritableFolder::create` refused such names already, as not on a local drive (`PermissionDenied`), and now answers `InvalidInput` for them too.
@@ -57,7 +58,7 @@
 - **Folders on Windows.** `WritableFolder::create` always failed on FAT32 drives and now works there. It and saves now work on virtual disks that Windows gives no volume name. It also works when the Startup folder has been moved to a network share, and refuses a path through a link it cannot follow.
 - **Registry key left open.** On Windows, `unencrypted_swap` and `WritableFolder::create` could leave a registry key open for writing, which `OpenChannels::only` then refused.
 - **Results of cleared work.** `with_cleared_stack` and `with_cleared_stack_steps` left a second copy of what the work captured by value and of what it returned on the stack. Now only the caller has them in an optimized build. A debug build still leaves copies, so capture secrets by reference.
-- **Private screen after an abort.** On Unix, a program that installs `StopHandling` now leaves its [private screen](docs/API.md#the-private-screen) when it aborts without a panic, for example after a failed memory allocation or, except on Android and iOS, an overflow of an ordinary thread's stack. An overflow of a [protected stack](docs/API.md#protected-thread-stacks) still leaves the screen up, so ask for enough room. In 0.5.0 the screen stayed up and the secret on it stayed visible.
+- **Private screen after an abort.** On Unix, a program that installs `StopHandling` now leaves its [private screen](docs/API.md#the-private-screen) when it aborts without a panic, for example after a failed memory allocation or, except on Android and iOS, an overflow of an ordinary thread's stack. An overflow of a [protected stack](docs/API.md#protected-thread-stacks) still leaves the screen up, so ask for enough room. Before, the screen stayed up and the secret on it stayed visible.
 - **Ctrl+Z on Linux.** `suspend_now` called from a thread other than the main one sometimes did not stop the program, and asked it to stop again or, where Ctrl+Z stands for Ctrl+C, ended it. It now stops the program once each time.
 - **Commands that stop themselves on macOS.** A program started without a shell could, in rare cases, wait forever for a command that had stopped itself. It now waits a moment before it lets the command go on.
 - **Keeping the computer awake.** On Linux, a Ctrl+C that the program handled itself still ended the hold of `KeepAwake`. The hold now lasts until the program lets it go.

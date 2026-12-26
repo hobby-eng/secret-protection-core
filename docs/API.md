@@ -28,7 +28,7 @@ For a quick lookup, see the [call signatures](#call-signatures) and [standard tr
 
 ## Add the dependency
 
-This guide describes version 0.5.0 with what the [changelog](../CHANGELOG.md) lists under Unreleased, which a package or tag made before does not have: such a tag holds [the guide of its own](https://github.com/hobby-eng/secret-protection-core/blob/v0.5.0/docs/API.md). The changelog names what changed since 0.4.1, whose own [API guide](https://github.com/hobby-eng/secret-protection-core/blob/v0.4.1/docs/API.md) describes that version.
+This guide describes version 0.5.0 as released on 2026-12-26. It replaced a first 0.5.0 of 2026-12-22 that had the same tag and lacks what the [changelog](../CHANGELOG.md) lists under the later date. The changelog names what changed since 0.4.1, whose own [API guide](https://github.com/hobby-eng/secret-protection-core/blob/v0.4.1/docs/API.md) describes that version.
 
 The crate is published on crates.io, where a version may come some time after its release on GitHub; [its page](https://crates.io/crates/secret-protection-core) lists those it has. Until 0.5.0 is there, take the signed release tag as the source. It requires Rust 1.100 or newer (`rust-version`; the checkout builds with 1.100.1) and uses the 2024 edition. Its dependencies take compatible version ranges, so a program may resolve newer patch or minor releases than the versions in the repository's `Cargo.lock`, which are the ones the crate is tested with; keep the program's own lockfile. On Windows a program with the crate needs at least Windows 10 version 1703 or Windows Server 2016: it does not start without `WerRegisterExcludedMemoryBlock`, which Microsoft's reference lists from these on.
 
@@ -37,11 +37,11 @@ The crate is published on crates.io, where a version may come some time after it
 secret-protection-core = "0.5.0"
 ```
 
-The signed release tag works as a source at once: `secret-protection-core = { git = "https://github.com/hobby-eng/secret-protection-core", tag = "v0.5.0" }`. It holds the crate as it was released: for what the changelog lists under Unreleased, name a commit instead (`rev = "<commit>"`) and read the guide of that commit.
+The signed release tag works as a source at once: `secret-protection-core = { git = "https://github.com/hobby-eng/secret-protection-core", tag = "v0.5.0" }`. A program that took the first 0.5.0 this way keeps it in its `Cargo.lock` until `cargo update secret-protection-core`. For a change that no release has yet, name a commit instead (`rev = "<commit>"`) and read the guide of that commit.
 
 For a local checkout, use `secret-protection-core = { path = "../secret-protection-core" }` in the same table. Import types and functions with `use secret_protection_core::{...};`.
 
-To verify a downloaded release package against the tag, run the following command in a clone that has the tag, with the file in it. [Download v0.5.0](https://github.com/hobby-eng/secret-protection-core/releases/tag/v0.5.0) The package on crates.io, once it has the version, is the same file, so its SHA-256 matches the release's. The source digest is the commit of the signed tag, which `git rev-parse 'v0.5.0^{commit}'` prints in the clone. Check the tag's signature first, with the key that signs this project's tags and commits. Compare the key below with the signing key that GitHub lists for the account at <https://api.github.com/users/hobby-eng/ssh_signing_keys>. The check ends with exit code 0 for this key and 1 for any other.
+To verify a downloaded release package against the tag, run the following command in a clone that has the tag, with the file in it. [Download v0.5.0](https://github.com/hobby-eng/secret-protection-core/releases/tag/v0.5.0) The package on crates.io, once it has the version, is the same file, so its SHA-256 matches the release's. The source digest is the commit of the signed tag, which `git rev-parse 'v0.5.0^{commit}'` prints in the clone. A clone that fetched the tag before 2026-12-26 still has the one of the first 0.5.0: run `git fetch --tags --force` there. Check the tag's signature first, with the key that signs this project's tags and commits. Compare the key below with the signing key that GitHub lists for the account at <https://api.github.com/users/hobby-eng/ssh_signing_keys>. The check ends with exit code 0 for this key and 1 for any other.
 
 ```sh
 echo 'hobby-eng namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDVn+VbqVBRbO39kk/NXMjugCAZ1b2Qg1I0OGCL7RJyr' > allowed-signers
