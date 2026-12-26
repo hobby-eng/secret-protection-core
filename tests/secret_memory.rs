@@ -210,6 +210,20 @@ fn missing_memory() {
         "a call that promises an error comes back whatever the heap refuses it",
         heap::every_call_comes_back,
     );
+    #[cfg(any(
+        target_os = "android",
+        target_vendor = "apple",
+        all(windows, target_env = "gnu")
+    ))]
+    run(
+        "protected work is refused where the system keeps no word for its thread",
+        heap::work_without_a_word_for_its_thread_is_refused,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a heap that is full at the first secret costs no later one its secret memory",
+        heap::a_full_heap_costs_no_later_secret_its_memory,
+    );
 }
 
 /// The checks of what other threads keep where the kernel refuses secret memory, on the systems

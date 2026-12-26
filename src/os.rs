@@ -18,6 +18,7 @@ mod unix;
 mod wasm;
 #[cfg(windows)]
 mod windows;
+mod word;
 
 #[cfg(all(fuzzing, target_os = "linux"))]
 pub(crate) use linux::{check_stack_map, mapping_header, mappings_in};
@@ -116,6 +117,8 @@ const fn unread_end(here: usize) -> Option<StackEnd> {
 }
 
 pub use allocator::ZeroingAllocator;
+#[cfg(any(unix, windows))]
+use allocator::boxed;
 #[cfg(target_os = "macos")]
 pub(crate) use apple::Awake;
 #[cfg(target_vendor = "apple")]
@@ -190,6 +193,7 @@ pub(crate) use windows::{
     Folder, close_inherited, enter_for_window, enter_granting, handle_stop_signals, on_stop_signal,
     pass_stop_signals_to, path_place,
 };
+pub(crate) use word::{ThreadWord, thread_word};
 
 /// The number under which [`crate::open_channels`] lists what `held` holds open.
 #[cfg(unix)]

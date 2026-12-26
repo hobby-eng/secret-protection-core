@@ -978,11 +978,36 @@ pub(crate) fn attaching_restricted() -> bool {
 /// How many threads the process has, as the kernel counts them ("Threads:" of
 /// /proc/self/status): a listing of /proc/self/task can miss one that another ends meanwhile.
 fn thread_count() -> Option<usize> {
-    threads_in(&read_told("/proc/self/status")?)
+    const STATUS: &str = "/proc/self/status";
+    // Room on the stack for the status of a user in up to some hundred groups: the first secret
+    // counts the threads once for all, and a heap that is full just then would keep the process
+    // out of secret memory for good.
+    let mut room = [0; 4096];
+    let read = read_some(&mut std::fs::File::open(STATUS).ok()?, &mut room)?;
+    if read < room.len() {
+        threads_in(&room[..read])
+    } else {
+        threads_in(&read_told(STATUS)?)
+    }
+}
+
+/// Fills `room` from `file`, and returns how much it took: less than all only where the file ends
+/// there. `None` where it cannot be read.
+fn read_some(file: &mut std::fs::File, room: &mut [u8]) -> Option<usize> {
+    let mut read = 0;
+    while read < room.len() {
+        match std::io::Read::read(file, &mut room[read..]) {
+            Ok(0) => break,
+            Ok(more) => read += more,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    Some(read)
 }
 
 /// What a file of /proc tells, whole; `None` where it cannot be read or the heap has no room for
-/// it. A secret and a clearing of the stack read one on their way, and a caller that asked for an
+/// it. A secret and a clearing of the stack may read one on their way, and a caller that asked for an
 /// error where memory is missing gets one: `std::fs::read` ends the process where the heap refuses
 /// it the first bytes.
 fn read_told(path: &str) -> Option<Vec<u8>> {
@@ -992,18 +1017,12 @@ fn read_told(path: &str) -> Option<Vec<u8>> {
     let mut text = Vec::new();
     let mut read = 0;
     loop {
-        if read == text.len() {
-            text.try_reserve(ROOM).ok()?;
-            text.resize(text.capacity(), 0);
-        }
-        match std::io::Read::read(&mut file, &mut text[read..]) {
-            Ok(0) => {
-                text.truncate(read);
-                return Some(text);
-            }
-            Ok(more) => read += more,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return None,
+        text.try_reserve(ROOM).ok()?;
+        text.resize(text.capacity(), 0);
+        read += read_some(&mut file, &mut text[read..])?;
+        if read < text.len() {
+            text.truncate(read);
+            return Some(text);
         }
     }
 }

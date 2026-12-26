@@ -31,6 +31,7 @@ use std::mem::size_of;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{self, NonNull};
 use std::slice;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_SUCCESS, GetLastError, HANDLE,
@@ -80,11 +81,13 @@ use windows_sys::Win32::System::Threading::ProcessUserPointerAuthPolicy as RETUR
 #[cfg(target_arch = "x86_64")]
 use windows_sys::Win32::System::Threading::ProcessUserShadowStackPolicy as RETURNS_POLICY;
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadStackLimits,
-    GetProcessIdOfThread, GetProcessMitigationPolicy, OpenProcessToken, OpenThread,
-    PROCESS_MITIGATION_POLICY, ProcessChildProcessPolicy, ProcessDynamicCodePolicy,
-    ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, ProcessSideChannelIsolationPolicy,
-    ProcessSignaturePolicy, SetProcessMitigationPolicy, WaitForSingleObject,
+    CreateEventW, CreateThread, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread,
+    GetCurrentThreadStackLimits, GetProcessIdOfThread, GetProcessMitigationPolicy, INFINITE,
+    OpenProcessToken, OpenThread, PROCESS_MITIGATION_POLICY, ProcessChildProcessPolicy,
+    ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy,
+    ProcessSideChannelIsolationPolicy, ProcessSignaturePolicy, STACK_SIZE_PARAM_IS_A_RESERVATION,
+    SetEvent, SetProcessMitigationPolicy, SetThreadStackGuarantee, WaitForMultipleObjects,
+    WaitForSingleObject,
 };
 use windows_sys::core::{PCWSTR, w};
 
@@ -1523,9 +1526,13 @@ fn write_all(
     Ok(())
 }
 
-/// The stack a protected thread takes beyond the work's bytes: the guarantee that Rust's threads
-/// keep for a stack overflow (20 KiB), the guard page and the reservation's last page under it, the
-/// margin and the step a clearing leaves free above them, and the frames above the work.
+/// The bytes of a thread's stack that Windows keeps for the handling of an overflow, as Rust's own
+/// threads ask it to.
+const OVERFLOW_ROOM: u32 = 20 << 10;
+
+/// The stack a protected thread takes beyond the work's bytes: [`OVERFLOW_ROOM`], the guard page and
+/// the reservation's last page under it, the margin and the step a clearing leaves free above them,
+/// and the frames above the work.
 const STACK_ROOM: usize = 64 << 10;
 
 /// The whole pages a thread's stack takes for work of `bytes`.
@@ -1534,6 +1541,123 @@ fn stack_size(bytes: usize) -> Result<usize, crate::StackError> {
         .checked_add(STACK_ROOM)
         .and_then(|size| size.checked_next_multiple_of(page_size()))
         .ok_or(crate::StackError::Size)
+}
+
+/// What a thread on a held stack gives back.
+type Held<R> = Result<(R, crate::StackProperties), crate::StackError>;
+
+/// What a thread on a held stack runs, and what came of it.
+struct StackJob<F, R> {
+    bytes: usize,
+    required: crate::StackProperties,
+    work: Option<F>,
+    result: Option<std::thread::Result<Held<R>>>,
+    /// Set once the stack is held as required, just before the work, for a starter that does not
+    /// wait for the work; what the stack has lies in `has` then.
+    told: Option<OwnedHandle>,
+    has: crate::StackProperties,
+    /// Whether the thread has left its result, for such a starter.
+    ended: AtomicBool,
+}
+
+impl<F: FnOnce(crate::StackProperties) -> R, R> StackJob<F, R> {
+    fn new(
+        bytes: usize,
+        required: crate::StackProperties,
+        work: F,
+        told: Option<OwnedHandle>,
+    ) -> Self {
+        Self {
+            bytes,
+            required,
+            work: Some(work),
+            result: None,
+            told,
+            has: crate::StackProperties::default(),
+            ended: AtomicBool::new(false),
+        }
+    }
+
+    /// Runs the job on a new thread with a stack of `size` bytes. `CreateThread` itself, as the
+    /// standard library's threads take memory from the heap first and end the process where it has
+    /// no room: this way the caller gets an error.
+    ///
+    /// # Safety
+    ///
+    /// `job` must stay as it is, untouched by any other thread, until [`join_thread`] returns for
+    /// the thread given back; `told` and `ended` alone may be read before, and `has` once `told`
+    /// is set.
+    unsafe fn start(job: *mut Self, size: usize) -> io::Result<OwnedHandle> {
+        unsafe extern "system" fn run<F: FnOnce(crate::StackProperties) -> R, R>(
+            job: *mut std::ffi::c_void,
+        ) -> u32 {
+            let mut room = OVERFLOW_ROOM;
+            // SAFETY: asks for that room on the calling thread's stack. Refused, an overflow ends
+            // the process without a word, as it does all the same.
+            unsafe { SetThreadStackGuarantee(&raw mut room) };
+            let job = job.cast::<StackJob<F, R>>();
+            // SAFETY: the caller of `start` keeps the job alive until the join returns, and only
+            // this thread touches these fields of it meanwhile; what another may read is borrowed
+            // by itself.
+            let (work, result, told, ended) = unsafe {
+                (
+                    &mut (*job).work,
+                    &mut (*job).result,
+                    &(*job).told,
+                    &(*job).ended,
+                )
+            };
+            // SAFETY: as above; these two are never written.
+            let (bytes, required) = unsafe { ((*job).bytes, (*job).required) };
+            if let Some(work) = work.take() {
+                let work = |has| {
+                    if let Some(told) = told {
+                        // SAFETY: as above, and no other thread reads this field before the event.
+                        unsafe { (*job).has = has };
+                        // SAFETY: an event that the job holds open.
+                        unsafe { SetEvent(told.as_raw_handle()) };
+                    }
+                    work(has)
+                };
+                *result = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                    || on_held_stack(bytes, required, work),
+                )));
+            }
+            ended.store(true, Ordering::Release);
+            0
+        }
+        // SAFETY: a function of the kind a thread starts with, and the job it takes, which outlives
+        // the thread, as the caller promises.
+        let thread = unsafe {
+            CreateThread(
+                ptr::null(),
+                size,
+                Some(run::<F, R>),
+                job.cast(),
+                STACK_SIZE_PARAM_IS_A_RESERVATION,
+                ptr::null_mut(),
+            )
+        };
+        if thread.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a new handle that nothing else owns.
+        Ok(unsafe { OwnedHandle::from_raw_handle(thread) })
+    }
+}
+
+/// Waits for a thread that [`StackJob::start`] made to end.
+fn join_thread(thread: &OwnedHandle) {
+    // SAFETY: a handle held open for the call.
+    if unsafe { WaitForSingleObject(thread.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
+        // The thread may still run and write to its job, which may not be given back then.
+        std::process::abort();
+    }
+}
+
+/// The error of a thread that left no result, which none does.
+fn unrun() -> crate::StackError {
+    crate::StackError::System(io::ErrorKind::Other.into())
 }
 
 /// Runs `work` on a new thread whose own stack, `bytes` and [`STACK_ROOM`], the thread commits,
@@ -1546,58 +1670,84 @@ pub(crate) fn run_on_stack<R: Send, F: FnOnce(crate::StackProperties) -> R + Sen
     work: F,
 ) -> Result<(R, crate::StackProperties), crate::StackError> {
     let size = stack_size(bytes)?;
-    std::thread::scope(|scope| {
-        let thread = std::thread::Builder::new()
-            .stack_size(size)
-            .spawn_scoped(scope, move || on_held_stack(bytes, required, work))
-            .map_err(crate::StackError::System)?;
-        thread
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })
+    let mut job = StackJob::new(bytes, required, work, None);
+    // SAFETY: the job lives in this frame, which waits for the thread below and leaves it alone
+    // until then.
+    let thread =
+        unsafe { StackJob::start(&raw mut job, size) }.map_err(crate::StackError::System)?;
+    join_thread(&thread);
+    match job.result {
+        Some(Ok(held)) => held,
+        Some(Err(panic)) => std::panic::resume_unwind(panic),
+        None => Err(unrun()),
+    }
 }
 
-/// What a thread on a held stack gives back.
-type Held<R> = Result<(R, crate::StackProperties), crate::StackError>;
+/// Work on its way to a thread of its own, its type left behind.
+type SpawnedWork<R> = Box<dyn FnOnce(crate::StackProperties) -> R + Send>;
+type SpawnedJob<R> = StackJob<SpawnedWork<R>, R>;
 
 /// A thread on a held stack that its starter does not wait for: joined once, by
 /// [`StackThread::join`] or when dropped. The thread overwrites its stack itself, before it ends.
 pub(crate) struct StackThread<R> {
-    /// The thread, until the join.
-    running: Option<std::thread::JoinHandle<Held<R>>>,
+    /// The thread and its job, until the join.
+    running: Option<(OwnedHandle, NonNull<SpawnedJob<R>>)>,
     has: crate::StackProperties,
 }
 
+// SAFETY: the job behind the pointer is the thread's own until the join, which any thread may make
+// once; its result, sent from the thread, is `Send`.
+unsafe impl<R: Send> Send for StackThread<R> {}
+// SAFETY: a shared reference reads the properties and the job's atomic flag alone.
+unsafe impl<R: Send> Sync for StackThread<R> {}
+
 /// Starts `work` on a new thread as [`run_on_stack`] runs it, without waiting for it: only until
-/// the thread has told whether its stack is protected as `required`.
+/// the thread has told whether its stack is protected as `required`. The work and what is shared
+/// with the thread go on the heap, and an error comes back where it has no room.
 pub(crate) fn spawn_on_stack<R: Send + 'static>(
     bytes: usize,
     required: crate::StackProperties,
     work: impl FnOnce(crate::StackProperties) -> R + Send + 'static,
 ) -> Result<StackThread<R>, crate::StackError> {
+    use crate::StackError;
+    let full = || StackError::System(io::ErrorKind::OutOfMemory.into());
     let size = stack_size(bytes)?;
-    let (tell, told) = std::sync::mpsc::sync_channel(1);
-    let thread = std::thread::Builder::new()
-        .stack_size(size)
-        .spawn(move || {
-            // Where the stack is refused the work is dropped unrun, and the sender with it.
-            on_held_stack(bytes, required, move |has| {
-                let _ = tell.send(has);
-                work(has)
-            })
-        })
-        .map_err(crate::StackError::System)?;
-    if let Ok(has) = told.recv() {
-        return Ok(StackThread {
-            running: Some(thread),
-            has,
-        });
+    // SAFETY: a new event of this process, set by hand, without a name.
+    let told = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+    if told.is_null() {
+        return Err(StackError::System(io::Error::last_os_error()));
     }
-    match thread.join() {
-        Ok(Err(refused)) => Err(refused),
-        Ok(Ok(_)) | Err(_) => Err(crate::StackError::System(io::Error::other(
-            "the thread did not run the work",
-        ))),
+    // SAFETY: a new handle that nothing else owns.
+    let told = unsafe { OwnedHandle::from_raw_handle(told) };
+    let event = told.as_raw_handle();
+    let work: SpawnedWork<R> = crate::os::boxed(work).ok_or_else(full)?;
+    let job = StackJob::new(bytes, required, work, Some(told));
+    let job = NonNull::from(Box::leak(crate::os::boxed(job).ok_or_else(full)?));
+    // SAFETY: the job, leaked, stays until the join, and nothing touches it before.
+    let thread = match unsafe { StackJob::start(job.as_ptr(), size) } {
+        Ok(thread) => thread,
+        Err(error) => {
+            // SAFETY: no thread got the job, leaked above and given back once.
+            drop(unsafe { Box::from_raw(job.as_ptr()) });
+            return Err(StackError::System(error));
+        }
+    };
+    let either = [event, thread.as_raw_handle()];
+    // The thread ends without the event where the stack is refused: the work is dropped unrun.
+    // SAFETY: two handles held open for the call, the event's by the job.
+    let first = unsafe { WaitForMultipleObjects(2, either.as_ptr(), 0, INFINITE) };
+    let mut started = StackThread {
+        running: Some((thread, job)),
+        has: crate::StackProperties::default(),
+    };
+    if first == WAIT_OBJECT_0 {
+        // SAFETY: the job stays until the join, and the thread wrote this before the event.
+        started.has = unsafe { (*job.as_ptr()).has };
+        return Ok(started);
+    }
+    match started.end() {
+        Some(Ok(Err(refused))) => Err(refused),
+        _ => Err(unrun()),
     }
 }
 
@@ -1607,25 +1757,34 @@ impl<R> StackThread<R> {
     }
 
     pub(crate) fn is_finished(&self) -> bool {
-        self.running
-            .as_ref()
-            .is_none_or(std::thread::JoinHandle::is_finished)
+        self.running.as_ref().is_none_or(|(_, job)| {
+            // SAFETY: the job stays until the join, which takes it out of `running`; its thread
+            // borrows this field only as shared.
+            unsafe { &(*job.as_ptr()).ended }.load(Ordering::Acquire)
+        })
     }
 
     pub(crate) fn join(mut self) -> std::thread::Result<R> {
-        let unrun = || Err(Box::new("the thread did not run the work") as _);
-        match self.running.take().map(std::thread::JoinHandle::join) {
+        match self.end() {
             Some(Ok(Ok((value, _)))) => Ok(value),
             Some(Err(panic)) => Err(panic),
-            Some(Ok(Err(_))) | None => unrun(),
+            Some(Ok(Err(_))) | None => Err(Box::new("the thread did not run the work")),
         }
+    }
+
+    /// Waits for the thread and gives what it left; `None` once that was done.
+    fn end(&mut self) -> Option<std::thread::Result<Held<R>>> {
+        let (thread, job) = self.running.take()?;
+        join_thread(&thread);
+        // SAFETY: the thread has ended; the job was leaked for it and is given back once.
+        unsafe { Box::from_raw(job.as_ptr()) }.result
     }
 }
 
 impl<R> Drop for StackThread<R> {
     fn drop(&mut self) {
         // What the work returned or its panic goes unread.
-        drop(self.running.take().map(std::thread::JoinHandle::join));
+        drop(self.end());
     }
 }
 
@@ -1637,6 +1796,10 @@ pub(crate) fn on_held_stack<R, F: FnOnce(crate::StackProperties) -> R>(
     required: crate::StackProperties,
     work: F,
 ) -> Result<(R, crate::StackProperties), crate::StackError> {
+    // What the work leaves on the stack could not be overwritten: it does not run.
+    if !crate::stack::floor_can_be_kept() {
+        return Err(crate::StackError::System(io::ErrorKind::OutOfMemory.into()));
+    }
     let held = HeldStack::new(bytes);
     let has = held.properties();
     if !has.covers(required) {

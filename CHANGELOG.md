@@ -5,6 +5,8 @@
 ### Fixed
 
 - **Saving to a Samba share set up for Macs.** With `SaveOptions::reserve_name`, a save from a Mac wrote the file or folder and still answered that another program had replaced it. It now answers `Ok`.
+- **A full heap, once more.** `run_on_protected_stack` and `strict` on Windows, `spawn_on_protected_stack` everywhere, and on Android, macOS, iOS and Windows with the GNU toolchain also the calls that make a buffer or clear the stack, could end the program when the heap was full. They now come back, with an error where they give one.
+- **Secret memory after a full heap.** On Linux, a program whose heap was full just as it made its first secret had no later one in the memory that Linux hides even from its own kernel. Now it has.
 
 ## 0.5.0 (2026-12-26)
 

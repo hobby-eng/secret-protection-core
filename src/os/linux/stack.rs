@@ -4,7 +4,6 @@
 //! or a step, the larger, below what that stack has reached, so that a clearing makes it grow by
 //! that, a step and the frame that stops at most.
 
-use std::cell::Cell;
 use std::sync::OnceLock;
 
 use crate::os::StackEnd;
@@ -108,25 +107,14 @@ impl Stack {
 /// How far down a clearing from `here` may write, the stack found kept per thread while the
 /// caller lies on it: `here` itself, so nothing, on memory that is no stack the system names or
 /// off the thread's known stack, and where the lookup fails.
-#[cfg_attr(
-    target_os = "android",
-    allow(
-        clippy::missing_const_for_thread_local,
-        reason = "the initializer is const; clippy reports Android's thread_local! expansion \
-                  in one installation and not in another, so no expectation can hold"
-    )
-)]
 pub(crate) fn stack_end(here: usize, step: usize) -> Option<StackEnd> {
-    thread_local! {
-        static KNOWN: Cell<Option<Stack>> = const { Cell::new(None) };
-    }
     let main_known = || MAIN.get().is_some() && main_thread();
     let mut end = None;
     // The caller may read errno after the work it clears up behind, for a call that failed there.
     crate::os::keeping_errno(|| {
-        end = match choose(KNOWN.get(), here, || lookup(here), main_known) {
+        end = match choose(known::get(), here, || lookup(here), main_known) {
             Bound::Stack(stack) => {
-                KNOWN.set(Some(stack));
+                known::keep(stack);
                 Some(stack.end(here, step))
             }
             Bound::Nothing => Some(StackEnd::at(here)),
@@ -135,6 +123,69 @@ pub(crate) fn stack_end(here: usize, step: usize) -> Option<StackEnd> {
     });
     end
 }
+
+/// The stack found for the calling thread.
+#[cfg(target_os = "linux")]
+mod known {
+    use super::Stack;
+    use std::cell::Cell;
+
+    thread_local! {
+        static KNOWN: Cell<Option<Stack>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn get() -> Option<Stack> {
+        KNOWN.get()
+    }
+
+    pub(super) fn keep(stack: Stack) {
+        KNOWN.set(Some(stack));
+    }
+}
+
+/// The stack found for the calling thread, in two words: a thread-local of Rust's would take heap
+/// memory on Android ([`crate::os::ThreadWord`]). What the words have no room for, the first
+/// thread's stack, is the process's own ([`super::MAIN`]).
+#[cfg(any(target_os = "android", test))]
+mod known_in_words {
+    use super::{MAIN, Stack};
+
+    /// The word [`TOP`] of a thread whose stack is the first thread's; no stack ends there.
+    const FIRST: usize = 1;
+
+    crate::os::thread_word! {
+        /// The top of the thread's stack, or [`FIRST`]; 0 before one was found.
+        static TOP;
+    }
+    crate::os::thread_word! {
+        /// The end of the thread's stack, where [`TOP`] tells its top.
+        static END;
+    }
+
+    pub(super) fn get() -> Option<Stack> {
+        match TOP.get() {
+            0 => None,
+            FIRST => MAIN.get().copied(),
+            top => Some(Stack::Made {
+                end: END.get(),
+                top,
+            }),
+        }
+    }
+
+    /// Where the system cannot keep the words, the next clearing looks the stack up again.
+    pub(super) fn keep(stack: Stack) {
+        let _kept = match stack {
+            Stack::Made { end, top } => END.set(end) && TOP.set(top),
+            Stack::First { .. } => {
+                MAIN.get_or_init(|| stack);
+                TOP.set(FIRST)
+            }
+        };
+    }
+}
+#[cfg(target_os = "android")]
+use known_in_words as known;
 
 /// The bound of a clearing from `here`: the thread's known stack decides alone, holding the caller
 /// or not, as a thread's stack does not move; else what `lookup` finds, nothing off any stack, and
@@ -401,6 +452,37 @@ mod tests {
             Lookup::Found(Stack::First { gap, limited, .. }) => Some(gap.max(limited)),
             _ => None,
         }
+    }
+
+    /// The words in which Android keeps a thread's stack give back what was kept: nothing at first,
+    /// a thread's own stack whole, and for the first thread's the one of the process.
+    #[test]
+    fn a_stack_kept_in_words_comes_back() {
+        use super::known_in_words::{get, keep};
+        std::thread::spawn(|| {
+            assert_eq!(get(), None);
+            let own = Stack::Made {
+                end: 0x1000,
+                top: usize::MAX - 0xfff,
+            };
+            keep(own);
+            assert_eq!(get(), Some(own));
+            let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+            let line = maps.lines().find(|line| line.ends_with("[stack]"));
+            let (range, _) = line.unwrap().split_once(' ').unwrap();
+            let (start, _) = range.split_once('-').unwrap();
+            let Some(Lookup::Found(main)) = first(usize::from_str_radix(start, 16).unwrap()) else {
+                panic!("the first thread's stack was not found");
+            };
+            keep(main);
+            assert!(matches!(get(), Some(Stack::First { .. })));
+            assert_eq!(get(), MAIN.get().copied());
+            std::thread::spawn(|| assert_eq!(get(), None))
+                .join()
+                .unwrap();
+        })
+        .join()
+        .unwrap();
     }
 
     /// The stack grows down to its top less its limit, and never into the 256 pages above the

@@ -372,8 +372,18 @@ fn first_pass<S: Step>(bytes: usize, margin: usize) -> usize {
     if steps == 0 || here.saturating_sub(floor) < S::BYTES {
         return 0;
     }
-    FLOOR.set(floor);
+    // Without a floor the frames would run past the stack's end.
+    if !FLOOR.set(floor) {
+        return 0;
+    }
     clear_steps::<S>(steps) * S::BYTES
+}
+
+/// Whether the system can keep the floor of a clearing on this thread: without it none runs. Once it
+/// could, it can again ([`crate::os::ThreadWord`]).
+#[cfg(windows)]
+pub(crate) fn floor_can_be_kept() -> bool {
+    FLOOR.set(0)
 }
 
 /// The lowest address a clearing below `here` in steps of `step` lets an array start at, 0 where
@@ -411,26 +421,15 @@ fn half_a_step_lower<S: Step>(steps: usize) {
     half.as_mut().zeroize();
 }
 
-/// The lowest address a step of this thread's clearing may start at, 0 where nothing bounds it.
-/// Each frame reads it here rather than taking it as an argument, so that a frame keeps no more
-/// across its call than its 4 KiB and the registers it saves: a slot of its own that it never
-/// wrote keeps what lay there until the second pass writes over it, which the tests below check.
-/// AddressSanitizer's redzones around the array are such bytes, which no write of the program
-/// reaches.
-#[cfg_attr(
-    target_os = "android",
-    allow(
-        clippy::missing_const_for_thread_local,
-        reason = "the initializer is const; clippy reports Android's thread_local! expansion \
-                  in one installation and not in another, so no expectation can hold"
-    )
-)]
-mod floor {
-    thread_local! {
-        pub(super) static FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
+crate::os::thread_word! {
+    /// The lowest address a step of this thread's clearing may start at, 0 where nothing bounds it.
+    /// Each frame reads it here rather than taking it as an argument, so that a frame keeps no more
+    /// across its call than its 4 KiB and the registers it saves: a slot of its own that it never
+    /// wrote keeps what lay there until the second pass writes over it, which the tests below check.
+    /// AddressSanitizer's redzones around the array are such bytes, which no write of the program
+    /// reaches.
+    static FLOOR;
 }
-use floor::FLOOR;
 
 /// Overwrites up to `steps` frames of a step of `S`, each below the one before, and returns how
 /// many it overwrote. A frame whose bytes would start below the floor writes nothing and goes no

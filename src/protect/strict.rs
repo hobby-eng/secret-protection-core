@@ -2,8 +2,10 @@
 //! or none is made, on a protected stack of its own.
 
 use std::any::Any;
+#[cfg(test)]
 use std::cell::Cell;
 use std::fmt;
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use super::{Guarantee, SecretError};
@@ -23,31 +25,40 @@ thread_local! {
     static LACKING: Cell<u8> = const { Cell::new(0) };
 }
 
-/// The bit of [`REQUIRED`] that marks strict work, also one that requires nothing.
+/// The bit of [`Now::required`] that marks strict work, also one that requires nothing.
 const ACTIVE: u8 = 0x80;
 
-thread_local! {
-    /// The guarantees the strict work on this thread requires, as bits, with [`ACTIVE`]; none
-    /// outside it.
-    #[cfg_attr(
-        target_os = "android",
-        allow(
-            clippy::missing_const_for_thread_local,
-            reason = "the initializer is const; clippy reports Android's thread_local! \
-                      expansion in some builds and not in others"
-        )
-    )]
-    static REQUIRED: Cell<u8> = const { Cell::new(0) };
-    /// The first guarantee a buffer lacked in the strict work on this thread.
-    #[cfg_attr(
-        target_os = "android",
-        allow(
-            clippy::missing_const_for_thread_local,
-            reason = "the initializer is const; clippy reports Android's thread_local! \
-                      expansion in some builds and not in others"
-        )
-    )]
-    static REFUSED: Cell<Option<Guarantee>> = const { Cell::new(None) };
+crate::os::thread_word! {
+    /// The strict work on this thread, a [`Now`] in one word; 0 outside it.
+    static NOW;
+}
+
+/// The strict work on a thread.
+#[derive(Clone, Copy)]
+struct Now {
+    /// The guarantees it requires, as bits, with [`ACTIVE`]; none outside it.
+    required: u8,
+    /// The first guarantee a buffer lacked in it.
+    refused: Option<Guarantee>,
+}
+
+impl Now {
+    /// That of this thread.
+    fn get() -> Self {
+        let [required, refused, ..] = NOW.get().to_le_bytes();
+        Self {
+            required,
+            refused: ALL.into_iter().find(|&guarantee| bit(guarantee) == refused),
+        }
+    }
+
+    /// Makes it that of this thread, and returns whether the system could keep it. Once a thread
+    /// has kept one, it can keep another ([`crate::os::ThreadWord`]).
+    #[must_use]
+    fn set(self) -> bool {
+        let refused = self.refused.map_or(0, bit);
+        NOW.set(usize::from(self.required) | usize::from(refused) << 8)
+    }
 }
 
 /// The guarantees in the order a refusal names the first one lacking.
@@ -114,7 +125,7 @@ pub fn strict<R: Send>(
     let bits = required
         .iter()
         .fold(0, |bits, &guarantee| bits | bit(guarantee));
-    let outer = REQUIRED.with(Cell::get);
+    let outer = Now::get().required;
     let all = outer | bits | ACTIVE;
     // The outer work's stack was checked for every guarantee it required, and only for those.
     if outer & ACTIVE != 0 && bits & !outer == 0 {
@@ -142,24 +153,25 @@ pub fn strict<R: Send>(
     answer
 }
 
-/// Records `guarantee` as this thread's first refusal, unless one came before.
+/// Records `guarantee` as the first refusal of the strict work on this thread, unless one came
+/// before. The work's scope has set the word on this thread, so that it can be set again.
 fn record(guarantee: Guarantee) {
-    REFUSED.with(|refused| {
-        if refused.get().is_none() {
-            refused.set(Some(guarantee));
-        }
-    });
+    let mut now = Now::get();
+    if now.refused.is_none() {
+        now.refused = Some(guarantee);
+        let _kept = now.set();
+    }
 }
 
 /// Whether the strict work on this thread requires `guarantee`.
 pub(crate) fn requires(guarantee: Guarantee) -> bool {
-    REQUIRED.with(Cell::get) & bit(guarantee) != 0
+    Now::get().required & bit(guarantee) != 0
 }
 
 /// The guarantees the strict work on this thread requires; none outside strict work. A thread it
 /// starts passes them to [`strict`], so that its buffers are held to them too.
 pub fn strict_required() -> Vec<Guarantee> {
-    let bits = REQUIRED.with(Cell::get);
+    let bits = Now::get().required;
     ALL.into_iter()
         .filter(|&guarantee| bits & bit(guarantee) != 0)
         .collect()
@@ -169,15 +181,19 @@ pub fn strict_required() -> Vec<Guarantee> {
 /// stack or buffer refusal. Long work can check here before continuing. Returns `None`
 /// outside strict work or while no refusal has been recorded.
 pub fn strict_refused() -> Option<Guarantee> {
-    REFUSED.with(Cell::get)
+    Now::get().refused
 }
 
 /// Runs `work` strict with `bits` on this thread, and answers its value, or the first refusal,
 /// which the scope also leaves for strict work around it.
 fn within<R>(bits: u8, work: impl FnOnce() -> R) -> Result<R, StrictError> {
-    let scope = Scope::enter(bits | ACTIVE);
+    let Some(scope) = Scope::enter(bits | ACTIVE) else {
+        // Without the mark no buffer of the work would be held to anything.
+        let none = StackError::System(io::ErrorKind::OutOfMemory.into());
+        return Err(StrictError::Stack(none));
+    };
     let done = catch_unwind(AssertUnwindSafe(work));
-    let refused = REFUSED.with(Cell::get);
+    let refused = Now::get().refused;
     drop(scope);
     match (done, refused) {
         (_, Some(guarantee)) => Err(StrictError::NotGuaranteed(guarantee)),
@@ -188,29 +204,29 @@ fn within<R>(bits: u8, work: impl FnOnce() -> R) -> Result<R, StrictError> {
 
 /// Strict with `bits` while it lives, with no refusal yet; it puts back what was there, with a
 /// refusal met inside added for strict work around it.
-struct Scope {
-    required: u8,
-    refused: Option<Guarantee>,
-}
+struct Scope(Now);
 
 impl Scope {
-    fn enter(bits: u8) -> Self {
-        Self {
-            required: REQUIRED.with(|required| required.replace(bits)),
-            refused: REFUSED.with(|refused| refused.replace(None)),
-        }
+    /// `None` where the system cannot keep the mark on this thread.
+    fn enter(bits: u8) -> Option<Self> {
+        let before = Now::get();
+        let now = Now {
+            required: bits,
+            refused: None,
+        };
+        now.set().then_some(Self(before))
     }
 }
 
 impl Drop for Scope {
     fn drop(&mut self) {
-        REQUIRED.with(|required| required.set(self.required));
+        let Self(mut before) = *self;
         // Outside strict work no refusal stays.
-        let outer = self.required & ACTIVE != 0;
-        REFUSED.with(|refused| {
-            let inner = refused.get().filter(|_| outer);
-            refused.set(self.refused.or(inner));
-        });
+        if before.required & ACTIVE != 0 {
+            before.refused = before.refused.or(Now::get().refused);
+        }
+        // `enter` has set the word on this thread, so that it can be set again.
+        let _kept = before.set();
     }
 }
 
@@ -229,7 +245,7 @@ pub(crate) fn admit(
     out_of_dumps: bool,
     out_of_children: bool,
 ) -> Result<(), SecretError> {
-    let bits = REQUIRED.with(Cell::get);
+    let bits = Now::get().required;
     #[cfg(test)]
     let (locked, out_of_dumps, out_of_children) = {
         let lack = LACKING.with(Cell::get);
@@ -253,7 +269,8 @@ pub(crate) fn admit(
 pub(crate) fn refusing<R>(required: Guarantee, work: impl FnOnce() -> R) -> R {
     LACKING.with(|lack| lack.set(bit(required)));
     let value = {
-        let _scope = Scope::enter(bit(required) | ACTIVE);
+        let scope = Scope::enter(bit(required) | ACTIVE);
+        assert!(scope.is_some());
         work()
     };
     LACKING.with(|lack| lack.set(0));
@@ -339,7 +356,7 @@ mod tests {
 
     /// Runs `work` strict with `bits` and gives its value, refused or not.
     fn strictly<R>(bits: u8, work: impl FnOnce() -> R) -> R {
-        let _scope = Scope::enter(bits);
+        let _scope = Scope::enter(bits).unwrap();
         work()
     }
 
