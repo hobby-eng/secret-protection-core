@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "version": "0.5.0",
-  "releaseCommit": "af9e0ff975ef77ed27289a7ed5a8be26241ce498",
+  "releaseCommit": "b2abcd0d8373de7e061706266794f00471ec3678",
   "rounds": [
     {
       "schemaVersion": 1,
@@ -83380,7 +83380,7 @@
           "kind": "finding",
           "title": "The Windows system check requires a page file to end in .sys",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/swap.rs:1601-1605,1695-1716 and src/os/windows/swap.rs:26-38",
           "reproduction": "Use the existing entry ending in swap 2 from the parser test as the returned path.",
@@ -83729,10 +83729,10 @@
         },
         {
           "id": "AUD-087-BLD003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "af09e7c2db167740b87095ccc3477594d1234e7e",
-          "verificationCommit": null,
-          "evidence": "The live check looks for each path, whole, in what `reg query` shows of the same key, whatever the name ends with. A name with letters outside ASCII is named as not checked, since the tool may not be able to write it. Under Wine, with `C:\\pagefile.sys` and `D:\\swap 2` as the page files in use, the check failed before the fix and passes after it, also with configured files alone. It fails with a parser that cuts `D:\\swap 2` short."
+          "verificationCommit": "21d69a00598db6403a00f5c06e7ba5764180d6a3",
+          "evidence": "The live check looks for each path, whole, in what `reg query` shows of the same key, whatever the name ends with. A name with letters outside ASCII is named as not checked, since the tool may not be able to write it. Under Wine, with `C:\\pagefile.sys` and `D:\\swap 2` as the page files in use, the check failed before the fix and passes after it, also with configured files alone. It fails with a parser that cuts `D:\\swap 2` short. `swap_is_read_where_the_system_says_what_it_is` passed on the three Windows jobs of run 51872290877."
         },
         {
           "id": "AUD-087-BLD004",
@@ -89174,7 +89174,7 @@
     {
       "id": "AUD-087-BLD003",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The Windows system check requires a page file to end in .sys",
       "foundIn": {
         "auditId": "AUD-087",
@@ -89184,8 +89184,8 @@
       "fixCommits": [
         "af09e7c2db167740b87095ccc3477594d1234e7e"
       ],
-      "verificationCommit": null,
-      "evidence": "src/swap.rs:1601-1605,1695-1716 and src/os/windows/swap.rs:26-38. Fixed in `af09e7c`: The live check looks for each path, whole, in what `reg query` shows of the same key, whatever the name ends with. A name with letters outside ASCII is named as not checked, since the tool may not be able to write it. Shown by: Under Wine, with `C:\\pagefile.sys` and `D:\\swap 2` as the page files in use, the check failed before the fix and passes after it, also with configured files alone. It fails with a parser that cuts `D:\\swap 2` short."
+      "verificationCommit": "21d69a00598db6403a00f5c06e7ba5764180d6a3",
+      "evidence": "src/swap.rs:1601-1605,1695-1716 and src/os/windows/swap.rs:26-38. Fixed in `af09e7c`: The live check looks for each path, whole, in what `reg query` shows of the same key, whatever the name ends with. A name with letters outside ASCII is named as not checked, since the tool may not be able to write it. Shown by: Under Wine, with `C:\\pagefile.sys` and `D:\\swap 2` as the page files in use, the check failed before the fix and passes after it, also with configured files alone. It fails with a parser that cuts `D:\\swap 2` short. `swap_is_read_where_the_system_says_what_it_is` passed on the three Windows jobs of run 51872290877."
     },
     {
       "id": "AUD-087-BLD004",
@@ -89894,6 +89894,135 @@
           ],
           "verificationCommit": "c5e40ec7b57e4345ea271fc229e149706845c9ff",
           "evidence": "Half of its delays count from the claim. With its measured delay cut to a hundredth, the test failed three times of three before the change and passed three of three after it."
+        }
+      ]
+    },
+    {
+      "id": "R5",
+      "date": "2026-12-26",
+      "commit": "21d69a00598db6403a00f5c06e7ba5764180d6a3",
+      "summary": "What was found between AUD-087 and the replaced release",
+      "findings": [
+        {
+          "id": "R5-FUN001",
+          "title": "On Linux, Android, macOS and iOS Secret::try_with_capacity and the other calls that promise an error for missing memory ended the program where the heap was full",
+          "severity": "medium",
+          "status": "verified",
+          "foundIn": {
+            "review": "R5",
+            "commit": "af9e0ff975ef77ed27289a7ed5a8be26241ce498"
+          },
+          "fixCommits": [
+            "205222ed2857a4d2f1a960ac823f355b16f37594",
+            "c1c9e08abd5441d02feae05bc71acdcbab04b6ff"
+          ],
+          "verificationCommit": "c1c9e08abd5441d02feae05bc71acdcbab04b6ff",
+          "evidence": "Two files of /proc are read into memory that may be refused, and a flag stands in the place of the `Mutex` of the kept pages, for whose first lock Apple's standard library asks the heap. `a call that promises an error comes back whatever the heap refuses it` refuses each allocation of the calls in turn: it failed on Linux and on both Macs and in the simulator before, and passes on all of them."
+        },
+        {
+          "id": "R5-FUN002",
+          "title": "On a machine under load a program continued behind another one on its terminal could stop again before the signal that came with the SIGCONT reached its handler",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R5",
+            "commit": "21d69a00598db6403a00f5c06e7ba5764180d6a3"
+          },
+          "fixCommits": [
+            "b0a949d676a341918d9831554876574ba1ca1598"
+          ],
+          "verificationCommit": "b0a949d676a341918d9831554876574ba1ca1598",
+          "evidence": "It goes on for a second, not for 100 ms, before it stops again; an isolated program keeps the 100 ms. The first rehearsal of the release showed it in the iOS simulator. The program `slow` of the `background` role takes its signal 400 ms late: it was stopped again before the fix."
+        },
+        {
+          "id": "R5-FUN003",
+          "title": "On Windows a private folder left by a save stayed named for ever where the drive went away and came back without it",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R5",
+            "commit": "21d69a00598db6403a00f5c06e7ba5764180d6a3"
+          },
+          "fixCommits": [
+            "7954aa91c6f3af2596c8c6d2198a5d45992e0842"
+          ],
+          "verificationCommit": "a723216685dfe318e4eb1e94e8b114c1cea3f882",
+          "evidence": "The record keeps the volume's serial number from the start of the save and compares it. `a_private_folder_gone_from_a_drive_that_is_back_is_done` and `a_save_whose_drive_goes_away_says_that_its_copy_stays`, on the three Windows jobs."
+        },
+        {
+          "id": "R5-API001",
+          "title": "WritableFolder::create answered PermissionDenied, not InvalidInput, for a device's name and a name such as nul.",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R5",
+            "commit": "21d69a00598db6403a00f5c06e7ba5764180d6a3"
+          },
+          "fixCommits": [
+            "7954aa91c6f3af2596c8c6d2198a5d45992e0842"
+          ],
+          "verificationCommit": "a723216685dfe318e4eb1e94e8b114c1cea3f882",
+          "evidence": "The name is looked at before the place. `a_name_windows_would_shorten_is_refused`, on the three Windows jobs."
+        },
+        {
+          "id": "R5-ARC001",
+          "title": "The readers of the cgroup files and of status, meminfo and fdinfo had no fuzz target",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R5",
+            "commit": "21d69a00598db6403a00f5c06e7ba5764180d6a3"
+          },
+          "fixCommits": [
+            "754616d8eb86071b150da769c7709b96d75b539b"
+          ],
+          "verificationCommit": "754616d8eb86071b150da769c7709b96d75b539b",
+          "evidence": "The target `proc_numbers` holds each answer to a sum worked out beside the text: 1.1 million runs without a failure, then 90 seconds in each run of the release."
+        },
+        {
+          "id": "R5-BLD001",
+          "title": "The live check of available_memory asked for a figure where a sandbox refuses /proc/meminfo",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R5",
+            "commit": "21d69a00598db6403a00f5c06e7ba5764180d6a3"
+          },
+          "fixCommits": [
+            "a723216685dfe318e4eb1e94e8b114c1cea3f882"
+          ],
+          "verificationCommit": "a723216685dfe318e4eb1e94e8b114c1cea3f882",
+          "evidence": "It names the check as left out there. A line of the pure check holds that nothing told gives no figure."
+        },
+        {
+          "id": "R5-BLD002",
+          "title": "The check of the page files' names took D:\\swap for the configured D:\\swap 2 16 4096",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R5",
+            "commit": "21d69a00598db6403a00f5c06e7ba5764180d6a3"
+          },
+          "fixCommits": [
+            "a723216685dfe318e4eb1e94e8b114c1cea3f882"
+          ],
+          "verificationCommit": "a723216685dfe318e4eb1e94e8b114c1cea3f882",
+          "evidence": "At most two sizes follow a name. A check of its own holds the helper to that on every system."
+        },
+        {
+          "id": "R5-BLD003",
+          "title": "The test of refused secret memory failed under AddressSanitizer, whose allocator opens pages of its own",
+          "severity": "low",
+          "status": "verified",
+          "foundIn": {
+            "review": "R5",
+            "commit": "21d69a00598db6403a00f5c06e7ba5764180d6a3"
+          },
+          "fixCommits": [
+            "dc990205e442d969b6ccd14725657d97dc655cac"
+          ],
+          "verificationCommit": "dc990205e442d969b6ccd14725657d97dc655cac",
+          "evidence": "It compares the addresses of the guard pages, not their sum. Failed three times of three under AddressSanitizer before and passes after; five faults put in on purpose each fail it."
         }
       ]
     }
