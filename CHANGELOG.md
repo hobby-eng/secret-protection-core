@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Saving to a Samba share set up for Macs.** With `SaveOptions::reserve_name`, a save from a Mac wrote the file or folder and still answered that another program had replaced it. It now answers `Ok`.
+
 ## 0.5.0 (2026-12-26)
 
 This release replaces the first 0.5.0, published on GitHub on 2026-12-22, under the same version and tag. The entries here say what changed since then; those of the first 0.5.0 follow below. If you have it, [get the new one](docs/API.md#add-the-dependency).

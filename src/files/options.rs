@@ -59,14 +59,15 @@ impl SaveOptions {
         self
     }
 
-    /// Allows a save where the file system has neither hard links nor a rename that refuses a
-    /// taken name, as some FUSE file systems and FAT on macOS, and that of a folder, which takes no
-    /// hard link, wherever there is no such rename, as on NTFS mounted with ntfs-3g: an empty file,
-    /// or folder, takes the name first, which a taken one refuses, and what was staged is renamed
-    /// over it only while the name still leads to it. A file that another program puts at the name
-    /// in the moment between that look and the rename is replaced, and one it puts there as a
-    /// failed rename's empty file is removed goes with it; for a folder, only an empty one could.
-    /// Windows always refuses a taken name, and needs no such step.
+    /// Allows a save where the file system has neither hard links nor a rename that refuses a taken
+    /// name, as some FUSE file systems, and on macOS FAT and the SMB shares of a Samba server, and
+    /// that of a folder, which takes no hard link, wherever there is no such rename, as on NTFS
+    /// mounted with ntfs-3g: an empty file, or folder, takes the name first, which a taken one
+    /// refuses, and what was staged is renamed over it only while the name still leads to it. A
+    /// file that another program puts at the name in the moment between that look and the rename is
+    /// replaced, and one it puts there as a failed rename's empty file is removed goes with it; for
+    /// a folder, only an empty one could. Windows always refuses a taken name, and needs no such
+    /// step.
     pub const fn reserve_name(mut self) -> Self {
         self.0.reserved_name = true;
         self
@@ -622,6 +623,93 @@ mod tests {
             fs::remove_dir_all(folder.join("export")).unwrap();
             assert_eq!(entries(&folder), 0, "{options:?}");
         }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// On an SMB share set up for Macs, macOS numbers a file or folder by its name, anew at a
+    /// rename, and shows the new number to who holds it too: no save is said to be replaced there,
+    /// whichever way it gives the name. A saved file moved away for another on that Mac is told all
+    /// the same, and so is another's file at the name while that is reserved, which stays as it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_is_found_where_a_rename_gives_another_number() {
+        use crate::os::{MOUNT, Mount};
+        let folder = scratch("renumbered");
+        let plain = SaveOptions::new();
+        for (options, plain_renames) in [
+            (plain, false),
+            (plain.reserve_name(), true),
+            (plain.reserve_name().stage_beside(), true),
+            (plain.reserve_name().allow_open_volume(), true),
+        ] {
+            let renumbers = Mount {
+                renumbers: true,
+                plain_renames,
+                ..Mount::default()
+            };
+            MOUNT.set(renumbers);
+            let tried = options.try_folder(&folder);
+            let both = save_both(options, &folder);
+            MOUNT.set(Mount::default());
+            for saved in both.iter().chain([&tried]) {
+                assert!(saved.is_ok(), "{options:?}: {saved:?}");
+            }
+            saved_whole(&folder);
+            fs::remove_file(folder.join("saved")).unwrap();
+            fs::remove_dir_all(folder.join("export")).unwrap();
+            if !plain_renames {
+                // A file had two names here, by a hard link, which such a share does not have.
+                continue;
+            }
+            MOUNT.set(Mount {
+                swapped: true,
+                ..renumbers
+            });
+            let [swapped, _] = save_both(options, &folder);
+            MOUNT.set(Mount::default());
+            assert!(
+                matches!(swapped, Err(PublishError::Replaced(_))),
+                "{options:?}: {swapped:?}"
+            );
+            for (name, holds) in [("saved", &b"theirs"[..]), ("moved", b"public words")] {
+                assert_eq!(fs::read(folder.join(name)).unwrap(), holds);
+                fs::remove_file(folder.join(name)).unwrap();
+            }
+            fs::remove_dir_all(folder.join("export")).unwrap();
+            assert_eq!(entries(&folder), 0, "{options:?}");
+            MOUNT.set(Mount {
+                taken_over: Some(0),
+                ..renumbers
+            });
+            let [taken, _] = save_both(options, &folder);
+            MOUNT.set(Mount::default());
+            assert!(
+                matches!(taken, Err(PublishError::Taken(_))),
+                "{options:?}: {taken:?}"
+            );
+            assert_eq!(fs::read(folder.join("saved")).unwrap(), b"theirs");
+            fs::remove_file(folder.join("saved")).unwrap();
+            fs::remove_file(folder.join("export")).unwrap();
+            assert_eq!(entries(&folder), 0, "{options:?}");
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A writer that puts another file in the handle it was given has its save found all the same,
+    /// by the record of what was staged.
+    #[cfg(unix)]
+    #[test]
+    fn a_writer_may_leave_another_handle() {
+        let folder = scratch("another-handle");
+        let other = folder.join("other");
+        fs::write(&other, b"other").unwrap();
+        let saved = SaveOptions::new().publish_file(&folder.join("saved"), |file| {
+            file.write_all(b"public words")?;
+            *file = fs::File::open(&other)?;
+            Ok(())
+        });
+        assert!(saved.is_ok(), "{saved:?}");
+        assert_eq!(fs::read(folder.join("saved")).unwrap(), b"public words");
         fs::remove_dir_all(&folder).unwrap();
     }
 

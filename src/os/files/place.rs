@@ -182,11 +182,10 @@ pub(super) fn identity_at(dir: libc::c_int, name: &CStr) -> io::Result<Identity>
     reason = "the types of st_dev and st_ino differ between systems; MetadataExt casts the same way"
 )]
 fn identity_in(found: &wide::stat) -> Identity {
+    let number = u128::from(found.st_ino);
     #[cfg(test)]
-    if MOUNT.get().one_number {
-        return (found.st_dev as u64, 1);
-    }
-    (found.st_dev as u64, u128::from(found.st_ino))
+    let number = number_shown(number);
+    (found.st_dev as u64, number)
 }
 
 /// Gives `made` the rights that a test's mount gives everything on it, whatever it was made with
@@ -241,6 +240,10 @@ pub(crate) struct Mount {
     /// Each name of a file shows a number of its own, as with sshfs: what a hard link would name is
     /// a file of its own here.
     pub(crate) own_numbers: bool,
+    /// A number is one of a name, as macOS makes them up on an SMB share set up for Macs: what is
+    /// renamed shows that of its new name from then on, by the name and to who holds it, and what
+    /// is put at the name later shows the same.
+    pub(crate) renumbers: bool,
     /// The server gives a name, and its answer is lost: any name, but with `own_numbers` a file's
     /// second one alone, which shows how the mount numbers names.
     pub(crate) link_unanswered: Option<Unanswered>,
@@ -294,6 +297,7 @@ impl Mount {
         put: None,
         keeps_open: false,
         own_numbers: false,
+        renumbers: false,
         link_unanswered: None,
         one_number: false,
         uncut: false,
@@ -307,6 +311,39 @@ pub(super) use tests::kept_while_open;
 #[cfg(test)]
 thread_local! {
     pub(crate) static MOUNT: std::cell::Cell<Mount> = const { std::cell::Cell::new(Mount::NONE) };
+    /// The numbers of what got a name on a mount that `renumbers`, by inode.
+    static NUMBERS: std::cell::RefCell<std::collections::BTreeMap<u128, u128>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// The number that a test's mount shows for `inode`.
+#[cfg(test)]
+fn number_shown(inode: u128) -> u128 {
+    match MOUNT.get() {
+        Mount {
+            one_number: true, ..
+        } => 1,
+        Mount {
+            renumbers: true, ..
+        } => NUMBERS.with_borrow(|numbers| numbers.get(&inode).copied().unwrap_or(inode)),
+        _ => inode,
+    }
+}
+
+/// Gives what just got the name `name` in the folder `dir` the number of that name, where a test's
+/// mount does so.
+#[cfg(test)]
+fn renumber_where_asked(dir: libc::c_int, name: &CStr) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    if MOUNT.get().renumbers {
+        let named = open_at(dir, name, LOOK).unwrap().metadata().unwrap();
+        let file = Path::new(OsStr::from_bytes(name.to_bytes())).file_name();
+        let mut number = DefaultHasher::new();
+        file.hash(&mut number);
+        // Past every inode.
+        let number = u128::from(number.finish()) << 64;
+        NUMBERS.with_borrow_mut(|numbers| numbers.insert(u128::from(named.ino()), number));
+    }
 }
 
 /// How a name is held to be looked at: on Linux by its place alone, which reads nothing.
@@ -322,11 +359,10 @@ const NEW_FILE: libc::c_int = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | li
 pub(super) const FOLDER: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
 
 pub(super) fn identity_of(found: &std::fs::Metadata) -> Identity {
+    let number = u128::from(found.ino());
     #[cfg(test)]
-    if MOUNT.get().one_number {
-        return (found.dev(), 1);
-    }
-    (found.dev(), u128::from(found.ino()))
+    let number = number_shown(number);
+    (found.dev(), number)
 }
 
 /// A new private file named `name` in the folder `dir`, as `private_file` makes one: taken back
@@ -636,6 +672,7 @@ impl Place {
         name: &OsStr,
     ) -> io::Result<Given> {
         let to = c_name(name)?;
+        let record = record_kept(staged, file);
         let given = match link_new(staged.holder.as_raw_fd(), &staged.name, self.dir(), &to) {
             Ok(()) => Given::Linked,
             Err(error) if no_hard_links(&error) => {
@@ -650,7 +687,7 @@ impl Place {
         };
         #[cfg(test)]
         tests::swap_where_asked(self.dir(), &to, false);
-        Ok(self.checked(staged, &to, made_as(staged, file), given))
+        Ok(self.checked(staged, record, file, &to, given))
     }
 
     /// Gives the staged folder the name `name` in the place by a rename from where it is staged,
@@ -660,9 +697,10 @@ impl Place {
         let to = c_name(name)?;
         // Held over the rename: an open volume may number again what nothing holds.
         let held = open_at(staged.holder.as_raw_fd(), &staged.name, LOOK)?;
+        let record = record_kept(staged, &held);
         self.rename_new(staged, &to, true)
             .or_else(|error| self.given_unanswered(staged, &held, &to, error))?;
-        Ok(self.checked(staged, &to, made_as(staged, &held), Given::Renamed))
+        Ok(self.checked(staged, record, &held, &to, Given::Renamed))
     }
 
     /// The `error` of a step that was to give what was staged, held as `held`, the name `to`, or
@@ -677,7 +715,8 @@ impl Place {
         to: &CStr,
         error: io::Error,
     ) -> io::Result<()> {
-        let given = made_as(staged, held).and_then(|made| {
+        let given = staged.identity.map_or_else(|| shown(held), Ok);
+        let given = given.and_then(|made| {
             if made == identity_of(&staged.holder.metadata()?) {
                 return Err(moved());
             }
@@ -699,7 +738,10 @@ impl Place {
                 })
             }
         };
-        match renameat_new(staged.holder.as_raw_fd(), &staged.name, self.dir(), to) {
+        let renamed = renameat_new(staged.holder.as_raw_fd(), &staged.name, self.dir(), to);
+        #[cfg(test)]
+        let renamed = renamed.inspect(|()| renumber_where_asked(self.dir(), to));
+        match renamed {
             Err(error) if error.kind() == io::ErrorKind::Unsupported && self.reserve => {
                 self.over_reservation(staged, to, folder)
             }
@@ -720,9 +762,13 @@ impl Place {
         } else {
             new_file_at(self.dir(), to, self.open)?.0
         };
+        #[cfg(test)]
+        renumber_where_asked(self.dir(), to);
         match self.leads_to(to, &held, 0) {
-            Ok(true) => {}
-            Ok(false) => return Err(io::ErrorKind::AlreadyExists.into()),
+            // A file that holds something is another's, also where it shows the same number, as on
+            // a share that numbers by the name ([`Place::named`]).
+            Ok(Some(found)) if found.is_dir() || found.len() == 0 => {}
+            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
             Err(error) => return Err(ReservationLeft::by(error)),
         }
         let (from, name) = (staged.holder.as_raw_fd(), staged.name.as_ptr());
@@ -733,12 +779,14 @@ impl Place {
         #[cfg(test)]
         let renamed = renamed && MOUNT.get().link_unanswered.is_none();
         if renamed {
+            #[cfg(test)]
+            renumber_where_asked(self.dir(), to);
             return Ok(());
         }
         let error = io::Error::last_os_error();
         match self.leads_to(to, &held, 1) {
-            Ok(true) => {}
-            Ok(false) => return Err(error),
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(error),
             Err(_) => return Err(ReservationLeft::by(error)),
         }
         let removed = remove_found(self.dir(), to, folder);
@@ -748,11 +796,11 @@ impl Place {
         }
     }
 
-    /// Whether the name `to` in the place leads to `held`, or to something else or nothing; an
-    /// error where the look cannot tell, nor whether what it does not find is gone. The `turn` says
-    /// to a test which look it is.
+    /// What the name `to` in the place leads to, where that is `held`; `None` where it leads to
+    /// something else or nothing, and an error where the look cannot tell, nor whether what it
+    /// does not find is gone. The `turn` says to a test which look it is.
     #[cfg_attr(not(test), expect(unused_variables, reason = "for a test alone"))]
-    fn leads_to(&self, to: &CStr, held: &File, turn: u8) -> io::Result<bool> {
+    fn leads_to(&self, to: &CStr, held: &File, turn: u8) -> io::Result<Option<std::fs::Metadata>> {
         #[cfg(test)]
         {
             let mount = MOUNT.get();
@@ -760,40 +808,40 @@ impl Place {
                 let name = self.path.join(OsStr::from_bytes(to.to_bytes()));
                 let _ = std::fs::remove_file(&name).or_else(|_| std::fs::remove_dir(&name));
                 std::fs::write(&name, b"theirs").unwrap();
+                renumber_where_asked(self.dir(), to);
             }
             if mount.unseen == Some(turn) {
                 return Err(io::Error::from_raw_os_error(libc::EMFILE));
             }
         }
-        let made = identity_of(&held.metadata()?);
-        match still(self.dir(), to, Some(made)) {
-            Ok(_) => Ok(true),
+        match still(self.dir(), to, Some(shown(held)?)) {
+            Ok(found) => Ok(Some(found)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                settled(self.dir(), c".", flushed).map(|()| false)
+                settled(self.dir(), c".", flushed).map(|()| None)
             }
             // `ELOOP`: a link, which macOS opens for no look.
-            Err(error) if is_moved(&error) || error.raw_os_error() == Some(libc::ELOOP) => {
-                Ok(false)
-            }
+            Err(error) if is_moved(&error) || error.raw_os_error() == Some(libc::ELOOP) => Ok(None),
             Err(error) => Err(error),
         }
     }
 
-    /// `given` where the name `to` leads to `identity`, else `Replaced`: the name leads to
+    /// `given` where the name `to` leads to what was staged, else `Replaced`: the name leads to
     /// something else, as when someone who may change the place's entries moved what was named
     /// and put something else there, or the look failed, gone or refused, and what was named may
-    /// still lie there. The `identity` is read once the name is given ([`made_as`]). On a mount
-    /// that numbers each name of a file by itself another number says nothing: the link refused a
-    /// taken name, and who took the name since goes unseen there.
+    /// still lie there. On a mount that numbers each name of a file by itself another number says
+    /// nothing: the link refused a taken name, and who took the name since goes unseen there. So
+    /// does one who renamed a file over what was named on a share that numbers by the name
+    /// ([`Place::named`]).
     fn checked(
         &self,
         staged: &Staged,
+        record: Option<Identity>,
+        held: &File,
         to: &CStr,
-        identity: io::Result<Identity>,
         given: Given,
     ) -> Given {
-        match identity.and_then(|identity| still(self.dir(), to, Some(identity))) {
-            Ok(_) => given,
+        match self.named(staged, record, held, to) {
+            Ok(()) => given,
             Err(error)
                 if matches!(given, Given::Linked)
                     && is_moved(&error)
@@ -803,6 +851,30 @@ impl Place {
             }
             Err(_) => Given::Replaced,
         }
+    }
+
+    /// Whether the name `to` leads to what was staged, or an error: by its `record`, where
+    /// [`record_kept`] keeps that, else by the number that `held`, a handle of it, shows now, after
+    /// the look at the name. An open volume may number it again as it is written and as it is
+    /// renamed, and macOS does so at a rename on an SMB share whose server gives no numbers, as a
+    /// Samba server set up for Macs: it numbers there by the name, and shows who holds a file the
+    /// number of the name it has now, or had when another took it.
+    fn named(
+        &self,
+        staged: &Staged,
+        record: Option<Identity>,
+        held: &File,
+        to: &CStr,
+    ) -> io::Result<()> {
+        let found = identity_of(&still(self.dir(), to, record)?);
+        if record.is_none() {
+            // Where the handle no longer answers, the record tells what it told.
+            let made = shown(held).or_else(|error| staged.identity.ok_or(error))?;
+            if made != found {
+                return Err(moved());
+            }
+        }
+        Ok(())
     }
 
     /// Whether the mount gives each name of a file a number of its own, as sshfs does, and any FUSE
@@ -903,13 +975,17 @@ impl Place {
     }
 }
 
-/// What was staged as `staged`: as it was made, or on an open volume, which may number it again as
-/// it is written and as it is renamed, as `held`, a handle of it, tells now.
-fn made_as(staged: &Staged, held: &File) -> io::Result<Identity> {
-    match staged.identity {
-        Some(made) => Ok(made),
-        None => held.metadata().map(|now| identity_of(&now)),
-    }
+/// The record of what was staged as `staged`, where that alone tells it: before the save gives it
+/// a name, `held` shows something else or nothing, as where the writer put another file in the
+/// handle it was given, or someone another folder at the staged name. Else `None`: `held` tells it.
+fn record_kept(staged: &Staged, held: &File) -> Option<Identity> {
+    let now = shown(held).ok();
+    staged.identity.filter(|made| Some(*made) != now)
+}
+
+/// What `held` shows itself to be now.
+fn shown(held: &File) -> io::Result<Identity> {
+    held.metadata().map(|now| identity_of(&now))
 }
 
 /// A hard link `to` in `to_dir` to the file `from` in `from_dir`, refused where `to` is taken.
@@ -1091,6 +1167,7 @@ mod tests {
         // SAFETY: C strings that live for the call.
         let done = unsafe { libc::renameat(dir, name.as_ptr(), dir, moved.as_ptr()) };
         assert_eq!(done, 0, "{}", io::Error::last_os_error());
+        renumber_where_asked(dir, &moved);
         if folder {
             // SAFETY: as above.
             assert_eq!(unsafe { libc::mkdirat(dir, name.as_ptr(), 0o700) }, 0);
@@ -1098,6 +1175,7 @@ mod tests {
             let mut theirs = open_at(dir, &name, NEW_FILE).unwrap();
             theirs.write_all(b"theirs").unwrap();
         }
+        renumber_where_asked(dir, &name);
     }
 
     /// Where a test asks for it, does what another program may at the moment a folder is made: puts
@@ -1364,8 +1442,9 @@ mod tests {
         assert!(folder.join("export").is_dir() && !container.exists());
         // Something else at a name is told as replaced.
         let other = c_name(OsStr::new("export")).unwrap();
+        let held = open_at(place.dir(), &other, FOLDER).unwrap();
         assert!(matches!(
-            place.checked(&staged, &other, Ok((0, 0)), Given::Renamed),
+            place.checked(&staged, Some((0, 0)), &held, &other, Given::Renamed),
             Given::Replaced
         ));
         drop(place);
@@ -1429,9 +1508,9 @@ mod tests {
                 MOUNT.set(Mount::default());
                 assert!(looked.is_err(), "{mount:?}: {looked:?}");
             }
-            assert!(place.leads_to(c"saved", &made, 0).unwrap());
+            assert!(place.leads_to(c"saved", &made, 0).unwrap().is_some());
             std::fs::remove_file(folder.join("saved")).unwrap();
-            assert!(!place.leads_to(c"saved", &made, 0).unwrap());
+            assert!(place.leads_to(c"saved", &made, 0).unwrap().is_none());
             std::fs::write(folder.join("saved"), b"theirs").unwrap();
             let taken = place.over_reservation(&staged, c"saved", of_folder);
             assert_eq!(
