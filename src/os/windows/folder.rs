@@ -81,6 +81,8 @@ impl Folder {
     /// access lists (FAT32, exFAT) takes neither: the folder is made, not private. Refused, and
     /// the folder removed again, where the label did not take on a drive that keeps it.
     pub(crate) fn create(path: &Path) -> io::Result<Self> {
+        // First, by its text alone: a name that no folder can have is no question of where it lies.
+        plain_path(path)?;
         if !on_local_drive(path) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -93,7 +95,6 @@ impl Folder {
                 "the folder would lie where a logon opens what is in it",
             ));
         }
-        plain_path(path)?;
         let name = wide_path(path)?;
         create_folder(&name)?;
         let made = Self::hold(path, &name);
@@ -472,11 +473,13 @@ pub(super) fn identity_of(
 }
 
 // Set by a test: neither query tells its thread what a handle holds, or no path leads it anywhere,
-// as with the drive gone, whose handles may still answer.
+// as with the drive gone, whose handles may still answer; with BACK the drive is there again once
+// a folder on it was not found.
 #[cfg(test)]
 thread_local! {
     pub(super) static UNTOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static AWAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The serial number of the volume and the index on it of what `handle` holds.

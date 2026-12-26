@@ -523,8 +523,9 @@ fn finished(
 /// the folder stays with the rest; one whose removal failed stays recorded, for a later call, which
 /// names the other two no more. On a Unix volume that keeps no access rights the name alone tells
 /// what was staged, and whatever lies at it goes. What lies on a drive taken out stays: on Windows
-/// a call removes it once the drive is back, on Unix, where a drive put back is mounted anew, no
-/// call does. The empty files of a trial ([`SaveOptions::try_folder`],
+/// a call removes it once the drive is back under its letter, unless it was moved from its path
+/// meanwhile, which drops the record; on Unix, where a drive put back is mounted anew, no call
+/// does. The empty files of a trial ([`SaveOptions::try_folder`],
 /// [`SaveOptions::allow_open_volume`]) that could not be removed are tried again by their paths, so
 /// also once the drive is back, and returned in the same way. It takes the records of saves still
 /// running on other threads too: call it once no save is under way.
@@ -1129,6 +1130,8 @@ mod tests {
             "taken ",
             "taken.txt. ",
             "nul",
+            "nul.",
+            "COM1 ",
         ];
         for name in names {
             let path = folder.join(name);
@@ -1152,12 +1155,7 @@ mod tests {
                 crate::WritableFolder::create(&path).map(drop),
             ] {
                 let kind = refused.map_err(|error| error.kind());
-                // The folder for a grant names a device as no place on a local drive.
-                assert!(
-                    kind == Err(io::ErrorKind::InvalidInput)
-                        || (name == "nul" && kind == Err(io::ErrorKind::PermissionDenied)),
-                    "{name:?}: {kind:?}"
-                );
+                assert_eq!(kind, Err(io::ErrorKind::InvalidInput), "{name:?}");
             }
         }
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);

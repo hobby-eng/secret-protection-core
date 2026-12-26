@@ -40,6 +40,9 @@ pub(crate) struct Place {
     path: PathBuf,
     /// The volume keeps no access lists, and the caller allows that.
     open: bool,
+    /// The serial number of its volume, asked while the drive is surely there; `None` where nothing
+    /// told it.
+    volume: Option<u64>,
 }
 
 /// What a save staged: a private folder of the save's own in the place, held open with the right
@@ -70,12 +73,14 @@ pub(crate) type MadeAs = Identity;
 /// through the save's own handle, which keeps it in place, so that no record can fail for want of
 /// another, and the name and identity of what lies in it. `container` is `None` for a private
 /// folder that the save had let go of already, and `identity` where nothing told it: only the save
-/// makes anything in its private folder, so there the name tells it.
+/// makes anything in its private folder, so there the name tells it. `volume` is the one the save
+/// worked on, `None` where nothing told that either.
 pub(crate) struct Left {
     container: Option<Arc<OwnedHandle>>,
     path: PathBuf,
     name: OsString,
     identity: Option<Identity>,
+    volume: Option<u64>,
 }
 
 /// Whether what `handle` holds is a folder, and no link or junction: asked in a way that FAT32
@@ -213,6 +218,7 @@ fn gone(removed: io::Result<()>) -> io::Result<()> {
 fn listed(path: &Path) -> io::Result<std::fs::ReadDir> {
     #[cfg(test)]
     if super::folder::AWAY.get() {
+        super::folder::AWAY.set(!super::folder::BACK.take());
         return Err(io::ErrorKind::NotFound.into());
     }
     std::fs::read_dir(path)
@@ -264,11 +270,13 @@ impl Place {
         let folder = open_held(&wide_path(&absolute)?, access, 0)?;
         let path = path_of_held(&folder)?;
         let open = allowed.open_volume && !keeps_access_lists(&folder)?;
+        let volume = identity_of(folder.as_handle()).ok().map(volume_of);
         Ok((
             Self {
                 _folder: folder,
                 path,
                 open,
+                volume,
             },
             name.to_owned(),
         ))
@@ -358,6 +366,7 @@ impl Place {
             path: path.clone(),
             name: name.to_owned(),
             identity: None,
+            volume: self.volume,
         });
         crate::os::Leftover::of(path, error)
     }
@@ -437,6 +446,7 @@ impl Place {
             path: self.path_of(staged),
             name: staged.name.clone(),
             identity: Some(staged.identity),
+            volume: Some(volume_of(staged.identity)),
         }
     }
 
@@ -566,6 +576,21 @@ fn rename_held(handle: std::os::windows::io::RawHandle, to: &Path) -> io::Result
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// The serial number of the volume that what `identity` names lies on.
+const fn volume_of((volume, _): Identity) -> u64 {
+    volume
+}
+
+/// The serial number of the volume that `path` leads to, a link or a volume mounted at it followed.
+fn volume_at(path: &Path) -> io::Result<u64> {
+    #[cfg(test)]
+    if super::folder::AWAY.get() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    let held = open_held(&wide_path(path)?, FILE_READ_ATTRIBUTES, 0)?;
+    identity_of(held.as_handle()).map(volume_of)
 }
 
 /// The volume's serial number and the index on it of what `path` names, a link not followed.
@@ -700,7 +725,7 @@ impl Left {
             Ok(true) => gone(std::fs::remove_file(&path))?,
         }
         let names = match listed(&self.path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound && self.volume_is_there() => {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && self.is_gone() => {
                 return Ok(true);
             }
             names => names?.map(|entry| entry.map(|entry| entry.file_name())),
@@ -717,13 +742,18 @@ impl Left {
         Ok(true)
     }
 
-    /// Whether the volume that the private folder was made on is at its path, so that a folder not
-    /// found there is gone: not another drive that has its letter now, nor where nothing told what
-    /// was staged.
-    fn volume_is_there(&self) -> bool {
-        let volume = |of: Identity| of.0;
-        let now = self.path.parent().and_then(|place| identity_at(place).ok());
-        now.is_some() && now.map(volume) == self.identity.map(volume)
+    /// Whether the private folder, not found at its path, is gone: the volume it was made on is
+    /// there, and a second look does not find it either, as the drive may come back after the
+    /// first. A folder above it tells the volume, also where the one it lay in went too. Another
+    /// drive that has its letter now does not count, unless it bears the same serial number, as a
+    /// copy of the whole drive does, nor does a volume that nothing told.
+    fn is_gone(&self) -> bool {
+        let there = self.volume.is_some_and(|made_on| {
+            let mut above = self.path.ancestors().skip(1);
+            above.any(|folder| volume_at(folder).is_ok_and(|now| now == made_on))
+        });
+        let not_found = |error: io::Error| error.kind() == io::ErrorKind::NotFound;
+        there && listed(&self.path).is_err_and(not_found)
     }
 }
 
@@ -872,7 +902,7 @@ fn alone(handle: std::os::windows::io::RawHandle, folder: bool) -> io::Result<bo
 
 #[cfg(test)]
 mod tests {
-    use super::super::folder::{AWAY, UNTOLD};
+    use super::super::folder::{AWAY, BACK, UNTOLD};
     use super::{Place, delete};
     use std::ffi::OsStr;
     use std::io;
@@ -952,6 +982,48 @@ mod tests {
         std::fs::remove_dir(folder).unwrap();
     }
 
+    /// A private folder that stayed after a step that failed, on a drive that went away, and that
+    /// was removed elsewhere before the drive came back, by itself or with the folder it lay in, is
+    /// done: a later cleanup names it no more. While the drive is away, or another has its letter,
+    /// the record stays.
+    #[test]
+    fn a_private_folder_gone_from_a_drive_that_is_back_is_done() {
+        let folder = crate::fixture_root("gone-elsewhere");
+        for with_its_folder in [false, true] {
+            let into = folder.join("photos");
+            std::fs::create_dir(&into).unwrap();
+            let place = place(&into);
+            let (container, name) = (OsStr::new(".staging"), OsStr::new("saved"));
+            let left = place.path().join(container);
+            let held = place.new_container(container).unwrap();
+            // What keeps the folder from going at once.
+            std::fs::write(left.join(name), b"public").unwrap();
+            let full = io::ErrorKind::StorageFull;
+            let _failed = place.abandoned(held, container, name, full.into());
+            let mut record = crate::files::noted(&left).expect("no record");
+            // No handle holds anything any more once the drive was gone.
+            record.container = None;
+            drop(place);
+            std::fs::remove_dir_all(if with_its_folder { &into } else { &left }).unwrap();
+            let kept = |record: &super::Left| {
+                let kept = record.remove().map_err(|error| error.kind());
+                assert_eq!(kept, Err(io::ErrorKind::NotFound), "{with_its_folder}");
+            };
+            AWAY.set(true);
+            kept(&record);
+            AWAY.set(false);
+            let volume = record.volume;
+            record.volume = volume.map(|volume| volume ^ 1);
+            kept(&record);
+            record.volume = volume;
+            assert!(record.remove().unwrap(), "{with_its_folder}");
+            if !with_its_folder {
+                std::fs::remove_dir(into).unwrap();
+            }
+        }
+        std::fs::remove_dir(folder).unwrap();
+    }
+
     /// Where no path leads to the drive any more while a save runs, the save that then fails says
     /// that its copy stays; a later cleanup keeps its record and removes the copy once the drive is
     /// back. A folder being filled says the same of itself.
@@ -996,7 +1068,10 @@ mod tests {
             let record = crate::files::noted(&left).expect("no record");
             AWAY.set(true);
             assert!(record.remove().is_err() && record.remove().is_err());
-            AWAY.set(false);
+            // The drive comes back between the look at the folder and the one at the volume.
+            BACK.set(true);
+            assert!(record.remove().is_err());
+            assert!(!AWAY.get());
             assert!(left.exists());
             assert!(record.remove().unwrap());
             // Gone as the last handle of it closes.

@@ -22,8 +22,9 @@ impl WritableFolder {
     /// that keeps no access lists (FAT32, exFAT) takes neither: [`WritableFolder::is_private`]
     /// says so. Refused, and removed again, unless the path Windows gives the folder's handle
     /// lies on a local drive and outside the Startup folders, where Windows keeps them and where
-    /// the registry puts them; refused too where the registry names one it cannot give. A name that
-    /// ends with a dot or a space, which Windows drops but for a `\\?\` path, is `InvalidInput`.
+    /// the registry puts them; refused too where the registry names one it cannot give. A path that
+    /// holds a device's name or a `:` below its drive, and a name that ends with a dot or a space,
+    /// which Windows drops but for a `\\?\` path, are `InvalidInput`.
     pub fn create(path: impl AsRef<Path>) -> io::Result<Self> {
         Ok(Self {
             folder: crate::os::Folder::create(path.as_ref())?,
