@@ -1618,19 +1618,38 @@ mod tests {
     /// Whether `shown` by `reg query` holds `name` whole, up to the end of its line or the `\0`
     /// that the tool puts between two; where no files are listed as in use, up to the sizes that
     /// follow a configured one.
-    #[cfg(windows)]
     fn shows_whole(shown: &str, name: &str) -> bool {
         let sized = !shown.contains("ExistingPageFiles");
         !name.is_empty()
             && shown.match_indices(name).any(|(at, _)| {
                 let line = shown[at + name.len()..].lines().next().unwrap_or_default();
                 let rest = line.split(r"\0").next().unwrap_or_default();
+                // The least and the greatest size: a third number belongs to a name cut short.
                 let sizes = |rest: &str| {
-                    let mut words = rest.split_ascii_whitespace();
-                    words.all(|word| word.bytes().all(|byte| byte.is_ascii_digit()))
+                    let words: Vec<_> = rest.split_ascii_whitespace().collect();
+                    words.len() <= 2
+                        && (words.iter()).all(|word| word.bytes().all(|byte| byte.is_ascii_digit()))
                 };
                 rest.is_empty() || sized && rest.starts_with(' ') && sizes(rest)
             })
+    }
+
+    /// The check of the page files' names takes none that a reader cut short, among the files in
+    /// use and among those configured, whose sizes follow the name.
+    #[test]
+    fn a_page_file_name_cut_short_is_not_shown_whole() {
+        let used = r"    ExistingPageFiles    REG_MULTI_SZ    \??\C:\pagefile.sys\0\??\D:\swap 2";
+        let sized =
+            r"    PagingFiles    REG_MULTI_SZ    C:\pagefile.sys 0 0\0D:\swap 2 16 4096\0E:\one";
+        for whole in [r"C:\pagefile.sys", r"D:\swap 2"] {
+            assert!(shows_whole(used, whole), "{whole}");
+            assert!(shows_whole(sized, whole), "{whole}");
+        }
+        assert!(shows_whole(sized, r"E:\one"));
+        for cut in ["", r"C:\page", r"D:\swap", r"D:\swa"] {
+            assert!(!shows_whole(used, cut), "{cut}");
+            assert!(!shows_whole(sized, cut), "{cut}");
+        }
     }
 
     /// What `reg query` shows of the key that names the page files.

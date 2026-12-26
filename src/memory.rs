@@ -274,13 +274,23 @@ mod tests {
         // A use that is not told takes the whole limit; free memory not told leaves the others.
         let untold = linux_figures(b"", b"", Some(MIB), [data, None]);
         assert_eq!(untold, [None, Some(MIB), Some(0), None]);
+        // Where neither /proc nor a limit tells anything there is no figure.
+        assert_eq!(least(linux_figures(b"", b"", None, [None; 2])), None);
     }
 
-    /// Every system but WebAssembly gives a figure. How large it is changes from one moment to the
-    /// next, so no second reading bounds it here.
+    /// Every system but WebAssembly gives a figure, Linux and Android where /proc/meminfo can be
+    /// read, which a sandbox may refuse. How large it is changes from one moment to the next, so no
+    /// second reading bounds it here.
     #[test]
     fn a_figure_is_told_where_the_system_has_one() {
         let figure = available_memory();
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if !std::fs::read_to_string("/proc/meminfo")
+            .is_ok_and(|text| text.contains("MemAvailable:"))
+        {
+            crate::os::not_checked("the system's free memory, which /proc/meminfo does not tell");
+            return;
+        }
         // Zero is an answer too, as where the job of a Windows process leaves it no room.
         #[cfg(any(
             target_os = "linux",
