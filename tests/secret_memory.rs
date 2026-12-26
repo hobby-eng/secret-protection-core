@@ -17,6 +17,9 @@
               check panics, as in a test harness"
 )]
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "secret_memory/heap.rs"]
+mod heap;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -40,6 +43,10 @@ pub extern "C" fn __asan_default_options() -> *const std::ffi::c_char {
 }
 
 fn main() {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(end) = heap::call_asked() {
+        std::process::exit(end);
+    }
     // This size cannot fit between the guard pages, including on a 32-bit host.
     #[cfg(unix)]
     if std::env::var(NO_MEMORY).is_ok() {
@@ -186,12 +193,23 @@ fn main() {
         "a child of fork leaves the buffers of its parent alone and uses its own",
         a_child_of_fork_leaves_the_buffers_of_its_parent_alone,
     );
+    #[cfg(not(target_arch = "wasm32"))]
+    missing_memory();
+    support::finish();
+}
+
+/// The checks of what a call does where the system or the heap gives no memory.
+#[cfg(not(target_arch = "wasm32"))]
+fn missing_memory() {
     #[cfg(unix)]
     run(
         "a secret beyond what the system gives ends the program as a full heap does",
         a_secret_beyond_the_system_ends_the_program,
     );
-    support::finish();
+    run(
+        "a call that promises an error comes back whatever the heap refuses it",
+        heap::every_call_comes_back,
+    );
 }
 
 /// The checks of what other threads keep where the kernel refuses secret memory, on the systems

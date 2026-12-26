@@ -978,7 +978,34 @@ pub(crate) fn attaching_restricted() -> bool {
 /// How many threads the process has, as the kernel counts them ("Threads:" of
 /// /proc/self/status): a listing of /proc/self/task can miss one that another ends meanwhile.
 fn thread_count() -> Option<usize> {
-    threads_in(&std::fs::read("/proc/self/status").ok()?)
+    threads_in(&read_told("/proc/self/status")?)
+}
+
+/// What a file of /proc tells, whole; `None` where it cannot be read or the heap has no room for
+/// it. A secret and a clearing of the stack read one on their way, and a caller that asked for an
+/// error where memory is missing gets one: `std::fs::read` ends the process where the heap refuses
+/// it the first bytes.
+fn read_told(path: &str) -> Option<Vec<u8>> {
+    /// More than a status or a short list of mappings takes, so that most are read at once.
+    const ROOM: usize = 4096;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut text = Vec::new();
+    let mut read = 0;
+    loop {
+        if read == text.len() {
+            text.try_reserve(ROOM).ok()?;
+            text.resize(text.capacity(), 0);
+        }
+        match std::io::Read::read(&mut file, &mut text[read..]) {
+            Ok(0) => {
+                text.truncate(read);
+                return Some(text);
+            }
+            Ok(more) => read += more,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
 }
 
 /// [`thread_count`] from the bytes of the process's status.

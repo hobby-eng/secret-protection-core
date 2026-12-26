@@ -196,7 +196,7 @@ fn lookup(here: usize) -> Option<Lookup> {
 
 /// The first thread's stack, from /proc/self/maps and the stack limit, where `here` lies on it.
 fn first(here: usize) -> Option<Lookup> {
-    let maps = std::fs::read("/proc/self/maps").ok()?;
+    let maps = super::read_told("/proc/self/maps")?;
     stack_in(&maps, here, stack_limit()?, crate::os::unix::page_size())
 }
 
