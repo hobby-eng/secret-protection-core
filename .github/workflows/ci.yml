@@ -334,8 +334,10 @@ jobs:
             rm "$RUNNER_TEMP/open.dmg"
           done
       # A network share as a Mac meets it: macOS's own client on a Samba server on this machine,
-      # which offers no full flush, neither as it comes nor set up for Macs. On Apple silicon alone,
-      # as Homebrew builds its packages for that.
+      # which offers no full flush, neither as it comes nor set up for Macs, where macOS numbers a
+      # file by its name. On Apple silicon alone, as Homebrew builds its packages for that. Samba
+      # makes a folder under another name and renames it over an empty one without any rights,
+      # which macOS refuses its owner: `vfs mkdir use tmp name` turns that off.
       - name: Save on the shares of a Samba server (macOS)
         if: matrix.os == 'macos-latest'
         timeout-minutes: 12
@@ -363,6 +365,7 @@ jobs:
           pid directory = $base/state
           private dir = $base/state
           ncalrpc dir = $base/state/ncalrpc
+          vfs mkdir use tmp name = no
           [plain]
           path = $base/plain
           read only = no
