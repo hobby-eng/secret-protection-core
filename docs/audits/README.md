@@ -87,7 +87,7 @@ Reports keep the paths of the day they were written: an `AUD-NNN-<date>.md` repo
 | [KIMI-AUD-079](0.5.0.md#aud-079) | [0.5.0](0.5.0.md) | 2026-12-24 | `22375f4` | FAIL | One verified after the fix |
 | [AUD-080](0.5.0.md#aud-080) | [0.5.0](0.5.0.md) | 2026-12-24 | `6ac66b6` | FAIL | All 9 verified after the fixes |
 | [AUD-081](0.5.0.md#aud-081) | [0.5.0](0.5.0.md) | 2026-12-24 | `6ac66b6` with the repairs after AUD-080 | FAIL | All 15 verified after the fixes |
-| [AUD-082](0.5.0.md#aud-082) | [0.5.0](0.5.0.md) | 2026-12-25 | `8203e2f` | FAIL | 20 verified after the fixes; 2 fixed, waiting for a try on an SMB share from a Mac and on sshfs |
+| [AUD-082](0.5.0.md#aud-082) | [0.5.0](0.5.0.md) | 2026-12-25 | `8203e2f` | FAIL | All 23 verified after the fixes, 3 on network folders in CI |
 | [AUD-083](0.5.0.md#aud-083) | [0.5.0](0.5.0.md) | 2026-12-25 | `a34da96` | FAIL | All 7 verified after the fixes |
 | [AUD-084](0.5.0.md#aud-084) | [0.5.0](0.5.0.md) | 2026-12-25 | `8ef52aa` | NOT RECORDED | No findings filed: it corrected the texts itself |
 | [KIMI-AUD-085](0.5.0.md#aud-085) | [0.5.0](0.5.0.md) | 2026-12-25 | `8ef52aa` | STOPPED | 4 verified after the fixes, including 2 on Windows in AUD-087; 1 not reproduced |

@@ -76942,7 +76942,7 @@
           "kind": "finding",
           "title": "On macOS no file can be saved on an SMB share whose server offers no full flush",
           "severity": "medium",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": true,
           "evidence": "src/files.rs:551 (`filled`) and src/files/reserved.rs:128 (`ReservedFile::write`).",
           "reproduction": "By reading; no Mac was at hand. Go made the same call and had the same defect, reported on a Samba share; it falls back to `fsync` where the call answers ENOTSUP (golang.org/issue/64215, src/internal/poll/fd_fsync_darwin.go). Samba's source sets `SMB2_CRTCTX_AAPL_FULL_SYNC` only with `fruit:time machine` (source3/modules/vfs_fruit.c). The drives on macOS 13.0: github.com/bitcoin/bitcoin/issues/26455. FAT32 and exFAT on macOS pass in the hosted runs.",
@@ -77070,7 +77070,7 @@
           "kind": "finding",
           "title": "On a mount where each name of a file has a number of its own, as with sshfs, every file saved whole is reported as replaced by something else",
           "severity": "medium",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": true,
           "evidence": "src/os/files/place.rs:583-599 and 701-706 (`give_file`, `checked`), src/files.rs:438-456. Unix.",
           "reproduction": "Run on the FUSE server of this audit's harness. As it is, it shows the numbers of the files: a plain save, one with `allow_open_volume`, one with `reserve_name` and `try_folder` answer `Ok`. With a number of its own for each name all four answer `Replaced`, while the three files lie at their names, whole. sshfs by its manual (github.com/libfuse/sshfs, sshfs.rst, on hard links) and libfuse by the text at `use_ino` (include/fuse.h); a real sshfs was not at hand.",
@@ -77079,6 +77079,22 @@
           "impact": "Every file saved on such a mount is reported as a failure and as somebody else's doing, and a program that asks `try_folder` first turns the folder down. A person saves again under other names and leaves copies. Nothing is lost or exposed.",
           "recommendedFix": "Where the look after a hard link finds another number, link the file to a second name in the private folder, which no one else can change, and compare those two. Where they differ as well, numbers tell nothing on this mount: answer `Ok`, as the link itself refused a taken name, and say in the guide that a swap at that moment is not seen there.",
           "requiredVerification": "The probe answers `Ok` each time, and so does a real sshfs; the tests in which another program swaps the name still answer `Replaced`; tests/open_volume.rs passes on that server too."
+        },
+        {
+          "id": "AUD-082-FUN010",
+          "category": "FUN",
+          "kind": "finding",
+          "title": "On an SMB share set up for Macs every save with `reserve_name` from a Mac is reported as replaced by something else",
+          "severity": "medium",
+          "status": "verified",
+          "releaseBlocking": true,
+          "evidence": "src/os/files/place.rs:583-634 and 701-706 (`give_file`, `give_folder`, `checked`). macOS.",
+          "reproduction": "Run on the hosted macOS 26 with Samba from Homebrew: on a plain share the four tests of tests/network_folder.rs pass, on the one with `fruit` two of the four fail with `Replaced`.",
+          "expected": "docs/API.md: `Replaced` says that the name leads to something else, as when someone moved what was published, or that the look failed. Neither is so.",
+          "observed": "Found on 2026-12-26, after the audit, by the first run on a Samba share with `vfs objects = fruit`. Such a server gives no file numbers. macOS makes one of the folder and the name, so a rename changes the number of a file, also as an open handle shows it. The save compares the number at the name with the one it recorded before the rename, and answers `Replaced`.",
+          "impact": "Every file and folder saved there with `reserve_name` is reported as a failure and as somebody else's doing, though it lies at its name, whole and flushed. Without that option a save is refused there, as the share has neither hard links nor a rename that refuses a taken name. `try_folder` turns the folder down. Nothing is lost or exposed. The 0.5.0 released on 2026-12-26 has it.",
+          "recommendedFix": "Compare the number at the name with the one that the save's own handle shows after the rename. Say in the guide's technical part what goes unseen where numbers follow the names.",
+          "requiredVerification": "The four tests pass on both shares of a hosted Mac; the tests in which another program swaps the name still answer `Replaced`."
         },
         {
           "id": "AUD-082-BLD001",
@@ -77271,6 +77287,13 @@
           "evidence": "`written_out` in src/os/files/removal.rs asks for a full flush first and takes a plain one where the volume says that it knows no full one. Saves, reserved files and the trial of a folder use it. Any other error still fails the save. `a_volume_without_a_full_flush_is_saved_on`, with the three answers that such a volume gives, with a drive that refuses the plain flush too, and with a full flush refused for another reason. It fails on the code before. No SMB share was tried on a Mac."
         },
         {
+          "id": "AUD-082-FUN001",
+          "status": "verified",
+          "fixCommit": "9b24d62c5d8afd3f7916742a600cada54e43e497",
+          "verificationCommit": "fdf40b3adf2d94eee2de9855b6d737257e7d809c",
+          "evidence": "Verified by [run 51958691795](https://github.com/hobby-eng/secret-protection-core/actions/runs/51958691795) on `fdf40b3`: the four tests of tests/network_folder.rs passed on two shares of a Samba server mounted on macOS 26, one of them with the settings for Macs. The full flush answers ENOTSUP on both, and `reserve_name` saves files and folders there."
+        },
+        {
           "id": "AUD-082-FUN002",
           "status": "fixed",
           "fixCommit": "11c1934c486566d7f40947662cc8a2b5ab6733c9",
@@ -77325,6 +77348,20 @@
           "fixCommit": "9b24d62c5d8afd3f7916742a600cada54e43e497",
           "verificationCommit": null,
           "evidence": "Where the number of the file at the name differs from the staged one, a second name of the staged file tells whether the mount numbers each name apart (`names_are_numbered` in src/os/files/place.rs). If it does, the hard link, which refuses a taken name, is proof enough. `a_file_is_saved_where_each_of_its_names_has_a_number_of_its_own` over four options, and with another file put at the name where numbers do tell; `a_second_name_that_stays_is_not_passed_over`. Both fail on the code before. The audit's `link_numbers` on its FUSE server answers `Ok` four times. No sshfs was tried."
+        },
+        {
+          "id": "AUD-082-FUN009",
+          "status": "verified",
+          "fixCommit": "9b24d62c5d8afd3f7916742a600cada54e43e497",
+          "verificationCommit": "fdf40b3adf2d94eee2de9855b6d737257e7d809c",
+          "evidence": "Verified by [run 51958691795](https://github.com/hobby-eng/secret-protection-core/actions/runs/51958691795) on `fdf40b3`: the four tests of tests/network_folder.rs passed on a folder mounted with sshfs on Linux."
+        },
+        {
+          "id": "AUD-082-FUN010",
+          "status": "verified",
+          "fixCommit": "c6480b20e95a2df7be1d1f8b53f82e9fffece87f",
+          "verificationCommit": "fdf40b3adf2d94eee2de9855b6d737257e7d809c",
+          "evidence": "After the name is given, it is compared with what the save's handle shows then (`named` in src/os/files/place.rs). A reserved name goes to the save only while the file there is empty. `a_save_is_found_where_a_rename_gives_another_number` over four sets of options, and `a_writer_may_leave_another_handle`; undoing one part of the repair at a time fails them. The four tests of tests/network_folder.rs passed on both shares in [run 51958691795](https://github.com/hobby-eng/secret-protection-core/actions/runs/51958691795) on `fdf40b3`. docs/TECHNICAL.md names what stays unseen there: a file that another program renames over the saved one."
         },
         {
           "id": "AUD-082-BLD001",
@@ -90809,7 +90846,7 @@
     {
       "id": "AUD-082-FUN001",
       "severity": "medium",
-      "status": "fixed",
+      "status": "verified",
       "title": "On macOS no file can be saved on an SMB share whose server offers no full flush",
       "foundIn": {
         "auditId": "AUD-082",
@@ -90818,8 +90855,8 @@
       "fixCommits": [
         "9b24d62c5d8afd3f7916742a600cada54e43e497"
       ],
-      "verificationCommit": null,
-      "evidence": "Found at src/files.rs:551 (`filled`) and src/files/reserved.rs:128 (`ReservedFile::write`). Fixed in `9b24d62`: `written_out` in src/os/files/removal.rs asks for a full flush first and takes a plain one where the volume says that it knows no full one. Saves, reserved files and the trial of a folder use it. Any other error still fails the save. Shown by: `a_volume_without_a_full_flush_is_saved_on`, with the three answers that such a volume gives, with a drive that refuses the plain flush too, and with a full flush refused for another reason. It fails on the code before. No SMB share was tried on a Mac."
+      "verificationCommit": "fdf40b3adf2d94eee2de9855b6d737257e7d809c",
+      "evidence": "Found at src/files.rs:551 (`filled`) and src/files/reserved.rs:128 (`ReservedFile::write`). Fixed in `9b24d62`: `written_out` in src/os/files/removal.rs asks for a full flush first and takes a plain one where the volume says that it knows no full one. Saves, reserved files and the trial of a folder use it. Any other error still fails the save. Shown by: `a_volume_without_a_full_flush_is_saved_on`, with the three answers that such a volume gives, with a drive that refuses the plain flush too, and with a full flush refused for another reason. It fails on the code before. The four tests of tests/network_folder.rs passed on two shares of a Samba server mounted on macOS 26, one of them with the settings for Macs. The full flush answers ENOTSUP on both, and `reserve_name` saves files and folders there. Seen in [run 51958691795](https://github.com/hobby-eng/secret-protection-core/actions/runs/51958691795) on `fdf40b3`."
     },
     {
       "id": "AUD-082-FUN002",
@@ -90931,7 +90968,7 @@
     {
       "id": "AUD-082-FUN009",
       "severity": "medium",
-      "status": "fixed",
+      "status": "verified",
       "title": "On a mount where each name of a file has a number of its own, as with sshfs, every file saved whole is reported as replaced by something else",
       "foundIn": {
         "auditId": "AUD-082",
@@ -90940,8 +90977,23 @@
       "fixCommits": [
         "9b24d62c5d8afd3f7916742a600cada54e43e497"
       ],
-      "verificationCommit": null,
-      "evidence": "Found at src/os/files/place.rs:583-599 and 701-706 (`give_file`, `checked`), src/files.rs:438-456. Unix. Fixed in `9b24d62`: Where the number of the file at the name differs from the staged one, a second name of the staged file tells whether the mount numbers each name apart (`names_are_numbered` in src/os/files/place.rs). If it does, the hard link, which refuses a taken name, is proof enough. Shown by: `a_file_is_saved_where_each_of_its_names_has_a_number_of_its_own` over four options, and with another file put at the name where numbers do tell; `a_second_name_that_stays_is_not_passed_over`. Both fail on the code before. The audit's `link_numbers` on its FUSE server answers `Ok` four times. No sshfs was tried."
+      "verificationCommit": "fdf40b3adf2d94eee2de9855b6d737257e7d809c",
+      "evidence": "Found at src/os/files/place.rs:583-599 and 701-706 (`give_file`, `checked`), src/files.rs:438-456. Unix. Fixed in `9b24d62`: Where the number of the file at the name differs from the staged one, a second name of the staged file tells whether the mount numbers each name apart (`names_are_numbered` in src/os/files/place.rs). If it does, the hard link, which refuses a taken name, is proof enough. Shown by: `a_file_is_saved_where_each_of_its_names_has_a_number_of_its_own` over four options, and with another file put at the name where numbers do tell; `a_second_name_that_stays_is_not_passed_over`. Both fail on the code before. The audit's `link_numbers` on its FUSE server answers `Ok` four times. The four tests of tests/network_folder.rs passed on a folder mounted with sshfs on Linux. Seen in [run 51958691795](https://github.com/hobby-eng/secret-protection-core/actions/runs/51958691795) on `fdf40b3`."
+    },
+    {
+      "id": "AUD-082-FUN010",
+      "severity": "medium",
+      "status": "verified",
+      "title": "On an SMB share set up for Macs every save with `reserve_name` from a Mac is reported as replaced by something else",
+      "foundIn": {
+        "auditId": "AUD-082",
+        "commit": "8203e2f33df136149e63c91e22b6c5de5903e34e"
+      },
+      "fixCommits": [
+        "c6480b20e95a2df7be1d1f8b53f82e9fffece87f"
+      ],
+      "verificationCommit": "fdf40b3adf2d94eee2de9855b6d737257e7d809c",
+      "evidence": "Found at src/os/files/place.rs:583-634 and 701-706 (`give_file`, `give_folder`, `checked`). macOS. Fixed in `c6480b2`: After the name is given, it is compared with what the save's handle shows then (`named` in src/os/files/place.rs). A reserved name goes to the save only while the file there is empty. Shown by: `a_save_is_found_where_a_rename_gives_another_number` over four sets of options, and `a_writer_may_leave_another_handle`; undoing one part of the repair at a time fails them. The four tests of tests/network_folder.rs passed on both shares in [run 51958691795](https://github.com/hobby-eng/secret-protection-core/actions/runs/51958691795) on `fdf40b3`. docs/TECHNICAL.md names what stays unseen there: a file that another program renames over the saved one."
     },
     {
       "id": "AUD-082-BLD001",
