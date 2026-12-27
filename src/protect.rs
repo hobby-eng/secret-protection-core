@@ -460,6 +460,9 @@ impl fmt::Debug for WorkArea {
 /// The fields are a copy made at entry, for reading. [`Isolation::has`], [`Isolation::require`],
 /// [`Isolation::require_process_wide`] and worker admission read the recorded outcomes instead, so
 /// changing a field changes none of their answers.
+///
+/// `Isolation::default()` is the report of no call: it holds nothing, and tells of every
+/// protection what a system that offers none would.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Isolation {
@@ -1285,6 +1288,23 @@ mod tests {
             .require(&[Protection::NoCoreDumps, Protection::SpeculationLimited])
             .unwrap_err();
         assert_eq!(missing.missing, [Protection::SpeculationLimited]);
+    }
+
+    /// A report that no call made tells of no folder it saw: the words for a folder on a volume
+    /// without access lists, which Windows alone has, hold where none was given too.
+    #[test]
+    fn a_report_of_no_call_tells_of_no_folder_seen() {
+        let folders = (Isolation::default().measures().into_iter())
+            .find(|measure| measure.protection == Protection::FolderWrites)
+            .unwrap();
+        assert_eq!(folders.outcome, Outcome::Unsupported);
+        let said = if cfg!(windows) {
+            "no folder was given, or one lies on a volume that keeps no access lists, such as FAT32 \
+             or exFAT"
+        } else {
+            "not offered on this system"
+        };
+        assert_eq!(folders.evidence, said);
     }
 
     #[test]

@@ -2027,7 +2027,8 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
             "the process is not low, or a folder was replaced, written to or left unlabelled"
         }
         (P::FolderWrites, O::Unsupported) => {
-            "a folder lies on a volume that keeps no access lists, such as FAT32 or exFAT"
+            "no folder was given, or one lies on a volume that keeps no access lists, such as FAT32 \
+             or exFAT"
         }
         (P::FolderWrites, O::Unknown) => "the integrity of a thread's token could not be read",
         (P::MemoryLimited, O::Refused) => {

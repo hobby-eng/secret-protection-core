@@ -215,6 +215,7 @@ fn run_filter_role(role: &str) -> bool {
         "forked" => linux::forked_role(),
         "unlayered" => linux::unlayered_role(),
         "unlisted" => linux::unlisted_role(),
+        "no-namespaces" => linux::no_namespaces_role(),
         "old-marks" => linux::old_marks_role(),
         "all-threads" => linux::threads_role(true),
         "one-thread-only" => linux::threads_role(false),
@@ -315,6 +316,10 @@ fn linux_role_checks() {
         || linux::role_ends_well("unlisted"),
     );
     run(
+        "a refusal of the three namespaces in one call leaves no empty network, and is named",
+        || linux::role_ends_well("no-namespaces"),
+    );
+    run(
         "a filter with the marks of the 0.1 line does not keep this version's out",
         || linux::role_ends_well("old-marks"),
     );
@@ -324,6 +329,31 @@ fn linux_role_checks() {
             linux::role_ends_well("speculating");
             linux::role_ends_well("unspeculated");
         },
+    );
+}
+
+/// The checks of the filter on the calling thread, beside others and with more of its own.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_endian = "little"
+))]
+fn filter_checks() {
+    run(
+        "a filter installed by someone else does not keep this crate's out",
+        a_foreign_filter_does_not_keep_this_crates_out,
+    );
+    run(
+        "a filter the system refuses is reported missing and tried again",
+        a_refused_filter_is_reported_missing,
+    );
+    run(
+        "options refuse file locks and sendmsg, with one more filter at most",
+        linux::options_add_one_filter_at_most,
+    );
+    run(
+        "two threads that isolate themselves get one filter each",
+        linux::sibling_threads_get_one_filter_each,
     );
 }
 
@@ -555,36 +585,11 @@ fn checks() {
         any(target_arch = "x86_64", target_arch = "aarch64"),
         target_endian = "little"
     ))]
+    filter_checks();
+    #[cfg(target_os = "linux")]
     run(
-        "a filter installed by someone else does not keep this crate's out",
-        a_foreign_filter_does_not_keep_this_crates_out,
-    );
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_endian = "little"
-    ))]
-    run(
-        "a filter the system refuses is reported missing and tried again",
-        a_refused_filter_is_reported_missing,
-    );
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_endian = "little"
-    ))]
-    run(
-        "options refuse file locks and sendmsg, with one more filter at most",
-        linux::options_add_one_filter_at_most,
-    );
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_endian = "little"
-    ))]
-    run(
-        "two threads that isolate themselves get one filter each",
-        linux::sibling_threads_get_one_filter_each,
+        "no count of seccomp filters is told from a right one, and a wrong one refused",
+        a_count_of_filters_that_is_not_told_is_no_right_one,
     );
     #[cfg(target_os = "linux")]
     run(
@@ -881,8 +886,8 @@ fn child(role: &str) -> Child {
 /// The `isolated` role: enters the isolation, on Unix while it has one thread, checks the report,
 /// says so and waits until its standard input closes, so that the test can look at it from
 /// outside. On Windows, where the isolation holds for every thread, it starts a thread before the
-/// call and one after, which wait with it, and after the call fills a work area while others work
-/// out sums.
+/// call and one after, which wait with it, and after the call fills a work area, has other threads
+/// work out sums and reads the area back.
 fn isolated() {
     #[cfg(windows)]
     waiting_thread();
@@ -931,7 +936,7 @@ fn isolated() {
         for _ in 0..20 {
             assert_eq!(Isolation::enter(), isolation);
         }
-        assert_eq!(seccomp_filters(), before);
+        holds_more_filters(before, 0);
     }
     #[cfg(windows)]
     {
@@ -987,11 +992,68 @@ fn other_terminals_are_out_of_reach(name: &std::ffi::CStr) {
 /// 5.9 and later; `None` before). `/proc/self` would show the first thread of the process.
 #[cfg(target_os = "linux")]
 fn seccomp_filters() -> Option<u32> {
-    let status = crate::support::proc_text("/proc/thread-self/status").unwrap();
+    filters_in(&crate::support::proc_text("/proc/thread-self/status").unwrap())
+}
+
+/// [`seccomp_filters`] from the text of a thread's status.
+#[cfg(target_os = "linux")]
+fn filters_in(status: &str) -> Option<u32> {
     status
         .lines()
         .find_map(|line| line.strip_prefix("Seccomp_filters:"))
         .map(|count| count.trim().parse().unwrap())
+}
+
+/// Asserts that the calling thread holds `more` seccomp filters than [`seccomp_filters`] counted
+/// `before`, or says that it was not checked, where the kernel counts none.
+#[cfg(target_os = "linux")]
+#[track_caller]
+fn holds_more_filters(before: Option<u32>, more: u32) {
+    if !counts_more(before, seccomp_filters(), more).unwrap() {
+        filters_not_counted();
+    }
+}
+
+/// Says that a check of the number of seccomp filters was not made.
+#[cfg(target_os = "linux")]
+fn filters_not_counted() {
+    support::not_checked("how many seccomp filters a thread holds: this kernel counts none");
+}
+
+/// Whether the count of filters went from `before` up to `now` by `more`; `false` where neither
+/// look told one, and what was told where that is something else.
+#[cfg(target_os = "linux")]
+fn counts_more(before: Option<u32>, now: Option<u32>, more: u32) -> Result<bool, String> {
+    match (before, now) {
+        (None, None) => Ok(false),
+        (Some(before), Some(now)) if before + more == now => Ok(true),
+        _ => Err(format!("{before:?} filters, {more} more wanted: {now:?}")),
+    }
+}
+
+/// A kernel that counts no filters leaves the check of their number out by name; a count that is
+/// told must be right, and told at both looks.
+#[cfg(target_os = "linux")]
+fn a_count_of_filters_that_is_not_told_is_no_right_one() {
+    let told = "Name:\tpublic\nSeccomp:\t2\nSeccomp_filters:\t3\nThreads:\t1\n";
+    assert_eq!(filters_in(told), Some(3));
+    assert_eq!(
+        filters_in("Name:\tpublic\nSeccomp:\t2\nThreads:\t1\n"),
+        None
+    );
+    assert_eq!(counts_more(Some(3), Some(3), 0), Ok(true));
+    assert_eq!(counts_more(Some(3), Some(5), 2), Ok(true));
+    assert_eq!(counts_more(None, None, 1), Ok(false));
+    for (before, now, more) in [
+        (Some(3), Some(3), 1),
+        (Some(3), Some(4), 0),
+        (Some(3), Some(2), 0),
+        (Some(3), None, 0),
+        (None, Some(3), 0),
+    ] {
+        let wrong = counts_more(before, now, more);
+        assert!(wrong.is_err(), "{before:?} {now:?} {more}");
+    }
 }
 
 /// A process that starts under a filter of someone else's, as every Android app and many
@@ -1002,12 +1064,7 @@ fn seccomp_filters() -> Option<u32> {
     target_endian = "little"
 ))]
 fn a_foreign_filter_does_not_keep_this_crates_out() {
-    let output = child("foreign").wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    role_ends_well("foreign");
 }
 
 /// The `foreign` role: installs a filter that allows every call, then enters the isolation twice.
@@ -1018,15 +1075,15 @@ fn a_foreign_filter_does_not_keep_this_crates_out() {
 ))]
 fn under_a_foreign_filter() {
     linux::install_a_foreign_filter();
-    let before = seccomp_filters().map(|count| count + 1);
+    let before = seccomp_filters();
     let isolation = Isolation::enter();
     assert!(
         isolation.no_new_sockets && isolation.no_file_changes,
         "{isolation:?}"
     );
-    assert_eq!(seccomp_filters(), before);
+    holds_more_filters(before, 1);
     assert_eq!(Isolation::enter(), isolation);
-    assert_eq!(seccomp_filters(), before);
+    holds_more_filters(before, 1);
 }
 
 /// When the system refuses the filter, the report says so, and a further call tries again
@@ -1037,12 +1094,7 @@ fn under_a_foreign_filter() {
     target_endian = "little"
 ))]
 fn a_refused_filter_is_reported_missing() {
-    let output = child("refused").wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    role_ends_well("refused");
 }
 
 /// The `refused` role: a filter of someone else's refuses to install another one, as a stricter
@@ -1065,7 +1117,7 @@ fn refused_filter_role() {
             !isolation.no_new_sockets && !isolation.no_file_changes && !isolation.no_new_programs,
             "{isolation:?}"
         );
-        assert_eq!(seccomp_filters(), before);
+        holds_more_filters(before, 0);
     }
 }
 

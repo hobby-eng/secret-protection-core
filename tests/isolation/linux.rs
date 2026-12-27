@@ -197,7 +197,7 @@ pub(super) fn an_isolated_thread_is_refused_what_the_filter_names() {
             std::thread::scope(|inner| {
                 inner.spawn(|| {
                     assert_eq!(Isolation::enter(), isolation);
-                    assert_eq!(super::seccomp_filters(), filters);
+                    super::holds_more_filters(filters, 0);
                 });
             });
             // The filter's own targets: the calls exist under these numbers there.
@@ -312,24 +312,21 @@ pub(super) fn options_add_one_filter_at_most() {
                 !plain.file_locks_refused && !plain.sendmsg_refused,
                 "{plain:?}"
             );
-            let one_more = before.map(|count| count + 1);
-            assert_eq!(super::seccomp_filters(), one_more);
+            super::holds_more_filters(before, 1);
             let options = Options::new().refuse_file_locks().refuse_sendmsg();
             let required = [Protection::FileLocksRefused, Protection::SendmsgRefused];
             let strict = Isolation::enter_requiring(options, &required).unwrap();
-            let two_more = before.map(|count| count + 2);
-            assert_eq!(super::seccomp_filters(), two_more);
+            super::holds_more_filters(before, 2);
             assert_eq!(Isolation::enter_with(options), strict);
             assert_eq!(Isolation::enter(), strict);
-            assert_eq!(super::seccomp_filters(), two_more);
+            super::holds_more_filters(before, 2);
             // Signals only to the process itself, with one more filter.
             let options = options.signals_to_self_only();
-            let three_more = before.map(|count| count + 3);
             let own = Isolation::enter_with(options);
             assert!(own.signals_to_self_only, "{own:?}");
             // The Landlock scope is a claim of its own, by what the layer brought.
             assert_eq!(own.signals_within_layer, landlock_abi() >= 6, "{own:?}");
-            assert_eq!(super::seccomp_filters(), three_more);
+            super::holds_more_filters(before, 3);
             // SAFETY: kill with signal 0 only checks; getppid and getpid take nothing. A
             // signal through a descriptor of a process is refused whatever the descriptor.
             unsafe {
@@ -451,11 +448,11 @@ pub(super) fn sibling_threads_get_one_filter_each() {
                 for _ in 0..3 {
                     assert!(Isolation::enter().no_file_changes);
                 }
-                assert_eq!(super::seccomp_filters(), before.map(|count| count + 1));
+                super::holds_more_filters(before, 1);
             });
         }
     });
-    assert_eq!(super::seccomp_filters(), before);
+    super::holds_more_filters(before, 0);
 }
 
 /// Installs a filter that refuses to install another filter through prctl, with EPERM, and
@@ -988,14 +985,7 @@ pub(super) fn expect_whole_process(isolation: Isolation) {
         // No ID map is written in the new user namespace.
         // SAFETY: getuid and getgid only read.
         assert_eq!(unsafe { (libc::getuid(), libc::getgid()) }, (65534, 65534));
-        let devices = crate::support::proc_text("/proc/self/net/dev").unwrap();
-        let interfaces: Vec<&str> = devices
-            .lines()
-            .skip(2)
-            .filter_map(|line| line.split(':').next())
-            .map(str::trim)
-            .collect();
-        assert_eq!(interfaces, ["lo"]);
+        assert_eq!(interfaces().unwrap(), ["lo"]);
         // System V objects and POSIX queues of its own.
         let parent = std::env::var_os(super::PARENT_IPC).unwrap();
         assert_ne!(
@@ -1003,13 +993,63 @@ pub(super) fn expect_whole_process(isolation: Isolation) {
             parent
         );
     } else {
+        crate::support::not_checked(&format!("the empty network: {}", no_empty_network()));
+    }
+}
+
+/// Gives the process a user namespace of its own, and its children a PID namespace. A role ends
+/// here, with the system's reason, where the two in one call are refused.
+pub(crate) fn enter_pid_namespace() {
+    // SAFETY: unshare takes flags only.
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWPID) } != 0 {
+        let refused = io::Error::last_os_error();
+        crate::support::skip_role(&format!(
+            "a user and a PID namespace in one call were refused: {refused}"
+        ));
+    }
+}
+
+/// The network interfaces the process sees, by their names: two heading lines, then "name: ...".
+fn interfaces() -> io::Result<Vec<String>> {
+    let devices = crate::support::proc_text("/proc/self/net/dev")?;
+    let names = devices
+        .lines()
+        .skip(2)
+        .filter_map(|line| line.split(':').next());
+    Ok(names.map(|name| name.trim().to_owned()).collect())
+}
+
+/// Why this process has no empty network of its own, as the test finds it with the same three
+/// namespaces in one call and the same two tables; a system that gives one after all fails the
+/// check.
+pub(super) fn no_empty_network() -> String {
+    let own = || fs::read_link("/proc/self/ns/ipc").unwrap().into_os_string();
+    let mut made = "the namespaces were made";
+    if Some(own()) == std::env::var_os(super::PARENT_IPC) {
+        let namespaces = libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWIPC;
         // SAFETY: unshare takes flags only.
-        let allowed = unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } == 0;
-        assert!(
-            !allowed,
-            "the system allows the empty network, which enter left out"
-        );
-        crate::support::not_checked("the empty network: this system allows no user namespace");
+        if unsafe { libc::unshare(namespaces) } != 0 {
+            let refused = io::Error::last_os_error();
+            return format!(
+                "a user, a network and an IPC namespace in one call were refused: {refused}"
+            );
+        }
+        made = "the namespaces are given to the test alone";
+    }
+    let routes = crate::support::proc_text("/proc/self/net/route");
+    match (interfaces(), routes) {
+        (Err(unread), _) | (_, Err(unread)) => {
+            format!("{made}, and a table of their network cannot be read: {unread}")
+        }
+        // As where the kernel gives each network its tunnels.
+        (Ok(found), _) if found != ["lo"] => {
+            format!("{made}, and their network has more than the loopback: {found:?}")
+        }
+        // A heading at most.
+        (_, Ok(routes)) if routes.lines().count() > 1 => {
+            format!("{made}, and their network has routes: {routes:?}")
+        }
+        _ => panic!("{made}, and their network is empty: the report left that out"),
     }
 }
 

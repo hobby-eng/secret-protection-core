@@ -354,8 +354,7 @@ pub(crate) fn screen_prepared_role() {
     assert_eq!(threads_before, 1);
     assert!(isolation.whole_process, "{isolation:?}");
     let (screen_restrictions, main_restrictions) = restricted.unwrap();
-    assert_eq!(screen_restrictions.len(), 3, "{screen_restrictions:?}");
-    assert_eq!(screen_restrictions, main_restrictions);
+    held_alike(&screen_restrictions, &main_restrictions);
     assert!(
         screen_restrictions.contains(&"NoNewPrivs:\t1".to_owned()),
         "{screen_restrictions:?}"
@@ -489,6 +488,18 @@ pub(crate) fn restrictions(thread: &str) -> Vec<String> {
         .collect()
 }
 
+/// Asserts that the screen's thread is restricted as the main one, by the [`restrictions`] of each;
+/// where the kernel counts no filters (before Linux 5.9) that part is said not to be checked.
+#[cfg(target_os = "linux")]
+pub(crate) fn held_alike(screen: &[String], main: &[String]) {
+    assert_eq!(screen, main);
+    let counted = (screen.iter()).any(|line| line.starts_with("Seccomp_filters:"));
+    assert_eq!(screen.len(), 2 + usize::from(counted), "{screen:?}");
+    if !counted {
+        crate::filters_not_counted();
+    }
+}
+
 /// The signals the thread `thread` blocks, as the kernel's `SigBlk` gives them.
 #[cfg(target_os = "linux")]
 fn blocked_mask(thread: &str) -> u64 {
@@ -520,12 +531,7 @@ pub(crate) fn screen_namespace_role() {
     let Some((_controller, terminal)) = pseudo_terminal() else {
         crate::support::skip_role_off_ci("no pseudo-terminal");
     };
-    // SAFETY: unshare takes flags only.
-    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWPID) } != 0 {
-        crate::support::skip_role(
-            "this system allows no user namespace: the PID namespace is not checked",
-        );
-    }
+    crate::linux::enter_pid_namespace();
     // SAFETY: the process has one thread, so the child may go on as any process.
     let child = unsafe { libc::fork() };
     assert!(child >= 0, "fork: {}", io::Error::last_os_error());

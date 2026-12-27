@@ -452,12 +452,7 @@ pub(crate) fn own_pids_role() {
     if !crate::support::first_user_namespace() {
         crate::support::not_checked("a PID namespace apart from the user namespace around it");
     }
-    // SAFETY: unshare takes flags only.
-    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWPID) } != 0 {
-        crate::support::skip_role(
-            "this system allows no user namespace: the PID namespace is not checked",
-        );
-    }
+    super::enter_pid_namespace();
     // SAFETY: the process has one thread, so the child may go on as any process.
     let child = unsafe { libc::fork() };
     assert!(child >= 0, "fork: {}", io::Error::last_os_error());
@@ -533,12 +528,12 @@ pub(crate) fn relayered_role() {
     assert_eq!(first.outcome(scope), Outcome::Refused, "{first:?}");
     // SAFETY: as above.
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
-    let one_more = super::super::seccomp_filters().map(|filters| filters + 1);
+    let before = crate::seccomp_filters();
     let second = Isolation::enter();
     assert_eq!(second.outcome(scope), Outcome::Confirmed, "{second:?}");
-    assert_eq!(super::super::seccomp_filters(), one_more);
+    crate::holds_more_filters(before, 1);
     assert_eq!(Isolation::enter(), second);
-    assert_eq!(super::super::seccomp_filters(), one_more);
+    crate::holds_more_filters(before, 1);
 }
 
 /// The `unlayered` role: the kernel knows Landlock, but refuses to apply the layer, as it
@@ -587,6 +582,25 @@ pub(crate) fn unlisted_role() {
     assert_eq!(missing.missing, [Protection::NoMemoryReading]);
 }
 
+/// The `no-namespaces` role: the system refuses the three namespaces in one call, and would give
+/// fewer of them. The report has no empty network, and the reason the test tells is that refusal.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_endian = "little"
+))]
+pub(crate) fn no_namespaces_role() {
+    let all = libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWIPC;
+    install_a_filter_answering(libc::SYS_unshare, Some(all as u32), libc::ENOSPC);
+    let isolation = Isolation::enter();
+    assert!(!isolation.empty_network, "{isolation:?}");
+    let refused = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    let why = super::no_empty_network();
+    assert!(
+        why.ends_with(&format!("in one call were refused: {refused}")),
+        "{why}"
+    );
+}
+
 /// The `old-marks` role: a filter that answers the mark of this crate's 0.1 line, as one put in
 /// through another dependency of the same program does, is not taken for this version's: the
 /// call puts its own filter in, and the option it asked for holds.
@@ -598,29 +612,14 @@ pub(crate) fn old_marks_role() {
     use secret_protection_core::{Options, Outcome, Protection};
     // "SPC1" answered with every bit that line's mark had.
     install_a_filter_answering(libc::SYS_prctl, Some(0x5350_4331), 0xE00 | 0x3F);
-    let before = filters();
+    let before = crate::seccomp_filters();
     let isolation = Isolation::enter_with(Options::new().refuse_file_locks());
-    assert_eq!(filters(), before.map(|count| count + 1), "{isolation:?}");
+    crate::holds_more_filters(before, 1);
     assert_eq!(
         isolation.outcome(Protection::FileLocksRefused),
         Outcome::Confirmed,
         "{isolation:?}"
     );
-}
-
-/// How many seccomp filters the calling thread holds.
-#[cfg(all(
-    any(target_arch = "x86_64", target_arch = "aarch64"),
-    target_endian = "little"
-))]
-fn filters() -> Option<u32> {
-    crate::support::proc_text("/proc/thread-self/status")
-        .ok()?
-        .lines()
-        .find_map(|line| line.strip_prefix("Seccomp_filters:"))?
-        .trim()
-        .parse()
-        .ok()
 }
 
 /// The speculation roles. In `speculating` the kernel refuses to turn speculation off; in

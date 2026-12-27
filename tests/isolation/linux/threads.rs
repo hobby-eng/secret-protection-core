@@ -157,12 +157,12 @@ pub(crate) fn repeated_role() {
         let _ = parked.recv();
     });
     let first = Isolation::enter_with(Options::new().all_threads());
-    let filters = seccomp_filters();
+    let filters = crate::seccomp_filters();
     for _ in 0..20 {
         let again = Isolation::enter_with(Options::new().all_threads());
         assert_eq!(again.whole_process, first.whole_process, "{again:?}");
     }
-    assert_eq!(seccomp_filters(), filters);
+    crate::holds_more_filters(filters, 0);
     drop(_park);
     sibling.join().unwrap();
     say_where_no_thread_is_reached("the whole process kept by a repeated call");
@@ -207,17 +207,6 @@ pub(crate) fn asked_again_role(
     }
     drop(park);
     sibling.join().unwrap();
-}
-
-/// How many seccomp filters the calling thread holds.
-fn seccomp_filters() -> Option<u32> {
-    crate::support::proc_text("/proc/thread-self/status")
-        .ok()?
-        .lines()
-        .find_map(|line| line.strip_prefix("Seccomp_filters:"))?
-        .trim()
-        .parse()
-        .ok()
 }
 
 /// The `forked-threads` role: a child of `fork` inherits its parent's filter, whose signal rule
