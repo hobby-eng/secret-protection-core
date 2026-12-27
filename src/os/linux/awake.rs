@@ -13,7 +13,8 @@ const SYSTEMD_INHIBIT: &str = "/usr/bin/systemd-inhibit";
 /// input, which says so, and ends at the input's end, and the lock with it. The first that exists;
 /// whole paths, as `PATH` could name another program.
 const CAT: [&str; 2] = ["/usr/bin/cat", "/bin/cat"];
-/// How long a hold waits for logind's answer.
+/// How long a hold waits for logind's answer. One that is there when the wait is over counts, also
+/// where the program was held up and looks later than this: the lock is held then.
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 
 /// The lock, held while `input` stays open.
@@ -102,8 +103,9 @@ fn poll_time(left: Duration) -> libc::c_int {
     libc::c_int::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(libc::c_int::MAX)
 }
 
-/// Whether `cat` sent its byte back `within` the time given, which it does once logind holds the
-/// lock; `systemd-inhibit` refused ends without starting it.
+/// Whether `cat` sent its byte back, which it does once logind holds the lock; `systemd-inhibit`
+/// refused ends without starting it. `TimedOut` where neither has come once `within` is over, at
+/// the last look, which takes what came by then.
 fn answered(mut output: ChildStdout, within: Duration) -> io::Result<bool> {
     let mut entry = libc::pollfd {
         fd: output.as_raw_fd(),
@@ -137,8 +139,8 @@ fn answered(mut output: ChildStdout, within: Duration) -> io::Result<bool> {
 mod tests {
     use super::*;
 
-    /// Whether logind lists an inhibitor of sleep with `reason`; an error where `list` could not
-    /// be run or did not end well, which says nothing about the hold.
+    /// Whether logind lists an inhibitor that blocks sleep, for `reason` and no other; an error
+    /// where `list` could not be run or did not end well, which says nothing about the hold.
     fn listed(list: &mut Command, reason: &str) -> io::Result<bool> {
         let listing = list.output()?;
         if !listing.status.success() {
@@ -147,7 +149,18 @@ mod tests {
         }
         Ok(String::from_utf8_lossy(&listing.stdout)
             .lines()
-            .any(|line| line.contains(reason) && line.trim_end().ends_with(" block")))
+            .any(|line| blocks_sleep(line, reason)))
+    }
+
+    /// Whether `line` of the list, which ends with what is held back, why and how, is that of a
+    /// lock that blocks sleep, alone or beside something else, for `reason`.
+    fn blocks_sleep(line: &str, reason: &str) -> bool {
+        line.trim_end()
+            .strip_suffix("block")
+            .and_then(|line| line.trim_end().strip_suffix(reason))
+            .filter(|line| line.ends_with(' '))
+            .and_then(|line| line.split_ascii_whitespace().next_back())
+            .is_some_and(|held| held.split(':').any(|what| what == "sleep"))
     }
 
     fn inhibitors() -> Command {
@@ -173,8 +186,8 @@ mod tests {
         assert_eq!(poll_time(Duration::MAX), libc::c_int::MAX);
     }
 
-    /// A byte is the answer, also one that comes late but in time; an end without one is a
-    /// refusal, and silence takes the whole time.
+    /// A byte is the answer, also one that comes late but in time, or that is there at the last
+    /// look, after the time; an end without one is a refusal, and silence takes the whole time.
     #[test]
     fn an_answer_counts_until_the_time_is_up() {
         let said = |script: &str, within| {
@@ -200,10 +213,38 @@ mod tests {
         let (answer, took) = said("read _", short);
         assert_eq!(answer, Err(io::ErrorKind::TimedOut));
         assert!(took >= short, "{took:?}");
+        // The time is over before the first look, as for a program held up that long.
+        assert_eq!(
+            said("read _", Duration::ZERO).0,
+            Err(io::ErrorKind::TimedOut)
+        );
+        for (answer, held) in [("echo", true), ("", false)] {
+            let script = format!("{answer}\nexec >/dev/null; kill -STOP $$");
+            assert_eq!(answered_late(&script).unwrap(), held, "{answer}");
+        }
+    }
+
+    /// What a hold without any time left finds once `script` has said what it says and stopped.
+    fn answered_late(script: &str) -> io::Result<bool> {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut status = 0;
+        let id = libc::pid_t::try_from(child.id()).unwrap();
+        // SAFETY: waitpid writes the status, which lives for the call; WUNTRACED leaves the child,
+        // stopped, for the wait below.
+        let waited = unsafe { libc::waitpid(id, &raw mut status, libc::WUNTRACED) };
+        assert_eq!(waited, id);
+        assert!(libc::WIFSTOPPED(status), "{status}");
+        let answer = answered(child.stdout.take().unwrap(), Duration::ZERO);
+        child.kill()?;
+        child.wait()?;
+        answer
     }
 
     /// Only a listing that ended well says that a hold is there or gone, and only of one that
-    /// blocks: a hold that delays a sleep keeps none off.
+    /// blocks sleep: one that delays it keeps none off, nor does one of the shutdown alone.
     #[test]
     fn a_failed_listing_is_no_answer() {
         let shell = |script: &str| {
@@ -216,6 +257,16 @@ mod tests {
         assert!(!listed(&mut shell(held), "other").unwrap());
         let delay = "echo 'program 0 root 1 program sleep block-why delay'";
         assert!(!listed(&mut shell(delay), "block-why").unwrap());
+        for (what, blocks) in [
+            ("sleep", true),
+            ("shutdown:sleep", true),
+            ("shutdown", false),
+            ("handle-suspend-key", false),
+            ("sleep an", false),
+        ] {
+            let line = format!("echo 'program 0 root 1 program {what} why block'");
+            assert_eq!(listed(&mut shell(&line), "why").unwrap(), blocks, "{what}");
+        }
         assert!(!listed(&mut shell("true"), "why").unwrap());
         assert!(listed(&mut shell("exit 1"), "why").is_err());
         assert!(listed(&mut shell(&format!("{held}; exit 1")), "why").is_err());

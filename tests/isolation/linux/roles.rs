@@ -175,19 +175,35 @@ pub(crate) fn awake_role() {
     assert_eq!(unsafe { libc::setpgid(0, 0) }, 0);
     StopHandling::new().install().unwrap();
     let reason = format!("secret-protection-core test group ({})", std::process::id());
-    // Only a listing that ended well says so, and only of a hold that blocks.
+    // A line of the list ends with what is held back, why and how.
+    let blocks_sleep = |line: &str| {
+        line.trim_end()
+            .strip_suffix("block")
+            .and_then(|line| line.trim_end().strip_suffix(reason.as_str()))
+            .filter(|line| line.ends_with(' '))
+            .and_then(|line| line.split_ascii_whitespace().next_back())
+            .is_some_and(|held| held.split(':').any(|what| what == "sleep"))
+    };
+    // Only a listing that ended well says so, and only of a hold that blocks sleep.
     let holds = |listing: &std::process::Output| {
         listing.status.success()
             && String::from_utf8_lossy(&listing.stdout)
                 .lines()
-                .any(|line| line.contains(&reason) && line.trim_end().ends_with(" block"))
+                .any(blocks_sleep)
     };
-    for (mode, code, said) in [("block", 0, true), ("block", 1, false), ("delay", 0, false)] {
-        let script = format!("echo 'program 0 root 1 program sleep {reason} {mode}'; exit {code}");
+    for (what, mode, code, said) in [
+        ("sleep", "block", 0, true),
+        ("shutdown:sleep", "block", 0, true),
+        ("shutdown", "block", 0, false),
+        ("sleep", "delay", 0, false),
+        ("sleep other", "block", 0, false),
+        ("sleep", "block", 1, false),
+    ] {
+        let script = format!("echo 'program 0 root 1 program {what} {reason} {mode}'; exit {code}");
         let listing = std::process::Command::new("/bin/sh")
             .args(["-c", &script])
             .output();
-        assert_eq!(holds(&listing.unwrap()), said, "{mode} {code}");
+        assert_eq!(holds(&listing.unwrap()), said, "{what} {mode} {code}");
     }
     let listed = || {
         let listing = std::process::Command::new("/usr/bin/systemd-inhibit")
