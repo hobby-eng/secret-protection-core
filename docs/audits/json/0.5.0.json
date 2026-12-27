@@ -89522,7 +89522,7 @@
           "kind": "finding",
           "title": "A default Windows isolation report invents a folder observation",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/protect.rs:464,704–724 and src/protect/options.rs:352 and src/os/windows.rs:2029–2031",
           "reproduction": "Follow Isolation::default().measures() for FolderWrites on Windows. The derived default has no isolation attempt.",
@@ -89539,7 +89539,7 @@
           "kind": "finding",
           "title": "A stopped reservation can report both that nothing was saved and that a copy remains",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/files/reserved.rs:101–137 and src/files.rs:114–120",
           "reproduction": "Follow the stop after written_by in ReservedFile::fill, then a failed emptying that leaves refused set. Format the resulting LeftCopy. The messages.rs caller constructs the public error to check its text without inducing a failed cleanup.",
@@ -89559,7 +89559,7 @@
           "kind": "finding",
           "title": "The data-limit test can lose VmData under a valid UTF-8 executable name",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/secret_memory.rs:1431–1436,1484 and src/memory.rs:198–203",
           "reproduction": "Run controls.py on Linux. The memory-data child has an ASCII name first and then a name whose last character crosses byte 15.",
@@ -89579,7 +89579,7 @@
           "kind": "finding",
           "title": "The positive data-limit check accepts more room than the limit leaves",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/secret_memory.rs:1425–1428,1440–1449,1480–1485",
           "reproduction": "Feed room_under_the_data_limit a successful child result with 900000000 bytes free before, 100000000 after and 200000000 of VmData. See controls.py.",
@@ -89599,7 +89599,7 @@
           "kind": "finding",
           "title": "The cgroup measurement treats every zero as a broken measurement",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/secret_memory.rs:1492–1499,1604–1619 and src/swap.rs:650–667",
           "reproduction": "Pass a successful Some(0) result to figure_up_to for the 256 MiB group. Compare the missing-usage and exhausted-group branches of room.",
@@ -89620,7 +89620,7 @@
           "kind": "finding",
           "title": "The Windows page-file check can split a path before a digit",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/swap.rs:1622–1639",
           "reproduction": "Use controls.py to compare pagefile.sys with the displayed ExistingPageFiles entry for C:\\0pagefile.sys.",
@@ -89640,7 +89640,7 @@
           "kind": "finding",
           "title": "The deadline test need not observe the worker taking the request",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/worker/cancel.rs:110–117,138–145,185–206 and docs/audits/0.5.0.md:457",
           "reproduction": "Trace a call that times out before the observer sees the worker marker. The 300 ms deadline starts with the call.",
@@ -89660,7 +89660,7 @@
           "kind": "finding",
           "title": "A simulated lost rename reply can report an unrelated OS error",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/files/place.rs:629–637 and src/files/options.rs:466–497",
           "reproduction": "Follow the test-only link_unanswered branch after renameat returns success.",
@@ -89680,7 +89680,7 @@
           "kind": "finding",
           "title": "A failed network folder probe can be logged as proof of access rights",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/network_folder.rs:57–65 and src/files/options.rs:152–163",
           "reproduction": "Trace ways when try_folder returns a transient I/O error other than PermissionDenied. Compare the same match on a denied save.",
@@ -89700,7 +89700,7 @@
           "kind": "finding",
           "title": "Linux isolation tests can count a missing filter counter as a successful comparison",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/isolation/main.rs:930–934,986–995 and tests/isolation/linux.rs:309–332 and tests/isolation/linux/threads.rs:160–165,213–220",
           "reproduction": "Trace the optional value through repeated entry and the expected increment when status lacks Seccomp_filters.",
@@ -89717,7 +89717,7 @@
           "kind": "finding",
           "title": "The empty-network test assigns a specific cause to a combined failure",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/isolation/linux.rs:1005–1012 and src/os/linux.rs:1120–1152",
           "reproduction": "Compare what the test asks the kernel for with the three namespaces and the readings used by entry.",
@@ -89737,7 +89737,7 @@
           "kind": "finding",
           "title": "Two Windows summaries omit the locked strict constructor case",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "docs/TECHNICAL.md:55,209 and docs/audits/TARGETS.md:37 and src/protect/closed.rs:119–131,351–363",
           "reproduction": "Compare both summaries of ClosedSecret::with_capacity with the strict path requiring Locked and the constructor table in docs/API.md:120,132.",
@@ -89757,7 +89757,7 @@
           "kind": "finding",
           "title": "The guide makes the glibc stack fallback sound unconditional",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "docs/API.md:829 and src/os/linux/stack.rs:227–257,430",
           "reproduction": "Follow the main thread through lookup with an already recorded stack, then with a successful first lookup.",
@@ -89774,7 +89774,7 @@
           "kind": "finding",
           "title": "The target notes claim a tighter stack-growth bound than the test establishes",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "docs/audits/TARGETS.md:75 and docs/API.md:829 and tests/isolation/leaving.rs:207–234",
           "reproduction": "Compare the deep-clearing paragraph with the documented allowance for 4 KiB steps and the assertions on cleared bytes.",
@@ -89791,7 +89791,7 @@
           "kind": "finding",
           "title": "The isolation role description claims concurrent filling and arithmetic",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/isolation/main.rs:883–885,1152–1159",
           "reproduction": "Compare the comment on isolated with threads_and_a_work_area_still_work.",
@@ -89811,7 +89811,7 @@
           "kind": "finding",
           "title": "The key wait description promises an arrival cutoff the final poll cannot measure",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "docs/API.md:959 and src/input/hidden.rs:90–99 and src/os/windows/console.rs:727–749 and src/os/unix/terminal.rs:408–423",
           "reproduction": "Follow a positive wait that has expired before the next Windows poll. Compare readiness with a timestamp on a key.",
@@ -89980,114 +89980,114 @@
         },
         {
           "id": "AUD-090-API001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "b83cc5010b6d57d5aa75a1e3ab633846fe8ca56c",
-          "verificationCommit": null,
-          "evidence": "The Windows line for folders without a protection now fits both cases: no folder was given, or one lies on a volume that keeps no access lists. The comment of `Isolation` says what `Isolation::default()` tells. `a_report_of_no_call_tells_of_no_folder_seen` compares the whole line. It passes on Linux and under Wine."
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
+          "evidence": "The Windows line for folders without a protection now fits both cases: no folder was given, or one lies on a volume that keeps no access lists. The comment of `Isolation` says what `Isolation::default()` tells. `a_report_of_no_call_tells_of_no_folder_seen` compares the whole line. It passes on every system of the native runs."
         },
         {
           "id": "AUD-090-API002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "da25bfb22a7375496194d07d902fd159bfac72a0",
-          "verificationCommit": null,
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
           "evidence": "A save that a stop signal ended says only that. What may be left, and where, is said by the words around it, which now name the save as the one that made it. `no_failed_save_says_both_that_something_stays_and_that_nothing_does` tries a stop inside both answers that name a leftover. It failed with the old text. `messages.sh` of this audit, which failed, now passes."
         },
         {
           "id": "AUD-090-BLD001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "26f5ad7b0a5b5d73a73be5ab3b9e1c687be9ae03",
-          "verificationCommit": null,
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
           "evidence": "The role reads its status as bytes, so a program name that the kernel cut inside a character no longer hides the figure. An unread figure fails the role. The test runs the role twice, the second time under such a name, and that role first checks that a strict reader gets nothing. Both tell how much data the process has."
         },
         {
           "id": "AUD-090-BLD002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "26f5ad7b0a5b5d73a73be5ab3b9e1c687be9ae03",
-          "verificationCommit": null,
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
           "evidence": "The figure must not exceed what the limit in force leaves, but for 1 MiB that may be taken between the two looks. The role tells the limit that is really in force, which a lower hard limit makes smaller. `a_failed_measure_is_not_taken_for_a_missing_scope` refuses the impossible figures of this audit and tries 23 sets in all, at the edge of the allowance too."
         },
         {
           "id": "AUD-090-BLD003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "26f5ad7b0a5b5d73a73be5ab3b9e1c687be9ae03",
-          "verificationCommit": null,
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
           "evidence": "The role for a group reads the limit and the use of the tightest group by itself. A zero is accepted only where that use is unknown, the limit is spent or nothing was free, and the check then says what it could not show. A system without groups of cgroup v2 that count memory is named as not checked. The same table of figures, a group of 256 MiB, and one inside a group of 300 MiB with 100 MiB in use, where the role's own reading and the library's agreed to the byte."
         },
         {
           "id": "AUD-090-BLD004",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "72ccb1429c262ae698d507a6c93be765580fc9dd",
-          "verificationCommit": null,
-          "evidence": "The tests ask `reg query` to put a vertical bar between the entries, which no path holds, and compare whole entries. The `\\0` it puts there by itself looks like a folder's end before a name that begins with a zero. `a_page_file_name_cut_short_is_not_shown_whole` has a file named `0page.sys` and takes neither part of it. `a_name_that_begins_with_a_zero_is_shown_whole_by_the_tool` asks the real tool about a key of its own and removes it. That one needs Windows: Wine's `reg` does not know the option."
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
+          "evidence": "The tests ask `reg query` to put a vertical bar between the entries, which no path holds, and compare whole entries. The `\\0` it puts there by itself looks like a folder's end before a name that begins with a zero. `a_page_file_name_cut_short_is_not_shown_whole` has a file named `0page.sys` and takes neither part of it. `a_name_that_begins_with_a_zero_is_shown_whole_by_the_tool` asks the real tool about a key of its own and removes it. That one runs on Windows only: Wine's `reg` does not know the option."
         },
         {
           "id": "AUD-090-BLD005",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "72ccb1429c262ae698d507a6c93be765580fc9dd",
-          "verificationCommit": null,
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
           "evidence": "The check tells whether, and how long after the start of the call, the worker was seen at its work. A cancel must come after that. Where a deadline passed earlier, the check says that this order was not shown. The clock of these checks now counts the full time, except pauses of the whole test. A call answered at once counts as never seen at work. The checks passed on two cores beside 40 busy loops, with the order shown there too."
         },
         {
           "id": "AUD-090-BLD006",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "da25bfb22a7375496194d07d902fd159bfac72a0",
-          "verificationCommit": null,
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
           "evidence": "The error of the rename is read at once, and the lost answer that a test simulates is an I/O error of its own. `a_name_that_no_look_can_tell_may_hold_what_was_saved` first leaves another error behind and compares the code. With the old code the cause was `Success`."
         },
         {
           "id": "AUD-090-BLD007",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "da25bfb22a7375496194d07d902fd159bfac72a0",
-          "verificationCommit": null,
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
           "evidence": "The first try in a network folder now has three known answers: a plain save works, the folder keeps no access rights in the library's own words, or it needs `reserve_name`. Any other error fails the check. The log says what was tried and what came back. `a_failed_try_is_not_taken_for_what_a_folder_keeps` tries the three, four errors of the system and a taken name."
         },
         {
           "id": "AUD-090-BLD008",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "b83cc5010b6d57d5aa75a1e3ab633846fe8ca56c",
-          "verificationCommit": null,
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
           "evidence": "One function counts the filters and compares the counts. Where the kernel tells none, the check says so by name. The parents of two roles now read what a role could not check. `a_count_of_filters_that_is_not_told_is_no_right_one` tries a count that is right, wrong, missing and missing at one of two looks. The comparison of the screen's thread with the main one names a missing count too."
         },
         {
           "id": "AUD-090-BLD009",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "b83cc5010b6d57d5aa75a1e3ab633846fe8ca56c",
-          "verificationCommit": null,
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
           "evidence": "Where the report has no empty network, the test asks for the same three namespaces in one call and names the system's own answer. Where they were made, it names the table that could not be read, or fails. Two roles that need a user and a PID namespace name the refusal in the same way. The new role `no-namespaces` has the three refused together with an error of its own, and finds that error in the reason. One namespace forbidden at a time gave the same result."
         },
         {
           "id": "AUD-090-DOC001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "4caa22940ced7430aa092f5f935e8501b43f9be6",
-          "verificationCommit": null,
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
           "evidence": "Both summaries name strict work that requires the lock, where `with_capacity` keeps the pages locked and open. Read against `ClosedSecret` and its Windows test."
         },
         {
           "id": "AUD-090-DOC002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "4caa22940ced7430aa092f5f935e8501b43f9be6",
-          "verificationCommit": null,
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
           "evidence": "The guide says which threads call `pthread_getattr_np`: one that the program started, at its first clearing, and the main one on Linux only where nothing else tells its stack. Read against every way out of `lookup` in src/os/linux/stack.rs."
         },
         {
           "id": "AUD-090-DOC003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "4caa22940ced7430aa092f5f935e8501b43f9be6",
-          "verificationCommit": null,
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
           "evidence": "The notes and the role's comment say what the role checks: the bytes cleared, under 1 MiB at first and all but 2 MiB of the limit after deep work. For the growth of the stack they link the guide. Read against the role `deep-clearing`. The links of the changed documents were checked."
         },
         {
           "id": "AUD-090-DOC004",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "b83cc5010b6d57d5aa75a1e3ab633846fe8ca56c",
-          "verificationCommit": null,
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
           "evidence": "The comment gives the order: the role fills a work area, has other threads work out sums and then reads the area back. Read against the role."
         },
         {
           "id": "AUD-090-DOC005",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "4caa22940ced7430aa092f5f935e8501b43f9be6",
-          "verificationCommit": null,
+          "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
           "evidence": "The guide and the comment say that `wait` limits the waiting and does not date the key: one that came after the time was over, while the thread was held up, may count too. Read against the waits on Unix and on Windows."
         }
       ],
@@ -97148,7 +97148,7 @@
     {
       "id": "AUD-090-API001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "A default Windows isolation report invents a folder observation",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97158,13 +97158,13 @@
       "fixCommits": [
         "b83cc5010b6d57d5aa75a1e3ab633846fe8ca56c"
       ],
-      "verificationCommit": null,
-      "evidence": "The Windows line for folders without a protection now fits both cases: no folder was given, or one lies on a volume that keeps no access lists. The comment of `Isolation` says what `Isolation::default()` tells. `a_report_of_no_call_tells_of_no_folder_seen` compares the whole line. It passes on Linux and under Wine."
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
+      "evidence": "The Windows line for folders without a protection now fits both cases: no folder was given, or one lies on a volume that keeps no access lists. The comment of `Isolation` says what `Isolation::default()` tells. `a_report_of_no_call_tells_of_no_folder_seen` compares the whole line. It passes on every system of the native runs."
     },
     {
       "id": "AUD-090-API002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "A stopped reservation can report both that nothing was saved and that a copy remains",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97174,13 +97174,13 @@
       "fixCommits": [
         "da25bfb22a7375496194d07d902fd159bfac72a0"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
       "evidence": "A save that a stop signal ended says only that. What may be left, and where, is said by the words around it, which now name the save as the one that made it. `no_failed_save_says_both_that_something_stays_and_that_nothing_does` tries a stop inside both answers that name a leftover. It failed with the old text. `messages.sh` of this audit, which failed, now passes."
     },
     {
       "id": "AUD-090-BLD001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The data-limit test can lose VmData under a valid UTF-8 executable name",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97190,13 +97190,13 @@
       "fixCommits": [
         "26f5ad7b0a5b5d73a73be5ab3b9e1c687be9ae03"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
       "evidence": "The role reads its status as bytes, so a program name that the kernel cut inside a character no longer hides the figure. An unread figure fails the role. The test runs the role twice, the second time under such a name, and that role first checks that a strict reader gets nothing. Both tell how much data the process has."
     },
     {
       "id": "AUD-090-BLD002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The positive data-limit check accepts more room than the limit leaves",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97206,13 +97206,13 @@
       "fixCommits": [
         "26f5ad7b0a5b5d73a73be5ab3b9e1c687be9ae03"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
       "evidence": "The figure must not exceed what the limit in force leaves, but for 1 MiB that may be taken between the two looks. The role tells the limit that is really in force, which a lower hard limit makes smaller. `a_failed_measure_is_not_taken_for_a_missing_scope` refuses the impossible figures of this audit and tries 23 sets in all, at the edge of the allowance too."
     },
     {
       "id": "AUD-090-BLD003",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The cgroup measurement treats every zero as a broken measurement",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97222,13 +97222,13 @@
       "fixCommits": [
         "26f5ad7b0a5b5d73a73be5ab3b9e1c687be9ae03"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
       "evidence": "The role for a group reads the limit and the use of the tightest group by itself. A zero is accepted only where that use is unknown, the limit is spent or nothing was free, and the check then says what it could not show. A system without groups of cgroup v2 that count memory is named as not checked. The same table of figures, a group of 256 MiB, and one inside a group of 300 MiB with 100 MiB in use, where the role's own reading and the library's agreed to the byte."
     },
     {
       "id": "AUD-090-BLD004",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The Windows page-file check can split a path before a digit",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97238,13 +97238,13 @@
       "fixCommits": [
         "72ccb1429c262ae698d507a6c93be765580fc9dd"
       ],
-      "verificationCommit": null,
-      "evidence": "The tests ask `reg query` to put a vertical bar between the entries, which no path holds, and compare whole entries. The `\\0` it puts there by itself looks like a folder's end before a name that begins with a zero. `a_page_file_name_cut_short_is_not_shown_whole` has a file named `0page.sys` and takes neither part of it. `a_name_that_begins_with_a_zero_is_shown_whole_by_the_tool` asks the real tool about a key of its own and removes it. That one needs Windows: Wine's `reg` does not know the option."
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
+      "evidence": "The tests ask `reg query` to put a vertical bar between the entries, which no path holds, and compare whole entries. The `\\0` it puts there by itself looks like a folder's end before a name that begins with a zero. `a_page_file_name_cut_short_is_not_shown_whole` has a file named `0page.sys` and takes neither part of it. `a_name_that_begins_with_a_zero_is_shown_whole_by_the_tool` asks the real tool about a key of its own and removes it. That one runs on Windows only: Wine's `reg` does not know the option."
     },
     {
       "id": "AUD-090-BLD005",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The deadline test need not observe the worker taking the request",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97254,13 +97254,13 @@
       "fixCommits": [
         "72ccb1429c262ae698d507a6c93be765580fc9dd"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
       "evidence": "The check tells whether, and how long after the start of the call, the worker was seen at its work. A cancel must come after that. Where a deadline passed earlier, the check says that this order was not shown. The clock of these checks now counts the full time, except pauses of the whole test. A call answered at once counts as never seen at work. The checks passed on two cores beside 40 busy loops, with the order shown there too."
     },
     {
       "id": "AUD-090-BLD006",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "A simulated lost rename reply can report an unrelated OS error",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97270,13 +97270,13 @@
       "fixCommits": [
         "da25bfb22a7375496194d07d902fd159bfac72a0"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
       "evidence": "The error of the rename is read at once, and the lost answer that a test simulates is an I/O error of its own. `a_name_that_no_look_can_tell_may_hold_what_was_saved` first leaves another error behind and compares the code. With the old code the cause was `Success`."
     },
     {
       "id": "AUD-090-BLD007",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "A failed network folder probe can be logged as proof of access rights",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97286,13 +97286,13 @@
       "fixCommits": [
         "da25bfb22a7375496194d07d902fd159bfac72a0"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
       "evidence": "The first try in a network folder now has three known answers: a plain save works, the folder keeps no access rights in the library's own words, or it needs `reserve_name`. Any other error fails the check. The log says what was tried and what came back. `a_failed_try_is_not_taken_for_what_a_folder_keeps` tries the three, four errors of the system and a taken name."
     },
     {
       "id": "AUD-090-BLD008",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Linux isolation tests can count a missing filter counter as a successful comparison",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97302,13 +97302,13 @@
       "fixCommits": [
         "b83cc5010b6d57d5aa75a1e3ab633846fe8ca56c"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
       "evidence": "One function counts the filters and compares the counts. Where the kernel tells none, the check says so by name. The parents of two roles now read what a role could not check. `a_count_of_filters_that_is_not_told_is_no_right_one` tries a count that is right, wrong, missing and missing at one of two looks. The comparison of the screen's thread with the main one names a missing count too."
     },
     {
       "id": "AUD-090-BLD009",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The empty-network test assigns a specific cause to a combined failure",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97318,13 +97318,13 @@
       "fixCommits": [
         "b83cc5010b6d57d5aa75a1e3ab633846fe8ca56c"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
       "evidence": "Where the report has no empty network, the test asks for the same three namespaces in one call and names the system's own answer. Where they were made, it names the table that could not be read, or fails. Two roles that need a user and a PID namespace name the refusal in the same way. The new role `no-namespaces` has the three refused together with an error of its own, and finds that error in the reason. One namespace forbidden at a time gave the same result."
     },
     {
       "id": "AUD-090-DOC001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Two Windows summaries omit the locked strict constructor case",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97334,13 +97334,13 @@
       "fixCommits": [
         "4caa22940ced7430aa092f5f935e8501b43f9be6"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
       "evidence": "Both summaries name strict work that requires the lock, where `with_capacity` keeps the pages locked and open. Read against `ClosedSecret` and its Windows test."
     },
     {
       "id": "AUD-090-DOC002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The guide makes the glibc stack fallback sound unconditional",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97350,13 +97350,13 @@
       "fixCommits": [
         "4caa22940ced7430aa092f5f935e8501b43f9be6"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
       "evidence": "The guide says which threads call `pthread_getattr_np`: one that the program started, at its first clearing, and the main one on Linux only where nothing else tells its stack. Read against every way out of `lookup` in src/os/linux/stack.rs."
     },
     {
       "id": "AUD-090-DOC003",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The target notes claim a tighter stack-growth bound than the test establishes",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97366,13 +97366,13 @@
       "fixCommits": [
         "4caa22940ced7430aa092f5f935e8501b43f9be6"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
       "evidence": "The notes and the role's comment say what the role checks: the bytes cleared, under 1 MiB at first and all but 2 MiB of the limit after deep work. For the growth of the stack they link the guide. Read against the role `deep-clearing`. The links of the changed documents were checked."
     },
     {
       "id": "AUD-090-DOC004",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The isolation role description claims concurrent filling and arithmetic",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97382,13 +97382,13 @@
       "fixCommits": [
         "b83cc5010b6d57d5aa75a1e3ab633846fe8ca56c"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
       "evidence": "The comment gives the order: the role fills a work area, has other threads work out sums and then reads the area back. Read against the role."
     },
     {
       "id": "AUD-090-DOC005",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The key wait description promises an arrival cutoff the final poll cannot measure",
       "foundIn": {
         "auditId": "AUD-090",
@@ -97398,7 +97398,7 @@
       "fixCommits": [
         "4caa22940ced7430aa092f5f935e8501b43f9be6"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "8aa1c0bfee8de4b1b2e84cb3f464c36140a30dd9",
       "evidence": "The guide and the comment say that `wait` limits the waiting and does not date the key: one that came after the time was over, while the thread was held up, may count too. Read against the waits on Unix and on Windows."
     }
   ],
