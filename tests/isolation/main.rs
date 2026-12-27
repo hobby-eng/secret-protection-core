@@ -547,7 +547,7 @@ fn checks() {
         );
     }
     run(
-        "a process of one thread is isolated as a whole",
+        "a process is isolated, and as a whole where its system can tell",
         a_process_of_one_thread_is_isolated_as_a_whole,
     );
     #[cfg(all(
@@ -881,7 +881,8 @@ fn child(role: &str) -> Child {
 /// The `isolated` role: enters the isolation, on Unix while it has one thread, checks the report,
 /// says so and waits until its standard input closes, so that the test can look at it from
 /// outside. On Windows, where the isolation holds for every thread, it starts a thread before the
-/// call and one after, which wait with it, and runs Argon2id after the call.
+/// call and one after, which wait with it, and after the call fills a work area while others work
+/// out sums.
 fn isolated() {
     #[cfg(windows)]
     waiting_thread();

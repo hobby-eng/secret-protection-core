@@ -9,9 +9,10 @@ use crate::os::{Access, Region};
 /// [`ClosedSecret::is_closed`] after each use if closing is required. WebAssembly has no
 /// per-buffer page permissions. On Windows a lock and a closure exclude each other, as Windows
 /// unlocks a page it makes inaccessible: [`ClosedSecret::locked`] keeps the lock and leaves the
-/// pages open, [`ClosedSecret::with_capacity`] closes them and gives the lock up. On Unix a
-/// continuing child must leave pre-fork byte references unused. If the callback returns or unwinds
-/// in that child, its guard skips the permission change.
+/// pages open, [`ClosedSecret::with_capacity`] closes them and gives the lock up, but in strict
+/// work ([`crate::strict`]) that requires the lock, where it keeps the lock and the pages open. On
+/// Unix a continuing child must leave pre-fork byte references unused. If the callback returns or
+/// unwinds in that child, its guard skips the permission change.
 pub struct ClosedSecret {
     secret: Secret,
     state: State,
@@ -55,7 +56,7 @@ impl State {
 impl ClosedSecret {
     /// Creates an empty [`Secret`] and asks the OS to close its pages. Check [`Self::is_closed`]
     /// if the application requires closure. On Windows the first closing takes the lock away
-    /// ([`Self::is_locked`]).
+    /// ([`Self::is_locked`]); in strict work that requires the lock the pages stay locked and open.
     pub fn with_capacity(bytes: usize) -> Self {
         Self::closing(Secret::with_capacity(bytes), false)
     }
