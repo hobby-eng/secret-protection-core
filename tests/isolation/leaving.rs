@@ -186,9 +186,10 @@ fn with_main_stack(command: &mut Command) {
 
 /// The `deep-clearing` role. On Linux and Android, isolated and left no descriptor to open, so
 /// that a clearing finds the main stack as isolation read it: a clearing deeper than the stack
-/// has reached stops a page below it, which 1 MiB of address space left allows; after work took
-/// the stack 1 MiB short of its limit it reaches that far. Elsewhere it is cut short above the
-/// stack's end. AddressSanitizer's larger frames clear less: that build leaves the role out.
+/// has reached clears less than 1 MiB, also with no more than that of address space left; after
+/// work took the stack 1 MiB short of its limit it reaches that far. Elsewhere it is cut short
+/// above the stack's end. AddressSanitizer's larger frames clear less: that build leaves the role
+/// out.
 pub(crate) fn deep_clearing_role() {
     #[cfg(unix)]
     need_room(CLEARED);
