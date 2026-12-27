@@ -71,6 +71,12 @@ impl Slow {
             let threads = (id, windows::threads_of(id));
             Self { threads }
         }
+        // Where no worker starts these checks are compiled and never run.
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = worker;
+            Self {}
+        }
     }
 
     fn request(&self) -> Vec<u8> {
@@ -78,6 +84,8 @@ impl Slow {
         let place = std::os::unix::ffi::OsStrExt::as_bytes(self.pipe.as_os_str());
         #[cfg(windows)]
         let place = b"threads".as_slice();
+        #[cfg(not(any(unix, windows)))]
+        let place = b"nothing".as_slice();
         [b"slow at ", place].concat()
     }
 
@@ -95,6 +103,8 @@ impl Slow {
         // Windows ends some threads of its own meanwhile, far fewer than the marks.
         #[cfg(windows)]
         return windows::threads_of(self.threads.0) >= self.threads.1 + windows::MARKS / 2;
+        #[cfg(not(any(unix, windows)))]
+        return false;
     }
 
     /// Waits until the worker works on the request, or until the call has `ended` without that.
