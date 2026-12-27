@@ -310,7 +310,11 @@ fn works_without_a_key() -> bool {
             run_on_protected_stack(STACK, StackProperties::default(), work),
             Err(StackError::System(error)) if error.kind() == ErrorKind::OutOfMemory
         );
-    ran.into_inner() || !strict_told
+    // Nor is there a word for a clearing: the calls that ask for one do their work all the same.
+    let cleared = with_cleared_stack_once(|| {
+        with_cleared_stack_once(|| secret_protection_core::clear_stack_bytes(4096))
+    });
+    ran.into_inner() || !strict_told || cleared != 0
 }
 
 /// Work whose protection needs a word of its thread's does not run where the system keeps none.

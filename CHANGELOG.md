@@ -5,7 +5,7 @@
 ### New features
 
 - **One clearing for many calls.** `with_cleared_stack_once` clears the stack once after a call made of others that use it too, and leaves it to strict work inside that.
-- **Asking for strict work.** `strict_active` tells whether strict work runs on this thread, without memory from the heap.
+- **Asking for strict work.** `strict_active` tells whether strict work runs on this thread, without memory from the heap, but for [a library loaded while the program runs](docs/API.md#strict-work) on Linux.
 
 ### Fixed
 

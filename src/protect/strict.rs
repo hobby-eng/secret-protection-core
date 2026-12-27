@@ -169,7 +169,9 @@ pub(crate) fn requires(guarantee: Guarantee) -> bool {
 }
 
 /// Whether strict work runs on this thread, also one that requires nothing: its stack is a
-/// protected one, wiped after the work. Unlike [`strict_required`] it takes nothing from the heap.
+/// protected one, wiped after the work. Unlike [`strict_required`] it takes nothing from the heap,
+/// but in a library that a program for Linux loads while it runs: docs/API.md, "Strict work", says
+/// what glibc does there.
 pub fn strict_active() -> bool {
     Now::get().required & ACTIVE != 0
 }

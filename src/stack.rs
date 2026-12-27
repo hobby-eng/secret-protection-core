@@ -310,9 +310,11 @@ crate::os::thread_word! {
 /// margin a clearing leaves above its end. A library puts it around each of its calls on secrets,
 /// and a program around many small ones. Until the end what the calls left stays on the stack, and
 /// what lies deeper than [`CLEARED_STACK_BYTES`] then stays after it. The other calls that clear
-/// the stack do so inside it too. Its mark takes no heap memory whose lack could end the process,
-/// but in a library that a program for Linux loads while it runs. A thread's first clearing may ask
-/// the heap, and clears nothing where that refuses.
+/// the stack do so inside it too. Where the system cannot keep the mark that tells a call it is
+/// inside another, each call asks for a clearing of its own. The same shortage can stop a thread's
+/// first clearing, which then clears nothing; a thread that has cleared its stack before can go on
+/// doing so. The mark takes no heap memory whose lack could end the process, but in a library that
+/// a program for Linux loads while it runs.
 #[inline(always)]
 pub fn with_cleared_stack_once<T>(work: impl FnOnce() -> T) -> T {
     /// Takes the mark back, also where the work panics.
@@ -328,7 +330,7 @@ pub fn with_cleared_stack_once<T>(work: impl FnOnce() -> T) -> T {
     }
     with_cleared_stack(|| {
         let _inside = Inside;
-        // Where the system cannot keep the mark, each call inside clears the stack itself.
+        // Where the system cannot keep the mark, each call inside asks for its own clearing.
         let _kept = ONCE.set(1);
         work()
     })
