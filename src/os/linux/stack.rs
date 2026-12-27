@@ -467,7 +467,9 @@ mod tests {
             };
             keep(own);
             assert_eq!(get(), Some(own));
-            let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+            // The path of a mapped file need not be UTF-8.
+            let maps = std::fs::read("/proc/self/maps").unwrap();
+            let maps = String::from_utf8_lossy(&maps);
             let line = maps.lines().find(|line| line.ends_with("[stack]"));
             let (range, _) = line.unwrap().split_once(' ').unwrap();
             let (start, _) = range.split_once('-').unwrap();

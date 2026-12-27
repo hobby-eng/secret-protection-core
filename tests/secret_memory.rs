@@ -54,28 +54,8 @@ fn main() {
         return;
     }
     #[cfg(target_os = "linux")]
-    match std::env::var(linux::ROLE).as_deref() {
-        Ok("child") => return linux::secrets_under_every_lock_limit(),
-        Ok("forks") => return linux::secrets_made_during_forks(),
-        Ok("late") => return linux::first_secret_among_threads(),
-        Ok("gated") => return linux::a_secret_under_a_fork_handlers_lock(),
-        Ok("unwritten") => return linux::buffers_let_go_unwritten(),
-        Ok("unwound") => return linux::only_the_readers_own_unwind_counts(),
-        Ok("cache") => return linux::small_secrets_take_kept_pages(),
-        Ok("cache-mixed") => return linux::the_cache_keeps_no_lesser_page(),
-        Ok("kept-ordinary") => return linux::ordinary_pages_are_kept(),
-        Ok("lock-retry") => return linux::a_refused_lock_takes_the_room_kept_pages_held(),
-        Ok("raised") => return linux::the_first_lock_raises_the_soft_limit(),
-        Ok("no-swap") => return linux::restarted_without_swap(),
-        Ok("memory") => return linux::tells_available_memory(),
-        Ok("memory-data") => return linux::tells_available_memory_under_a_data_limit(),
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-        Ok("refused") => return refused::a_refusal_takes_nothing_from_another_thread(),
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-        Ok("past-the-limit") => {
-            return refused::secrets_past_the_limit_leave_other_threads_memory();
-        }
-        _ => {}
+    if std::env::var(linux::ROLE).is_ok_and(|role| linux_role(&role)) {
+        return;
     }
     // WebAssembly has no pages of its own to give a secret: it is a heap buffer there.
     #[cfg(any(target_os = "linux", windows))]
@@ -196,6 +176,37 @@ fn main() {
     #[cfg(not(target_arch = "wasm32"))]
     missing_memory();
     support::finish();
+}
+
+/// Plays the Linux role `role`; `false` where there is none of that name.
+#[cfg(target_os = "linux")]
+fn linux_role(role: &str) -> bool {
+    match role {
+        "child" => linux::secrets_under_every_lock_limit(),
+        "forks" => linux::secrets_made_during_forks(),
+        "late" => linux::first_secret_among_threads(),
+        "gated" => linux::a_secret_under_a_fork_handlers_lock(),
+        "unwritten" => linux::buffers_let_go_unwritten(),
+        "unwound" => linux::only_the_readers_own_unwind_counts(),
+        "cache" => linux::small_secrets_take_kept_pages(),
+        "cache-mixed" => linux::the_cache_keeps_no_lesser_page(),
+        "kept-ordinary" => linux::ordinary_pages_are_kept(),
+        "lock-retry" => linux::a_refused_lock_takes_the_room_kept_pages_held(),
+        "raised" => linux::the_first_lock_raises_the_soft_limit(),
+        "no-swap" => linux::restarted_without_swap(),
+        "memory" => linux::tells_available_memory(),
+        "memory-data" => linux::tells_available_memory_under_a_data_limit(),
+        "memory-data-renamed" => {
+            linux::takes_a_name_cut_inside_a_character();
+            linux::tells_available_memory_under_a_data_limit();
+        }
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        "refused" => refused::a_refusal_takes_nothing_from_another_thread(),
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        "past-the-limit" => refused::secrets_past_the_limit_leave_other_threads_memory(),
+        _ => return false,
+    }
+    true
 }
 
 /// The checks of what a call does where the system or the heap gives no memory.
@@ -1217,7 +1228,7 @@ mod linux {
     /// The scope of the process, as the restart made it, is described without the program and its
     /// arguments: systemd writes the description to the journal.
     fn describes_no_command_line() {
-        let groups = std::fs::read_to_string("/proc/self/cgroup").unwrap();
+        let groups = crate::support::proc_text("/proc/self/cgroup").unwrap();
         let unit = groups.trim_end().rsplit('/').next().unwrap();
         let output = Command::new("/usr/bin/systemctl")
             .args(["--user", "show", "--property=Description", "--value", unit])
@@ -1359,11 +1370,13 @@ exec "$0" "$@""#;
             let said = String::from_utf8_lossy(&output.stderr);
             return Err(format!("{}: {}", output.status, said.trim()));
         }
-        let membership = String::from_utf8_lossy(&output.stdout);
+        Ok(group_in(&String::from_utf8_lossy(&output.stdout)).map(str::to_owned))
+    }
+
+    /// The group that the text of `/proc/self/cgroup` names, as [`unified_group`] tells it.
+    fn group_in(membership: &str) -> Option<&str> {
         let group = membership.trim_end().strip_prefix("0::/");
-        Ok(group
-            .filter(|group| !group.contains('\n'))
-            .map(str::to_owned))
+        group.filter(|group| !group.contains('\n'))
     }
 
     /// What the groups above a scope of the user's say about its memory, read by this test itself.
@@ -1403,60 +1416,109 @@ exec "$0" "$@""#;
         }
     }
 
-    /// Says how much memory `available_memory` finds.
-    pub(super) fn tells_available_memory() {
-        eprintln!("{:?}", secret_protection_core::available_memory());
+    /// The value of the field `name` in `text` of /proc, "Name:   1234 kB", in bytes.
+    fn kib_in(text: &str, name: &str) -> Option<u64> {
+        let line = text.lines().find_map(|line| line.strip_prefix(name))?;
+        let value = line.trim().strip_suffix(" kB")?.parse::<u64>().ok()?;
+        value.checked_mul(1024)
     }
 
-    /// The data limit of [`available_memory_counts_the_data_limit`].
+    /// The limit that leaves the process's groups the least, of its own and those above it, as
+    /// cgroup v2 shows them, and how much is used of it without the file cache that is told, which
+    /// goes before the memory runs out; `None` where no group shows a limit, and for a use that
+    /// cannot be read.
+    fn group_limit() -> Option<(u64, Option<u64>)> {
+        let membership = crate::support::proc_text("/proc/self/cgroup").ok()?;
+        let root = std::path::Path::new("/sys/fs/cgroup");
+        let own = root.join(group_in(&membership)?);
+        let limits = own.ancestors().take_while(|group| group.starts_with(root));
+        let limits = limits.filter_map(|group| {
+            let text = |name| std::fs::read_to_string(group.join(name)).ok();
+            let number = |name| text(name)?.trim().parse::<u64>().ok();
+            let cache = text("memory.stat").and_then(|stat| {
+                let mut lines = stat.lines();
+                lines.find_map(|line| line.strip_prefix("inactive_file ")?.parse::<u64>().ok())
+            });
+            let used = number("memory.current").map(|used| used.saturating_sub(cache.unwrap_or(0)));
+            Some((number("memory.max")?, used))
+        });
+        limits.min_by_key(|&(limit, used)| used.map_or(0, |used| limit.saturating_sub(used)))
+    }
+
+    /// Says how much memory `available_memory` finds in this process's groups, and what the test
+    /// itself reads just after: how much the system has free, the least group's limit and its use.
+    pub(super) fn tells_available_memory() {
+        let under = secret_protection_core::available_memory();
+        let (limit, used) = group_limit().unzip();
+        let free = crate::support::proc_text("/proc/meminfo").unwrap();
+        let free = kib_in(&free, "MemAvailable:");
+        eprintln!("{free:?} {under:?} {limit:?} {:?}", used.flatten());
+    }
+
+    /// The data limit of [`available_memory_counts_the_data_limit`], where the hard one is no
+    /// lower.
     const DATA_LIMIT: u64 = 128 << 20;
 
+    /// Gives the process a name that the kernel cut inside a character, as it cuts the name of a
+    /// program at 15 bytes: a reader of its /proc/self/status as UTF-8 text gets nothing.
+    pub(super) fn takes_a_name_cut_inside_a_character() {
+        // SAFETY: PR_SET_NAME reads the NUL-terminated name, of 16 bytes at most.
+        let named = unsafe { libc::prctl(libc::PR_SET_NAME, c"public words, \xC3".as_ptr()) };
+        assert_eq!(named, 0);
+        assert!(std::fs::read_to_string("/proc/self/status").is_err());
+    }
+
     /// Says how much memory `available_memory` finds without a data limit of the test's own, how
-    /// much under a soft `RLIMIT_DATA` of [`DATA_LIMIT`], and how much data the process has then.
+    /// much under a soft `RLIMIT_DATA` of [`DATA_LIMIT`], the limit then in force, and how much
+    /// data the process has just after.
     pub(super) fn tells_available_memory_under_a_data_limit() {
         let without = secret_protection_core::available_memory();
         let mut limit = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
         };
+        let most = libc::rlim_t::try_from(DATA_LIMIT).unwrap();
         // SAFETY: getrlimit writes and setrlimit reads the struct, which lives for the calls.
         unsafe {
             assert_eq!(libc::getrlimit(libc::RLIMIT_DATA, &mut limit), 0);
-            limit.rlim_cur = libc::rlim_t::try_from(DATA_LIMIT)
-                .unwrap()
-                .min(limit.rlim_max);
+            limit.rlim_cur = most.min(limit.rlim_max);
             assert_eq!(libc::setrlimit(libc::RLIMIT_DATA, &limit), 0);
+            assert_eq!(libc::getrlimit(libc::RLIMIT_DATA, &mut limit), 0);
         }
+        assert!(limit.rlim_cur <= most);
         let under = secret_protection_core::available_memory();
-        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-        let data = status
-            .lines()
-            .find_map(|line| line.strip_prefix("VmData:")?.trim().strip_suffix(" kB"))
-            .and_then(|data| data.parse::<u64>().ok())
-            .map(|data| data << 10);
-        eprintln!("{without:?} {under:?} {data:?}");
+        let status = crate::support::proc_text("/proc/self/status").unwrap();
+        let data = kib_in(&status, "VmData:");
+        eprintln!("{without:?} {under:?} {:?} {data:?}", Some(limit.rlim_cur));
     }
 
     /// Under a data limit the figure is no more than that, less what the process holds already,
     /// and more than nothing where the system tells that the limit leaves room and none of the
-    /// others is spent.
+    /// others is spent; whatever name the program has.
     pub(super) fn available_memory_counts_the_data_limit() {
-        let output = Command::new(std::env::current_exe().unwrap())
-            .env(ROLE, "memory-data")
-            .output()
-            .unwrap();
-        if !room_under_the_data_limit(&output).unwrap() {
-            crate::support::not_checked("the room a data limit leaves: none that can be told here");
+        for role in ["memory-data", "memory-data-renamed"] {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .env(ROLE, role)
+                .output()
+                .unwrap();
+            if !room_under_a_limit(&output, DATA_LIMIT, LITTLE).unwrap() {
+                crate::support::not_checked(
+                    "the room a data limit leaves: none that can be told here",
+                );
+            }
         }
     }
 
-    /// Whether the `memory-data` role found room under its limit, as it must where one can be told:
-    /// `false` where the figure is zero, as its use is not told or it is spent, or nothing was free
-    /// before. What the role wrote where it failed or told another figure.
-    fn room_under_the_data_limit(output: &Output) -> Result<bool, String> {
-        /// Less than this left of the limit is spent by the next allocation, before or after a
-        /// look.
-        const LITTLE: u64 = 1 << 20;
+    /// Less than this left of a limit is spent by the next allocation, before or after a look.
+    const LITTLE: u64 = 1 << 20;
+
+    /// Whether a measuring role found room under the limit it tells, as it must where one can be
+    /// told: `false` where the figure is zero, as the use of the limit is not told or it is spent,
+    /// or nothing was free otherwise. More than that limit leaves is none, but for what may be
+    /// taken `between` the library's look and the role's own, nor is more than `most`, the limit
+    /// the role was started under: another that leaves less may be the one it tells. What the role
+    /// wrote where it failed or told another figure.
+    fn room_under_a_limit(output: &Output, most: u64, between: u64) -> Result<bool, String> {
         let said = String::from_utf8_lossy(&output.stderr);
         let figures = || {
             let mut words = said.trim().split(' ').map(|word| match word {
@@ -1468,35 +1530,26 @@ exec "$0" "$@""#;
                         .ok()?,
                 )),
             });
-            let figures = [words.next()??, words.next()??, words.next()??];
+            let figures = [
+                words.next()??,
+                words.next()??,
+                words.next()??,
+                words.next()??,
+            ];
             words.next().is_none().then_some(figures)
         };
-        let told =
-            output
-                .status
-                .success()
-                .then(figures)
-                .flatten()
-                .and_then(|[without, under, data]| {
-                    let left = data.map_or(0, |data| DATA_LIMIT.saturating_sub(data));
-                    match under? {
-                        0 => (left < LITTLE || without == Some(0)).then_some(false),
-                        room => (data.is_some() && room < DATA_LIMIT).then_some(true),
-                    }
-                });
+        let told = output.status.success().then(figures).flatten();
+        let told = told.and_then(|[free, under, limit, used]| {
+            let limit = limit?;
+            let left = used.map(|used| limit.saturating_sub(used));
+            match under.filter(|&under| under <= most)? {
+                0 => (left.is_none_or(|left| left < LITTLE) || free == Some(0)).then_some(false),
+                room => left
+                    .is_some_and(|left| room <= left + between)
+                    .then_some(true),
+            }
+        });
         told.ok_or_else(|| format!("{}: {said}", output.status))
-    }
-
-    /// The figure a measuring role told, more than nothing and no more than `most`; what it wrote
-    /// where it failed or told no such figure.
-    fn figure_up_to(most: u64, output: &Output) -> Result<u64, String> {
-        let said = String::from_utf8_lossy(&output.stderr);
-        said.trim()
-            .strip_prefix("Some(")
-            .and_then(|rest| rest.strip_suffix(')'))
-            .and_then(|figure| figure.parse().ok())
-            .filter(|figure| output.status.success() && (1..=most).contains(figure))
-            .ok_or_else(|| format!("{}: {said}", output.status))
     }
 
     /// Why this system makes no scope of the user's, from how a try at one ended with a program
@@ -1533,50 +1586,60 @@ exec "$0" "$@""#;
         assert!(denied.ends_with("Failed to connect to bus"), "{denied}");
         let missing = no_scope(Err(std::io::ErrorKind::NotFound.into())).unwrap();
         assert!(missing.contains("systemd-run"), "{missing}");
-        assert_eq!(figure_up_to(100, &ended(0, "Some(1)\n")), Ok(1));
-        assert_eq!(figure_up_to(100, &ended(0, "Some(100)\n")), Ok(100));
+        // What is free, the figure, the limit and its use, in MiB; `x` for one not told.
+        let role = |figures: &str| {
+            let told = figures
+                .split(' ')
+                .map(|figure| match figure.parse::<u64>() {
+                    Ok(figure) => format!("Some({})", figure << 20),
+                    Err(_) => "None".to_owned(),
+                });
+            ended(0, &(told.collect::<Vec<_>>().join(" ") + "\n"))
+        };
+        for (figures, told) in [
+            ("900 100 128 28", Some(true)),
+            ("x 100 128 28", Some(true)),
+            // Less than the limit leaves, as other limits do, and a hard limit below the test's.
+            ("40 40 128 28", Some(true)),
+            ("900 36 64 28", Some(true)),
+            // A larger limit that leaves less, as of a group above the test's.
+            ("900 95 300 205", Some(true)),
+            ("900 129 300 105", None),
+            // What the role took before it looked itself, and no more.
+            ("900 101 128 28", Some(true)),
+            ("900 102 128 28", None),
+            // The use is not told, the limit is spent, or nothing was free before.
+            ("900 0 128 x", Some(false)),
+            ("900 0 128 200", Some(false)),
+            ("900 0 128 128", Some(false)),
+            ("0 0 128 28", Some(false)),
+            // Room that is there and not told, or told and not there.
+            ("900 0 128 28", None),
+            ("900 0 128 127", None),
+            ("900 128 128 28", None),
+            ("900 100 128 200", None),
+            ("900 100 64 28", None),
+            ("900 100 128 x", None),
+            ("900 x 128 28", None),
+            // No limit in force.
+            ("900 100 x x", None),
+            ("900 0 x x", None),
+            // Another number of figures.
+            ("900 100 128", None),
+            ("900 100 128 28 9", None),
+        ] {
+            let found = room_under_a_limit(&role(figures), 128 << 20, 1 << 20);
+            assert_eq!(found.clone().ok(), told, "{figures}: {found:?}");
+        }
         for (code, said) in [
-            (101, "Some(50)\n"),
+            (101, "Some(9) Some(9) Some(9) Some(0)\n"),
             (1, "Failed to start the role\n"),
-            (0, "Some(101)\n"),
-            (0, "Some(0)\n"),
+            (0, "Some(9) Some(x) Some(9) Some(0)\n"),
             (0, "None\n"),
-            (0, "Some(x)\n"),
             (0, ""),
         ] {
-            let told = figure_up_to(100, &ended(code, said));
+            let told = room_under_a_limit(&ended(code, said), 100, 0);
             assert!(told.is_err(), "{code} {said:?}: {told:?}");
-        }
-        for (code, said, told) in [
-            (
-                0,
-                "Some(900000000) Some(100000000) Some(30000000)\n",
-                Some(true),
-            ),
-            (0, "None Some(100000000) Some(30000000)\n", Some(true)),
-            // The use is not told, the limit is spent, or nearly, or nothing was free before.
-            (0, "Some(900000000) Some(0) None\n", Some(false)),
-            (0, "Some(900000000) Some(0) Some(200000000)\n", Some(false)),
-            (0, "Some(900000000) Some(0) Some(134000000)\n", Some(false)),
-            (0, "Some(0) Some(0) Some(30000000)\n", Some(false)),
-            // Room that is there and not told, or told and not there.
-            (0, "Some(900000000) Some(0) Some(30000000)\n", None),
-            (0, "Some(900000000) Some(134217728) Some(30000000)\n", None),
-            (0, "Some(900000000) Some(100000000) None\n", None),
-            (0, "Some(900000000) None Some(30000000)\n", None),
-            // A role that failed, or said something else.
-            (
-                101,
-                "Some(900000000) Some(100000000) Some(30000000)\n",
-                None,
-            ),
-            (0, "Some(900000000) Some(100000000)\n", None),
-            (0, "Some(900000000) Some(x) Some(30000000)\n", None),
-            (0, "Some(9) Some(9) Some(9) Some(9)\n", None),
-            (0, "", None),
-        ] {
-            let found = room_under_the_data_limit(&ended(code, said));
-            assert_eq!(found.clone().ok(), told, "{code} {said:?}: {found:?}");
         }
         let wrote = |membership: &str| Output {
             stdout: membership.as_bytes().to_vec(),
@@ -1599,24 +1662,43 @@ exec "$0" "$@""#;
         assert!(failed.ends_with("cat: no such file"), "{failed}");
     }
 
-    /// In a scope of the user's limited to 256 MiB the figure is no more than that, and more than
-    /// nothing.
+    /// In a scope of the user's limited to 256 MiB the figure is no more than that leaves, and more
+    /// than nothing where the groups show room.
     pub(super) fn available_memory_counts_the_group() {
         const LIMIT: u64 = 256 << 20;
-        let in_scope = |program: &std::path::Path| {
+        /// How far the kernel's own counts of a group may be apart at two looks: each processor
+        /// takes memory for it in batches, and the counts of its kinds follow late.
+        const BETWEEN: u64 = 8 << 20;
+        let in_scope = |command: &[&std::ffi::OsStr]| {
             Command::new("/usr/bin/systemd-run")
                 .args(["--user", "--scope", "--quiet", "--collect", "-p"])
                 .arg(format!("MemoryMax={LIMIT}"))
                 .args(["-p", "MemorySwapMax=0", "--"])
-                .arg(program)
+                .args(command)
                 .env(ROLE, "memory")
                 .output()
         };
-        if let Some(reason) = no_scope(in_scope(std::path::Path::new("/bin/true"))) {
+        if let Some(reason) = no_scope(in_scope(&["/bin/true".as_ref()])) {
             return crate::support::skip(&reason);
         }
-        let output = in_scope(&std::env::current_exe().unwrap()).unwrap();
-        figure_up_to(LIMIT, &output).unwrap();
+        let output = in_scope(&["/bin/cat".as_ref(), "/proc/self/cgroup".as_ref()]).unwrap();
+        let group = unified_group(&output).unwrap();
+        let readable = group.as_deref().and_then(Above::the_scope).is_some();
+        // A system may have groups that count no memory, as one started without that controller.
+        let controllers = std::fs::read_to_string("/sys/fs/cgroup/cgroup.controllers");
+        let counted =
+            controllers.is_ok_and(|all| all.split_whitespace().any(|one| one == "memory"));
+        if !(readable && counted) {
+            crate::support::not_checked(
+                "no groups of cgroup v2 that count memory: the room a group leaves",
+            );
+            return;
+        }
+        let program = std::env::current_exe().unwrap();
+        let output = in_scope(&[program.as_os_str()]).unwrap();
+        if !room_under_a_limit(&output, LIMIT, BETWEEN).unwrap() {
+            crate::support::not_checked("the room a group leaves: none that can be told here");
+        }
     }
 
     /// Starts this program again in `role` and expects it to end well within two minutes of the
