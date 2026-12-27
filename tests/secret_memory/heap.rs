@@ -249,7 +249,8 @@ pub(super) fn call_asked() -> Option<i32> {
 }
 
 /// A process whose heap was full at its first secret has its later ones in the same kind of memory
-/// as any other: whether it may have secret memory is found out once, at the first.
+/// as any other: whether it may have secret memory is found out once, at the first. A system that
+/// gives neither process secret memory shows nothing of that, and the check says so.
 #[cfg(target_os = "linux")]
 pub(super) fn a_full_heap_costs_no_later_secret_its_memory() {
     let program = std::env::current_exe().unwrap();
@@ -263,6 +264,11 @@ pub(super) fn a_full_heap_costs_no_later_secret_its_memory() {
         code
     });
     assert_eq!(with, without, "the second secret lies in other memory");
+    if without == Some(ORDINARY_MEMORY) {
+        crate::support::not_checked(
+            "secret memory after a full heap: a process with room gets none here either",
+        );
+    }
 }
 
 /// Takes every key the system gives this process, and tells whether protected work that needs one

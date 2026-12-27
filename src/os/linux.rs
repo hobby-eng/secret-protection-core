@@ -978,25 +978,15 @@ pub(crate) fn attaching_restricted() -> bool {
 /// How many threads the process has, as the kernel counts them ("Threads:" of
 /// /proc/self/status): a listing of /proc/self/task can miss one that another ends meanwhile.
 fn thread_count() -> Option<usize> {
-    const STATUS: &str = "/proc/self/status";
-    // Room on the stack for the status of a user in up to some hundred groups: the first secret
-    // counts the threads once for all, and a heap that is full just then would keep the process
-    // out of secret memory for good.
-    let mut room = [0; 4096];
-    let read = read_some(&mut std::fs::File::open(STATUS).ok()?, &mut room)?;
-    if read < room.len() {
-        threads_in(&room[..read])
-    } else {
-        threads_in(&read_told(STATUS)?)
-    }
+    threads_in(std::fs::File::open("/proc/self/status").ok()?)
 }
 
 /// Fills `room` from `file`, and returns how much it took: less than all only where the file ends
 /// there. `None` where it cannot be read.
-fn read_some(file: &mut std::fs::File, room: &mut [u8]) -> Option<usize> {
+fn read_some(file: &mut impl std::io::Read, room: &mut [u8]) -> Option<usize> {
     let mut read = 0;
     while read < room.len() {
-        match std::io::Read::read(file, &mut room[read..]) {
+        match file.read(&mut room[read..]) {
             Ok(0) => break,
             Ok(more) => read += more,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
@@ -1007,9 +997,8 @@ fn read_some(file: &mut std::fs::File, room: &mut [u8]) -> Option<usize> {
 }
 
 /// What a file of /proc tells, whole; `None` where it cannot be read or the heap has no room for
-/// it. A secret and a clearing of the stack may read one on their way, and a caller that asked for an
-/// error where memory is missing gets one: `std::fs::read` ends the process where the heap refuses
-/// it the first bytes.
+/// it. A clearing of the stack may read one on its way, and goes on without it then:
+/// `std::fs::read` ends the process where the heap refuses it the first bytes.
 fn read_told(path: &str) -> Option<Vec<u8>> {
     /// More than a status or a short list of mappings takes, so that most are read at once.
     const ROOM: usize = 4096;
@@ -1027,10 +1016,34 @@ fn read_told(path: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// [`thread_count`] from the bytes of the process's status.
-pub(crate) fn threads_in(status: &[u8]) -> Option<usize> {
-    let count = status_field(status, b"Threads:")?.trim_ascii();
-    std::str::from_utf8(count).ok()?.parse().ok()
+/// [`thread_count`] from the process's `status`, read a part at a time into room on the stack,
+/// however long the lines of a user in many groups are: the first secret counts the threads once
+/// for all, and a heap that is full just then would keep the process out of secret memory for good.
+pub(crate) fn threads_in(mut status: impl std::io::Read) -> Option<usize> {
+    const COUNT: &[u8] = b"Threads:";
+    let number = |count: &[u8]| std::str::from_utf8(count.trim_ascii()).ok()?.parse().ok();
+    let mut part = [0; 512];
+    // The start of the line, and its length: the count's line, with a number of any size, fits.
+    let (mut line, mut length) = ([0; 64], 0_usize);
+    loop {
+        let read = read_some(&mut status, &mut part)?;
+        for &byte in &part[..read] {
+            if byte == b'\n' {
+                if let Some(count) = line.get(..length).and_then(|line| line.strip_prefix(COUNT)) {
+                    return number(count);
+                }
+                length = 0;
+            } else {
+                if let Some(place) = line.get_mut(length) {
+                    *place = byte;
+                }
+                length = length.saturating_add(1);
+            }
+        }
+        if read < part.len() {
+            return number(line.get(..length)?.strip_prefix(COUNT)?);
+        }
+    }
 }
 
 /// The rest of the line of a status file that starts with `name`, read as bytes: the thread's
@@ -1482,5 +1495,27 @@ mod tests {
         assert_eq!(shadow_stack(on), Outcome::Confirmed);
         assert_eq!(shadow_stack(b"Name:\t\xc3\n"), Outcome::Unknown);
         assert_eq!(status_field(b"Name:\tx\n", b"Threads:"), None);
+    }
+
+    /// The threads are counted in a status of any length, whichever part of it their line falls
+    /// into, and however long the line of the groups before it is, whose end is no line of its own.
+    #[test]
+    fn the_threads_are_counted_in_a_status_of_any_length() {
+        let before = "Name:\tThreads:\nState:\tR (running)\nGroups:\t";
+        for groups in (0..1100).chain([4095, 4096, 4097, 1 << 20]) {
+            let groups = "7".repeat(groups) + "Threads:\t9";
+            let told = |line: &str| format!("{before}{groups}\n{line}Seccomp:\t0\n");
+            assert_eq!(threads_in(told("Threads:\t1\n").as_bytes()), Some(1));
+            assert_eq!(
+                threads_in(told("Threads:\t4194304\n").as_bytes()),
+                Some(1 << 22)
+            );
+            assert_eq!(threads_in(told("").as_bytes()), None);
+            assert_eq!(threads_in(told("Threads:\tx\n").as_bytes()), None);
+            let last = format!("{before}{groups}\nThreads:\t12");
+            assert_eq!(threads_in(last.as_bytes()), Some(12));
+        }
+        assert_eq!(threads_in(&b""[..]), None);
+        assert_eq!(thread_count().map(|count| count > 0), Some(true));
     }
 }

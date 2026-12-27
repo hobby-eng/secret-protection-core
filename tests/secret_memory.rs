@@ -1408,8 +1408,13 @@ exec "$0" "$@""#;
         eprintln!("{:?}", secret_protection_core::available_memory());
     }
 
-    /// Says how much memory `available_memory` finds under a soft `RLIMIT_DATA` of 128 MiB.
+    /// The data limit of [`available_memory_counts_the_data_limit`].
+    const DATA_LIMIT: u64 = 128 << 20;
+
+    /// Says how much memory `available_memory` finds without a data limit of the test's own, how
+    /// much under a soft `RLIMIT_DATA` of [`DATA_LIMIT`], and how much data the process has then.
     pub(super) fn tells_available_memory_under_a_data_limit() {
+        let without = secret_protection_core::available_memory();
         let mut limit = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -1417,23 +1422,69 @@ exec "$0" "$@""#;
         // SAFETY: getrlimit writes and setrlimit reads the struct, which lives for the calls.
         unsafe {
             assert_eq!(libc::getrlimit(libc::RLIMIT_DATA, &mut limit), 0);
-            limit.rlim_cur = libc::rlim_t::try_from(128_u64 << 20)
+            limit.rlim_cur = libc::rlim_t::try_from(DATA_LIMIT)
                 .unwrap()
                 .min(limit.rlim_max);
             assert_eq!(libc::setrlimit(libc::RLIMIT_DATA, &limit), 0);
         }
-        tells_available_memory();
+        let under = secret_protection_core::available_memory();
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let data = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmData:")?.trim().strip_suffix(" kB"))
+            .and_then(|data| data.parse::<u64>().ok())
+            .map(|data| data << 10);
+        eprintln!("{without:?} {under:?} {data:?}");
     }
 
-    /// Under a data limit of 128 MiB the figure is no more than that, less what the process
-    /// holds already, and more than nothing.
+    /// Under a data limit the figure is no more than that, less what the process holds already,
+    /// and more than nothing where the system tells that the limit leaves room and none of the
+    /// others is spent.
     pub(super) fn available_memory_counts_the_data_limit() {
         let output = Command::new(std::env::current_exe().unwrap())
             .env(ROLE, "memory-data")
             .output()
             .unwrap();
-        // The process holds some of the limit already.
-        figure_up_to((128 << 20) - 1, &output).unwrap();
+        if !room_under_the_data_limit(&output).unwrap() {
+            crate::support::not_checked("the room a data limit leaves: none that can be told here");
+        }
+    }
+
+    /// Whether the `memory-data` role found room under its limit, as it must where one can be told:
+    /// `false` where the figure is zero, as its use is not told or it is spent, or nothing was free
+    /// before. What the role wrote where it failed or told another figure.
+    fn room_under_the_data_limit(output: &Output) -> Result<bool, String> {
+        /// Less than this left of the limit is spent by the next allocation, before or after a
+        /// look.
+        const LITTLE: u64 = 1 << 20;
+        let said = String::from_utf8_lossy(&output.stderr);
+        let figures = || {
+            let mut words = said.trim().split(' ').map(|word| match word {
+                "None" => Some(None),
+                word => Some(Some(
+                    word.strip_prefix("Some(")?
+                        .strip_suffix(')')?
+                        .parse::<u64>()
+                        .ok()?,
+                )),
+            });
+            let figures = [words.next()??, words.next()??, words.next()??];
+            words.next().is_none().then_some(figures)
+        };
+        let told =
+            output
+                .status
+                .success()
+                .then(figures)
+                .flatten()
+                .and_then(|[without, under, data]| {
+                    let left = data.map_or(0, |data| DATA_LIMIT.saturating_sub(data));
+                    match under? {
+                        0 => (left < LITTLE || without == Some(0)).then_some(false),
+                        room => (data.is_some() && room < DATA_LIMIT).then_some(true),
+                    }
+                });
+        told.ok_or_else(|| format!("{}: {said}", output.status))
     }
 
     /// The figure a measuring role told, more than nothing and no more than `most`; what it wrote
@@ -1495,6 +1546,37 @@ exec "$0" "$@""#;
         ] {
             let told = figure_up_to(100, &ended(code, said));
             assert!(told.is_err(), "{code} {said:?}: {told:?}");
+        }
+        for (code, said, told) in [
+            (
+                0,
+                "Some(900000000) Some(100000000) Some(30000000)\n",
+                Some(true),
+            ),
+            (0, "None Some(100000000) Some(30000000)\n", Some(true)),
+            // The use is not told, the limit is spent, or nearly, or nothing was free before.
+            (0, "Some(900000000) Some(0) None\n", Some(false)),
+            (0, "Some(900000000) Some(0) Some(200000000)\n", Some(false)),
+            (0, "Some(900000000) Some(0) Some(134000000)\n", Some(false)),
+            (0, "Some(0) Some(0) Some(30000000)\n", Some(false)),
+            // Room that is there and not told, or told and not there.
+            (0, "Some(900000000) Some(0) Some(30000000)\n", None),
+            (0, "Some(900000000) Some(134217728) Some(30000000)\n", None),
+            (0, "Some(900000000) Some(100000000) None\n", None),
+            (0, "Some(900000000) None Some(30000000)\n", None),
+            // A role that failed, or said something else.
+            (
+                101,
+                "Some(900000000) Some(100000000) Some(30000000)\n",
+                None,
+            ),
+            (0, "Some(900000000) Some(100000000)\n", None),
+            (0, "Some(900000000) Some(x) Some(30000000)\n", None),
+            (0, "Some(9) Some(9) Some(9) Some(9)\n", None),
+            (0, "", None),
+        ] {
+            let found = room_under_the_data_limit(&ended(code, said));
+            assert_eq!(found.clone().ok(), told, "{code} {said:?}: {found:?}");
         }
         let wrote = |membership: &str| Output {
             stdout: membership.as_bytes().to_vec(),
