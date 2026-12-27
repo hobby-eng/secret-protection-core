@@ -619,9 +619,8 @@ fn filled(
 /// Has `write` fill `file`, through a copy of its handle, and flushes it. A writer can put another
 /// file in the handle it is given: the one flushed here, and named or emptied after, is `file`.
 fn written_by(file: &File, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    let mut given = file.try_clone()?;
-    write(&mut given)?;
-    drop(given);
+    // What it leaves there is closed with this statement, before the flush.
+    write(&mut file.try_clone()?)?;
     written_out(file)
 }
 
