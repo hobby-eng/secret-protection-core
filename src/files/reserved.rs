@@ -5,13 +5,14 @@ use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use super::{PublishError, Saved, file_shaped, not_there, stopped};
-use crate::os::{Allowed, Place, flushed, remove_reserved, still_at, written_out};
+use super::{PublishError, Saved, file_shaped, not_there, stopped, written_by};
+use crate::os::{Allowed, Place, flushed, remove_reserved, still_at};
 
 /// A new file at a name chosen before the program isolates itself, empty and held open, to be
 /// filled when no file may be made any more ([`crate::SaveOptions::reserve_file`]). Unlike a
-/// published file it is seen at its name, empty or half written, until [`ReservedFile::fill`]
-/// returns.
+/// published file it is at its name before it is whole: on Unix others can read it there, empty or
+/// half written, until [`ReservedFile::fill`] returns, and on Windows, which shares it with no one,
+/// it cannot be opened until this value is dropped.
 ///
 /// One that no `fill` succeeded for is removed when it is dropped, or by [`ReservedFile::remove`],
 /// which says whether it went: an isolation that lets the program change no folder refuses that on
@@ -69,7 +70,9 @@ impl ReservedFile {
     }
 
     /// Writes to the reserved file and flushes it to disk. A second call after success
-    /// returns `Taken` and leaves the file intact.
+    /// returns `Taken` and leaves the file intact. `write` gets a copy of the file's handle, one
+    /// descriptor more while it runs: whatever it leaves there, the reserved file is the one
+    /// flushed, looked for at its name and emptied.
     ///
     /// On Unix the name is checked before and after writing. If the first check fails,
     /// `Replaced` leaves both the held file and the current directory entry untouched.
@@ -129,8 +132,7 @@ impl ReservedFile {
         write: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> Result<(), PublishError> {
         self.empty(false)?;
-        write(&mut self.file)?;
-        written_out(&self.file)?;
+        written_by(&self.file, write)?;
         stopped()?;
         self.named()
     }
@@ -324,6 +326,66 @@ mod tests {
             .remove()
             .unwrap();
         assert!(!unused.exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// While it is filled, a reserved file can be read at its name on Unix, as far as it is
+    /// written, and not opened on Windows until it is let go.
+    #[test]
+    fn a_reserved_file_is_seen_half_written_on_unix_alone() {
+        let (folder, mut file) = reserved("half-written");
+        let path = folder.join("saved");
+        let seen = |whole: &[u8]| match fs::read(&path) {
+            Ok(read) => assert!(cfg!(unix) && read == whole, "{read:?}"),
+            // ERROR_SHARING_VIOLATION.
+            Err(error) => assert!(cfg!(windows) && error.raw_os_error() == Some(32), "{error}"),
+        };
+        seen(b"");
+        let filled = file.fill(|file| {
+            file.write_all(b"public ")?;
+            seen(b"public ");
+            file.write_all(b"words")
+        });
+        assert!(filled.is_ok(), "{filled:?}");
+        seen(b"public words");
+        drop(file);
+        assert_eq!(fs::read(&path).unwrap(), b"public words");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A writer that puts another file in the handle it was given changes nothing of what follows:
+    /// the reserved file is the one emptied where the writing fails or panics, filled after, and
+    /// flushed, and the other keeps what it holds.
+    #[test]
+    fn a_writer_may_leave_another_handle_in_a_reserved_file() {
+        let (folder, mut file) = reserved("another-handle");
+        let (path, other) = (folder.join("saved"), folder.join("other"));
+        fs::write(&other, b"theirs").unwrap();
+        let swap = |file: &mut File| {
+            file.write_all(b"public words")?;
+            *file = File::options().read(true).write(true).open(&other)?;
+            Ok::<_, io::Error>(())
+        };
+        let failed = file.fill(|file| {
+            swap(file)?;
+            Err(io::Error::other("the writer fails"))
+        });
+        assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+        let held = || [&path, &other].map(|path| fs::metadata(path).unwrap().len());
+        assert_eq!(held(), [0, 6]);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = file.fill(|file| {
+                swap(file)?;
+                panic!("the caller's own")
+            });
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(held(), [0, 6]);
+        let filled = file.fill(swap);
+        assert!(filled.is_ok(), "{filled:?}");
+        drop(file);
+        assert_eq!(fs::read(&path).unwrap(), b"public words");
+        assert_eq!(fs::read(&other).unwrap(), b"theirs");
         fs::remove_dir_all(&folder).unwrap();
     }
 

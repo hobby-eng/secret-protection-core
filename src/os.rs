@@ -135,6 +135,8 @@ pub(crate) use apple::{listed_access, owners_ignored};
 pub(crate) use heap::Pages;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::Awake;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use linux::landlock_abi;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{attaching_restricted, in_first_user_namespace, one_thread};
 #[cfg(any(target_os = "linux", target_os = "android"))]

@@ -80,6 +80,28 @@ fn needs_a_reservation<T>(answer: &Result<T, PublishError>) -> bool {
     matches!(answer, Err(PublishError::Io(error)) if error.kind() == ErrorKind::Unsupported)
 }
 
+/// Whether `error` of a flush says that the volume knows none of its kind, for which a save has
+/// another way, and not that this one failed: the same codes as the library takes.
+fn knows_no_full_flush(error: &std::io::Error) -> bool {
+    let codes = [libc::EINVAL, libc::ENOTSUP, libc::ENOTTY, libc::ENOSYS];
+    error
+        .raw_os_error()
+        .is_some_and(|code| codes.contains(&code))
+}
+
+/// A flush that failed for another reason is no sign of a volume without one.
+#[test]
+fn a_failed_flush_is_not_taken_for_an_unknown_one() {
+    let of = std::io::Error::from_raw_os_error;
+    for code in [libc::EIO, libc::ENOSPC, libc::ETIMEDOUT, libc::EBADF] {
+        assert!(!knows_no_full_flush(&of(code)), "{code}");
+    }
+    for code in [libc::ENOTSUP, libc::EINVAL, libc::ENOTTY, libc::ENOSYS] {
+        assert!(knows_no_full_flush(&of(code)), "{code}");
+    }
+    assert!(!knows_no_full_flush(&ErrorKind::Unsupported.into()));
+}
+
 /// What the checks here are for: on Linux a mount that gives each name of a file a number of its
 /// own, as sshfs does, on macOS a share whose server offers no full flush, which is all that
 /// `File::sync_all` asks for there.
@@ -93,7 +115,8 @@ fn the_folder_is_of_the_kind_the_checks_are_for() {
     let flushed = file.sync_all();
     println!("a full flush answers {flushed:?}");
     if cfg!(target_vendor = "apple") {
-        assert!(flushed.is_err(), "the server offers a full flush");
+        let refused = flushed.expect_err("the server offers a full flush");
+        assert!(knows_no_full_flush(&refused), "the flush failed: {refused}");
     } else {
         flushed.unwrap();
         let link = scratch.0.join("link.txt");

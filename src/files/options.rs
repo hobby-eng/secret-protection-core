@@ -458,9 +458,53 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// Where the answer to the rename over a name reserved was lost, or the rename refused, and no
+    /// look can tell which, the answer says that what the save made may be there, empty or whole,
+    /// and not that nothing was saved.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_no_look_can_tell_may_hold_what_was_saved() {
+        use crate::os::{MOUNT, Mount, Unanswered};
+        let folder = scratch("reservation-unanswered");
+        for given in [true, false] {
+            MOUNT.set(Mount {
+                plain_renames: true,
+                // So that no number tells the save's own from anything else.
+                one_number: true,
+                stuck: !given,
+                link_unanswered: given.then_some(Unanswered::Unseen),
+                unseen: Some(1),
+                ..Mount::default()
+            });
+            let saved = save_both(SaveOptions::new().reserve_name(), &folder);
+            MOUNT.set(Mount::default());
+            for (saved, name) in saved.into_iter().zip(["saved", "export"]) {
+                let path = folder.join(name);
+                let error = saved.unwrap_err();
+                let told = error.to_string();
+                assert!(
+                    matches!(&error, PublishError::LeftReservation { reserved, .. } if *reserved == path),
+                    "{given} {error:?}"
+                );
+                assert!(!told.contains("nothing was saved"), "{told}");
+                let may_stay = format!("may stay at {}, empty or whole", path.display());
+                assert!(told.ends_with(&may_stay), "{told}");
+            }
+            if given {
+                saved_whole(&folder);
+            } else {
+                assert_eq!(fs::read(folder.join("saved")).unwrap(), b"");
+                assert_eq!(entries(&folder.join("export")), 0);
+            }
+            fs::remove_file(folder.join("saved")).unwrap();
+            fs::remove_dir_all(folder.join("export")).unwrap();
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
     /// A name reserved goes again where the rename over it failed, but only where a look tells that
     /// it is the save's still: another's file stays as it is, and where a look fails the answer
-    /// says that the empty one may stay.
+    /// says that what the save made may stay there.
     #[cfg(unix)]
     #[test]
     fn a_reservation_that_no_look_can_tell_is_said_to_stay() {
@@ -695,21 +739,37 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// A writer that puts another file in the handle it was given has its save found all the same,
-    /// by the record of what was staged.
-    #[cfg(unix)]
+    /// A writer that puts another file in the handle it was given has its own save flushed, named
+    /// and found all the same, and the other file is left as it is, also where that takes no flush.
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_writer_may_leave_another_handle() {
         let folder = scratch("another-handle");
         let other = folder.join("other");
         fs::write(&other, b"other").unwrap();
-        let saved = SaveOptions::new().publish_file(&folder.join("saved"), |file| {
-            file.write_all(b"public words")?;
-            *file = fs::File::open(&other)?;
-            Ok(())
-        });
-        assert!(saved.is_ok(), "{saved:?}");
-        assert_eq!(fs::read(folder.join("saved")).unwrap(), b"public words");
+        let ordinary = || fs::File::open(&other);
+        // A flush of these fails: a pipe has no disk, and NUL is opened to read alone.
+        #[cfg(unix)]
+        let unflushed = || {
+            let (reader, _writer) = io::pipe()?;
+            Ok(fs::File::from(std::os::fd::OwnedFd::from(reader)))
+        };
+        #[cfg(windows)]
+        let unflushed = || fs::File::open("NUL");
+        assert!(unflushed().unwrap().sync_all().is_err());
+        let leaves: [&dyn Fn() -> io::Result<fs::File>; 2] = [&ordinary, &unflushed];
+        for (case, left) in leaves.into_iter().enumerate() {
+            let saved = SaveOptions::new().publish_file(&folder.join("saved"), |file| {
+                file.write_all(b"public words")?;
+                *file = left()?;
+                Ok(())
+            });
+            assert!(saved.is_ok(), "{case}: {saved:?}");
+            assert_eq!(fs::read(folder.join("saved")).unwrap(), b"public words");
+            assert_eq!(fs::read(&other).unwrap(), b"other");
+            fs::remove_file(folder.join("saved")).unwrap();
+            assert_eq!(entries(&folder), 1);
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -1475,35 +1535,18 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_save_staged_beside_its_name_works_under_landlock_abi_1() {
-        use landlock::{
-            ABI, Access, AccessFs, PathBeneath, Ruleset, RulesetAttr, RulesetCreatedAttr,
-            RulesetStatus,
-        };
         let folder = scratch("landlock-v1");
-        let inside = folder.clone();
-        let saved = std::thread::spawn(move || {
-            let rights = AccessFs::from_all(ABI::V1);
-            let held = File::open(&inside).unwrap();
-            let status = Ruleset::default()
-                .handle_access(rights)
-                .and_then(Ruleset::create)
-                .and_then(|ruleset| ruleset.add_rule(PathBeneath::new(&held, rights)))
-                .and_then(|ruleset| ruleset.restrict_self())
-                .unwrap();
-            (status.ruleset != RulesetStatus::NotEnforced).then(|| {
-                assert!(
-                    save_both(SaveOptions::new(), &inside)
-                        .iter()
-                        .all(Result::is_err)
-                );
-                assert!(SaveOptions::new().try_folder(&inside).is_err());
-                let beside = SaveOptions::new().stage_beside().try_folder(&inside);
-                assert!(beside.unwrap().is_private());
-                save_both(SaveOptions::new().stage_beside(), &inside)
-            })
-        })
-        .join()
-        .unwrap();
+        let saved = crate::files::tests::beneath_landlock_abi_1(&folder, |inside| {
+            assert!(
+                save_both(SaveOptions::new(), inside)
+                    .iter()
+                    .all(Result::is_err)
+            );
+            assert!(SaveOptions::new().try_folder(inside).is_err());
+            let beside = SaveOptions::new().stage_beside().try_folder(inside);
+            assert!(beside.unwrap().is_private());
+            save_both(SaveOptions::new().stage_beside(), inside)
+        });
         if let Some(saved) = saved {
             for saved in saved {
                 assert!(saved.unwrap().is_private());

@@ -26,16 +26,20 @@ fn folder_rights() -> BitFlags<AccessFs> {
 
 /// Whether the running kernel can put a layer on every thread at once (ABI 8, Linux 7.0).
 pub(super) fn syncs() -> bool {
+    abi() >= 8
+}
+
+/// The Landlock ABI of the running kernel; 0 or less without Landlock.
+pub(crate) fn abi() -> libc::c_long {
     // SAFETY: with a null attribute and the version flag the call only returns a number.
-    let abi = unsafe {
+    unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
             std::ptr::null::<u8>(),
             0_usize,
             1_u32,
         )
-    };
-    abi >= 8
+    }
 }
 
 /// The layer, with the rights of `folders` beneath each.

@@ -228,7 +228,7 @@ pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
         .open(path)?;
     let file = place::above_or_taken_back(file, libc::AT_FDCWD, &name)?;
     #[cfg(test)]
-    place::as_mounted(&file);
+    mount::as_mounted(&file);
     match file.metadata() {
         Ok(made) if own_alone(&made, 0o600) && !past_the_mode(&file) => Ok(file),
         made => {
@@ -313,11 +313,14 @@ pub(crate) enum Given {
 }
 
 #[cfg(unix)]
+#[cfg(test)]
+mod mount;
+#[cfg(all(unix, test))]
+pub(crate) use mount::{MOUNT, Mount, Unanswered};
+#[cfg(unix)]
 mod place;
 #[cfg(unix)]
 pub(crate) use place::{Left, MadeAs, Place, Staged, Within};
-#[cfg(all(unix, test))]
-pub(crate) use place::{MOUNT, Mount, Unanswered};
 #[cfg(unix)]
 mod removal;
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]

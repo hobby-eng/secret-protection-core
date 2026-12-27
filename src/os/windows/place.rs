@@ -451,7 +451,7 @@ impl Place {
     }
 
     /// Removes the private folder once a name was given: empty then, it goes once its handle is
-    /// closed. A folder named stays held, as a file does by the writer's handle, until then.
+    /// closed. A folder named stays held, as a file does by the save's handle, until then.
     pub(crate) fn finish(&self, staged: &Staged) -> io::Result<()> {
         let marked = match staged.container.take() {
             Some(held) => mark_deleted(held.as_ref()),

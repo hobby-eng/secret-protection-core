@@ -92,12 +92,13 @@ pub enum PublishError {
     },
     /// The save failed after it took its name with an empty file or folder
     /// ([`SaveOptions::reserve_name`]), which could not be removed, or of which a look at the name
-    /// could not tell whether it is there still: it may stay at `reserved`, empty. Where the staged
+    /// could not tell whether it is there still: it may stay at `reserved`, empty, or on a network
+    /// file system whose answer to the naming was lost, as what was saved, whole. Where the staged
     /// copy stays too, as on a drive taken out, this is the `cause` of a
-    /// [`PublishError::LeftCopy`]. The save removes nothing it cannot tell for its own; what is
-    /// there and not empty is someone else's.
+    /// [`PublishError::LeftCopy`]. The save removes nothing it cannot tell for its own: what is
+    /// there and not empty is this save's where it holds what was written, else someone else's.
     LeftReservation {
-        /// The name, with the empty file or folder.
+        /// The name, with the empty file or folder, or what was saved.
         reserved: PathBuf,
         /// Why the save failed.
         cause: Box<PublishError>,
@@ -114,7 +115,7 @@ impl std::fmt::Display for PublishError {
             Self::Replaced(path) => {
                 write!(f, "could not verify the saved object at {}", path.display())
             }
-            Self::Io(error) => write!(f, "nothing was saved: {error}"),
+            Self::Io(error) => write!(f, "the save failed: {error}"),
             Self::LeftCopy { staging, cause } => {
                 write!(f, "{cause}; its staged copy stays at {}", staging.display())
             }
@@ -127,7 +128,7 @@ impl std::fmt::Display for PublishError {
             Self::LeftReservation { reserved, cause } => {
                 write!(
                     f,
-                    "{cause}; an empty one may stay at {}",
+                    "{cause}; what it made may stay at {}, empty or whole",
                     reserved.display()
                 )
             }
@@ -344,7 +345,8 @@ fn goes_into_itself(from: &Path, to: &Path) -> bool {
 /// refused (`Unsupported`), nothing published; so it is on a volume that keeps no access rights
 /// (`PermissionDenied`). [`SaveOptions`] is for a program that saves there all the same.
 /// [`PublishError`] tells what each answer leaves at the name; the docs (Save files) tell each
-/// step.
+/// step. `write` gets a copy of the file's handle, so that it takes one descriptor more meanwhile:
+/// the file staged is flushed and named, also where `write` puts another in its place there.
 pub fn publish_new_file(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
@@ -607,13 +609,20 @@ fn remove_listed(staged: Vec<Left>) -> (Vec<PathBuf>, Vec<Left>) {
 
 /// What `write` makes of `file`, flushed to the disk, and the file, still open.
 fn filled(
-    mut file: File,
+    file: File,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> (File, Result<(), PublishError>) {
-    let written = write(&mut file)
-        .and_then(|()| written_out(&file))
-        .map_err(PublishError::Io);
+    let written = written_by(&file, write).map_err(PublishError::Io);
     (file, written)
+}
+
+/// Has `write` fill `file`, through a copy of its handle, and flushes it. A writer can put another
+/// file in the handle it is given: the one flushed here, and named or emptied after, is `file`.
+fn written_by(file: &File, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    let mut given = file.try_clone()?;
+    write(&mut given)?;
+    drop(given);
+    written_out(file)
 }
 
 fn stopped() -> Result<(), PublishError> {
@@ -720,6 +729,38 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         crate::fixture_root(&format!("files-{name}"))
+    }
+
+    /// Does `work` in `folder` on a thread of its own beneath a Landlock layer of ABI 1, whose rule
+    /// allows all it knows there: every move between folders is refused. `None`, and said, where
+    /// the kernel has no Landlock; one that has it and enforces no such layer fails the test.
+    #[cfg(target_os = "linux")]
+    pub(super) fn beneath_landlock_abi_1<T: Send + 'static>(
+        folder: &Path,
+        work: impl FnOnce(&Path) -> T + Send + 'static,
+    ) -> Option<T> {
+        use landlock::{
+            ABI, Access, AccessFs, PathBeneath, Ruleset, RulesetAttr, RulesetCreatedAttr,
+            RulesetStatus,
+        };
+        if crate::os::landlock_abi() < 1 {
+            crate::os::not_checked("a save beneath a Landlock layer: the kernel has no Landlock");
+            return None;
+        }
+        let folder = folder.to_owned();
+        let worked = std::thread::spawn(move || {
+            let rights = AccessFs::from_all(ABI::V1);
+            let held = File::open(&folder).unwrap();
+            let status = Ruleset::default()
+                .handle_access(rights)
+                .and_then(Ruleset::create)
+                .and_then(|ruleset| ruleset.add_rule(PathBeneath::new(&held, rights)))
+                .and_then(|ruleset| ruleset.restrict_self())
+                .unwrap();
+            assert_eq!(status.ruleset, RulesetStatus::FullyEnforced);
+            work(&folder)
+        });
+        Some(worked.join().unwrap())
     }
 
     /// Another name is tried where the first is taken, and not where a step left something, whose
@@ -1249,30 +1290,13 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_save_under_landlock_abi_1_is_unsupported() {
-        use landlock::{
-            ABI, Access, AccessFs, PathBeneath, Ruleset, RulesetAttr, RulesetCreatedAttr,
-            RulesetStatus,
-        };
         let folder = scratch("landlock-v1");
-        let inside = folder.clone();
-        let saved = std::thread::spawn(move || {
-            let rights = AccessFs::from_all(ABI::V1);
-            let held = File::open(&inside).unwrap();
-            let status = Ruleset::default()
-                .handle_access(rights)
-                .and_then(Ruleset::create)
-                .and_then(|ruleset| ruleset.add_rule(PathBeneath::new(&held, rights)))
-                .and_then(|ruleset| ruleset.restrict_self())
-                .unwrap();
-            (status.ruleset != RulesetStatus::NotEnforced).then(|| {
-                [
-                    publish_new_file(&inside.join("saved"), |file| file.write_all(b"saved")),
-                    publish_new_folder(&inside.join("export"), |_| Ok(())),
-                ]
-            })
-        })
-        .join()
-        .unwrap();
+        let saved = beneath_landlock_abi_1(&folder, |inside| {
+            [
+                publish_new_file(&inside.join("saved"), |file| file.write_all(b"saved")),
+                publish_new_folder(&inside.join("export"), |_| Ok(())),
+            ]
+        });
         for answer in saved.into_iter().flatten() {
             assert!(
                 matches!(

@@ -1237,6 +1237,8 @@ mod seccomp {
 
 #[cfg(target_os = "linux")]
 mod landlock_layer;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use landlock_layer::abi as landlock_abi;
 
 /// Whether the kernel keeps a shadow stack for the calling thread, on x86-64: the first line of
 /// `x86_Thread_features` in its status lists `shstk` where the C library turned it on, on Linux

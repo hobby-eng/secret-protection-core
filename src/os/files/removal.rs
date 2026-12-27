@@ -17,7 +17,7 @@ use super::super::unix::wide::readdir;
 use super::c_path;
 use super::place::{FOLDER, Identity, LOOK, MadeAs, identity_of, open_at};
 #[cfg(test)]
-use super::place::{MOUNT, kept_while_open};
+use super::{MOUNT, place::kept_while_open};
 
 /// A name of the save that no longer leads to what the save made.
 #[derive(Debug)]
