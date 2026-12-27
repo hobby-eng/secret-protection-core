@@ -1615,13 +1615,19 @@ mod tests {
         }
     }
 
-    /// Whether `shown` by `reg query` holds `name` whole, up to the end of its line or the `\0`
-    /// that the tool puts between two; where no files are listed as in use, up to the sizes that
-    /// follow a configured one.
+    /// Whether `shown` by `reg query` holds `name` whole: from the start of the list or the `\0`
+    /// that the tool puts between two, past the prefix of a file in use, up to the end of its line
+    /// or the next `\0`; where no files are listed as in use, up to the sizes that follow a
+    /// configured one.
     fn shows_whole(shown: &str, name: &str) -> bool {
         let sized = !shown.contains("ExistingPageFiles");
         !name.is_empty()
             && shown.match_indices(name).any(|(at, _)| {
+                let before = &shown[..at];
+                let before = before.strip_suffix(r"\??\").unwrap_or(before);
+                let list = before.trim_end_matches(' ');
+                let starts = before.ends_with(r"\0")
+                    || list.len() < before.len() && list.ends_with("REG_MULTI_SZ");
                 let line = shown[at + name.len()..].lines().next().unwrap_or_default();
                 let rest = line.split(r"\0").next().unwrap_or_default();
                 // The least and the greatest size: a third number belongs to a name cut short.
@@ -1630,7 +1636,7 @@ mod tests {
                     words.len() <= 2
                         && (words.iter()).all(|word| word.bytes().all(|byte| byte.is_ascii_digit()))
                 };
-                rest.is_empty() || sized && rest.starts_with(' ') && sizes(rest)
+                starts && (rest.is_empty() || sized && rest.starts_with(' ') && sizes(rest))
             })
     }
 
@@ -1646,7 +1652,18 @@ mod tests {
             assert!(shows_whole(sized, whole), "{whole}");
         }
         assert!(shows_whole(sized, r"E:\one"));
-        for cut in ["", r"C:\page", r"D:\swap", r"D:\swa"] {
+        for cut in [
+            "",
+            r"C:\page",
+            r"D:\swap",
+            r"D:\swa",
+            // Without its drive, or its folder too.
+            r":\pagefile.sys",
+            r"\pagefile.sys",
+            "pagefile.sys",
+            "swap 2",
+            "2",
+        ] {
             assert!(!shows_whole(used, cut), "{cut}");
             assert!(!shows_whole(sized, cut), "{cut}");
         }

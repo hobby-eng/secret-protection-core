@@ -4,6 +4,17 @@ use super::*;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::fd::AsRawFd;
 
+/// A new named pipe of this test program's own, for the use that `name` tells.
+pub(super) fn named_pipe(name: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("spc-{name}-{}", std::process::id()));
+    let text = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
+    let text = std::ffi::CString::new(text).unwrap();
+    // SAFETY: the NUL-terminated path is valid; mkfifo refuses an existing entry.
+    let made = unsafe { libc::mkfifo(text.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+    path
+}
+
 /// `serve` closes no descriptor: the start of a worker closed what it would have inherited before
 /// the program ran. A program that opened a file before it called `serve` keeps the file, and its
 /// report says that its start was not clean. The test stands in for the parent, takes the report

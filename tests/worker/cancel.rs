@@ -1,23 +1,27 @@
 //! Calls that a cancel can end: by a flag the program sets, by a Ctrl+C a reading recorded, and on
 //! Unix by a real SIGINT that the program's handlers take.
+use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use secret_protection_core::{CallEnd, Options, Worker};
 
 #[cfg(unix)]
 use super::ROLE;
+#[cfg(windows)]
+use super::windows;
 
-/// How long a cancelled call may take at most: the look for the cancel, 20 ms, the end grace of
-/// one second, a termination and as long again, and room for a loaded runner; well under the
+/// How long a call may go on after its cancel at most: the look for the cancel, 20 ms, the end
+/// grace of one second, a termination and as long again, and room for a loaded runner; under the
 /// three seconds the slow request takes.
 const CANCELLED_WITHIN: Duration = Duration::from_millis(2900);
 
-/// Runs `work` and tells how long it took in ticks of 5 ms that a thread counts meanwhile: a pause
-/// of the whole test, as a thermal guard freezes it, stops the ticks too, so it is not taken for a
-/// slow cancel, and a loaded runner counts a little short. A `work` that panics stops the ticks
-/// as well, so that its panic, not a hang, is what the test shows.
-fn unpaused<T>(work: impl FnOnce() -> T) -> (T, Duration) {
+/// Runs `work` and tells how long it took in ticks of 5 ms that a thread counts meanwhile, from
+/// when `work` last set them to 0: a pause of the whole test, as a thermal guard freezes it, stops
+/// the ticks too, so it is not taken for a slow cancel, and a loaded runner counts a little short.
+/// A `work` that panics stops the ticks as well, so that its panic, not a hang, is what the test
+/// shows.
+fn unpaused<T>(work: impl FnOnce(&AtomicU32) -> T) -> (T, Duration) {
     /// Marks the work done when dropped, after a return or during an unwind.
     struct Done<'a>(&'a AtomicBool);
     impl Drop for Done<'_> {
@@ -36,9 +40,101 @@ fn unpaused<T>(work: impl FnOnce() -> T) -> (T, Duration) {
             }
         });
         let _done = Done(&done);
-        work()
+        work(&ticks)
     });
     (result, TICK * ticks.load(Ordering::Relaxed))
+}
+
+/// A request that takes the worker [`super::SLOW`], and word from the worker that it has it, so
+/// that a cancel is known to come during the call, however late the machine starts it.
+struct Slow {
+    /// The worker has this named pipe open to read while it works on the request.
+    #[cfg(unix)]
+    pipe: std::path::PathBuf,
+    /// The worker, which starts [`windows::MARKS`] threads then, and how many it had before.
+    #[cfg(windows)]
+    threads: (u32, u32),
+}
+
+impl Slow {
+    fn of(worker: &mut Worker) -> Self {
+        #[cfg(unix)]
+        {
+            let _ = worker;
+            let pipe = super::unix::named_pipe("slow");
+            Self { pipe }
+        }
+        #[cfg(windows)]
+        {
+            let id = worker.call(b"pid", 10).unwrap();
+            let id = id.as_str().unwrap().parse().unwrap();
+            let threads = (id, windows::threads_of(id));
+            Self { threads }
+        }
+    }
+
+    fn request(&self) -> Vec<u8> {
+        #[cfg(unix)]
+        let place = std::os::unix::ffi::OsStrExt::as_bytes(self.pipe.as_os_str());
+        #[cfg(windows)]
+        let place = b"threads".as_slice();
+        [b"slow at ", place].concat()
+    }
+
+    /// Whether the worker works on the request now.
+    fn is_worked_on(&self) -> bool {
+        // Opened to write without waiting, it answers `ENXIO` while nobody has it open to read.
+        #[cfg(unix)]
+        return std::os::unix::fs::OpenOptionsExt::custom_flags(
+            std::fs::File::options().write(true),
+            libc::O_NONBLOCK,
+        )
+        .open(&self.pipe)
+        .map_err(|error| assert_eq!(error.raw_os_error(), Some(libc::ENXIO), "{error}"))
+        .is_ok();
+        // Windows ends some threads of its own meanwhile, far fewer than the marks.
+        #[cfg(windows)]
+        return windows::threads_of(self.threads.0) >= self.threads.1 + windows::MARKS / 2;
+    }
+
+    /// Waits until the worker works on the request, or until the call has `ended` without that.
+    fn begun(&self, ended: &AtomicBool) {
+        let late = Instant::now() + Duration::from_secs(60);
+        while !ended.load(Ordering::SeqCst) && !self.is_worked_on() {
+            assert!(Instant::now() < late, "the worker never had the request");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Slow {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.pipe);
+    }
+}
+
+/// Has `call` ask `worker` what it is slow to answer, does `cancel` once the worker works on it,
+/// and tells how the call ended and how long after that, as [`unpaused`] counts.
+fn cancelled_at_work(
+    worker: &mut Worker,
+    call: impl FnOnce(&mut Worker, &[u8]) -> io::Result<CallEnd>,
+    cancel: impl FnOnce() + Send,
+) -> (io::Result<CallEnd>, Duration) {
+    let slow = Slow::of(worker);
+    let ended = AtomicBool::new(false);
+    unpaused(|ticks| {
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                slow.begun(&ended);
+                ticks.store(0, Ordering::Relaxed);
+                cancel();
+            });
+            let end = call(worker, &slow.request());
+            ended.store(true, Ordering::SeqCst);
+            end
+        })
+    })
 }
 
 /// A cancel before the request goes out sends nothing and keeps the worker; one that comes while
@@ -58,15 +154,11 @@ pub(super) fn a_cancelled_call_gives_the_worker_up() {
     );
     assert_eq!(worker.call(b"abc", 10).unwrap().as_bytes(), b"cba");
     flag.store(false, Ordering::SeqCst);
-    let (during, took) = unpaused(|| {
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(300));
-                flag.store(true, Ordering::SeqCst);
-            });
-            worker.call_cancellable(b"slow", 10, &flag, Some(Duration::from_secs(60)))
-        })
-    });
+    let (during, took) = cancelled_at_work(
+        &mut worker,
+        |worker, slow| worker.call_cancellable(slow, 10, &flag, Some(Duration::from_secs(60))),
+        || flag.store(true, Ordering::SeqCst),
+    );
     assert!(matches!(during, Ok(CallEnd::Cancelled)), "{during:?}");
     assert!(took < CANCELLED_WITHIN, "{took:?}");
     assert!(
@@ -74,7 +166,7 @@ pub(super) fn a_cancelled_call_gives_the_worker_up() {
         "a cancel during the call gives the worker up"
     );
     let after = worker.call(b"abc", 10).unwrap_err();
-    assert_eq!(after.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(after.kind(), io::ErrorKind::BrokenPipe);
 }
 
 /// Where a deadline and a cancel both end a call, `TimedOut` comes first: a deadline that passes
@@ -83,28 +175,31 @@ pub(super) fn a_cancelled_call_gives_the_worker_up() {
 pub(super) fn a_deadline_comes_before_a_cancel() {
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
     let flag = AtomicBool::new(false);
-    let timed = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(400));
+    const DEADLINE: Duration = Duration::from_millis(300);
+    let (timed, _) = cancelled_at_work(
+        &mut worker,
+        |worker, slow| worker.call_cancellable(slow, 10, &flag, Some(DEADLINE)),
+        || {
+            // The deadline runs from the start of the call, which was before this.
+            std::thread::sleep(DEADLINE);
             flag.store(true, Ordering::SeqCst);
-        });
-        worker.call_cancellable(b"slow", 10, &flag, Some(Duration::from_millis(200)))
-    });
+        },
+    );
     assert_eq!(
         timed.unwrap_err().kind(),
-        std::io::ErrorKind::TimedOut,
+        io::ErrorKind::TimedOut,
         "the deadline came first"
     );
     let mut next = Worker::start(Options::new(), &[]).unwrap();
     let set = AtomicBool::new(true);
     let passed = next.call_cancellable(b"abc", 10, &set, Some(Duration::ZERO));
-    assert_eq!(passed.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(passed.unwrap_err().kind(), io::ErrorKind::TimedOut);
     assert!(
         next.given_up(),
         "a deadline gives the worker up, as a cancel there would not"
     );
     let after = next.call(b"abc", 10).unwrap_err();
-    assert_eq!(after.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(after.kind(), io::ErrorKind::BrokenPipe);
 }
 
 /// A Ctrl+C that a reading recorded as a key cancels a call as the signal would, and once it is
@@ -112,15 +207,11 @@ pub(super) fn a_deadline_comes_before_a_cancel() {
 pub(super) fn a_recorded_ctrl_c_cancels_a_call() {
     let unset = AtomicBool::new(false);
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
-    let (during, took) = unpaused(|| {
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(300));
-                secret_protection_core::record_cancel();
-            });
-            worker.call_cancellable(b"slow", 10, &unset, None)
-        })
-    });
+    let (during, took) = cancelled_at_work(
+        &mut worker,
+        |worker, slow| worker.call_cancellable(slow, 10, &unset, None),
+        secret_protection_core::record_cancel,
+    );
     secret_protection_core::forget_cancel();
     assert!(matches!(during, Ok(CallEnd::Cancelled)), "{during:?}");
     assert!(took < CANCELLED_WITHIN, "{took:?}");
@@ -140,15 +231,11 @@ pub(super) fn a_repeated_ctrl_c_cancels_a_call() {
         .call_cancellable_by_repeat(b"abc", 10, &unset, None)
         .unwrap();
     assert!(matches!(answered, CallEnd::Answered(_)), "{answered:?}");
-    let (during, took) = unpaused(|| {
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(300));
-                record_cancel();
-            });
-            worker.call_cancellable_by_repeat(b"slow", 10, &unset, None)
-        })
-    });
+    let (during, took) = cancelled_at_work(
+        &mut worker,
+        |worker, slow| worker.call_cancellable_by_repeat(slow, 10, &unset, None),
+        record_cancel,
+    );
     assert!(matches!(during, Ok(CallEnd::Cancelled)), "{during:?}");
     assert!(took < CANCELLED_WITHIN, "{took:?}");
     assert!(worker.given_up());
@@ -199,16 +286,14 @@ pub(super) fn signalled() {
     StopHandling::new().install().unwrap();
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
     let unset = AtomicBool::new(false);
-    let (during, took) = unpaused(|| {
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(300));
-                // SAFETY: kill and getpid take integers and touch no memory.
-                assert_eq!(unsafe { libc::kill(libc::getpid(), libc::SIGINT) }, 0);
-            });
-            worker.call_cancellable(b"slow", 10, &unset, None)
-        })
-    });
+    let (during, took) = cancelled_at_work(
+        &mut worker,
+        |worker, slow| worker.call_cancellable(slow, 10, &unset, None),
+        || {
+            // SAFETY: kill and getpid take integers and touch no memory.
+            assert_eq!(unsafe { libc::kill(libc::getpid(), libc::SIGINT) }, 0);
+        },
+    );
     assert!(matches!(during, Ok(CallEnd::Cancelled)), "{during:?}");
     assert!(took < CANCELLED_WITHIN, "{took:?}");
     assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
@@ -220,9 +305,9 @@ pub(super) fn signalled() {
 pub(super) fn the_timer_ends_with_its_work() {
     let (sent, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let ((), took) = unpaused(|| std::thread::sleep(Duration::from_millis(200)));
+        let ((), took) = unpaused(|_| std::thread::sleep(Duration::from_millis(200)));
         let unwound = std::panic::catch_unwind(|| {
-            unpaused::<()>(|| std::panic::resume_unwind(Box::new(7_u8)))
+            unpaused::<()>(|_| std::panic::resume_unwind(Box::new(7_u8)))
         });
         let carried = unwound
             .err()

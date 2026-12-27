@@ -161,6 +161,27 @@ fn answer(request: &[u8]) -> Secret {
             std::thread::sleep(SLOW);
             "slow".to_owned()
         }
+        // As `slow`, with a sign for the parent that the worker is at it: this pipe held open to
+        // read, or on Windows threads of its own.
+        #[cfg(unix)]
+        bytes if bytes.starts_with(b"slow at ") => {
+            use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+            let mut reading = std::fs::File::options();
+            reading.read(true).custom_flags(libc::O_NONBLOCK);
+            let _sign = reading
+                .open(std::ffi::OsStr::from_bytes(&bytes[8..]))
+                .unwrap();
+            std::thread::sleep(SLOW);
+            "slow".to_owned()
+        }
+        #[cfg(windows)]
+        b"slow at threads" => {
+            for _ in 0..windows::MARKS {
+                std::thread::spawn(|| std::thread::sleep(SLOW));
+            }
+            std::thread::sleep(SLOW);
+            "slow".to_owned()
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         b"type" => {
             let key = b'x';
@@ -1582,11 +1603,7 @@ fn observed_child(pid: libc::id_t) -> ChildState {
 #[cfg(unix)]
 fn exit_gate(worker: &mut Worker) -> (std::fs::File, String) {
     use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
-    let path = std::env::temp_dir().join(format!("spc-exit-gate-{}", std::process::id()));
-    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-    // SAFETY: the NUL-terminated path is valid; mkfifo refuses an existing entry.
-    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
-    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+    let path = unix::named_pipe("exit-gate");
     let bootstrap = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)

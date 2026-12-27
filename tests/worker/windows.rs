@@ -12,6 +12,36 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
 };
 
+/// How many threads the worker starts as a sign that it works on a slow request: far more than
+/// Windows starts or ends in it by itself.
+pub(super) const MARKS: u32 = 32;
+
+/// How many threads the process `id` has now.
+pub(super) fn threads_of(id: u32) -> u32 {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    // SAFETY: takes a snapshot of the threads of the system, closed below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    assert_ne!(snapshot, INVALID_HANDLE_VALUE);
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..THREADENTRY32::default()
+    };
+    let mut threads = 0;
+    // SAFETY: fills `entry`, whose size it names, from the snapshot.
+    let mut more = unsafe { Thread32First(snapshot, &mut entry) } != 0;
+    while more {
+        threads += u32::from(entry.th32OwnerProcessID == id);
+        // SAFETY: as above.
+        more = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
+    }
+    // SAFETY: closes the snapshot taken above, once.
+    unsafe { CloseHandle(snapshot) };
+    threads
+}
+
 /// Starts a thread and opens it by its number, as the walk of an isolation opens the threads that
 /// Windows starts in a worker: "opened", or the error Windows gave. A thread gets the token's
 /// default list, which must name the worker's package for the worker to open it.
