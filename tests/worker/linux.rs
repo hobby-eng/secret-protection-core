@@ -44,7 +44,7 @@ pub(super) fn unsignalling(options: Options) {
         support::not_checked("a worker ended by another thread: this kernel has no signal scope");
     }
     let start = std::time::Instant::now();
-    let ended = worker.end();
+    let (ended, unpaused) = unpaused(|_| worker.end());
     let took = start.elapsed();
     assert_eq!(
         ended,
@@ -55,7 +55,8 @@ pub(super) fn unsignalling(options: Options) {
     if ended {
         assert!(!std::path::Path::new(&path).exists(), "not collected");
     } else {
-        assert!(took < GRACE * 2, "{took:?}");
+        // Well before the end of the wait after a signal, which is as long as the grace.
+        assert!(unpaused < GRACE * 5 / 3, "{unpaused:?}");
     }
     drop(gate);
     within(Duration::from_secs(20), move || {

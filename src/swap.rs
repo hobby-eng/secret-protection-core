@@ -1615,39 +1615,45 @@ mod tests {
         }
     }
 
-    /// Whether `shown` by `reg query` holds `name` whole: from the start of the list or the `\0`
-    /// that the tool puts between two, past the prefix of a file in use, up to the end of its line
-    /// or the next `\0`; where no files are listed as in use, up to the sizes that follow a
-    /// configured one.
+    /// What `reg query` puts between the entries of a list for these tests: no path holds it, while
+    /// the `\0` it puts there by itself is also how a name that begins with a zero follows its
+    /// folder.
+    const BETWEEN: &str = "|";
+
+    /// Whether `shown` by `reg query`, with [`BETWEEN`] between the entries, has one that is `name`
+    /// whole: of the files in use, past the prefix each has there; where none are listed as in use,
+    /// of those configured, up to the sizes that follow.
     fn shows_whole(shown: &str, name: &str) -> bool {
-        let sized = !shown.contains("ExistingPageFiles");
-        !name.is_empty()
-            && shown.match_indices(name).any(|(at, _)| {
-                let before = &shown[..at];
-                let before = before.strip_suffix(r"\??\").unwrap_or(before);
-                let list = before.trim_end_matches(' ');
-                let starts = before.ends_with(r"\0")
-                    || list.len() < before.len() && list.ends_with("REG_MULTI_SZ");
-                let line = shown[at + name.len()..].lines().next().unwrap_or_default();
-                let rest = line.split(r"\0").next().unwrap_or_default();
-                // The least and the greatest size: a third number belongs to a name cut short.
-                let sizes = |rest: &str| {
-                    let words: Vec<_> = rest.split_ascii_whitespace().collect();
-                    words.len() <= 2
-                        && (words.iter()).all(|word| word.bytes().all(|byte| byte.is_ascii_digit()))
-                };
-                starts && (rest.is_empty() || sized && rest.starts_with(' ') && sizes(rest))
+        let list = |value: &str| {
+            shown.lines().find_map(|line| {
+                let list = line.trim_start().strip_prefix(value)?.trim_start();
+                Some(list.strip_prefix("REG_MULTI_SZ")?.trim_matches(' '))
             })
+        };
+        // The least and the greatest size: a third number belongs to a name cut short.
+        let sizes = |rest: &str| {
+            let words: Vec<_> = rest.split_ascii_whitespace().collect();
+            words.len() <= 2
+                && (words.iter()).all(|word| word.bytes().all(|byte| byte.is_ascii_digit()))
+        };
+        !name.is_empty()
+            && match list("ExistingPageFiles") {
+                Some(used) => (used.split(BETWEEN))
+                    .any(|entry| entry.strip_prefix(r"\??\").unwrap_or(entry) == name),
+                None => (list("PagingFiles").unwrap_or_default().split(BETWEEN)).any(|entry| {
+                    (entry.strip_prefix(name))
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ') && sizes(rest))
+                }),
+            }
     }
 
     /// The check of the page files' names takes none that a reader cut short, among the files in
     /// use and among those configured, whose sizes follow the name.
     #[test]
     fn a_page_file_name_cut_short_is_not_shown_whole() {
-        let used = r"    ExistingPageFiles    REG_MULTI_SZ    \??\C:\pagefile.sys\0\??\D:\swap 2";
-        let sized =
-            r"    PagingFiles    REG_MULTI_SZ    C:\pagefile.sys 0 0\0D:\swap 2 16 4096\0E:\one";
-        for whole in [r"C:\pagefile.sys", r"D:\swap 2"] {
+        let used = r"    ExistingPageFiles    REG_MULTI_SZ    \??\C:\pagefile.sys|\??\D:\swap 2|\??\F:\0page.sys";
+        let sized = r"    PagingFiles    REG_MULTI_SZ    C:\pagefile.sys 0 0|D:\swap 2 16 4096|F:\0page.sys 0 0|E:\one";
+        for whole in [r"C:\pagefile.sys", r"D:\swap 2", r"F:\0page.sys"] {
             assert!(shows_whole(used, whole), "{whole}");
             assert!(shows_whole(sized, whole), "{whole}");
         }
@@ -1663,20 +1669,66 @@ mod tests {
             "pagefile.sys",
             "swap 2",
             "2",
+            // On either side of a zero that begins a name.
+            "page.sys",
+            "0page.sys",
+            r"F:",
+            r"F:\",
         ] {
             assert!(!shows_whole(used, cut), "{cut}");
             assert!(!shows_whole(sized, cut), "{cut}");
         }
     }
 
+    /// The system's own tool shows two entries apart, also where a name begins with a zero: tried
+    /// on a key of this test's, which goes again.
+    #[cfg(windows)]
+    #[test]
+    fn a_name_that_begins_with_a_zero_is_shown_whole_by_the_tool() {
+        let key = format!(
+            r"HKCU\Software\secret-protection-core-test-{}",
+            std::process::id()
+        );
+        let pair = [r"\??\C:\0pagefile.sys", r"\??\D:\swap 2"].join(BETWEEN);
+        let list = ["/v", "ExistingPageFiles", "/t", "REG_MULTI_SZ"];
+        let _ = reg(&[
+            &["add", &key][..],
+            &list,
+            &["/s", BETWEEN, "/d", &pair, "/f"],
+        ]
+        .concat());
+        let shown = std::panic::catch_unwind(|| shown_lists(&key));
+        let _ = reg(&["delete", &key, "/f"]);
+        let shown = shown.unwrap();
+        for whole in [r"C:\0pagefile.sys", r"D:\swap 2"] {
+            assert!(shows_whole(&shown, whole), "{whole}: {shown}");
+        }
+        for cut in ["pagefile.sys", "0pagefile.sys", r"C:", r"D:\swap"] {
+            assert!(!shows_whole(&shown, cut), "{cut}: {shown}");
+        }
+    }
+
+    /// What `reg` says when run with `arguments`, which it must take.
+    #[cfg(windows)]
+    fn reg(arguments: &[&str]) -> String {
+        let output = std::process::Command::new("reg")
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// What `reg query` shows of `key`, its lists with [`BETWEEN`] between their entries.
+    #[cfg(windows)]
+    fn shown_lists(key: &str) -> String {
+        reg(&["query", key, "/se", BETWEEN])
+    }
+
     /// What `reg query` shows of the key that names the page files.
     #[cfg(windows)]
     fn shown_page_files() -> String {
-        let key = r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
-        let mut reg = std::process::Command::new("reg");
-        let output = reg.args(["query", key]).output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        String::from_utf8_lossy(&output.stdout).into_owned()
+        shown_lists(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management")
     }
 
     /// macOS names its swap files only where it reports swap there and unencrypted; no swap at

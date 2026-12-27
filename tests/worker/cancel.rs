@@ -1,13 +1,14 @@
 //! Calls that a cancel can end: by a flag the program sets, by a Ctrl+C a reading recorded, and on
 //! Unix by a real SIGINT that the program's handlers take.
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use secret_protection_core::{CallEnd, Options, Worker};
 
 #[cfg(unix)]
 use super::ROLE;
+use super::support::unpaused;
 #[cfg(windows)]
 use super::windows;
 
@@ -15,35 +16,6 @@ use super::windows;
 /// grace of one second, a termination and as long again, and room for a loaded runner; under the
 /// three seconds the slow request takes.
 const CANCELLED_WITHIN: Duration = Duration::from_millis(2900);
-
-/// Runs `work` and tells how long it took in ticks of 5 ms that a thread counts meanwhile, from
-/// when `work` last set them to 0: a pause of the whole test, as a thermal guard freezes it, stops
-/// the ticks too, so it is not taken for a slow cancel, and a loaded runner counts a little short.
-/// A `work` that panics stops the ticks as well, so that its panic, not a hang, is what the test
-/// shows.
-fn unpaused<T>(work: impl FnOnce(&AtomicU32) -> T) -> (T, Duration) {
-    /// Marks the work done when dropped, after a return or during an unwind.
-    struct Done<'a>(&'a AtomicBool);
-    impl Drop for Done<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
-        }
-    }
-    const TICK: Duration = Duration::from_millis(5);
-    let done = AtomicBool::new(false);
-    let ticks = AtomicU32::new(0);
-    let result = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while !done.load(Ordering::Acquire) {
-                std::thread::sleep(TICK);
-                ticks.fetch_add(1, Ordering::Relaxed);
-            }
-        });
-        let _done = Done(&done);
-        work(&ticks)
-    });
-    (result, TICK * ticks.load(Ordering::Relaxed))
-}
 
 /// A request that takes the worker [`super::SLOW`], and word from the worker that it has it, so
 /// that a cancel is known to come during the call, however late the machine starts it.
@@ -107,13 +79,18 @@ impl Slow {
         return false;
     }
 
-    /// Waits until the worker works on the request, or until the call has `ended` without that.
-    fn begun(&self, ended: &AtomicBool) {
+    /// Waits until the worker works on the request, and tells when it was seen at it; `None` where
+    /// the call has `ended` without that.
+    fn begun(&self, ended: &AtomicBool) -> Option<Instant> {
         let late = Instant::now() + Duration::from_secs(60);
-        while !ended.load(Ordering::SeqCst) && !self.is_worked_on() {
+        while !ended.load(Ordering::SeqCst) {
+            if self.is_worked_on() {
+                return Some(Instant::now());
+            }
             assert!(Instant::now() < late, "the worker never had the request");
             std::thread::sleep(Duration::from_millis(5));
         }
+        None
     }
 }
 
@@ -124,27 +101,53 @@ impl Drop for Slow {
     }
 }
 
-/// Has `call` ask `worker` what it is slow to answer, does `cancel` once the worker works on it,
-/// and tells how the call ended and how long after that, as [`unpaused`] counts.
+/// A call that [`at_work`] watched.
+struct Watched {
+    /// How it ended.
+    end: io::Result<CallEnd>,
+    /// How long after `then` began, as [`unpaused`] counts.
+    took: Duration,
+    /// How long after its start at most the worker was seen at work on the request; `None` where
+    /// the call ended without that.
+    begun: Option<Duration>,
+}
+
+/// Has `call` ask `worker` what it is slow to answer, and does `then` once the worker works on it,
+/// or once the call has ended without that.
+fn at_work(
+    worker: &mut Worker,
+    call: impl FnOnce(&mut Worker, &[u8]) -> io::Result<CallEnd>,
+    then: impl FnOnce() + Send,
+) -> Watched {
+    let slow = Slow::of(worker);
+    let ended = AtomicBool::new(false);
+    let ((end, begun), took) = unpaused(|counted| {
+        std::thread::scope(|scope| {
+            let asked = Instant::now();
+            let watch = scope.spawn(|| {
+                let begun = slow.begun(&ended);
+                counted.store(0, Ordering::Relaxed);
+                then();
+                begun
+            });
+            let end = call(worker, &slow.request());
+            ended.store(true, Ordering::SeqCst);
+            let begun = watch.join().unwrap();
+            (end, begun.map(|begun| begun.duration_since(asked)))
+        })
+    });
+    Watched { end, took, begun }
+}
+
+/// As [`at_work`], for a `cancel` that must come while the worker works on the request.
 fn cancelled_at_work(
     worker: &mut Worker,
     call: impl FnOnce(&mut Worker, &[u8]) -> io::Result<CallEnd>,
     cancel: impl FnOnce() + Send,
 ) -> (io::Result<CallEnd>, Duration) {
-    let slow = Slow::of(worker);
-    let ended = AtomicBool::new(false);
-    unpaused(|ticks| {
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                slow.begun(&ended);
-                ticks.store(0, Ordering::Relaxed);
-                cancel();
-            });
-            let end = call(worker, &slow.request());
-            ended.store(true, Ordering::SeqCst);
-            end
-        })
-    })
+    let Watched { end, took, begun } = at_work(worker, call, cancel);
+    assert!(begun.is_some(), "the call ended before the cancel: {end:?}");
+    (end, took)
 }
 
 /// A cancel before the request goes out sends nothing and keeps the worker; one that comes while
@@ -181,25 +184,43 @@ pub(super) fn a_cancelled_call_gives_the_worker_up() {
 
 /// Where a deadline and a cancel both end a call, `TimedOut` comes first: a deadline that passes
 /// before the flag turns true, and one already passed at the start, where a cancel would have kept
-/// the worker.
+/// the worker. That the first one passes while the worker has the request is seen, or said not to
+/// be: the deadline runs from the start of the call, and a machine under load may be late with it.
 pub(super) fn a_deadline_comes_before_a_cancel() {
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
     let flag = AtomicBool::new(false);
     const DEADLINE: Duration = Duration::from_millis(300);
-    let (timed, _) = cancelled_at_work(
+    // A request answered at once is none that the worker was seen at.
+    let answered = at_work(
+        &mut worker,
+        |worker, _| worker.call_cancellable(b"abc", 10, &flag, None),
+        || {},
+    );
+    assert!(
+        matches!(answered.end, Ok(CallEnd::Answered(_))),
+        "{:?}",
+        answered.end
+    );
+    assert_eq!(answered.begun, None);
+    let timed = at_work(
         &mut worker,
         |worker, slow| worker.call_cancellable(slow, 10, &flag, Some(DEADLINE)),
         || {
-            // The deadline runs from the start of the call, which was before this.
+            // The call began before this, and its deadline with it.
             std::thread::sleep(DEADLINE);
             flag.store(true, Ordering::SeqCst);
         },
     );
     assert_eq!(
-        timed.unwrap_err().kind(),
+        timed.end.unwrap_err().kind(),
         io::ErrorKind::TimedOut,
         "the deadline came first"
     );
+    if timed.begun.is_none_or(|begun| begun >= DEADLINE) {
+        super::support::not_checked(
+            "a deadline that passes while the worker has the request: it had it too late",
+        );
+    }
     let mut next = Worker::start(Options::new(), &[]).unwrap();
     let set = AtomicBool::new(true);
     let passed = next.call_cancellable(b"abc", 10, &set, Some(Duration::ZERO));
@@ -309,9 +330,10 @@ pub(super) fn signalled() {
     assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
 }
 
-/// The timer of the cancel checks ends with its work: after a return, having counted ticks
-/// while the work ran, and during a panic of the work, which then comes out of it. Watched from
-/// here for 10 seconds, so that a timer that does not end fails the check instead of hanging it.
+/// The timer of the cancel checks ends with its work: after a return, having counted the time the
+/// work ran, but for what may have been a pause, and during a panic of the work, which then comes
+/// out of it. Watched from here for 10 seconds, so that a timer that does not end fails the check
+/// instead of hanging it.
 pub(super) fn the_timer_ends_with_its_work() {
     let (sent, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -327,6 +349,7 @@ pub(super) fn the_timer_ends_with_its_work() {
     let (took, carried) = ended
         .recv_timeout(Duration::from_secs(10))
         .unwrap_or_else(|_| panic!("the timer did not end with its work"));
-    assert!(took >= Duration::from_millis(5), "{took:?}");
+    // Whole, or with a pause that counted for 100 ms.
+    assert!(took >= Duration::from_micros(99_900), "{took:?}");
     assert_eq!(carried, Some(7));
 }

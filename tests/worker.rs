@@ -22,7 +22,7 @@
 mod pidfd;
 #[path = "support/run.rs"]
 mod support;
-use support::run;
+use support::{run, unpaused};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -1442,17 +1442,10 @@ fn a_call_past_its_deadline_gives_up() {
         .call_within(b"abc", 10, Duration::from_secs(60))
         .unwrap();
     assert_eq!(answer.as_bytes(), b"cba");
-    let asked = std::time::Instant::now();
-    let late = worker
-        .call_within(b"slow", 10, Duration::from_millis(300))
-        .unwrap_err();
-    assert_eq!(late.kind(), std::io::ErrorKind::TimedOut);
+    let (late, took) = unpaused(|_| worker.call_within(b"slow", 10, Duration::from_millis(300)));
+    assert_eq!(late.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
     // The deadline, and the bounded wait for the worker to end.
-    assert!(
-        asked.elapsed() < Duration::from_millis(2900),
-        "{:?}",
-        asked.elapsed()
-    );
+    assert!(took < Duration::from_millis(2900), "{took:?}");
     let after = worker.call(b"abc", 10).unwrap_err();
     assert_eq!(after.kind(), std::io::ErrorKind::BrokenPipe);
 }
@@ -1523,9 +1516,8 @@ fn the_end_after_a_failed_call_gives_its_answer_again() {
             } else {
                 Some(held)
             };
-            let ending = std::time::Instant::now();
-            assert_eq!(worker.end(), can_force, "ended since: {ended_since}");
-            let took = ending.elapsed();
+            let (ended, took) = unpaused(|_| worker.end());
+            assert_eq!(ended, can_force, "ended since: {ended_since}");
             assert!(took < LONG / 2, "{took:?}");
             if let Some(held) = still_held {
                 held.let_go();
