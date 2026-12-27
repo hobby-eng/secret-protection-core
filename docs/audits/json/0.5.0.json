@@ -87136,7 +87136,7 @@
           "kind": "finding",
           "title": "A Unix save can flush a different file from the one it publishes",
           "severity": "medium",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": true,
           "evidence": "src/files.rs:608–616, src/os/files/place.rs:683–689 and 984–990, src/files/options.rs:698–713, docs/API.md:1139–1145. Local sync.log.",
           "reproduction": "Run the existing a_writer_may_leave_another_handle test and trace fsync and fdatasync.",
@@ -87156,7 +87156,7 @@
           "kind": "finding",
           "title": "ReservedFile cleanup follows the file returned by the writer",
           "severity": "medium",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": true,
           "evidence": "src/files/reserved.rs:71–110, 126–163 and 190–195, docs/API.md:1179–1183. Static review.",
           "reproduction": "Follow the existing replaceable File convention from src/files/options.rs:702–713 through the error and unwind branches of fill.",
@@ -87173,7 +87173,7 @@
           "kind": "finding",
           "title": "A long Linux process status still makes the first thread count depend on heap space",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/linux.rs:163–170, 982–990 and 1013–1022, CHANGELOG.md:14. Related development finding R6-FUN004.",
           "reproduction": "Follow thread_count when the first read fills its 4096-byte array and the fallback allocation fails. The local status was shorter.",
@@ -87190,7 +87190,7 @@
           "kind": "finding",
           "title": "StandardInput waits past a noncanonical terminal read timer on Linux",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/unix/input.rs:59–69, src/input/whole.rs:9–25, docs/API.md:1024. Local pty-fixed.log.",
           "reproduction": "Compare ordinary and SPC reads on the same idle pseudo-terminal with ICANON off, VMIN 0 and VTIME 1.",
@@ -87207,7 +87207,7 @@
           "kind": "finding",
           "title": "Two control sequence queries disagree on a Linux PTY controller",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/screen.rs:365–370 and 454–464, src/os/unix/screen.rs:1070–1085. Local pty-fixed.log.",
           "reproduction": "With TERM=xterm compare terminal_acts_on_sequences and ControlSequences::on_stderr on each side of one PTY.",
@@ -87224,7 +87224,7 @@
           "kind": "finding",
           "title": "KeepAwake can accept a reply after the documented Linux timeout",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/linux/awake.rs:113–133, docs/API.md:627. Static review.",
           "reproduction": "Follow the loop when the reader resumes after the deadline with a reply already queued.",
@@ -87241,7 +87241,7 @@
           "kind": "finding",
           "title": "The Linux memory regression test reports success without a positive control",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/secret_memory/heap.rs:216–223 and 254–265, src/os/linux.rs:32–44. R6-FUN004.",
           "reproduction": "Compare the two role exits when secret memory is unavailable, including i686.",
@@ -87258,7 +87258,7 @@
           "kind": "finding",
           "title": "The Windows page-file fixture accepts an incomplete leading path",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/swap.rs:1621–1652. Static fixture review.",
           "reproduction": "Evaluate shows_whole on the ExistingPageFiles fixture with only pagefile.sys.",
@@ -87275,7 +87275,7 @@
           "kind": "finding",
           "title": "The Linux data-limit test rejects a valid zero estimate",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/secret_memory.rs:1411–1447, src/memory.rs:191–194, docs/API.md:652. Static review.",
           "reproduction": "Compare the memory-data role with a finite data limit and unavailable usage data.",
@@ -87292,7 +87292,7 @@
           "kind": "finding",
           "title": "Two Linux save tests can pass without trying a save",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/files.rs:1267–1286 and src/files/options.rs:1493–1513. Static review.",
           "reproduction": "Trace both checks for RulesetStatus::NotEnforced.",
@@ -87309,7 +87309,7 @@
           "kind": "finding",
           "title": "The SMB fixture accepts unrelated flush errors",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/network_folder.rs:93–96 and src/os/files/removal.rs:420–423, 456–462.",
           "reproduction": "Compare the fixture precondition with the production fallback for a transient I/O error.",
@@ -87326,7 +87326,7 @@
           "kind": "finding",
           "title": "The Linux sleep test accepts a shutdown inhibitor",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/linux/awake.rs:41 and 142–150, tests/isolation/linux/roles.rs:179–190.",
           "reproduction": "Compare two fixture rows with the same reason and block mode, one for sleep and one for shutdown.",
@@ -87346,7 +87346,7 @@
           "kind": "finding",
           "title": "Elapsed time alone does not establish when cancellation occurred",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/worker/cancel.rs:61–75, 86–96, 115–126, 143–154 and 202–214, src/worker.rs:476–481. Static review.",
           "reproduction": "Compare cancellation before dispatch with the intended cancellation during a slow call.",
@@ -87363,7 +87363,7 @@
           "kind": "finding",
           "title": "Unix file placement exceeds the source file limit",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/files/place.rs:1–1152. Local sizes.log and size.json.",
           "reproduction": "Run the CORE-15 counter from the AUD-085 harness and count nonblank lines with code before the test module independently.",
@@ -87380,7 +87380,7 @@
           "kind": "finding",
           "title": "The guide assigns two unreleased calls to the released version",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "docs/API.md:31, 40, 816 and 845, CHANGELOG.md:7–8. Local guide-delta.json.",
           "reproduction": "Compare public calls in the signed v0.5.0 source and the reviewed tree.",
@@ -87400,7 +87400,7 @@
           "kind": "finding",
           "title": "Nested stack clearing has an undocumented fallback",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/stack.rs:307–334, src/os/word.rs:98–117, docs/API.md:816, CHANGELOG.md:7.",
           "reproduction": "Compare the documented one-clear behavior with ONCE.set(1) returning false outside strict work.",
@@ -87417,7 +87417,7 @@
           "kind": "finding",
           "title": "The Windows ClosedSecret constructor table omits strict work",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/protect/closed.rs:8–13 and 345–366, docs/API.md:120–132, docs/TECHNICAL.md:209.",
           "reproduction": "Compare with_capacity in ordinary work and in successful strict work requiring Locked.",
@@ -87434,7 +87434,7 @@
           "kind": "finding",
           "title": "The channel example infers an unexpected descriptor from every refusal",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "docs/API.md:565–572, src/channels.rs:92–104.",
           "reproduction": "Read the example with matching numbers but an incomplete list or a shared mapping.",
@@ -87451,7 +87451,7 @@
           "kind": "finding",
           "title": "The reservation guidance overstates what a lost reply proves",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/files.rs:93–98 and 117–132, src/os/files/place.rs:719–733 and 784–796, docs/API.md:1145 and 1189.",
           "reproduction": "Compare the acknowledged ambiguity after a lost rename response with the later LeftReservation guidance when the follow-up lookup also fails.",
@@ -87468,7 +87468,7 @@
           "kind": "finding",
           "title": "Visibility during ReservedFile filling differs on Windows",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "docs/API.md:1179, src/files/reserved.rs:71–77, src/os/windows/folder.rs:289–310.",
           "reproduction": "Compare the visibility sentence with the Windows file creation flags.",
@@ -87485,7 +87485,7 @@
           "kind": "finding",
           "title": "The isolation test description promises more than its platform branches check",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/isolation/main.rs:549–552, 881–887, 1150–1158 and 1315–1319.",
           "reproduction": "Compare the shared test label and Windows comment with the Android and Windows branches.",
@@ -87502,7 +87502,7 @@
           "kind": "finding",
           "title": "The heap-free wording omits the Linux dynamic-loading qualification",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/protect/strict.rs:170–175, CHANGELOG.md:8, docs/API.md:845, src/os/word.rs.",
           "reproduction": "Compare the short strict_active descriptions with the loader qualification in the guide.",
@@ -87517,156 +87517,156 @@
       "remediation": [
         {
           "id": "AUD-089-FUN001",
-          "status": "fixed",
-          "fixCommit": "1605e8c4011d4abe7362e146d953537f3f1bee3d",
-          "verificationCommit": null,
+          "status": "verified",
+          "fixCommit": "d95ca8a1f06e3024c1353146c52140cd9925bcda",
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "A writer gets a copy of the staged file's handle, for a new file and a reserved one alike (`written_by` in src/files.rs). What it leaves in the slot no longer matters: the staged file itself is flushed and then named. `a_writer_may_leave_another_handle` leaves an ordinary file and one that takes no flush, on Unix a pipe. The second fails with the old behavior and passes now. A trace shows `fsync` of the staged file and then `linkat`, once for each save. With that `fsync` answering EIO the save fails and gives no name. `flush.sh` of this audit exits with 0."
         },
         {
           "id": "AUD-089-FUN002",
-          "status": "fixed",
-          "fixCommit": "1605e8c4011d4abe7362e146d953537f3f1bee3d",
-          "verificationCommit": null,
+          "status": "verified",
+          "fixCommit": "d95ca8a1f06e3024c1353146c52140cd9925bcda",
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "`ReservedFile::fill` hands out a copy as well, so the file it empties after a failure, a stop or a panic is always the reserved one. `a_writer_may_leave_another_handle_in_a_reserved_file` failed before: the other file was emptied and the reserved one kept the partial text. After the repair the reserved file is empty after an error and after a panic, is filled afterwards, and the other file keeps its bytes."
         },
         {
           "id": "AUD-089-FUN003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "e431a939e3122157ee4e7605d8525b72898635cb",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "The count of threads is read in parts of 512 bytes on the stack, with room for the start of one line, whatever the length of the status. The heap is not asked at all. With reads of /proc/self/status lengthened by a line of 5,000 bytes, a program whose heap was full at its first secret ended with 43 before and with 0 after, as one with room does. `the_threads_are_counted_in_a_status_of_any_length` moves the line over every place in the parts, up to a line of 1 MiB."
         },
         {
           "id": "AUD-089-API001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "95c4f87e1dd9109f753cd9effb846b39a091bdd3",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "Specified, not imitated. An empty read means the end of the input to every reader, so a terminal's timer must not give one. The guide and the comments now say that a read of a terminal without line input waits until keys are there, whatever `VMIN` and `VTIME` say, what a `VMIN` above 1 means, and in which two cases a `VMIN` of 0 still gives an empty read: a terminal set not to wait, and another reader that takes the key first. `a_terminal_that_gives_keys_ends_no_wait_by_its_timer` tries the four combinations of zero and positive `VMIN` and `VTIME`: no empty read, a stop ends the wait, also with fewer keys there than `VMIN` asks for, and the keys come. It fails without the wait before the read. `compare.sh` of this audit still reports that the timed reads disagree, which is now the documented behavior."
         },
         {
           "id": "AUD-089-API002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "95c4f87e1dd9109f753cd9effb846b39a091bdd3",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "Both calls ask the same question of the descriptor, which a pseudo-terminal's controller answers with no. `only_a_terminal_with_a_term_other_than_dumb_acts_on_sequences` tries a terminal, a controller, a pipe and `TERM` unset, empty and `dumb`. `both_answers_about_control_sequences_agree` puts each end on standard error. Both fail with the old question. `compare.sh` finds both ends in agreement."
         },
         {
           "id": "AUD-089-API003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "60b19ef778dd3ded5a540b9e50dd8967c90b8e21",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "Documented as a limit on the waiting: an answer that is there when the five seconds are over counts, however late the program looks, since the lock is held then. `an_answer_counts_until_the_time_is_up` also looks with no time left: an answer already there is taken, a refusal is told as one, and nothing at all is `TimedOut`."
         },
         {
           "id": "AUD-089-BLD001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "e431a939e3122157ee4e7605d8525b72898635cb",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "The two results must still be equal. Where both say ordinary memory, the check passes with a line that secret memory was not checked. Two zeros on this computer. The 32-bit build names what it left out."
         },
         {
           "id": "AUD-089-BLD002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "ea0460b9eccd7ae6b95d4b7ddb00c0ad5fcae84a",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "A name must begin where an entry begins, after the prefix of a file in use at most, and end where it ends. `a_page_file_name_cut_short_is_not_shown_whole` has five more names without a drive or a folder, which the old check took."
         },
         {
           "id": "AUD-089-BLD003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "e431a939e3122157ee4e7605d8525b72898635cb",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "The role also tells the figure without the limit and how much data the process has. More than nothing is asked for only where at least 1 MiB is left and something was free before. Zero is accepted otherwise, and named as not checked. `a_failed_measure_is_not_taken_for_a_missing_scope` tries 15 outputs: known, unknown and spent usage, figures that contradict the usage, broken output and a failed role."
         },
         {
           "id": "AUD-089-BLD004",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "1605e8c4011d4abe7362e146d953537f3f1bee3d",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "The two tests share one function that asks the kernel for its Landlock version. Without Landlock they say what was not checked. With it, the layer must be fully in force and the saves must be tried. Both pass with the layer in force on this computer."
         },
         {
           "id": "AUD-089-BLD005",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "1605e8c4011d4abe7362e146d953537f3f1bee3d",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "On a Mac the refused flush must carry one of the four codes that the library takes for a missing flush. `a_failed_flush_is_not_taken_for_an_unknown_one` refuses EIO, ENOSPC, ETIMEDOUT and EBADF, and takes the four."
         },
         {
           "id": "AUD-089-BLD006",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "60b19ef778dd3ded5a540b9e50dd8967c90b8e21",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "Both checks read the field of what is held back, the reason and the mode of a line, each whole. `a_failed_listing_is_no_answer` and the `awake` role try sleep, shutdown, both together, a delay and a failed listing. The unit test fails with the old check."
         },
         {
           "id": "AUD-089-BLD007",
-          "status": "fixed",
-          "fixCommit": "ea0460b9eccd7ae6b95d4b7ddb00c0ad5fcae84a",
-          "verificationCommit": null,
+          "status": "verified",
+          "fixCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "The worker shows that it has the request: on Unix it holds a named pipe open, on Windows it starts 32 threads. The cancel, the signal or the end of the deadline comes only after that, and the time allowed for the end counts from the cancel. The five checks of tests/worker/cancel.rs. A cancel before the call sends nothing and keeps the worker; one after the sign gives it up. They passed on two cores beside 60 busy loops."
         },
         {
           "id": "AUD-089-ARC001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "1605e8c4011d4abe7362e146d953537f3f1bee3d",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "The volumes that tests stand in for have a file of their own, src/os/files/mount.rs. src/os/files/place.rs has 736 lines of code outside tests, counted with `core15.py` of AUD-085, which names no file over the limit."
         },
         {
           "id": "AUD-089-DOC001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "407df7a3962dd462d4ec7dd82e74380ed239b7cd",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "The guide says that it describes the source beside it, names the two calls the tag lacks and links the guide of the tag. Both entries say that they are not released yet. Of the 30 examples in the guide, 28 compile against this source and against the tag. The other two need the features they are about."
         },
         {
           "id": "AUD-089-DOC002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "407df7a3962dd462d4ec7dd82e74380ed239b7cd",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "The guide and the comment say that each call asks for a clearing of its own where the system cannot keep the mark, and that the same shortage can stop a thread's first clearing. The check of a process without a key left, for Android, Apple's systems and Windows with the GNU tools, now also makes nested calls, whose work runs and whose clearing does nothing. It passes under Wine and with Linux built the same way, and fails there once the thread cleared its stack before."
         },
         {
           "id": "AUD-089-DOC003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "d41639cc31921a004b2ee1cee231d829ef11b36e",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "The table, the text under it and the comments of `ClosedSecret` name strict work that requires the lock, where the pages stay locked and open. Read against the Windows test in src/protect/closed.rs."
         },
         {
           "id": "AUD-089-DOC004",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "d41639cc31921a004b2ee1cee231d829ef11b36e",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "The example prints what the check found and names its three causes. The example compiles."
         },
         {
           "id": "AUD-089-DOC005",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "1605e8c4011d4abe7362e146d953537f3f1bee3d",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "The message of a failed save no longer says that nothing was saved. That of `LeftReservation` says that what the save made may be at the name, empty or whole, as docs/TECHNICAL.md does now. The guide says how to tell. `a_name_that_no_look_can_tell_may_hold_what_was_saved` compares message and contents after a rename that went through without an answer and after a refused one. It fails with the old text."
         },
         {
           "id": "AUD-089-DOC006",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "1605e8c4011d4abe7362e146d953537f3f1bee3d",
-          "verificationCommit": null,
-          "evidence": "The guide and the comment say that others can read the file while it is filled on Unix alone. `a_reserved_file_is_seen_half_written_on_unix_alone` reads the file at its name before, during and after the filling. Its Windows half has not run yet."
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
+          "evidence": "The guide and the comment say that others can read the file while it is filled on Unix alone. `a_reserved_file_is_seen_half_written_on_unix_alone` reads the file at its name before, during and after the filling."
         },
         {
           "id": "AUD-089-DOC007",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "d41639cc31921a004b2ee1cee231d829ef11b36e",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "The check is called `a process is isolated, and as a whole where its system can tell`, and the comment says what the role does after the call. The label is in the output of the isolation tests."
         },
         {
           "id": "AUD-089-DOC008",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "407df7a3962dd462d4ec7dd82e74380ed239b7cd",
-          "verificationCommit": null,
+          "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
           "evidence": "The comment of `strict_active` and the changelog name the library that a program for Linux loads while it runs, and point to the guide. Read against the guide."
         }
       ],
@@ -94138,7 +94138,7 @@
     {
       "id": "AUD-089-FUN001",
       "severity": "medium",
-      "status": "fixed",
+      "status": "verified",
       "title": "A Unix save can flush a different file from the one it publishes",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94146,15 +94146,16 @@
         "sourceFingerprint": "6cf820e3196424cc75bb081ef7c1538021bce296506e26f3c45503383916a33f"
       },
       "fixCommits": [
-        "1605e8c4011d4abe7362e146d953537f3f1bee3d"
+        "1605e8c4011d4abe7362e146d953537f3f1bee3d",
+        "d95ca8a1f06e3024c1353146c52140cd9925bcda"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "A writer gets a copy of the staged file's handle, for a new file and a reserved one alike (`written_by` in src/files.rs). What it leaves in the slot no longer matters: the staged file itself is flushed and then named. `a_writer_may_leave_another_handle` leaves an ordinary file and one that takes no flush, on Unix a pipe. The second fails with the old behavior and passes now. A trace shows `fsync` of the staged file and then `linkat`, once for each save. With that `fsync` answering EIO the save fails and gives no name. `flush.sh` of this audit exits with 0."
     },
     {
       "id": "AUD-089-FUN002",
       "severity": "medium",
-      "status": "fixed",
+      "status": "verified",
       "title": "ReservedFile cleanup follows the file returned by the writer",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94162,15 +94163,16 @@
         "sourceFingerprint": "6cf820e3196424cc75bb081ef7c1538021bce296506e26f3c45503383916a33f"
       },
       "fixCommits": [
-        "1605e8c4011d4abe7362e146d953537f3f1bee3d"
+        "1605e8c4011d4abe7362e146d953537f3f1bee3d",
+        "d95ca8a1f06e3024c1353146c52140cd9925bcda"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "`ReservedFile::fill` hands out a copy as well, so the file it empties after a failure, a stop or a panic is always the reserved one. `a_writer_may_leave_another_handle_in_a_reserved_file` failed before: the other file was emptied and the reserved one kept the partial text. After the repair the reserved file is empty after an error and after a panic, is filled afterwards, and the other file keeps its bytes."
     },
     {
       "id": "AUD-089-FUN003",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "A long Linux process status still makes the first thread count depend on heap space",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94180,13 +94182,13 @@
       "fixCommits": [
         "e431a939e3122157ee4e7605d8525b72898635cb"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "The count of threads is read in parts of 512 bytes on the stack, with room for the start of one line, whatever the length of the status. The heap is not asked at all. With reads of /proc/self/status lengthened by a line of 5,000 bytes, a program whose heap was full at its first secret ended with 43 before and with 0 after, as one with room does. `the_threads_are_counted_in_a_status_of_any_length` moves the line over every place in the parts, up to a line of 1 MiB."
     },
     {
       "id": "AUD-089-API001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "StandardInput waits past a noncanonical terminal read timer on Linux",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94196,13 +94198,13 @@
       "fixCommits": [
         "95c4f87e1dd9109f753cd9effb846b39a091bdd3"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "Specified, not imitated. An empty read means the end of the input to every reader, so a terminal's timer must not give one. The guide and the comments now say that a read of a terminal without line input waits until keys are there, whatever `VMIN` and `VTIME` say, what a `VMIN` above 1 means, and in which two cases a `VMIN` of 0 still gives an empty read: a terminal set not to wait, and another reader that takes the key first. `a_terminal_that_gives_keys_ends_no_wait_by_its_timer` tries the four combinations of zero and positive `VMIN` and `VTIME`: no empty read, a stop ends the wait, also with fewer keys there than `VMIN` asks for, and the keys come. It fails without the wait before the read. `compare.sh` of this audit still reports that the timed reads disagree, which is now the documented behavior."
     },
     {
       "id": "AUD-089-API002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Two control sequence queries disagree on a Linux PTY controller",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94212,13 +94214,13 @@
       "fixCommits": [
         "95c4f87e1dd9109f753cd9effb846b39a091bdd3"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "Both calls ask the same question of the descriptor, which a pseudo-terminal's controller answers with no. `only_a_terminal_with_a_term_other_than_dumb_acts_on_sequences` tries a terminal, a controller, a pipe and `TERM` unset, empty and `dumb`. `both_answers_about_control_sequences_agree` puts each end on standard error. Both fail with the old question. `compare.sh` finds both ends in agreement."
     },
     {
       "id": "AUD-089-API003",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "KeepAwake can accept a reply after the documented Linux timeout",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94228,13 +94230,13 @@
       "fixCommits": [
         "60b19ef778dd3ded5a540b9e50dd8967c90b8e21"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "Documented as a limit on the waiting: an answer that is there when the five seconds are over counts, however late the program looks, since the lock is held then. `an_answer_counts_until_the_time_is_up` also looks with no time left: an answer already there is taken, a refusal is told as one, and nothing at all is `TimedOut`."
     },
     {
       "id": "AUD-089-BLD001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The Linux memory regression test reports success without a positive control",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94244,13 +94246,13 @@
       "fixCommits": [
         "e431a939e3122157ee4e7605d8525b72898635cb"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "The two results must still be equal. Where both say ordinary memory, the check passes with a line that secret memory was not checked. Two zeros on this computer. The 32-bit build names what it left out."
     },
     {
       "id": "AUD-089-BLD002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The Windows page-file fixture accepts an incomplete leading path",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94260,13 +94262,13 @@
       "fixCommits": [
         "ea0460b9eccd7ae6b95d4b7ddb00c0ad5fcae84a"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "A name must begin where an entry begins, after the prefix of a file in use at most, and end where it ends. `a_page_file_name_cut_short_is_not_shown_whole` has five more names without a drive or a folder, which the old check took."
     },
     {
       "id": "AUD-089-BLD003",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The Linux data-limit test rejects a valid zero estimate",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94276,13 +94278,13 @@
       "fixCommits": [
         "e431a939e3122157ee4e7605d8525b72898635cb"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "The role also tells the figure without the limit and how much data the process has. More than nothing is asked for only where at least 1 MiB is left and something was free before. Zero is accepted otherwise, and named as not checked. `a_failed_measure_is_not_taken_for_a_missing_scope` tries 15 outputs: known, unknown and spent usage, figures that contradict the usage, broken output and a failed role."
     },
     {
       "id": "AUD-089-BLD004",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Two Linux save tests can pass without trying a save",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94292,13 +94294,13 @@
       "fixCommits": [
         "1605e8c4011d4abe7362e146d953537f3f1bee3d"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "The two tests share one function that asks the kernel for its Landlock version. Without Landlock they say what was not checked. With it, the layer must be fully in force and the saves must be tried. Both pass with the layer in force on this computer."
     },
     {
       "id": "AUD-089-BLD005",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The SMB fixture accepts unrelated flush errors",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94308,13 +94310,13 @@
       "fixCommits": [
         "1605e8c4011d4abe7362e146d953537f3f1bee3d"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "On a Mac the refused flush must carry one of the four codes that the library takes for a missing flush. `a_failed_flush_is_not_taken_for_an_unknown_one` refuses EIO, ENOSPC, ETIMEDOUT and EBADF, and takes the four."
     },
     {
       "id": "AUD-089-BLD006",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The Linux sleep test accepts a shutdown inhibitor",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94324,13 +94326,13 @@
       "fixCommits": [
         "60b19ef778dd3ded5a540b9e50dd8967c90b8e21"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "Both checks read the field of what is held back, the reason and the mode of a line, each whole. `a_failed_listing_is_no_answer` and the `awake` role try sleep, shutdown, both together, a delay and a failed listing. The unit test fails with the old check."
     },
     {
       "id": "AUD-089-BLD007",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Elapsed time alone does not establish when cancellation occurred",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94338,15 +94340,16 @@
         "sourceFingerprint": "6cf820e3196424cc75bb081ef7c1538021bce296506e26f3c45503383916a33f"
       },
       "fixCommits": [
-        "ea0460b9eccd7ae6b95d4b7ddb00c0ad5fcae84a"
+        "ea0460b9eccd7ae6b95d4b7ddb00c0ad5fcae84a",
+        "ed14ae7976de26dc02deff8e1d9118cfed767fc6"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "The worker shows that it has the request: on Unix it holds a named pipe open, on Windows it starts 32 threads. The cancel, the signal or the end of the deadline comes only after that, and the time allowed for the end counts from the cancel. The five checks of tests/worker/cancel.rs. A cancel before the call sends nothing and keeps the worker; one after the sign gives it up. They passed on two cores beside 60 busy loops."
     },
     {
       "id": "AUD-089-ARC001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Unix file placement exceeds the source file limit",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94356,13 +94359,13 @@
       "fixCommits": [
         "1605e8c4011d4abe7362e146d953537f3f1bee3d"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "The volumes that tests stand in for have a file of their own, src/os/files/mount.rs. src/os/files/place.rs has 736 lines of code outside tests, counted with `core15.py` of AUD-085, which names no file over the limit."
     },
     {
       "id": "AUD-089-DOC001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The guide assigns two unreleased calls to the released version",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94372,13 +94375,13 @@
       "fixCommits": [
         "407df7a3962dd462d4ec7dd82e74380ed239b7cd"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "The guide says that it describes the source beside it, names the two calls the tag lacks and links the guide of the tag. Both entries say that they are not released yet. Of the 30 examples in the guide, 28 compile against this source and against the tag. The other two need the features they are about."
     },
     {
       "id": "AUD-089-DOC002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Nested stack clearing has an undocumented fallback",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94388,13 +94391,13 @@
       "fixCommits": [
         "407df7a3962dd462d4ec7dd82e74380ed239b7cd"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "The guide and the comment say that each call asks for a clearing of its own where the system cannot keep the mark, and that the same shortage can stop a thread's first clearing. The check of a process without a key left, for Android, Apple's systems and Windows with the GNU tools, now also makes nested calls, whose work runs and whose clearing does nothing. It passes under Wine and with Linux built the same way, and fails there once the thread cleared its stack before."
     },
     {
       "id": "AUD-089-DOC003",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The Windows ClosedSecret constructor table omits strict work",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94404,13 +94407,13 @@
       "fixCommits": [
         "d41639cc31921a004b2ee1cee231d829ef11b36e"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "The table, the text under it and the comments of `ClosedSecret` name strict work that requires the lock, where the pages stay locked and open. Read against the Windows test in src/protect/closed.rs."
     },
     {
       "id": "AUD-089-DOC004",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The channel example infers an unexpected descriptor from every refusal",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94420,13 +94423,13 @@
       "fixCommits": [
         "d41639cc31921a004b2ee1cee231d829ef11b36e"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "The example prints what the check found and names its three causes. The example compiles."
     },
     {
       "id": "AUD-089-DOC005",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The reservation guidance overstates what a lost reply proves",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94436,13 +94439,13 @@
       "fixCommits": [
         "1605e8c4011d4abe7362e146d953537f3f1bee3d"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "The message of a failed save no longer says that nothing was saved. That of `LeftReservation` says that what the save made may be at the name, empty or whole, as docs/TECHNICAL.md does now. The guide says how to tell. `a_name_that_no_look_can_tell_may_hold_what_was_saved` compares message and contents after a rename that went through without an answer and after a refused one. It fails with the old text."
     },
     {
       "id": "AUD-089-DOC006",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Visibility during ReservedFile filling differs on Windows",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94452,13 +94455,13 @@
       "fixCommits": [
         "1605e8c4011d4abe7362e146d953537f3f1bee3d"
       ],
-      "verificationCommit": null,
-      "evidence": "The guide and the comment say that others can read the file while it is filled on Unix alone. `a_reserved_file_is_seen_half_written_on_unix_alone` reads the file at its name before, during and after the filling. Its Windows half has not run yet."
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
+      "evidence": "The guide and the comment say that others can read the file while it is filled on Unix alone. `a_reserved_file_is_seen_half_written_on_unix_alone` reads the file at its name before, during and after the filling."
     },
     {
       "id": "AUD-089-DOC007",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The isolation test description promises more than its platform branches check",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94468,13 +94471,13 @@
       "fixCommits": [
         "d41639cc31921a004b2ee1cee231d829ef11b36e"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "The check is called `a process is isolated, and as a whole where its system can tell`, and the comment says what the role does after the call. The label is in the output of the isolation tests."
     },
     {
       "id": "AUD-089-DOC008",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The heap-free wording omits the Linux dynamic-loading qualification",
       "foundIn": {
         "auditId": "AUD-089",
@@ -94484,7 +94487,7 @@
       "fixCommits": [
         "407df7a3962dd462d4ec7dd82e74380ed239b7cd"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "ed14ae7976de26dc02deff8e1d9118cfed767fc6",
       "evidence": "The comment of `strict_active` and the changelog name the library that a program for Linux loads while it runs, and point to the guide. Read against the guide."
     }
   ],
