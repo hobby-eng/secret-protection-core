@@ -18,11 +18,17 @@ use std::io;
 /// [`crate::Secret::read_from`] has wiped what it had read by then and starts anew. It should be
 /// the only reader of the input: where another takes what it saw, it waits for the next byte with
 /// no look at the signals. On Unix a nonblocking read returns available bytes or zero at end of
-/// input. It gives `WouldBlock` only if it would have to wait. On a Windows console, Ctrl+C or
-/// Ctrl+Break can interrupt the read. A stop recorded without interrupting the read may go
-/// unnoticed until the line ends. In that case the next read gets the line.
+/// input, and on some terminals zero without a key, as below. It gives `WouldBlock` only if it
+/// would have to wait. On a Windows console, Ctrl+C or Ctrl+Break can interrupt the read. A stop
+/// recorded without interrupting the read may go unnoticed until the line ends. In that case the
+/// next read gets the line.
 ///
 /// A terminal is read as it is set, by lines that it shows: [`crate::read_hidden_line`] hides one.
+/// On Unix one set to give keys without waiting for a line (`ICANON` off) gives them so here too,
+/// but a read of it waits until some are there, whatever its `VMIN` and `VTIME` say of a read that
+/// finds none: an empty read means the end of the input, which a timer of the terminal is not. With
+/// a `VMIN` of 0 an empty read can still be no end: where the terminal is set not to wait, on Linux
+/// with a `VTIME` of 0, or where another program takes the key first. A `VMIN` of 1 has neither.
 /// A Windows console gives UTF-16, which comes as UTF-8, a character at a time; the bytes of one
 /// that the caller's buffer has no room for wait here and are wiped, as is the stack it passed
 /// through, and a line that begins with Ctrl+Z ends the input. A pipe whose writer has closed it

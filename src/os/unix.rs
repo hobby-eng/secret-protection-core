@@ -39,9 +39,8 @@ pub(crate) use screen::PAUSE;
 #[cfg(target_os = "linux")]
 pub(crate) use screen::{Resume, screen_pause};
 pub(crate) use screen::{
-    error_on_terminal, keeping_errno, output_on_screen, screen_abort, screen_begins,
-    screen_channel, screen_close, screen_mode_back, screen_open, screen_prepare, screen_text,
-    screen_write,
+    keeping_errno, on_terminal, output_on_screen, screen_abort, screen_begins, screen_channel,
+    screen_close, screen_mode_back, screen_open, screen_prepare, screen_text, screen_write,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use signals::keeping_sigpipe;

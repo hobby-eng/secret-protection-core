@@ -1066,9 +1066,9 @@ pub(crate) fn output_on_screen() -> bool {
     same_terminal(libc::STDOUT_FILENO, libc::STDERR_FILENO)
 }
 
-/// Whether standard error is a terminal, by its node.
-pub(crate) fn error_on_terminal() -> bool {
-    terminal_node(libc::STDERR_FILENO).is_some()
+/// Whether `stream` is a terminal, by its node: not the controller of one.
+pub(crate) fn on_terminal(stream: std::os::fd::BorrowedFd<'_>) -> bool {
+    terminal_node(stream.as_raw_fd()).is_some()
 }
 
 /// Whether two descriptors are one terminal's node.

@@ -86,3 +86,57 @@ fn waits(input: libc::c_int) -> io::Result<bool> {
         flags => Ok(flags & libc::O_NONBLOCK == 0),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::time::Instant;
+
+    /// A terminal set to give keys without waiting for a line gives them whatever it says of a read
+    /// that finds none, and never an empty read, which would say that the input ended: neither no
+    /// key at all nor its timer ends a wait, and a stop does.
+    #[test]
+    fn a_terminal_that_gives_keys_ends_no_wait_by_its_timer() {
+        for (least, timer) in [(0, 0), (0, 1), (3, 0), (3, 1)] {
+            let (controller, terminal) = crate::os::pseudo_terminal();
+            // SAFETY: an all-zero termios is valid; tcgetattr writes it for a descriptor held here,
+            // and tcsetattr reads it.
+            unsafe {
+                let mut keys: libc::termios = std::mem::zeroed();
+                assert_eq!(libc::tcgetattr(terminal.as_raw_fd(), &raw mut keys), 0);
+                keys.c_lflag &= !(libc::ICANON | libc::ECHO);
+                keys.c_cc[libc::VMIN] = least;
+                keys.c_cc[libc::VTIME] = timer;
+                let set = libc::tcsetattr(terminal.as_raw_fd(), libc::TCSANOW, &raw const keys);
+                assert_eq!(set, 0);
+            }
+            let mut input = InputSource(terminal);
+            let mut keys = [0; 8];
+            // Past the timer, a tenth of a second.
+            let idle = Instant::now() + Duration::from_millis(300);
+            let read = input.read(&mut keys, || Instant::now() >= idle).unwrap();
+            assert_eq!(read, None, "{least} {timer}");
+            assert!(Instant::now() >= idle, "{least} {timer}");
+            let mut controller = std::fs::File::from(controller);
+            controller.write_all(b"a").unwrap();
+            let mut came = Vec::<u8>::new();
+            if least > 1 {
+                // Fewer keys than it asks for: a stop ends the wait, or the timer after the key.
+                let idle = Instant::now() + Duration::from_millis(300);
+                let read = input.read(&mut keys, || Instant::now() >= idle).unwrap();
+                assert!(matches!(read, None | Some(1)), "{least} {timer}: {read:?}");
+                came.extend(&keys[..read.unwrap_or(0)]);
+            }
+            controller.write_all(b"bcd").unwrap();
+            let late = Instant::now() + Duration::from_secs(20);
+            while came.len() < 4 {
+                let read = input.read(&mut keys, || Instant::now() >= late).unwrap();
+                let read = read.expect("the keys came in time");
+                assert_ne!(read, 0, "{least} {timer}: {came:?}");
+                came.extend(&keys[..read]);
+            }
+            assert_eq!(came, b"abcd", "{least} {timer}");
+        }
+    }
+}

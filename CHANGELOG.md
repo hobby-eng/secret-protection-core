@@ -13,6 +13,7 @@
 - **A full heap, once more.** `run_on_protected_stack` and `strict` on Windows, `spawn_on_protected_stack` everywhere, and on Android, macOS, iOS and Windows with the GNU toolchain also the calls that make a buffer or clear the stack, could end the program when the heap was full. They now come back, with an error where they give one.
 - **Secret memory after a full heap.** On Linux, a program whose heap was full just as it made its first secret had no later one in the memory that Linux hides even from its own kernel. Now it has.
 - **A writer that swaps its file.** The function that writes a file for `publish_new_file`, `publish_file` or `ReservedFile::fill` can put another open file in place of the one it was given. The save then flushed or emptied that other file instead of its own. Now it always works on its own.
+- **Colours, asked in two ways.** On Unix, `ControlSequences` said that the controlling side of a pseudo-terminal carries out colours, and `terminal_acts_on_sequences` said that it does not. Both now say that it does not.
 - **The message of a failed save.** It said that nothing was saved, also where a network folder's answer was lost and the file may be there. It now says that the save failed, and with `reserve_name` what may be at the name.
 
 ## 0.5.0 (2026-12-26)

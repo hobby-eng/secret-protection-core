@@ -359,24 +359,23 @@ pub fn terminal_size() -> Option<(u16, u16)> {
 
 /// Whether the terminal on standard error carries out control sequences, such as colours, cursor
 /// moves and a private screen's switch: on Unix a terminal whose `TERM` is set, not empty and not
-/// `dumb`; on Windows a console that reads back as carrying them out once asked to, which it then
-/// keeps doing, after the program has ended too: [`ControlSequences`], asked instead of this, puts
-/// the mode back. A program that cannot redraw a typed line without them can show it otherwise.
+/// `dumb`, which the controller of a pseudo-terminal is not; on Windows a console that reads back
+/// as carrying them out once asked to, which it then keeps doing, after the program has ended too:
+/// [`ControlSequences`], asked instead of this, puts the mode back. A program that cannot redraw a
+/// typed line without them can show it otherwise.
 pub fn terminal_acts_on_sequences() -> bool {
     #[cfg(unix)]
-    let acts = acts_on(
-        crate::os::error_on_terminal(),
-        std::env::var_os("TERM").as_deref(),
-    );
+    let acts = acts_on(io::stderr(), std::env::var_os("TERM").as_deref());
     #[cfg(windows)]
     let acts = crate::os::console_acts_on_sequences();
     acts
 }
 
-/// Whether a terminal with this `TERM` carries out control sequences.
+/// Whether `stream` is a terminal that, with this `TERM`, carries out control sequences.
 #[cfg(unix)]
-fn acts_on(terminal: bool, term: Option<&std::ffi::OsStr>) -> bool {
-    terminal && term.is_some_and(|term| !term.is_empty() && term != "dumb")
+fn acts_on(stream: impl std::os::fd::AsFd, term: Option<&std::ffi::OsStr>) -> bool {
+    crate::os::on_terminal(stream.as_fd())
+        && term.is_some_and(|term| !term.is_empty() && term != "dumb")
 }
 
 /// Puts back the terminal that a [`crate::HiddenInput`] or [`crate::read_hidden_line`] switched,
@@ -437,7 +436,8 @@ fn finish_cleanup(deadline: Instant) -> bool {
 /// asked, the answer read back, and the mode it had put back by [`ControlSequences::restore`], the
 /// drop, [`restore_terminal_before_exit`], or the panic hook of a build that aborts; an abort
 /// without a panic leaves the mode, as Windows runs no handler for it. On Unix nothing is switched:
-/// a terminal whose `TERM` is set, not empty and not `dumb` carries them out.
+/// a terminal whose `TERM` is set, not empty and not `dumb` carries them out, as
+/// [`terminal_acts_on_sequences`] says of standard error.
 pub struct ControlSequences {
     #[cfg(unix)]
     acts: [bool; 2],
@@ -455,13 +455,11 @@ impl ControlSequences {
         restore_on_abort();
         #[cfg(unix)]
         {
-            use std::io::IsTerminal;
             let term = std::env::var_os("TERM");
-            let acts = |terminal| acts_on(terminal, term.as_deref());
             Ok(Self {
                 acts: [
-                    acts(io::stdout().is_terminal()),
-                    acts(io::stderr().is_terminal()),
+                    acts_on(io::stdout(), term.as_deref()),
+                    acts_on(io::stderr(), term.as_deref()),
                 ],
             })
         }
@@ -984,7 +982,7 @@ mod tests {
     /// the test `name` alone in a new process, as the panic hook's mark stays for the process,
     /// and asserts it passed.
     #[cfg(unix)]
-    fn alone(name: &str) -> bool {
+    pub(super) fn alone(name: &str) -> bool {
         const ALONE: &str = "SPC_SCREEN_TEST_ALONE";
         if std::env::var_os(ALONE).is_some() {
             return true;
@@ -1038,13 +1036,39 @@ mod tests {
 mod sequences {
     use std::ffi::OsStr;
 
-    /// Only a terminal whose `TERM` is set, not empty and not `dumb` carries out control sequences.
+    /// Only a terminal whose `TERM` is set, not empty and not `dumb` carries out control sequences,
+    /// on whichever stream it is asked for: not the controller of one, which gives what is written
+    /// there to the terminal as keys, nor a pipe.
     #[test]
     fn only_a_terminal_with_a_term_other_than_dumb_acts_on_sequences() {
-        assert!(super::acts_on(true, Some(OsStr::new("xterm-256color"))));
-        assert!(!super::acts_on(true, Some(OsStr::new("dumb"))));
-        assert!(!super::acts_on(true, Some(OsStr::new(""))));
-        assert!(!super::acts_on(true, None));
-        assert!(!super::acts_on(false, Some(OsStr::new("xterm"))));
+        let (controller, terminal) = crate::os::pseudo_terminal();
+        let (_read, pipe) = std::io::pipe().unwrap();
+        let xterm = Some(OsStr::new("xterm-256color"));
+        assert!(super::acts_on(&terminal, xterm));
+        for term in [Some(OsStr::new("dumb")), Some(OsStr::new("")), None] {
+            assert!(!super::acts_on(&terminal, term), "{term:?}");
+        }
+        assert!(!super::acts_on(&controller, xterm));
+        assert!(!super::acts_on(&pipe, xterm));
+    }
+
+    /// Both calls that ask whether a stream carries out control sequences say the same of standard
+    /// error, on a terminal and on the controller of one. Run in a process of its own.
+    #[test]
+    fn both_answers_about_control_sequences_agree() {
+        use std::os::fd::AsRawFd;
+        if !super::tests::alone("screen::sequences::both_answers_about_control_sequences_agree") {
+            return;
+        }
+        let (controller, terminal) = crate::os::pseudo_terminal();
+        for (end, acts) in [(&terminal, true), (&controller, false)] {
+            let error = crate::os::ErrorTo::new(end.as_raw_fd());
+            let answers = [
+                super::terminal_acts_on_sequences(),
+                super::ControlSequences::enable().unwrap().on_stderr(),
+            ];
+            drop(error);
+            assert_eq!(answers, [acts; 2]);
+        }
     }
 }
