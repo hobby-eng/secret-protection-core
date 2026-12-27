@@ -626,15 +626,20 @@ impl Place {
         #[cfg(test)]
         let from = if MOUNT.get().stuck { -1 } else { from };
         // SAFETY: C strings that live for the call, relative to folders held open.
-        let renamed = unsafe { libc::renameat(from, name, self.dir(), to.as_ptr()) } == 0;
+        let renamed = match unsafe { libc::renameat(from, name, self.dir(), to.as_ptr()) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        };
         #[cfg(test)]
-        let renamed = renamed && MOUNT.get().link_unanswered.is_none();
-        if renamed {
+        let renamed = renamed.and_then(|()| match MOUNT.get().link_unanswered {
+            Some(_) => Err(broken()),
+            None => Ok(()),
+        });
+        let Err(error) = renamed else {
             #[cfg(test)]
             renumber_where_asked(self.dir(), to);
             return Ok(());
-        }
-        let error = io::Error::last_os_error();
+        };
         match self.leads_to(to, &held, 1) {
             Ok(Some(_)) => {}
             Ok(None) => return Err(error),

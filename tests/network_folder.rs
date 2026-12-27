@@ -52,16 +52,41 @@ impl Drop for Scratch {
 /// One way to save, by its name, and whether it holds the name with an empty file or folder first.
 type Way = (&'static str, SaveOptions, bool);
 
+/// What a try of the mounted folder may find.
+#[derive(Debug, PartialEq)]
+enum Found {
+    /// A plain save goes through.
+    Saves,
+    /// The library refuses a plain save, as the folder keeps no access rights.
+    NoRights,
+    /// The folder has no way to refuse a taken name ([`needs_a_reservation`]).
+    NeedsAReservation,
+}
+
+/// What the `answer` of a try says of the folder, or the answer itself where it is none of what a
+/// mounted folder is expected to give, as a connection that broke or a refusal of the system's.
+fn found_by<T: std::fmt::Debug>(answer: &Result<T, PublishError>) -> Result<Found, String> {
+    match answer {
+        Ok(_) => Ok(Found::Saves),
+        // The library's own words, without a number of the system's.
+        Err(PublishError::Io(error))
+            if error.kind() == ErrorKind::PermissionDenied && error.raw_os_error().is_none() =>
+        {
+            Ok(Found::NoRights)
+        }
+        answer if needs_a_reservation(answer) => Ok(Found::NeedsAReservation),
+        answer => Err(format!("{answer:?}")),
+    }
+}
+
 /// The ways to save here, on a folder that keeps no access rights with those allowed to be missing,
 /// which a save without that must refuse.
 fn ways(scratch: &Scratch) -> [Way; 4] {
     let mut base = SaveOptions::new();
-    match base.try_folder(&scratch.0) {
-        Err(PublishError::Io(error)) if error.kind() == ErrorKind::PermissionDenied => {
-            println!("the folder keeps no access rights: {error}");
-            base = base.allow_open_volume();
-        }
-        answer => println!("the folder keeps access rights, a try of it answers {answer:?}"),
+    let answer = base.try_folder(&scratch.0);
+    println!("a plain save tried in the folder answers {answer:?}");
+    if found_by(&answer).unwrap() == Found::NoRights {
+        base = base.allow_open_volume();
     }
     [
         ("by itself", base, false),
@@ -100,6 +125,31 @@ fn a_failed_flush_is_not_taken_for_an_unknown_one() {
         assert!(knows_no_full_flush(&of(code)), "{code}");
     }
     assert!(!knows_no_full_flush(&ErrorKind::Unsupported.into()));
+}
+
+/// Only the refusals that a mounted folder is expected to give are taken for what it is, and
+/// another failure for none.
+#[test]
+fn a_failed_try_is_not_taken_for_what_a_folder_keeps() {
+    let of = |error| found_by::<()>(&Err(PublishError::Io(error)));
+    assert_eq!(found_by(&Ok(())), Ok(Found::Saves));
+    assert_eq!(
+        of(std::io::Error::new(
+            ErrorKind::PermissionDenied,
+            "no rights"
+        )),
+        Ok(Found::NoRights)
+    );
+    assert_eq!(
+        of(ErrorKind::Unsupported.into()),
+        Ok(Found::NeedsAReservation)
+    );
+    for code in [libc::EACCES, libc::EPERM, libc::EIO, libc::ENOTCONN] {
+        let answer = of(std::io::Error::from_raw_os_error(code));
+        assert!(answer.is_err(), "{code}: {answer:?}");
+    }
+    let taken = found_by::<()>(&Err(PublishError::Taken("name".into())));
+    assert!(taken.is_err(), "{taken:?}");
 }
 
 /// What the checks here are for: on Linux a mount that gives each name of a file a number of its

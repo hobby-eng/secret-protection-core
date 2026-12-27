@@ -111,14 +111,16 @@ impl std::fmt::Display for PublishError {
             Self::Taken(path) => {
                 write!(f, "{} exists already; nothing was replaced", path.display())
             }
-            Self::Stopped => f.write_str("a stop signal came; nothing was saved"),
+            Self::Stopped => f.write_str("a stop signal ended the save"),
             Self::Replaced(path) => {
                 write!(f, "could not verify the saved object at {}", path.display())
             }
             Self::Io(error) => write!(f, "the save failed: {error}"),
-            Self::LeftCopy { staging, cause } => {
-                write!(f, "{cause}; its staged copy stays at {}", staging.display())
-            }
+            Self::LeftCopy { staging, cause } => write!(
+                f,
+                "{cause}; what the save made, whole or in part, may stay at {}",
+                staging.display()
+            ),
             Self::LeftStagingLink { saved, staging } => write!(
                 f,
                 "{} was saved, and a leftover of the save stays at {}",
@@ -128,7 +130,7 @@ impl std::fmt::Display for PublishError {
             Self::LeftReservation { reserved, cause } => {
                 write!(
                     f,
-                    "{cause}; what it made may stay at {}, empty or whole",
+                    "{cause}; what the save made may stay at {}, empty or whole",
                     reserved.display()
                 )
             }
@@ -777,6 +779,32 @@ mod tests {
             left.into(),
             PublishError::LeftCopy { staging, .. } if staging == Path::new("left")
         ));
+    }
+
+    /// What a save says where something of it may lie at a path names that path, and nothing in the
+    /// words of its cause says that there is nothing: a stop signal ends a save, and what is left
+    /// then is for the words around it.
+    #[test]
+    fn no_failed_save_says_both_that_something_stays_and_that_nothing_does() {
+        let stopped = || Box::new(PublishError::Stopped);
+        let kept = PathBuf::from("kept");
+        assert_eq!(stopped().to_string(), "a stop signal ended the save");
+        let copy = PublishError::LeftCopy {
+            staging: kept.clone(),
+            cause: stopped(),
+        };
+        assert_eq!(
+            copy.to_string(),
+            "a stop signal ended the save; what the save made, whole or in part, may stay at kept"
+        );
+        let reservation = PublishError::LeftReservation {
+            reserved: kept,
+            cause: stopped(),
+        };
+        assert_eq!(
+            reservation.to_string(),
+            "a stop signal ended the save; what the save made may stay at kept, empty or whole"
+        );
     }
 
     /// A file saved appears whole, private, with no staged copy beside it; a second save at the

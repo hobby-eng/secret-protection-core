@@ -449,6 +449,10 @@ mod tests {
                 Err(io::Error::other("the writer fails"))
             });
             MOUNT.set(after);
+            if let Err(error @ PublishError::LeftCopy { .. }) = &failed {
+                let stays = format!("may stay at {}", folder.join("saved").display());
+                assert!(error.to_string().ends_with(&stays), "{error}");
+            }
             match failed {
                 Err(PublishError::LeftCopy { staging, cause }) => {
                     assert_eq!(staging, folder.join("saved"));

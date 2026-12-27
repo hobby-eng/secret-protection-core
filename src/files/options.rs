@@ -467,6 +467,8 @@ mod tests {
         use crate::os::{MOUNT, Mount, Unanswered};
         let folder = scratch("reservation-unanswered");
         for given in [true, false] {
+            // The number of an error that came before, which is no cause of this one.
+            assert!(fs::File::open(folder.join("missing")).is_err());
             MOUNT.set(Mount {
                 plain_renames: true,
                 // So that no number tells the save's own from anything else.
@@ -486,7 +488,14 @@ mod tests {
                     matches!(&error, PublishError::LeftReservation { reserved, .. } if *reserved == path),
                     "{given} {error:?}"
                 );
-                assert!(!told.contains("nothing was saved"), "{told}");
+                let PublishError::LeftReservation { cause, .. } = &error else {
+                    unreachable!()
+                };
+                let code = if given { libc::EIO } else { libc::EBADF };
+                assert!(
+                    matches!(&**cause, PublishError::Io(cause) if cause.raw_os_error() == Some(code)),
+                    "{given} {cause:?}"
+                );
                 let may_stay = format!("may stay at {}, empty or whole", path.display());
                 assert!(told.ends_with(&may_stay), "{told}");
             }
