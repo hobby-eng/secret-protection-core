@@ -97,7 +97,8 @@ impl HiddenInput {
     /// layout types it with Ctrl and Shift, as the US one does. A signal or a request to stop on
     /// Unix, as for [`HiddenInput::next_char`], and a restore by a signal handler end the wait with
     /// `Interrupted`. A Ctrl+C retained at open makes this return `true` before any wait or
-    /// suspend check.
+    /// suspend check. On Unix the end of the input counts as a key that waits, as where the
+    /// terminal was closed: the next [`HiddenInput::next_char`] then gives `None`.
     pub fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
         self.0.key_within(wait)
     }

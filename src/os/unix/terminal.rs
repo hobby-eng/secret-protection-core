@@ -393,12 +393,13 @@ impl HiddenTerminal {
     /// Whether a key waits, or comes within `wait`, in waits of 100 ms. A signal cuts the wait
     /// short as `Interrupted`; after a restore by a signal handler, and for a request to stop, it
     /// ends `Interrupted` too, at once on the handler's thread, else within 100 ms, also where a key
-    /// came or the time ran out meanwhile.
+    /// came or the time ran out meanwhile. The end of the input waits as a key does, so that a
+    /// caller that looks until a key comes goes on to the read, which tells the end.
     pub(crate) fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
         if self.ctrl_c_kept && !self.cancelled_by_signal() {
             return Ok(true);
         }
-        looks_within(wait, |left| {
+        looks_within(Instant::now, wait, |left| {
             let blocked = SignalsBlocked::new()?;
             let asked = crate::signals::untold_suspend(&mut self.suspend_told);
             if asked || self.cancelled_by_signal() {
@@ -656,6 +657,8 @@ impl Busy {
 
 /// What a wait for a key ended with.
 pub(super) enum Waited {
+    /// A read would not wait: a key has come, or the input is at its end, as where its terminal was
+    /// closed, which only the read tells.
     Key,
     Signal,
     Time,
@@ -664,13 +667,15 @@ pub(super) enum Waited {
 /// Whether `look` finds a key within `wait`: it looks again and again, each time told how long it
 /// may wait for one, 100 ms at most. The last look comes once the time is up and waits no more: a
 /// key that came in time is found by it, also where this thread was held up after the look before.
+/// The time is the clock's, `now`, which a test gives itself.
 fn looks_within(
+    mut now: impl FnMut() -> Instant,
     wait: Duration,
     mut look: impl FnMut(Duration) -> io::Result<bool>,
 ) -> io::Result<bool> {
-    let deadline = Instant::now().checked_add(wait);
+    let deadline = now().checked_add(wait);
     loop {
-        let left = deadline.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
+        let left = deadline.map_or(wait, |end| end.saturating_duration_since(now()));
         if look(left.min(Duration::from_millis(100)))? {
             return Ok(true);
         }
@@ -2139,26 +2144,80 @@ mod tests {
         Ok(())
     }
 
-    /// A key that came in time is found by a last look once the time is up, also where the thread
-    /// was held up between two looks; a time without one is waited out, no time is one look that
-    /// does not wait, and an interrupted look ends the wait.
+    #[test]
+    fn a_closed_terminal_waits_as_a_key_and_reads_as_the_end_in_a_process_of_its_own() {
+        crate::os::alone(
+            module_path!(),
+            "a_closed_terminal_waits_as_a_key_and_reads_as_the_end",
+        );
+    }
+
+    /// A terminal that was closed waits as a key does, with no time to wait and with some, and the
+    /// read then tells the end of the input. Apart from the check above, as a program that another
+    /// test starts meanwhile would hold a copy of the controller, and the terminal stay open.
+    #[test]
+    #[ignore = "run in a process of its own by the check above"]
+    fn a_closed_terminal_waits_as_a_key_and_reads_as_the_end() -> io::Result<()> {
+        if !crate::os::is_alone() {
+            return Ok(());
+        }
+        for wait in [Duration::ZERO, Duration::from_secs(5)] {
+            let (controller, terminal) = pseudo_terminal();
+            let mut hidden = hidden(&terminal)?;
+            assert!(!hidden.key_within(Duration::ZERO)?);
+            drop(controller);
+            assert!(hidden.key_within(wait)?, "{wait:?}");
+            assert_eq!(hidden.next_char(true)?, None, "{wait:?}");
+        }
+        Ok(())
+    }
+
+    /// A key that came in time is found by a last look once the time is up, wherever the thread
+    /// was held up: before the first look, which is then told what is left, or between two. The
+    /// clock is this test's own, and gives one time after the other.
     #[test]
     fn a_key_that_came_while_the_thread_was_held_up_is_found() {
-        let short = Duration::from_millis(20);
-        let mut waits = Vec::new();
-        let held_up = looks_within(short, |left| {
-            waits.push(left);
-            // The first look ends without a key, and its thread goes on only after the time.
-            std::thread::sleep(2 * short);
-            Ok(waits.len() > 1)
-        });
-        assert!(held_up.unwrap(), "{waits:?}");
-        assert!(waits[0] <= short, "{waits:?}");
-        assert_eq!(waits[1..], [Duration::ZERO]);
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        for (times, told) in [
+            // The first look waits all the time, or ends early, as at input that is no key.
+            (vec![0, 20], vec![20, 0]),
+            (vec![0, 5, 20], vec![20, 15, 0]),
+            // Held up after it, also long past the time.
+            (vec![0, 60], vec![20, 0]),
+            // Held up before it, by all but a moment of the time, by all of it, and past it.
+            (vec![19, 20], vec![1, 0]),
+            (vec![20], vec![0]),
+            (vec![21], vec![0]),
+        ] {
+            let told: Vec<_> = told.into_iter().map(ms).collect();
+            // The look that finds the key, by its number; none, where no key comes.
+            for finds in [None, Some(1), Some(told.len())] {
+                let mut clock = std::iter::once(0).chain(times.iter().copied());
+                let mut waits = Vec::new();
+                let found = looks_within(
+                    || start + ms(clock.next().expect("no look after the last")),
+                    ms(20),
+                    |left| {
+                        waits.push(left);
+                        Ok(Some(waits.len()) == finds)
+                    },
+                );
+                assert_eq!(found.unwrap(), finds.is_some(), "{times:?}, {finds:?}");
+                let looks = finds.unwrap_or(told.len());
+                assert_eq!(waits, told[..looks], "{times:?}, {finds:?}");
+            }
+        }
+    }
 
+    /// By the system's clock a time without a key is waited out, no time is one look that does not
+    /// wait, a time too long for the clock has no end, and an interrupted look ends the wait.
+    #[test]
+    fn a_time_without_a_key_is_waited_out() {
+        let short = Duration::from_millis(20);
         let start = Instant::now();
         let mut waits = Vec::new();
-        let none = looks_within(short, |left| {
+        let none = looks_within(Instant::now, short, |left| {
             waits.push(left);
             std::thread::sleep(left);
             Ok(false)
@@ -2168,7 +2227,7 @@ mod tests {
 
         let mut looks = 0;
         let mut at_once = |found| {
-            looks_within(Duration::ZERO, |left| {
+            looks_within(Instant::now, Duration::ZERO, |left| {
                 assert_eq!(left, Duration::ZERO);
                 looks += 1;
                 Ok(found)
@@ -2180,7 +2239,7 @@ mod tests {
 
         // A time too long for the clock goes on, in looks of 100 ms at most.
         let mut looks = 0;
-        let ended = looks_within(Duration::MAX, |left| {
+        let ended = looks_within(Instant::now, Duration::MAX, |left| {
             assert_eq!(left, Duration::from_millis(100));
             looks += 1;
             match looks {
