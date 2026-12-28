@@ -425,6 +425,66 @@
           "evidence": "miri-tree-borrows.command.json"
         }
       ],
+      "targetMatrixSupplement": {
+        "date": "2026-12-28",
+        "reason": "AUD-093-DOC006",
+        "rows": [
+          {
+            "row": 9,
+            "target": "aarch64-apple-darwin",
+            "profile": "test",
+            "environment": "native hosted, hardened runtime",
+            "source": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+            "clippy": [
+              {
+                "command": "cargo clippy --locked --all-targets --all-features --target aarch64-apple-darwin -- -D warnings",
+                "run": 47792350264,
+                "job": 146537457957,
+                "step": "Lint the host and every target",
+                "result": "passed",
+                "parsedEvidenceSha256": "9c5531a2ede966ec51ea1be0e6b9a5e7d1a380f807702bfe935ab3c93cb72317"
+              }
+            ],
+            "gap": null
+          },
+          {
+            "row": 12,
+            "target": "x86_64-apple-darwin",
+            "profile": "test",
+            "environment": "native hosted, hardened runtime",
+            "source": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+            "clippy": [
+              {
+                "command": "cargo clippy --locked --all-targets --all-features --target x86_64-apple-darwin -- -D warnings",
+                "run": 47792350264,
+                "job": 146537457957,
+                "step": "Lint the host and every target",
+                "result": "passed",
+                "parsedEvidenceSha256": "9c5531a2ede966ec51ea1be0e6b9a5e7d1a380f807702bfe935ab3c93cb72317"
+              }
+            ],
+            "gap": null
+          },
+          {
+            "row": 17,
+            "target": "x86_64-unknown-linux-gnu",
+            "profile": "release",
+            "environment": "local Ubuntu 26.04",
+            "source": "0023b7a8d353f139c124afa28f8b15e54c451bde",
+            "clippy": [
+              {
+                "command": "cargo clippy --locked --all-targets --all-features -- -D warnings",
+                "run": 47792350264,
+                "job": 146537457957,
+                "step": "Lint the host and every target",
+                "result": "passed",
+                "parsedEvidenceSha256": "9c5531a2ede966ec51ea1be0e6b9a5e7d1a380f807702bfe935ab3c93cb72317"
+              }
+            ],
+            "gap": null
+          }
+        ]
+      },
       "localEnvironment": {
         "os": "Ubuntu 26.04",
         "kernel": "Linux 7.0.0-44-generic",
