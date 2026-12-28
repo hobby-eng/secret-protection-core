@@ -39,8 +39,9 @@ impl TerminalStream {
 /// draw: colours and styles (`m`), whose values may be parted by colons too, cursor moves (`A` to
 /// `H`, `f`), erasing (`J`, `K`) and the private screen (`?1049h`, `?1049l`). Everything else a
 /// terminal acts on is dropped: OSC, which sets the clipboard and the title, DCS, APC, PM and SOS,
-/// the C1 controls, other modes, the queries a terminal answers into the program's input, and a
-/// sequence with more than 64 bytes between `ESC [` and its last one. A worker taken over can still
+/// the C1 controls, other modes, the choice of a character set (`ESC ( B`) and every other escape
+/// sequence, the queries a terminal answers into the program's input, and a sequence with more
+/// than 64 bytes between `ESC [` and its last one. A worker taken over can still
 /// show any text, and with the private screen's switches take the terminal back to its main screen:
 /// while a `PrivateScreen` of the program's own is up, pass a worker's writes on through
 /// [`TerminalFilter::without_private_screen`] alone. A sequence split between writes is judged
@@ -86,6 +87,9 @@ enum State {
     Text,
     /// After ESC.
     Escape,
+    /// Inside an escape sequence, after a byte between ESC and its last one, such as `(` before the
+    /// character set it chooses: dropped up to its final byte.
+    Intermediate,
     /// Inside a CSI sequence: its bytes after ESC [.
     Csi([u8; LONGEST], usize),
     /// Inside a CSI sequence longer than any that passes, dropped up to its final byte.
@@ -267,6 +271,13 @@ fn step<F: FnMut(&[u8])>(
         State::Escape => match byte {
             b'[' => State::Csi([0; LONGEST], 0),
             b']' | b'P' | b'X' | b'^' | b'_' => State::String,
+            0x20..=0x2F => State::Intermediate,
+            ESC => State::Escape,
+            _ => State::Text,
+        },
+        State::Intermediate => match byte {
+            0x20..=0x2F => State::Intermediate,
+            ESC => State::Escape,
             _ => State::Text,
         },
         State::Csi(mut body, length) => match byte {
@@ -639,6 +650,38 @@ mod tests {
         for longer in [65, 100, 1000] {
             let long = [b"\x1b[".as_slice(), &vec![b'1'; longer], b"m"].concat();
             assert_eq!(shown(&long), b"");
+        }
+    }
+
+    /// An escape sequence with bytes between ESC and its last one, as a terminal's library sends to
+    /// choose a character set with each colour, goes whole, wherever the writes part it, and one
+    /// that begins inside another is read from its own start.
+    #[test]
+    fn an_escape_sequence_goes_with_every_byte_of_it() {
+        for (written, passes) in [
+            // ncurses' end of a style for xterm, and line drawing on and off.
+            (&b"a\x1b(B\x1b[mb"[..], &b"a\x1b[mb"[..]),
+            (b"a\x1b(0\x1b(Bb", b"ab"),
+            (b"a\x1b%Gb\x1b#8c\x1b Fd\x1b$(Be\x1b*0f", b"abcdef"),
+            (b"a\x1b7b\x1b8c\x1bMd\x1b=e\x1bcf", b"abcdef"),
+            // One begun anew, or cut short by a control, whose text after it stays.
+            (b"a\x1b\x1b[1mb", b"a\x1b[1mb"),
+            (b"a\x1b(\x1b[1mb", b"a\x1b[1mb"),
+            (b"a\x1b(\x1b]0;title\x07b", b"ab"),
+            (b"a\x1b(\x18b", b"ab"),
+        ] {
+            for cut in 0..=written.len() {
+                let mut filter = TerminalFilter::new();
+                let mut all = Vec::new();
+                for part in [&written[..cut], &written[cut..]] {
+                    filter.filter(TerminalStream::Output, part, |piece| {
+                        all.extend_from_slice(piece);
+                    });
+                }
+                let (all, written) = (all.escape_ascii(), written.escape_ascii());
+                let passes = passes.escape_ascii().to_string();
+                assert_eq!(all.to_string(), passes, "{written} cut at {cut}");
+            }
         }
     }
 
