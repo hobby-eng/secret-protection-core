@@ -93,6 +93,8 @@ pub use terminal_filter::{TerminalFilter, TerminalStream};
 pub use window::{CaptureExclusion, exclude_from_capture};
 pub use worker::{CallEnd, Worker, WorkerError, serve};
 
+#[cfg(all(test, target_os = "linux"))]
+use fixtures::fixture_in;
 #[cfg(test)]
 use fixtures::fixture_root;
 
@@ -105,22 +107,26 @@ mod saves;
 mod fixtures {
     /// Make a new fixture root. A collision never authorizes using or cleaning the old tree.
     pub(super) fn fixture_root(name: &str) -> std::path::PathBuf {
-        (0..100)
-            .find_map(|attempt| {
-                let path = std::env::temp_dir()
-                    .join(format!("spc-{name}-{}-{attempt}", std::process::id()));
-                let builder = &mut std::fs::DirBuilder::new();
-                #[cfg(unix)]
-                std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
-                match builder.create(&path) {
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
-                    result => {
-                        result.unwrap();
-                        Some(path)
-                    }
-                }
-            })
-            .unwrap()
+        fixture_in(&std::env::temp_dir(), name).unwrap()
+    }
+
+    /// As [`fixture_root`], in `folder`.
+    pub(super) fn fixture_in(
+        folder: &std::path::Path,
+        name: &str,
+    ) -> std::io::Result<std::path::PathBuf> {
+        let mut attempts = 0..100;
+        loop {
+            let attempt = attempts.next().ok_or(std::io::ErrorKind::AlreadyExists)?;
+            let path = folder.join(format!("spc-{name}-{}-{attempt}", std::process::id()));
+            let builder = &mut std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
+            match builder.create(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                made => return made.map(|()| path),
+            }
+        }
     }
 
     #[test]

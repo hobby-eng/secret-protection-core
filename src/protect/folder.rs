@@ -160,14 +160,15 @@ impl WritableFolder {
     /// what the writer made this way is removed again, the last first, each only while its name
     /// still leads to it, which on a volume without access rights the name alone tells; what anyone
     /// put into the folder otherwise stays, and the folder can be filled once more. `LeftCopy`
-    /// where something of it stays: a removal failed, the drive was taken out, something else lies
-    /// at its name, or a folder it made holds what is not its own. The path is looked at before and
-    /// after: where it no longer leads to the folder, `Replaced`, and nothing of what the writer
-    /// made stays. Filled once, it is `Taken`. [`crate::remove_left`] does not know of it, but for
-    /// one file: before the writer runs, an empty file made in the folder and removed shows what
-    /// the volume keeps, and where that one cannot be removed `LeftCopy` names it instead of the
-    /// folder and `remove_left` tries again. Isolation grants no folder it lies in. A panic goes on
-    /// to the caller, which hears nothing of what stayed.
+    /// where something of it may stay: a removal failed or its drive did not confirm it, the drive
+    /// was taken out, something else lies at its name, or a folder it made holds what is not its
+    /// own. The path is looked at before and after: where it no longer leads to the folder,
+    /// `Replaced`, and nothing of what the writer made stays. Filled once, it is `Taken`.
+    /// [`crate::remove_left`] does not know of it, but for one file: before the writer runs, an
+    /// empty file made in the folder and removed shows what the volume keeps, and where that one
+    /// cannot be removed `LeftCopy` names it instead of the folder and `remove_left` tries again.
+    /// Isolation grants no folder it lies in. A panic goes on to the caller, which hears nothing of
+    /// what stayed.
     pub fn fill<T>(
         &mut self,
         write: impl FnOnce(&StagedFolder) -> io::Result<T>,

@@ -200,22 +200,31 @@ pub(crate) struct Drive {
 
 #[cfg(target_os = "linux")]
 impl Drive {
-    /// `None`, and said so, where this system has no second volume that anyone may write to.
+    /// `None`, and said why, where this system has no second volume at `/dev/shm`, or one that
+    /// takes no folder of this user's; a panic where the folder could not be made for another
+    /// reason.
     pub(crate) fn new(name: &str) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
         let shared = std::path::Path::new("/dev/shm");
         let beneath = crate::fixture_root(&format!("beneath-{name}"));
-        let drive = Self {
-            path: shared.join(format!("spc-{name}-{}", std::process::id())),
-            beneath,
+        let volume = |path: &std::path::Path| std::fs::metadata(path).map(|found| found.dev());
+        let made = made_apart(volume(shared), volume(&beneath), || {
+            crate::fixture_in(shared, name)
+        });
+        let none = match made {
+            Ok(path) => return Some(Self { path, beneath }),
+            Err(none) => none,
         };
-        let volume = |path| Some(std::fs::metadata(path).ok()?.dev());
-        let second = volume(shared).is_some_and(|found| volume(&drive.beneath) != Some(found));
-        if second && std::fs::create_dir(&drive.path).is_ok() {
-            return Some(drive);
+        std::fs::remove_dir_all(&beneath).unwrap();
+        match none {
+            NoDrive::LeftOut(why) => {
+                not_checked(&format!("another volume in the place of a drive: {why}"));
+                None
+            }
+            NoDrive::Failed(error) => {
+                panic!("no folder in {} for a drive: {error}", shared.display())
+            }
         }
-        not_checked("another volume in the place of a drive: this system has no second one");
-        None
     }
 
     pub(crate) fn path(&self) -> &std::path::Path {
@@ -226,6 +235,114 @@ impl Drive {
     pub(crate) fn take_out(&self) {
         std::fs::remove_dir_all(&self.path).unwrap();
         std::os::unix::fs::symlink(&self.beneath, &self.path).unwrap();
+    }
+}
+
+/// Why there is no [`Drive`].
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+enum NoDrive {
+    /// The system has none for this user, for the reason given.
+    LeftOut(String),
+    /// It may have one: a step failed that should not.
+    Failed(std::io::Error),
+}
+
+/// What `make` makes on the volume `shared`, where that is another than the test's `own`. It is
+/// left out where there is none, and where it takes nothing of this user's, as one mounted to be
+/// read only. Any other error does not say so, and fails.
+#[cfg(target_os = "linux")]
+fn made_apart<T>(
+    shared: std::io::Result<u64>,
+    own: std::io::Result<u64>,
+    make: impl FnOnce() -> std::io::Result<T>,
+) -> Result<T, NoDrive> {
+    use std::io::ErrorKind::{NotFound, PermissionDenied, ReadOnlyFilesystem};
+    let none = || NoDrive::LeftOut("this system has no second one".to_owned());
+    let shared = match shared {
+        Err(error) if error.kind() == NotFound => return Err(none()),
+        shared => shared.map_err(NoDrive::Failed)?,
+    };
+    if shared == own.map_err(NoDrive::Failed)? {
+        return Err(none());
+    }
+    make().map_err(|error| match error.kind() {
+        PermissionDenied | ReadOnlyFilesystem => {
+            NoDrive::LeftOut(format!("the second one takes no folder: {error}"))
+        }
+        _ => NoDrive::Failed(error),
+    })
+}
+
+/// Only a system without a second volume for this user leaves the checks on one out, and says
+/// which it is: a full volume or a look that fails is told as what it is.
+#[cfg(target_os = "linux")]
+#[test]
+fn only_a_system_without_a_second_volume_has_none() {
+    use std::io::{Error, ErrorKind};
+    let failed = |kind: ErrorKind| Err(Error::from(kind));
+    // What is said where the checks are left out, else the error they fail with.
+    let (absent, refused) = (
+        "this system has no second one",
+        "the second one takes no folder",
+    );
+    for (shared, own, made, expected) in [
+        (Ok(1), Ok(2), Ok(()), Ok(())),
+        (Ok(1), Ok(1), Ok(()), Err(Ok(absent))),
+        (failed(ErrorKind::NotFound), Ok(1), Ok(()), Err(Ok(absent))),
+        (
+            Ok(1),
+            Ok(2),
+            Err(Error::from_raw_os_error(libc::EROFS)),
+            Err(Ok(refused)),
+        ),
+        (
+            Ok(1),
+            Ok(2),
+            Err(Error::from_raw_os_error(libc::EACCES)),
+            Err(Ok(refused)),
+        ),
+        (
+            failed(ErrorKind::PermissionDenied),
+            Ok(1),
+            Ok(()),
+            Err(Err(ErrorKind::PermissionDenied)),
+        ),
+        (
+            Ok(1),
+            failed(ErrorKind::NotFound),
+            Ok(()),
+            Err(Err(ErrorKind::NotFound)),
+        ),
+        (
+            Ok(1),
+            Ok(2),
+            Err(Error::from(ErrorKind::AlreadyExists)),
+            Err(Err(ErrorKind::AlreadyExists)),
+        ),
+        (
+            Ok(1),
+            Ok(2),
+            Err(Error::from_raw_os_error(libc::ENOSPC)),
+            Err(Err(ErrorKind::StorageFull)),
+        ),
+    ] {
+        let case = format!("{shared:?} {own:?} {made:?}");
+        let mut asked = false;
+        let answer = made_apart(shared, own, || {
+            asked = true;
+            made
+        });
+        match (&answer, expected) {
+            (Ok(()), Ok(())) => {}
+            (Err(NoDrive::LeftOut(why)), Err(Ok(said))) => assert!(why.starts_with(said), "{case}"),
+            (Err(NoDrive::Failed(error)), Err(Err(kind))) => {
+                assert_eq!(error.kind(), kind, "{case}")
+            }
+            _ => panic!("{case}: {answer:?}"),
+        }
+        // Nothing is made where there is no second volume, or none that a look could tell.
+        assert_eq!(asked, case.starts_with("Ok(1) Ok(2)"), "{case}");
     }
 }
 

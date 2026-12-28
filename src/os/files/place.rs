@@ -608,7 +608,7 @@ impl Place {
     /// an empty one alone. Where the rename fails, the empty one is removed again, by its name,
     /// after one more look. A look that fails tells nothing: nothing is removed then, and the error
     /// says that what the save made may stay there, empty or whole, as it does where the drive does
-    /// not take the removal.
+    /// not confirm the removal, though the name may be gone by then.
     fn over_reservation(&self, staged: &Staged, to: &CStr, folder: bool) -> io::Result<()> {
         let held = if folder {
             new_folder_at(self.dir(), to, self.open)?.0

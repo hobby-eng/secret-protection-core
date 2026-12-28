@@ -17,7 +17,7 @@
 - **A key missed under load.** On Unix, `HiddenInput::key_within` could answer that no key came, although one was typed in time, when the system held the program up just then. The key was not lost, and the next call found it. It is found at once now.
 - **A line of the isolation report.** On Linux and Android, `Isolation::measures` said of a program with several threads that the restrictions hold for the calling thread, also where they did not. It now says only that not every thread was shown to be isolated.
 - **Closing a console on Windows.** A program that cleans up when its console is closed has 4.5 s for it. The last wait could ask for up to 50 ms more. It no longer does.
-- **The message of a failed save.** It said that nothing was saved, also where a network folder's answer was lost and the file may be there, or where a stop signal ended the save and part of it stayed. It now says that the save failed, and with `reserve_name` or a part left behind what may be there and where.
+- **The message of a failed save.** It said that nothing was saved, also where a network folder's answer was lost and the file may be there, or where a stop signal ended the save and part of it stayed. It now says that the save failed, and with `reserve_name` or a part left behind what may be there and where. Where the file was saved, it says of a leftover that it may stay, as it can be gone already.
 
 ## 0.5.0 (2026-12-26)
 

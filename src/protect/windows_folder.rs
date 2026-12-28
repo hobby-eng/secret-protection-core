@@ -69,7 +69,7 @@ impl WritableFolder {
     /// After a failure, a stop signal that came meanwhile (`Stopped`) and a panic of `write` too,
     /// what the writer made this way is removed again, the last first, each only while its name
     /// still leads to it; what anyone put into the folder otherwise stays, and the folder can be
-    /// filled once more. `LeftCopy` where something of it stays: a removal failed, the drive was
+    /// filled once more. `LeftCopy` where something of it may stay: a removal failed, the drive was
     /// taken out, something else lies at its name, or a folder it made holds what is not its own.
     /// The folder is held
     /// meanwhile so that no one can move or remove it; where its path does not lead to it at the

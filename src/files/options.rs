@@ -154,8 +154,9 @@ impl SaveOptions {
     /// and removes it again, as no look at the permissions tells what a sandbox, a mount or the
     /// file system refuses. The answer is what a save of a file there would give; that of a folder
     /// can still need [`Self::reserve_name`]. `LeftCopy` where it went through and the empty file
-    /// could not be removed. The file goes too where the save failed after it gave the name, or a
-    /// look at the name failed; where it stays then, the answer is the save's own failure alone.
+    /// may stay, as it could not be removed or the drive did not confirm that. The file goes too
+    /// where the save failed after it gave the name, or a look at the name failed; where it stays
+    /// then, the answer is the save's own failure alone.
     /// What stays, the empty file and what it was staged with, [`crate::remove_left`] tries again
     /// either way. A nonempty file or another kind of entry at the trial name stays untouched
     /// and is not queued for removal. A network server can create the file but report a
@@ -1461,7 +1462,7 @@ mod tests {
         assert_eq!(
             link().to_string(),
             format!(
-                "{} was saved, and a leftover of the save stays at {}",
+                "{} was saved, and a leftover of the save may stay at {}",
                 path.display(),
                 staging.display()
             )

@@ -240,6 +240,8 @@ impl std::os::windows::io::AsHandle for ReservedFile {
 mod tests {
     use super::*;
     use crate::SaveOptions;
+    #[cfg(unix)]
+    use crate::saves::is_the_writers;
     use crate::saves::{failed_by_its_writer, writer_fails};
     use std::fs;
     use std::io::Write;
@@ -252,16 +254,59 @@ mod tests {
         (folder, file)
     }
 
-    /// Whether a filling that failed says that its copy stays, and whether it failed by
-    /// [`writer_fails`]: not where it was refused before its writer ran.
+    /// How a filling failed.
     #[cfg(unix)]
-    fn how_it_failed(filled: &Result<Saved, PublishError>) -> [bool; 2] {
-        match filled {
-            Err(PublishError::LeftCopy { cause, .. }) => {
-                [true, crate::saves::is_the_writers(cause)]
+    #[derive(Debug, PartialEq)]
+    enum Failed {
+        /// By [`writer_fails`], and the file was emptied again.
+        ByItsWriter,
+        /// By [`writer_fails`], and the copy is said to stay, as the emptying after it was refused.
+        ByItsWriterAndStays,
+        /// Before its writer ran: the emptying before it was refused, by this kind of error and the
+        /// system's number for it, and the copy is said to stay.
+        Unemptied(io::ErrorKind, Option<i32>),
+    }
+
+    /// Has `write` fill the `file`, and says how that failed. A `write` that comes to its end fails
+    /// by [`writer_fails`]; no other failure is taken for one of [`Failed`], such as one of its
+    /// steps or of the look at the name.
+    #[cfg(unix)]
+    fn how_it_fails(
+        file: &mut ReservedFile,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> Failed {
+        let path = file.path().to_owned();
+        let mut ran = false;
+        let filled = file.fill(|file| {
+            ran = true;
+            write(file)?;
+            Err(writer_fails())
+        });
+        let failed = match &filled {
+            Err(PublishError::LeftCopy { staging, cause }) => {
+                assert_eq!(*staging, path);
+                let stays = format!("may stay at {}", path.display());
+                let told = filled.as_ref().unwrap_err().to_string();
+                assert!(told.ends_with(&stays), "{told}");
+                match &**cause {
+                    cause if is_the_writers(cause) => Failed::ByItsWriterAndStays,
+                    PublishError::Io(error) if !ran => {
+                        Failed::Unemptied(error.kind(), error.raw_os_error())
+                    }
+                    _ => panic!("{filled:?}"),
+                }
             }
-            filled => [false, failed_by_its_writer(filled)],
-        }
+            filled if failed_by_its_writer(filled) => Failed::ByItsWriter,
+            _ => panic!("{filled:?}"),
+        };
+        assert_eq!(ran, !matches!(failed, Failed::Unemptied(..)), "{filled:?}");
+        failed
+    }
+
+    /// How a filling fails that the system refuses by its error number `code`.
+    #[cfg(unix)]
+    fn unemptied(code: i32) -> Failed {
+        Failed::Unemptied(io::Error::from_raw_os_error(code).kind(), Some(code))
     }
 
     /// The inventory lists the file, and a granted folder, under the number each tells.
@@ -455,38 +500,26 @@ mod tests {
             unwritten: true,
             ..Mount::default()
         };
-        // Whether the copy is said to stay, and whether the writer ran: its own failure is told
-        // from that of the emptying before it.
         let mut fail = |words: &[u8], during, after| {
-            let failed = file.fill(|file| {
+            let failed = how_it_fails(&mut file, |file| {
                 file.write_all(words)?;
                 MOUNT.set(during);
-                Err(writer_fails())
+                Ok(())
             });
             MOUNT.set(after);
-            if let Err(error @ PublishError::LeftCopy { .. }) = &failed {
-                let stays = format!("may stay at {}", folder.join("saved").display());
-                assert!(error.to_string().ends_with(&stays), "{error}");
-            }
-            if let Err(PublishError::LeftCopy { staging, .. }) = &failed {
-                assert_eq!(*staging, folder.join("saved"));
-            }
-            how_it_failed(&failed)
+            failed
         };
         let there = Mount::default();
-        assert_eq!(fail(b"public words", taken_out, taken_out), [true, true]);
+        let and_stays = Failed::ByItsWriterAndStays;
+        assert_eq!(fail(b"public words", taken_out, taken_out), and_stays);
         // The next filling empties it first, which the drive refuses before the writer runs.
-        assert_eq!(fail(b"", taken_out, there), [true, false]);
+        assert_eq!(fail(b"", taken_out, there), unemptied(libc::EIO));
         // A drive that is there takes it.
-        assert_eq!(fail(b"", there, there), [false, true]);
-        assert_eq!(fail(b"public words", there, there), [false, true]);
-        assert_eq!(fail(b"public words", taken_out, taken_out), [true, true]);
+        assert_eq!(fail(b"", there, there), Failed::ByItsWriter);
+        assert_eq!(fail(b"public words", there, there), Failed::ByItsWriter);
+        assert_eq!(fail(b"public words", taken_out, taken_out), and_stays);
         // The file reads as empty, and one that is to be empty is no less refused.
-        let filled = file.fill(|_| Ok(()));
-        assert!(
-            matches!(filled, Err(PublishError::LeftCopy { .. })),
-            "{filled:?}"
-        );
+        assert_eq!(how_it_fails(&mut file, |_| Ok(())), unemptied(libc::EIO));
         // The drive mounted anew at the same path shows another file there, with what it held.
         let (path, dead) = (folder.join("saved"), folder.join("dead"));
         fs::rename(&path, &dead).unwrap();
@@ -510,22 +543,14 @@ mod tests {
         file = SaveOptions::new()
             .reserve_file(&folder.join("filled"))
             .unwrap();
-        for (words, mount) in [(&b"public words"[..], taken_out), (b"whole", there)] {
-            let filled = file.fill(|file| {
-                file.write_all(words)?;
-                MOUNT.set(mount);
-                if mount.unwritten {
-                    return Err(writer_fails());
-                }
-                Ok(())
-            });
-            MOUNT.set(there);
-            if mount.unwritten {
-                assert_eq!(how_it_failed(&filled), [true, true], "{filled:?}");
-            } else {
-                filled.unwrap();
-            }
-        }
+        let failed = how_it_fails(&mut file, |file| {
+            file.write_all(b"public words")?;
+            MOUNT.set(taken_out);
+            Ok(())
+        });
+        MOUNT.set(there);
+        assert_eq!(failed, and_stays);
+        file.fill(|file| file.write_all(b"whole")).unwrap();
         file.remove().unwrap();
         assert_eq!(fs::read(folder.join("filled")).unwrap(), b"whole");
         fs::remove_dir_all(&folder).unwrap();
@@ -538,19 +563,21 @@ mod tests {
     fn a_file_that_its_writer_emptied_is_flushed_too() {
         use crate::os::{MOUNT, Mount};
         let (folder, mut file) = reserved("emptied");
-        for unwritten in [false, true] {
-            let failed = file.fill(|file| {
+        for (unwritten, fails) in [
+            (false, Failed::ByItsWriter),
+            (true, Failed::ByItsWriterAndStays),
+        ] {
+            let failed = how_it_fails(&mut file, |file| {
                 file.write_all(b"public words")?;
                 file.sync_all()?;
                 MOUNT.set(Mount {
                     unwritten,
                     ..Mount::default()
                 });
-                file.set_len(0)?;
-                Err(writer_fails())
+                file.set_len(0)
             });
             MOUNT.set(Mount::default());
-            assert_eq!(how_it_failed(&failed), [unwritten, true], "{failed:?}");
+            assert_eq!(failed, fails);
         }
         file.fill(|file| file.write_all(b"whole")).unwrap();
         assert_eq!(fs::read(folder.join("saved")).unwrap(), b"whole");
@@ -567,21 +594,19 @@ mod tests {
         let (folder, mut file) = reserved("uncut");
         // Once a cut was refused with something in the file, one more counts, empty or not.
         // It is asked for before the writer runs then, and refused.
-        for (words, stays, ran) in [
-            (&b""[..], false, true),
-            (b"public words", true, true),
-            (b"", true, false),
+        let uncut = Failed::Unemptied(io::ErrorKind::PermissionDenied, None);
+        for (words, fails) in [
+            (&b""[..], Failed::ByItsWriter),
+            (b"public words", Failed::ByItsWriterAndStays),
+            (b"", uncut),
         ] {
             MOUNT.set(Mount {
                 uncut: true,
                 ..Mount::default()
             });
-            let failed = file.fill(|file| {
-                file.write_all(words)?;
-                Err(writer_fails())
-            });
+            let failed = how_it_fails(&mut file, |file| file.write_all(words));
             MOUNT.set(Mount::default());
-            assert_eq!(how_it_failed(&failed), [stays, ran], "{failed:?}");
+            assert_eq!(failed, fails);
             fs::write(folder.join("saved"), b"").unwrap();
         }
         file.fill(|file| file.write_all(b"whole")).unwrap();
@@ -663,12 +688,9 @@ mod tests {
         // Nothing is emptied through a handle that only reads.
         let writable = std::mem::replace(&mut file.file, File::open(&path).unwrap());
         // The second is refused its emptying before its writer runs.
-        for (words, ran) in [(&b"public words"[..], true), (b"", false)] {
-            let failed = file.fill(|_| {
-                fs::write(&path, words)?;
-                Err(writer_fails())
-            });
-            assert_eq!(how_it_failed(&failed), [true, ran], "{failed:?}");
+        for fails in [Failed::ByItsWriterAndStays, unemptied(libc::EINVAL)] {
+            let failed = how_it_fails(&mut file, |_| fs::write(&path, b"public words"));
+            assert_eq!(failed, fails);
             fs::write(&path, b"").unwrap();
         }
         file.file = writable;

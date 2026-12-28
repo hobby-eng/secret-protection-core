@@ -73,7 +73,7 @@ impl std::fmt::Display for Leftover {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{}; a leftover of the save stays at {}",
+            "{}; a leftover of the save may stay at {}",
             self.error,
             self.path.display()
         )

@@ -45,16 +45,16 @@ pub enum PublishError {
     /// no look could tell what lies there, the name can have been given, and so with
     /// [`PublishError::Taken`].
     Io(io::Error),
-    /// The save failed, and its staged copy, which may hold what was written, stays, as it could
-    /// not be removed or its drive was taken out: it lies in the private folder at `staging`, or on
-    /// Unix at `staging` itself where it was staged beside the name
-    /// ([`SaveOptions::stage_beside`]), which Windows never does, or is an empty file, the one of
-    /// [`SaveOptions::try_folder`] or the one that shows on Unix what the volume keeps, for
+    /// The save failed, and its staged copy, which may hold what was written, may stay, as it could
+    /// not be removed or its drive did not confirm that, as one taken out does not: it lies in the
+    /// private folder at `staging`, or on Unix at `staging` itself where it was staged beside the
+    /// name ([`SaveOptions::stage_beside`]), which Windows never does, or is an empty file, the one
+    /// of [`SaveOptions::try_folder`] or the one that shows on Unix what the volume keeps, for
     /// [`SaveOptions::allow_open_volume`] and `WritableFolder::fill`, and [`remove_left`] tries
     /// again. It does not know of the other two: `staging` is a [`ReservedFile`] that could not be
     /// emptied, of which [`ReservedFile::fill`] says more, or a `WritableFolder` that was being
-    /// filled, in which something of what the writer made stays, or something else lies at a name
-    /// it gave.
+    /// filled, in which something of what the writer made may stay, or something else lies at a
+    /// name it gave.
     LeftCopy {
         /// Where the copy lies.
         staging: PathBuf,
@@ -81,7 +81,7 @@ pub enum PublishError {
     Replaced(PathBuf),
     /// The file or folder was published, whole, but the private folder it was staged in, which
     /// may hold a second name of the same file, or on Unix that second name alone where it was
-    /// staged beside the first ([`SaveOptions::stage_beside`]), could not be removed:
+    /// staged beside the first ([`SaveOptions::stage_beside`]), may stay, as its removal failed:
     /// [`remove_left`] tries again.
     LeftStagingLink {
         /// What was saved.
@@ -91,12 +91,13 @@ pub enum PublishError {
         staging: PathBuf,
     },
     /// The save failed after it took its name with an empty file or folder
-    /// ([`SaveOptions::reserve_name`]), which could not be removed, or of which a look at the name
-    /// could not tell whether it is there still: it may stay at `reserved`, empty, or on a network
-    /// file system whose answer to the naming was lost, as what was saved, whole. Where the staged
-    /// copy stays too, as on a drive taken out, this is the `cause` of a
-    /// [`PublishError::LeftCopy`]. The save removes nothing it cannot tell for its own: compare
-    /// what lies there with what was to be saved, which can itself be empty, before removing it.
+    /// ([`SaveOptions::reserve_name`]), which could not be removed, whose removal the drive did not
+    /// confirm, or of which a look at the name could not tell whether it is there still. It may
+    /// stay at `reserved`, empty, or be gone; on a network file system whose answer to the naming
+    /// was lost, what was saved may lie there instead, whole. Where the staged copy may stay too,
+    /// as on a drive taken out, this is the `cause` of a [`PublishError::LeftCopy`]. The save
+    /// removes nothing it cannot tell for its own: compare what lies there with what was to be
+    /// saved, which can itself be empty, before removing it.
     LeftReservation {
         /// The name, with the empty file or folder, or what was saved.
         reserved: PathBuf,
@@ -123,7 +124,7 @@ impl std::fmt::Display for PublishError {
             ),
             Self::LeftStagingLink { saved, staging } => write!(
                 f,
-                "{} was saved, and a leftover of the save stays at {}",
+                "{} was saved, and a leftover of the save may stay at {}",
                 saved.display(),
                 staging.display()
             ),
@@ -522,11 +523,12 @@ fn finished(
 }
 
 /// Removes every private folder a save left, with what was staged in it, for a process about to end
-/// after a stop signal, and returns those that stay: one whose staged name now leads to something
-/// else is left alone, whole; in one that also holds anything else, what was staged is removed and
-/// the folder stays with the rest; one whose removal failed stays recorded, for a later call, which
-/// names the other two no more. On a Unix volume that keeps no access rights the name alone tells
-/// what was staged, and whatever lies at it goes. What lies on a drive taken out stays: on Windows
+/// after a stop signal, and returns those that stay, or whose removal the drive did not confirm:
+/// one whose staged name now leads to something else is left alone, whole; in one that also holds
+/// anything else, what was staged is removed and the folder stays with the rest; one whose removal
+/// failed or was not confirmed stays recorded, for a later call, which names the other two no more.
+/// On a Unix volume that keeps no access rights the name alone tells what was staged, and whatever
+/// lies at it goes. What lies on a drive taken out stays: on Windows
 /// a call removes it once the drive is back under its letter, unless it was moved from its path
 /// meanwhile, which drops the record; on Unix, where a drive put back is mounted anew, no call
 /// does. The empty files of a trial ([`SaveOptions::try_folder`],
@@ -1338,15 +1340,29 @@ mod tests {
     }
 
     /// On Windows, which renames no folder while a file in it is open, a writer that keeps a
-    /// file it made publishes nothing, and nothing of the save stays.
+    /// file it made publishes nothing, and nothing of the save stays. The same writer publishes the
+    /// folder once it closes the file.
     #[cfg(windows)]
     #[test]
     fn a_folder_writer_that_keeps_its_file_publishes_nothing() {
         let folder = scratch("kept-open");
         let target = folder.join("export");
-        let kept = publish_new_folder(&target, |staging| staging.new_file("inner"));
-        assert!(matches!(kept, Err(PublishError::Io(_))), "{kept:?}");
+        let mut made = false;
+        let kept = publish_new_folder(&target, |staging| {
+            let file = staging.new_file("inner")?;
+            made = true;
+            // Open until the folder was to be named: the save keeps it that long.
+            Ok(file)
+        });
+        assert!(made, "no file to keep: {kept:?}");
+        // The writer went well, so that the system's error is the one of the naming.
+        assert!(
+            matches!(&kept, Err(PublishError::Io(error)) if error.raw_os_error().is_some()),
+            "{kept:?}"
+        );
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        publish_new_folder(&target, |staging| staging.new_file("inner").map(drop)).unwrap();
+        assert_eq!(fs::read(target.join("inner")).unwrap(), b"");
         fs::remove_dir_all(&folder).unwrap();
     }
 
