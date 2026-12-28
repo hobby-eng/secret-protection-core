@@ -266,6 +266,10 @@ fn swap_and_memory_figures() {
         linux::a_failed_measure_is_not_taken_for_a_missing_scope,
     );
     run(
+        "a limit of the process that is spent leaves nothing, and is told from other limits",
+        linux::a_spent_limit_of_the_process_leaves_nothing,
+    );
+    run(
         "the lock capability counts in the first user namespace alone",
         linux::the_lock_capability_counts_in_the_first_user_namespace_alone,
     );
@@ -1445,14 +1449,41 @@ exec "$0" "$@""#;
         limits.min_by_key(|&(limit, used)| used.map_or(0, |used| limit.saturating_sub(used)))
     }
 
+    /// The process's limits of data and of addresses, as /proc/self/limits names them, each with
+    /// the field of /proc/self/status that tells its use.
+    const DATA: (&str, &str) = ("Max data size", "VmData:");
+    const ADDRESSES: (&str, &str) = ("Max address space", "VmSize:");
+
+    /// The least that is left of the system's free memory in `meminfo` and of the process's soft
+    /// `counted` limits in `limits`, whose use `status` tells: nothing of one whose use it does
+    /// not tell. `None` where none of them is shown.
+    fn least_left([meminfo, limits, status]: [&str; 3], counted: &[(&str, &str)]) -> Option<u64> {
+        let left = counted.iter().filter_map(|&(name, field)| {
+            let line = limits.lines().find_map(|line| line.strip_prefix(name))?;
+            // No number stands for no limit.
+            let soft: u64 = line.split_ascii_whitespace().next()?.parse().ok()?;
+            Some(soft.saturating_sub(kib_in(status, field).unwrap_or(soft)))
+        });
+        left.chain(kib_in(meminfo, "MemAvailable:")).min()
+    }
+
+    /// As [`least_left`], of this process now. A sandbox may hide the system's figure, as systemd's
+    /// `ProcSubset=pid` does, and then the library knows none either; the process's own are read.
+    fn left_now(counted: &[(&str, &str)]) -> Option<u64> {
+        let meminfo = crate::support::proc_text("/proc/meminfo").unwrap_or_default();
+        let files = ["/proc/self/limits", "/proc/self/status"];
+        let [limits, status] = files.map(|file| crate::support::proc_text(file).unwrap());
+        least_left([&meminfo, &limits, &status], counted)
+    }
+
     /// Says how much memory `available_memory` finds in this process's groups, and what the test
-    /// itself reads just after: how much the system has free, the least group's limit and its use.
+    /// itself reads just after: the least that is left of anything else that bounds the figure, the
+    /// least group's limit and its use.
     pub(super) fn tells_available_memory() {
         let under = secret_protection_core::available_memory();
         let (limit, used) = group_limit().unzip();
-        let free = crate::support::proc_text("/proc/meminfo").unwrap();
-        let free = kib_in(&free, "MemAvailable:");
-        eprintln!("{free:?} {under:?} {limit:?} {:?}", used.flatten());
+        let others = left_now(&[DATA, ADDRESSES]);
+        eprintln!("{others:?} {under:?} {limit:?} {:?}", used.flatten());
     }
 
     /// The data limit of [`available_memory_counts_the_data_limit`], where the hard one is no
@@ -1468,9 +1499,11 @@ exec "$0" "$@""#;
         assert!(std::fs::read_to_string("/proc/self/status").is_err());
     }
 
-    /// Says how much memory `available_memory` finds without a data limit of the test's own, how
-    /// much under a soft `RLIMIT_DATA` of [`DATA_LIMIT`], the limit then in force, and how much
-    /// data the process has just after.
+    /// Says how much memory `available_memory` finds under a soft `RLIMIT_DATA` of [`DATA_LIMIT`],
+    /// and what the test itself reads just after: the least that is left of anything else that
+    /// bounds the figure, the limit then in force and how much data the process has. Where cgroup v1
+    /// has a part in the process's groups, which the test does not read, the library's own figure
+    /// without that limit stands for them.
     pub(super) fn tells_available_memory_under_a_data_limit() {
         let without = secret_protection_core::available_memory();
         let mut limit = libc::rlimit {
@@ -1489,7 +1522,15 @@ exec "$0" "$@""#;
         let under = secret_protection_core::available_memory();
         let status = crate::support::proc_text("/proc/self/status").unwrap();
         let data = kib_in(&status, "VmData:");
-        eprintln!("{without:?} {under:?} {:?} {data:?}", Some(limit.rlim_cur));
+        let membership = crate::support::proc_text("/proc/self/cgroup").unwrap_or_default();
+        let group = match group_in(&membership) {
+            Some(_) => {
+                group_limit().map(|(limit, used)| limit.saturating_sub(used.unwrap_or(limit)))
+            }
+            None => without,
+        };
+        let others = left_now(&[ADDRESSES]).into_iter().chain(group).min();
+        eprintln!("{others:?} {under:?} {:?} {data:?}", Some(limit.rlim_cur));
     }
 
     /// Under a data limit the figure is no more than that, less what the process holds already,
@@ -1514,10 +1555,11 @@ exec "$0" "$@""#;
 
     /// Whether a measuring role found room under the limit it tells, as it must where one can be
     /// told: `false` where the figure is zero, as the use of the limit is not told or it is spent,
-    /// or nothing was free otherwise. More than that limit leaves is none, but for what may be
-    /// taken `between` the library's look and the role's own, nor is more than `most`, the limit
-    /// the role was started under: another that leaves less may be the one it tells. What the role
-    /// wrote where it failed or told another figure.
+    /// or something else that bounds the figure is. More than that limit leaves is none, but for
+    /// what may be taken `between` the library's look and the role's own. Nor is ever more than the
+    /// whole of that limit, or than `most`, the limit the role was started under: another that
+    /// leaves less may be the one it tells. What the role wrote where it failed or told another
+    /// figure.
     fn room_under_a_limit(output: &Output, most: u64, between: u64) -> Result<bool, String> {
         let said = String::from_utf8_lossy(&output.stderr);
         let figures = || {
@@ -1539,11 +1581,11 @@ exec "$0" "$@""#;
             words.next().is_none().then_some(figures)
         };
         let told = output.status.success().then(figures).flatten();
-        let told = told.and_then(|[free, under, limit, used]| {
+        let told = told.and_then(|[others, under, limit, used]| {
             let limit = limit?;
             let left = used.map(|used| limit.saturating_sub(used));
-            match under.filter(|&under| under <= most)? {
-                0 => (left.is_none_or(|left| left < LITTLE) || free == Some(0)).then_some(false),
+            match under.filter(|&under| under <= most.min(limit))? {
+                0 => (left.is_none_or(|left| left < LITTLE) || others == Some(0)).then_some(false),
                 room => left
                     .is_some_and(|left| room <= left + between)
                     .then_some(true),
@@ -1586,7 +1628,8 @@ exec "$0" "$@""#;
         assert!(denied.ends_with("Failed to connect to bus"), "{denied}");
         let missing = no_scope(Err(std::io::ErrorKind::NotFound.into())).unwrap();
         assert!(missing.contains("systemd-run"), "{missing}");
-        // What is free, the figure, the limit and its use, in MiB; `x` for one not told.
+        // What is left of anything else, the figure, the limit and its use, in MiB; `x` for one
+        // not told.
         let role = |figures: &str| {
             let told = figures
                 .split(' ')
@@ -1608,12 +1651,17 @@ exec "$0" "$@""#;
             // What the role took before it looked itself, and no more.
             ("900 101 128 28", Some(true)),
             ("900 102 128 28", None),
-            // The use is not told, the limit is spent, or nothing was free before.
+            // The whole of a hard limit below the test's, and never more, whatever was taken.
+            ("900 64 64 0", Some(true)),
+            ("900 65 64 0", None),
+            // The use is not told, the limit is spent, or something else is.
             ("900 0 128 x", Some(false)),
             ("900 0 128 200", Some(false)),
             ("900 0 128 128", Some(false)),
             ("0 0 128 28", Some(false)),
             // Room that is there and not told, or told and not there.
+            ("1 0 128 28", None),
+            ("x 0 128 28", None),
             ("900 0 128 28", None),
             ("900 0 128 127", None),
             ("900 128 128 28", None),
@@ -1637,8 +1685,13 @@ exec "$0" "$@""#;
             (0, "Some(9) Some(x) Some(9) Some(0)\n"),
             (0, "None\n"),
             (0, ""),
+            // One byte more than the limit, and than the test's.
+            (0, "Some(900) Some(65) Some(64) Some(0)\n"),
+            (0, "Some(900) Some(101) Some(200) Some(0)\n"),
+            // One byte that is left of anything else is no zero.
+            (0, "Some(1) Some(0) Some(9000000) Some(0)\n"),
         ] {
-            let told = room_under_a_limit(&ended(code, said), 100, 0);
+            let told = room_under_a_limit(&ended(code, said), 100, 9);
             assert!(told.is_err(), "{code} {said:?}: {told:?}");
         }
         let wrote = |membership: &str| Output {
@@ -1660,6 +1713,43 @@ exec "$0" "$@""#;
         }
         let failed = unified_group(&ended(1, "cat: no such file\n")).unwrap_err();
         assert!(failed.ends_with("cat: no such file"), "{failed}");
+    }
+
+    /// What else bounds the figure is the least that is left of the free memory and of each limit
+    /// asked for: nothing of a limit that is spent, or whose use is not told.
+    pub(super) fn a_spent_limit_of_the_process_leaves_nothing() {
+        let meminfo = "MemTotal: 900 kB\nMemAvailable:   512 kB\n";
+        let limits = |data: &str, addresses: &str| {
+            format!(
+                "Limit                     Soft Limit           Hard Limit           Units     \n\
+                 Max data size             {data:<20} unlimited            bytes     \n\
+                 Max address space         {addresses:<20} unlimited            bytes     \n"
+            )
+        };
+        let status = "VmSize:\t      64 kB\nVmData:\t      32 kB\n";
+        let both = [DATA, ADDRESSES];
+        for (data, addresses, status, counted, left) in [
+            ("unlimited", "unlimited", status, &both[..], 512),
+            ("65536", "unlimited", status, &both, 32),
+            ("65536", "81920", status, &both, 16),
+            // Spent, to the last byte and past it.
+            ("32768", "unlimited", status, &both, 0),
+            ("unlimited", "65536", status, &both, 0),
+            ("unlimited", "4096", status, &both, 0),
+            // A use that is not told.
+            ("65536", "unlimited", "", &both, 0),
+            // A limit that is not asked for.
+            ("32768", "unlimited", status, &both[1..], 512),
+        ] {
+            let found = least_left([meminfo, &limits(data, addresses), status], counted);
+            assert_eq!(found, Some(left << 10), "{data} {addresses} {status:?}");
+        }
+        assert_eq!(least_left(["", "", status], &both), None);
+        // The names are the kernel's own.
+        let shown = crate::support::proc_text("/proc/self/limits").unwrap();
+        for (name, _) in both {
+            assert!(shown.lines().any(|line| line.starts_with(name)), "{shown}");
+        }
     }
 
     /// In a scope of the user's limited to 256 MiB the figure is no more than that leaves, and more
