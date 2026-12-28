@@ -398,31 +398,22 @@ impl HiddenTerminal {
         if self.ctrl_c_kept && !self.cancelled_by_signal() {
             return Ok(true);
         }
-        let deadline = Instant::now().checked_add(wait);
-        loop {
+        looks_within(wait, |left| {
             let blocked = SignalsBlocked::new()?;
             let asked = crate::signals::untold_suspend(&mut self.suspend_told);
             if asked || self.cancelled_by_signal() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            let left = deadline.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
-            let waited = wait_readable(
-                self.input,
-                Some(left.min(Duration::from_millis(100))),
-                Some(&blocked),
-            )?;
+            let waited = wait_readable(self.input, Some(left), Some(&blocked))?;
             drop(blocked);
             let asked = crate::signals::untold_suspend(&mut self.suspend_told);
             match waited {
-                _ if asked || self.cancelled_by_signal() => {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
-                Waited::Signal => return Err(io::ErrorKind::Interrupted.into()),
-                Waited::Time if deadline.is_none_or(|end| Instant::now() < end) => {}
-                Waited::Time => return Ok(false),
-                Waited::Key => return Ok(true),
+                _ if asked || self.cancelled_by_signal() => Err(io::ErrorKind::Interrupted.into()),
+                Waited::Signal => Err(io::ErrorKind::Interrupted.into()),
+                Waited::Time => Ok(false),
+                Waited::Key => Ok(true),
             }
-        }
+        })
     }
 
     /// Puts back the settings it found, once, and gives up the slot a signal handler restores
@@ -668,6 +659,25 @@ pub(super) enum Waited {
     Key,
     Signal,
     Time,
+}
+
+/// Whether `look` finds a key within `wait`: it looks again and again, each time told how long it
+/// may wait for one, 100 ms at most. The last look comes once the time is up and waits no more: a
+/// key that came in time is found by it, also where this thread was held up after the look before.
+fn looks_within(
+    wait: Duration,
+    mut look: impl FnMut(Duration) -> io::Result<bool>,
+) -> io::Result<bool> {
+    let deadline = Instant::now().checked_add(wait);
+    loop {
+        let left = deadline.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
+        if look(left.min(Duration::from_millis(100)))? {
+            return Ok(true);
+        }
+        if left.is_zero() {
+            return Ok(false);
+        }
+    }
 }
 
 /// Waits until `input` has a key to read, or `left` runs out where there is one, with the signals
@@ -2127,6 +2137,58 @@ mod tests {
         assert!(hidden.key_within(Duration::from_secs(5))?);
         assert_eq!(hidden.next_char(false)?, Some('x'));
         Ok(())
+    }
+
+    /// A key that came in time is found by a last look once the time is up, also where the thread
+    /// was held up between two looks; a time without one is waited out, no time is one look that
+    /// does not wait, and an interrupted look ends the wait.
+    #[test]
+    fn a_key_that_came_while_the_thread_was_held_up_is_found() {
+        let short = Duration::from_millis(20);
+        let mut waits = Vec::new();
+        let held_up = looks_within(short, |left| {
+            waits.push(left);
+            // The first look ends without a key, and its thread goes on only after the time.
+            std::thread::sleep(2 * short);
+            Ok(waits.len() > 1)
+        });
+        assert!(held_up.unwrap(), "{waits:?}");
+        assert!(waits[0] <= short, "{waits:?}");
+        assert_eq!(waits[1..], [Duration::ZERO]);
+
+        let start = Instant::now();
+        let mut waits = Vec::new();
+        let none = looks_within(short, |left| {
+            waits.push(left);
+            std::thread::sleep(left);
+            Ok(false)
+        });
+        assert!(!none.unwrap() && start.elapsed() >= short);
+        assert_eq!(waits.last(), Some(&Duration::ZERO));
+
+        let mut looks = 0;
+        let mut at_once = |found| {
+            looks_within(Duration::ZERO, |left| {
+                assert_eq!(left, Duration::ZERO);
+                looks += 1;
+                Ok(found)
+            })
+            .unwrap()
+        };
+        assert!(!at_once(false) && at_once(true));
+        assert_eq!(looks, 2);
+
+        // A time too long for the clock goes on, in looks of 100 ms at most.
+        let mut looks = 0;
+        let ended = looks_within(Duration::MAX, |left| {
+            assert_eq!(left, Duration::from_millis(100));
+            looks += 1;
+            match looks {
+                3 => Err(io::ErrorKind::Interrupted.into()),
+                _ => Ok(false),
+            }
+        });
+        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::Interrupted);
     }
 
     /// The terminal on `descriptor` switched with Ctrl+C left a signal, once it holds the slot a

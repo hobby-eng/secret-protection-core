@@ -88,9 +88,10 @@ impl HiddenInput {
     }
 
     /// Whether a key waits, or comes within `wait`, without reading it: what tells the Escape key
-    /// from the start of an escape sequence, whose bytes come at once. `wait` bounds the waiting
-    /// and does not date the key: one that came after the time was over, while the thread was held
-    /// up, may count too. A key typed before the call is found with no time to wait too: on
+    /// from the start of an escape sequence, whose bytes come at once. A key that came in time is
+    /// found also where the thread was held up meanwhile. `wait` bounds the waiting and does not
+    /// date the key: one that came after the time was over, while the thread was held up, may count
+    /// too. A key typed before the call is found with no time to wait too: on
     /// Windows every input record waiting at the call is looked at first, and with no time none
     /// that comes after. Ctrl+Space and Ctrl+@, U+0000, are found there where the keyboard's
     /// layout types it with Ctrl and Shift, as the US one does. A signal or a request to stop on

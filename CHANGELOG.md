@@ -14,6 +14,7 @@
 - **Secret memory after a full heap.** On Linux, a program whose heap was full just as it made its first secret had no later one in the memory that Linux hides even from its own kernel. Now it has.
 - **A writer that swaps its file.** The function that writes a file for `publish_new_file`, `publish_file` or `ReservedFile::fill` can put another open file in place of the one it was given. The save then flushed or emptied that other file instead of its own. Now it always works on its own.
 - **Colours, asked in two ways.** On Unix, `ControlSequences` said that the controlling side of a pseudo-terminal carries out colours, and `terminal_acts_on_sequences` said that it does not. Both now say that it does not.
+- **A key missed under load.** On Unix, `HiddenInput::key_within` could answer that no key came, although one was typed in time, when the system held the program up just then. The key was not lost, and the next call found it. It is found at once now.
 - **The message of a failed save.** It said that nothing was saved, also where a network folder's answer was lost and the file may be there, or where a stop signal ended the save and part of it stayed. It now says that the save failed, and with `reserve_name` or a part left behind what may be there and where.
 
 ## 0.5.0 (2026-12-26)
