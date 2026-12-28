@@ -190,20 +190,13 @@ pub(crate) fn asked_again_role(
         let _ = parked.recv();
     });
     let again = Isolation::enter_with(Options::new());
-    for (first, again) in first.measures().into_iter().zip(again.measures()) {
-        assert_eq!(
-            (first.protection, first.outcome, first.reach, first.evidence),
-            (again.protection, again.outcome, again.reach, again.evidence),
-        );
-    }
+    says_the_same(again, first);
     if first.empty_network {
         let mut required = vec![Protection::EmptyNetwork, Protection::NoNewSockets];
         required.retain(|&required| lacking.is_none_or(|(lacking, _)| lacking != required));
         assert!(again.require_process_wide(&required).is_ok());
     } else {
-        crate::support::not_checked(
-            "the empty network asked again: this system gives the process none of its own",
-        );
+        crate::support::not_checked("the empty network asked again: the first report has none");
     }
     drop(park);
     sibling.join().unwrap();

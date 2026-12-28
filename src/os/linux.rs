@@ -1351,8 +1351,8 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
             "what this call isolates reaches the whole process; each measure says how far it goes"
         }
         (P::WholeProcess, O::Refused) => {
-            "the process had other threads, or could not be shown to have one, and the filter or \
-             the layer reaches only the calling thread and the threads it starts"
+            "the process had other threads, or could not be shown to have one, and not every \
+             thread was shown to be isolated; each measure says how far it goes"
         }
         (P::FileLocksRefused, O::Confirmed) => {
             "the filter has the rule, and a lock on /dev/null was refused"

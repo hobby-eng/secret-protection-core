@@ -109,6 +109,12 @@ fn main() {
         Ok("mapped-root") => linux::mapped_root_role(),
         #[cfg(target_os = "linux")]
         Ok("in-user-namespace") => linux::in_user_namespace_role(),
+        #[cfg(target_os = "linux")]
+        Ok("in-mapped-namespace") => linux::in_mapped_namespace_role(),
+        #[cfg(target_os = "linux")]
+        Ok(role) if role.starts_with(linux::IN_A_NAMESPACE) => {
+            linux::into_a_user_namespace_role(&role[linux::IN_A_NAMESPACE.len()..]);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         Ok("writer") => writer(),
         #[cfg(unix)]
@@ -216,6 +222,7 @@ fn run_filter_role(role: &str) -> bool {
         "unlayered" => linux::unlayered_role(),
         "unlisted" => linux::unlisted_role(),
         "no-namespaces" => linux::no_namespaces_role(),
+        "nothing-applied" => linux::nothing_applied_role(),
         "old-marks" => linux::old_marks_role(),
         "all-threads" => linux::threads_role(true),
         "one-thread-only" => linux::threads_role(false),
@@ -314,6 +321,10 @@ fn linux_role_checks() {
     run(
         "threads that cannot be listed leave the reading of memory unknown",
         || linux::role_ends_well("unlisted"),
+    );
+    run(
+        "where neither the filter nor the layer goes in, the report claims neither for a thread",
+        || linux::role_ends_well("nothing-applied"),
     );
     run(
         "a refusal of the three namespaces in one call leaves no empty network, and is named",
@@ -610,6 +621,11 @@ fn checks() {
     run(
         "a program started in a user namespace reads its memory unknown and starts no worker",
         linux::a_program_in_a_user_namespace_is_open_to_its_user,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a report made again in a user namespace that maps the user differs in the user alone",
+        linux::a_report_in_a_mapped_namespace_is_read_once,
     );
     #[cfg(all(
         target_os = "linux",
@@ -912,7 +928,7 @@ fn isolated() {
     // Linux reads back the earlier setup. On Windows a repeated standalone check can lose
     // visibility of the threads needed to confirm access control and integrity.
     #[cfg(target_os = "linux")]
-    assert_eq!(Isolation::enter(), isolation);
+    linux::says_the_same(Isolation::enter(), isolation);
     #[cfg(windows)]
     {
         use secret_protection_core::{Outcome, Protection};
@@ -934,7 +950,7 @@ fn isolated() {
     {
         let before = seccomp_filters();
         for _ in 0..20 {
-            assert_eq!(Isolation::enter(), isolation);
+            linux::says_the_same(Isolation::enter(), isolation);
         }
         holds_more_filters(before, 0);
     }
@@ -1082,7 +1098,7 @@ fn under_a_foreign_filter() {
         "{isolation:?}"
     );
     holds_more_filters(before, 1);
-    assert_eq!(Isolation::enter(), isolation);
+    linux::says_the_same(Isolation::enter(), isolation);
     holds_more_filters(before, 1);
 }
 

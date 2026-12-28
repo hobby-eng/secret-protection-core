@@ -181,6 +181,7 @@ pub(super) fn an_isolated_thread_is_refused_what_the_filter_names() {
                 "{isolation:?}"
             );
             assert!(!isolation.whole_process && !isolation.empty_network);
+            whole_process_is_not_claimed(isolation);
             // Confirmed for this thread alone: the rule for every thread refuses it, and says why.
             let wide = isolation
                 .require_process_wide(&[secret_protection_core::Protection::NoNewSockets])
@@ -196,7 +197,7 @@ pub(super) fn an_isolated_thread_is_refused_what_the_filter_names() {
             let filters = super::seccomp_filters();
             std::thread::scope(|inner| {
                 inner.spawn(|| {
-                    assert_eq!(Isolation::enter(), isolation);
+                    says_the_same(Isolation::enter(), isolation);
                     super::holds_more_filters(filters, 0);
                 });
             });
@@ -317,8 +318,8 @@ pub(super) fn options_add_one_filter_at_most() {
             let required = [Protection::FileLocksRefused, Protection::SendmsgRefused];
             let strict = Isolation::enter_requiring(options, &required).unwrap();
             super::holds_more_filters(before, 2);
-            assert_eq!(Isolation::enter_with(options), strict);
-            assert_eq!(Isolation::enter(), strict);
+            says_the_same(Isolation::enter_with(options), strict);
+            says_the_same(Isolation::enter(), strict);
             super::holds_more_filters(before, 2);
             // Signals only to the process itself, with one more filter.
             let options = options.signals_to_self_only();
@@ -796,27 +797,161 @@ pub(super) fn a_traced_process_is_not_reported_unreadable(role: &str) {
 /// A program started in a user namespace its user owns, as `unshare -U` makes, may be attached to
 /// by any process of that user from outside, whatever its dumpable flag says.
 pub(super) fn a_program_in_a_user_namespace_is_open_to_its_user() {
-    use std::os::unix::process::CommandExt;
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command
-        .env(super::ROLE, "in-user-namespace")
-        .stdout(std::process::Stdio::null());
-    // SAFETY: between fork and exec the closure calls unshare, which takes flags only, and reads
-    // errno; it allocates nothing.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::unshare(libc::CLONE_NEWUSER) == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
+    started_in_a_user_namespace("in-user-namespace", false);
+}
+
+/// Where a program starts in a user namespace that maps its IDs, its first report reads them
+/// through that map. The isolation's own namespace has none, so a later report cannot tell them
+/// and says so, and is the same in all else, also once the program has threads.
+pub(super) fn a_report_in_a_mapped_namespace_is_read_once() {
+    started_in_a_user_namespace("in-mapped-namespace", true);
+    #[cfg(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        target_endian = "little"
+    ))]
+    started_in_a_user_namespace("asked-again", true);
+}
+
+/// The prefix of a role that starts the one it names in a user namespace of its own.
+pub(crate) const IN_A_NAMESPACE: &str = "start in a user namespace: ";
+/// What that role says once it is in the namespace, and what it waits for then.
+const IN_IT: &str = "in it\n";
+const GO_ON: &str = "go on\n";
+
+/// Has `role` started in a user namespace of its own. No ID maps outside it, or where `mapped`
+/// this user's and its group's alone, to themselves: both, as the kernel gives a program whose user
+/// or group does not map no namespace inside that one. The maps are written from here, as a system
+/// may take the right to do that from a program in such a namespace. Only a namespace or a map that
+/// the system refuses leaves the check out.
+fn started_in_a_user_namespace(role: &str, mapped: bool) {
+    let mut child = super::child(&format!("{IN_A_NAMESPACE}{role}"));
+    let mut said = String::new();
+    BufReader::new(child.stdout.as_mut().unwrap())
+        .read_line(&mut said)
+        .unwrap();
+    if said == IN_IT {
+        match mapped.then(|| map_this_user(child.id())) {
+            Some(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied => {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                return crate::support::skip(&format!(
+                    "this user could not be mapped in a user namespace: {error}"
+                ));
             }
-        });
+            written => written.transpose().unwrap(),
+        };
+        let stdin = child.stdin.as_mut().unwrap();
+        stdin.write_all(GO_ON.as_bytes()).unwrap();
     }
-    match command.output() {
-        Ok(output) => {
-            crate::support::role_ended("in-user-namespace", output.status, &output.stderr)
-        }
-        Err(error) => crate::support::skip(&format!("no user namespace of its own: {error}")),
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success() || said == IN_IT, "{said:?}");
+    crate::support::role_ended(role, output.status, &output.stderr);
+}
+
+/// Maps this user and its group to themselves in the user namespace of `process`, which has no map
+/// yet. A user without rights may map its group only once the namespace gives up `setgroups`.
+fn map_this_user(process: u32) -> io::Result<()> {
+    // SAFETY: both take nothing and cannot fail.
+    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let write = |name: &str, text: String| fs::write(format!("/proc/{process}/{name}"), text);
+    write("setgroups", "deny".to_owned())?;
+    write("gid_map", format!("{group} {group} 1"))?;
+    write("uid_map", format!("{user} {user} 1"))
+}
+
+/// The roles that begin with [`IN_A_NAMESPACE`]: this program goes into a user namespace of its
+/// own and starts there anew as the role `next`.
+pub(super) fn into_a_user_namespace_role(next: &str) {
+    use std::os::unix::process::CommandExt;
+    let program = std::env::current_exe().unwrap();
+    enter_a_user_namespace();
+    print!("{IN_IT}");
+    io::stdout().flush().unwrap();
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer).unwrap();
+    assert_eq!(answer, GO_ON);
+    let failed = std::process::Command::new(program)
+        .env(super::ROLE, next)
+        .exec();
+    panic!("{next} did not start: {failed}");
+}
+
+/// Puts a role's process, which has one thread, in a user namespace of its own. Where the system
+/// gives none, by its policy, its limits or its kernel, the role ends as skipped; another failure
+/// fails it.
+fn enter_a_user_namespace() {
+    // SAFETY: unshare takes flags only.
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER) } == 0 {
+        return;
+    }
+    let refused = io::Error::last_os_error();
+    let none_here = [
+        // As AppArmor refuses it to the programs it confines.
+        libc::EACCES,
+        libc::EPERM,
+        libc::EINVAL,
+        libc::ENOSYS,
+        libc::ENOSPC,
+        libc::EUSERS,
+    ];
+    assert!(
+        (refused.raw_os_error()).is_some_and(|code| none_here.contains(&code)),
+        "unshare: {refused}"
+    );
+    crate::support::skip_role(&format!("no user namespace of its own: {refused}"));
+}
+
+/// Checks that a report made `again` says all that the one `before` it said, how far each
+/// protection reaches and on what evidence included. The user IDs alone may be out of reach by
+/// then: where this process started in a user namespace other than the first and is in one without
+/// a map now, `NotAdministrator` must be unknown.
+pub(crate) fn says_the_same(again: Isolation, before: Isolation) {
+    use secret_protection_core::{Outcome, Protection};
+    // A kernel without user namespaces has no such file.
+    let unmapped = fs::read_to_string("/proc/self/uid_map").is_ok_and(|map| map.is_empty());
+    if crate::support::first_user_namespace() || !unmapped {
+        return assert_eq!(again, before);
+    }
+    let ids = Protection::NotAdministrator;
+    assert_eq!(again.outcome(ids), Outcome::Unknown, "{again:?}");
+    assert!(!again.not_administrator && again.require(&[ids]).is_err());
+    let reach = |report: Isolation| {
+        let measures = report.measures();
+        let of_ids = measures.iter().find(|measure| measure.protection == ids);
+        of_ids.map(|measure| measure.reach)
+    };
+    assert_eq!(reach(again), reach(before));
+    let others = |report: Isolation| {
+        let mut measures = report.measures();
+        measures.retain(|measure| measure.protection != ids);
+        measures
+    };
+    assert_eq!(others(again), others(before));
+}
+
+/// The `in-mapped-namespace` role: started in a user namespace that maps its user and its group to
+/// themselves. Without either map the kernel would refuse the isolation a namespace in this one,
+/// and the check would pass with nothing shown.
+pub(super) fn in_mapped_namespace_role() {
+    use secret_protection_core::{Outcome, Protection};
+    assert!(!crate::support::first_user_namespace());
+    for map in ["/proc/self/uid_map", "/proc/self/gid_map"] {
+        assert!(!fs::read_to_string(map).unwrap().is_empty(), "{map}");
+    }
+    let first = Isolation::enter();
+    super::expect_no_administrator(first);
+    assert_ne!(
+        first.outcome(Protection::NotAdministrator),
+        Outcome::Unknown
+    );
+    for _ in 0..2 {
+        says_the_same(Isolation::enter(), first);
+    }
+    if !fs::read_to_string("/proc/self/uid_map").unwrap().is_empty() {
+        crate::support::not_checked(&format!(
+            "user IDs that map to nothing any more: {}",
+            no_empty_network()
+        ));
     }
 }
 
@@ -995,6 +1130,19 @@ pub(super) fn expect_whole_process(isolation: Isolation) {
     } else {
         crate::support::not_checked(&format!("the empty network: {}", no_empty_network()));
     }
+}
+
+/// The reason that a report gives for a process not covered whole claims no more than that: whether
+/// the filter and the layer are on the calling thread is for the other measures to say.
+pub(crate) fn whole_process_is_not_claimed(isolation: Isolation) {
+    let whole = secret_protection_core::Protection::WholeProcess;
+    let measures = isolation.measures();
+    let measure = measures.iter().find(|measure| measure.protection == whole);
+    assert_eq!(
+        measure.unwrap().evidence,
+        "the process had other threads, or could not be shown to have one, and not every thread \
+         was shown to be isolated; each measure says how far it goes"
+    );
 }
 
 /// Gives the process a user namespace of its own, and its children a PID namespace. A role ends

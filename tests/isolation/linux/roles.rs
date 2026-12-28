@@ -145,10 +145,7 @@ pub(crate) fn mapped_root_role() {
     if uid == 0 {
         crate::support::skip_role("the process runs as root outside the namespace too");
     }
-    // SAFETY: unshare takes flags only; this role runs on the process's one thread.
-    if unsafe { libc::unshare(libc::CLONE_NEWUSER) } != 0 {
-        crate::support::skip_role("no user namespace of its own here");
-    }
+    enter_a_user_namespace();
     let mapped = std::fs::write("/proc/self/setgroups", "deny")
         .and_then(|()| std::fs::write("/proc/self/uid_map", format!("0 {uid} 1")));
     if mapped.is_err() {
@@ -532,7 +529,7 @@ pub(crate) fn relayered_role() {
     let second = Isolation::enter();
     assert_eq!(second.outcome(scope), Outcome::Confirmed, "{second:?}");
     crate::holds_more_filters(before, 1);
-    assert_eq!(Isolation::enter(), second);
+    says_the_same(Isolation::enter(), second);
     crate::holds_more_filters(before, 1);
 }
 
@@ -556,7 +553,7 @@ pub(crate) fn unlayered_role() {
         Outcome::Refused,
         "{isolation:?}"
     );
-    assert_eq!(Isolation::enter(), isolation);
+    says_the_same(Isolation::enter(), isolation);
 }
 
 /// The `unlisted` role: the kernel refuses to list directories, so no thread can be looked at
@@ -580,6 +577,38 @@ pub(crate) fn unlisted_role() {
     let required = [Protection::NoCoreDumps, Protection::NoMemoryReading];
     let missing = Isolation::enter_requiring(Options::new(), &required).unwrap_err();
     assert_eq!(missing.missing, [Protection::NoMemoryReading]);
+}
+
+/// The `nothing-applied` role: a process with another thread gets neither the filter nor the layer.
+/// The report has no whole process, and the reason it gives claims neither for the calling thread.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_endian = "little"
+))]
+pub(crate) fn nothing_applied_role() {
+    use secret_protection_core::{Outcome, Protection};
+    install_a_filter_answering(libc::SYS_landlock_restrict_self, None, libc::EPERM);
+    super::install_a_filter_refusing_filters();
+    let (park, parked) = std::sync::mpsc::channel::<()>();
+    let sibling = std::thread::spawn(move || {
+        let _ = parked.recv();
+    });
+    let isolation = Isolation::enter();
+    drop(park);
+    sibling.join().unwrap();
+    for none in [
+        Protection::NoNewSockets,
+        Protection::NoFileChanges,
+        Protection::SignalsWithinLayer,
+    ] {
+        assert!(!isolation.has(none), "{isolation:?}");
+    }
+    assert_eq!(
+        isolation.outcome(Protection::WholeProcess),
+        Outcome::Refused,
+        "{isolation:?}"
+    );
+    super::whole_process_is_not_claimed(isolation);
 }
 
 /// The `no-namespaces` role: the system refuses the three namespaces in one call, and would give
