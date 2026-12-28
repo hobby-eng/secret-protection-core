@@ -1930,13 +1930,47 @@ pub(super) mod tests {
         }
     }
 
+    /// Has `work` run past its deadline, given to it, which must end the worker and the call as
+    /// `TimedOut`, whatever `cancel` says by then. A machine under load may be past a short
+    /// deadline before the work begins, which shows nothing of the work: a longer one is tried
+    /// then.
+    fn is_late(
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        work: impl Fn(&Waiting, Instant),
+    ) -> std::io::Result<()> {
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        for far in [100, 1000, 5000] {
+            let worker = Waiting::start()?;
+            let deadline = Instant::now() + Duration::from_millis(far);
+            let until = crate::worker::Until::new(Some(deadline), cancel);
+            let mut ran = false;
+            let ended = super::within(&worker.0, until, || {
+                ran = true;
+                work(&worker, deadline);
+                Ok(())
+            });
+            let error = ended.unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
+            assert_eq!(
+                worker.state(5000),
+                WAIT_OBJECT_0,
+                "the late worker was not ended"
+            );
+            assert!(worker.ended_by_the_watchdog());
+            if ran {
+                return Ok(());
+            }
+        }
+        panic!("the work never ran before its deadline");
+    }
+
     /// The clock decides a deadline: work that ends in time leaves the worker running; work that
     /// ends past it fails with `TimedOut` and ends the worker. A waiting process stands in for it.
     #[test]
     fn a_deadline_goes_by_the_clock() -> std::io::Result<()> {
-        use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
-        let worker = Waiting::start()?;
         use crate::worker::Until;
+        use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+        let worker = Waiting::start()?;
         let quick = super::within(
             &worker.0,
             Until::new(Some(Instant::now() + Duration::from_secs(10)), None),
@@ -1948,104 +1982,112 @@ pub(super) mod tests {
             WAIT_TIMEOUT,
             "a worker whose work ended in time was ended"
         );
-        let slow = super::within(
-            &worker.0,
-            Until::new(Some(Instant::now() + Duration::from_millis(100)), None),
-            || {
-                std::thread::sleep(Duration::from_millis(400));
-                Ok(())
-            },
-        );
-        assert_eq!(
-            slow.map_err(|error| error.kind()),
-            Err(std::io::ErrorKind::TimedOut)
-        );
-        assert_eq!(
-            worker.state(5000),
-            WAIT_OBJECT_0,
-            "the late worker was not ended"
-        );
-        assert!(worker.ended_by_the_watchdog());
-        Ok(())
+        is_late(None, |_, deadline| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(left + Duration::from_millis(300));
+        })
     }
 
     /// A cancel ends the worker that the work waits on, within a look of the flag turning true,
-    /// and the work's result is the cancel; work that ends before the flag keeps its result and
-    /// the worker. A waiting process stands in for the worker.
+    /// and the work's result is the cancel, also before a deadline; work that ends before the flag
+    /// keeps its result and the worker. The flag turns true only once the work says that it runs.
+    /// A waiting process stands in for the worker, a new one for each cancel.
     #[test]
     fn a_cancel_ends_the_worker_and_its_work() -> std::io::Result<()> {
         use crate::worker::Until;
         use std::sync::atomic::{AtomicBool, Ordering};
         use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
-        let worker = Waiting::start()?;
-        let flag = AtomicBool::new(false);
-        let quick = super::within(&worker.0, Until::new(None, Some(&flag)), || Ok(7));
-        assert_eq!(quick?, 7);
-        assert_eq!(
-            worker.state(0),
-            WAIT_TIMEOUT,
-            "work that ended first ended the worker"
-        );
-        let started = Instant::now();
-        let cancelled = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(150));
-                flag.store(true, Ordering::SeqCst);
-            });
-            super::within(&worker.0, Until::new(None, Some(&flag)), || {
-                // A pipe read that the end of the worker breaks: here a wait for that end.
-                let ended = worker.state(10_000) == WAIT_OBJECT_0;
-                Ok(ended)
-            })
-        });
-        assert!(cancelled.is_err_and(|error| error.to_string() == "the call was cancelled"));
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            started.elapsed()
-        );
-        assert_eq!(
-            worker.state(0),
-            WAIT_OBJECT_0,
-            "the cancelled worker was not ended"
-        );
-        assert!(worker.ended_by_the_watchdog());
-        Ok(())
-    }
-
-    /// Where a deadline and a cancel both end the work, the one that comes first decides: a
-    /// deadline before the flag is `TimedOut`, a flag before the deadline the cancel. A waiting
-    /// process stands in for the worker, a new one for each order, and the work waits for its
-    /// end, as a pipe call that the worker's end breaks does.
-    #[test]
-    fn the_first_of_a_deadline_and_a_cancel_decides() -> std::io::Result<()> {
-        use crate::worker::Until;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-        for (deadline_ms, flag_ms, timed_out) in [(100, 250, true), (300, 50, false)] {
+        for far in [None, Some(Duration::from_secs(60))] {
             let worker = Waiting::start()?;
             let flag = AtomicBool::new(false);
-            let deadline = Some(Instant::now() + Duration::from_millis(deadline_ms));
-            let ended = std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    std::thread::sleep(Duration::from_millis(flag_ms));
+            let until = Until::new(far.map(|far| Instant::now() + far), Some(&flag));
+            assert_eq!(super::within(&worker.0, until, || Ok(7))?, 7);
+            assert_eq!(
+                worker.state(0),
+                WAIT_TIMEOUT,
+                "work that ended first ended the worker"
+            );
+            let (begun, begins) = std::sync::mpsc::channel();
+            let (cancelled, set) = std::thread::scope(|scope| {
+                let (flag, waited_on) = (&flag, &worker);
+                let set = scope.spawn(move || {
+                    // An error where the work never ran, as its end of the channel is gone then.
+                    begins.recv().ok()?;
+                    let now = Instant::now();
                     flag.store(true, Ordering::SeqCst);
+                    Some(now)
                 });
-                super::within(&worker.0, Until::new(deadline, Some(&flag)), || {
-                    worker.state(10_000);
-                    Ok(())
-                })
+                let cancelled = super::within(&worker.0, until, move || {
+                    let _ = begun.send(());
+                    // A pipe read that the end of the worker breaks: here a wait for that end.
+                    Ok(waited_on.state(10_000))
+                });
+                (cancelled, set.join())
             });
-            let error = ended.unwrap_err();
-            if timed_out {
-                assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
-            } else {
-                assert_eq!(error.to_string(), "the call was cancelled");
-            }
-            assert_eq!(worker.state(0), WAIT_OBJECT_0);
+            let took = set.unwrap().expect("the work never ran").elapsed();
+            let error = cancelled.unwrap_err();
+            assert_eq!(error.to_string(), "the call was cancelled", "{far:?}");
+            assert!(took < Duration::from_secs(5), "{took:?}");
+            assert_eq!(
+                worker.state(0),
+                WAIT_OBJECT_0,
+                "the cancelled worker was not ended"
+            );
             assert!(worker.ended_by_the_watchdog());
         }
         Ok(())
+    }
+
+    /// What ends a call already as it starts ends the worker and leaves the work undone: a flag
+    /// that is set, and before it a deadline that has passed.
+    #[test]
+    fn a_call_that_is_over_as_it_starts_does_no_work() -> std::io::Result<()> {
+        use crate::worker::Until;
+        use std::sync::atomic::AtomicBool;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        let set = AtomicBool::new(true);
+        let now = Instant::now();
+        for (deadline, late) in [
+            (None, false),
+            (Some(now + Duration::from_secs(60)), false),
+            (Some(now), true),
+        ] {
+            let worker = Waiting::start()?;
+            let mut ran = false;
+            let ended = super::within(&worker.0, Until::new(deadline, Some(&set)), || {
+                ran = true;
+                Ok(())
+            });
+            let error = ended.unwrap_err();
+            assert_eq!(
+                error.kind() == std::io::ErrorKind::TimedOut,
+                late,
+                "{error}"
+            );
+            assert!(
+                late || error.to_string() == "the call was cancelled",
+                "{error}"
+            );
+            assert!(!ran, "{error}");
+            assert_eq!(worker.state(5000), WAIT_OBJECT_0);
+            assert!(worker.ended_by_the_watchdog());
+        }
+        Ok(())
+    }
+
+    /// A deadline that ends the work decides, though a cancel comes before the call returns: the
+    /// flag turns true once the deadline has ended the worker, and the call is `TimedOut`. A
+    /// waiting process stands in for the worker, and the work waits for its end, as a pipe call
+    /// that the worker's end breaks does.
+    #[test]
+    fn a_deadline_before_a_cancel_decides() -> std::io::Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        let flag = AtomicBool::new(false);
+        is_late(Some(&flag), |worker, _| {
+            assert_eq!(worker.state(10_000), WAIT_OBJECT_0);
+            flag.store(true, Ordering::SeqCst);
+        })
     }
 
     #[test]

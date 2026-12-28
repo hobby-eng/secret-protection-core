@@ -24,7 +24,7 @@ mod pidfd;
 mod support;
 use support::{run, unpaused};
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use secret_protection_core::{
@@ -103,8 +103,12 @@ pub extern "C" fn __asan_default_options() -> *const std::ffi::c_char {
 /// How long the worker takes at least before it answers `slow`.
 const SLOW: Duration = Duration::from_secs(3);
 
+/// How many requests this worker has had.
+static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+
 /// The worker's answers, by request.
 fn answer(request: &[u8]) -> Secret {
+    let had = REQUESTS.fetch_add(1, Ordering::Relaxed) + 1;
     let text = match request {
         #[cfg(windows)]
         b"test token metadata" => windows::token_metadata(),
@@ -143,6 +147,8 @@ fn answer(request: &[u8]) -> Secret {
         #[cfg(unix)]
         b"blocked signals" => unix::blocked_signals(),
         b"pid" => std::process::id().to_string(),
+        // This one counted too.
+        b"requests so far" => had.to_string(),
         b"large" => "x".repeat(100),
         b"huge" => "x".repeat(HUGE),
         #[cfg(unix)]

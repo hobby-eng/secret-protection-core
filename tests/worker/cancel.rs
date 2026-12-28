@@ -150,14 +150,18 @@ fn cancelled_at_work(
     (end, took)
 }
 
-/// A cancel before the request goes out sends nothing and keeps the worker; one that comes while
-/// the worker works ends the call at once and gives the worker up; a call with an unset flag is
-/// answered as any other.
+/// Asks the worker how many requests it has had, this one counted.
+const COUNT: &[u8] = b"requests so far";
+
+/// A cancel before the request goes out sends nothing, as the worker's own count of its requests
+/// tells, and keeps the worker; one that comes while the worker works ends the call at once and
+/// gives the worker up; a call with an unset flag is answered as any other.
 pub(super) fn a_cancelled_call_gives_the_worker_up() {
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
     let flag = AtomicBool::new(false);
     let answered = worker.call_cancellable(b"abc", 10, &flag, None).unwrap();
     assert!(matches!(answered, CallEnd::Answered(ref answer) if answer.as_bytes() == b"cba"));
+    assert_eq!(worker.call(COUNT, 10).unwrap().as_bytes(), b"2");
     flag.store(true, Ordering::SeqCst);
     let before = worker.call_cancellable(b"abc", 10, &flag, None).unwrap();
     assert!(matches!(before, CallEnd::Cancelled), "{before:?}");
@@ -165,7 +169,7 @@ pub(super) fn a_cancelled_call_gives_the_worker_up() {
         !worker.given_up(),
         "a cancel before the request keeps the worker"
     );
-    assert_eq!(worker.call(b"abc", 10).unwrap().as_bytes(), b"cba");
+    assert_eq!(worker.call(COUNT, 10).unwrap().as_bytes(), b"3");
     flag.store(false, Ordering::SeqCst);
     let (during, took) = cancelled_at_work(
         &mut worker,
@@ -270,7 +274,7 @@ pub(super) fn a_repeated_ctrl_c_cancels_a_call() {
     assert!(matches!(during, Ok(CallEnd::Cancelled)), "{during:?}");
     assert!(took < CANCELLED_WITHIN, "{took:?}");
     assert!(worker.given_up());
-    // Two there before the call cancel it at once, and the worker stays.
+    // Two there before the call cancel it at once: nothing is sent, and the worker stays.
     let mut next = Worker::start(Options::new(), &[]).unwrap();
     let before = next.call_cancellable_by_repeat(b"abc", 10, &unset, None);
     assert!(matches!(before, Ok(CallEnd::Cancelled)), "{before:?}");
@@ -279,10 +283,14 @@ pub(super) fn a_repeated_ctrl_c_cancels_a_call() {
     let set = AtomicBool::new(true);
     let flagged = next.call_cancellable_by_repeat(b"abc", 10, &set, None);
     assert!(matches!(flagged, Ok(CallEnd::Cancelled)), "{flagged:?}");
+    // The first request that this worker has.
     let answered = next
-        .call_cancellable_by_repeat(b"abc", 10, &unset, None)
+        .call_cancellable_by_repeat(COUNT, 10, &unset, None)
         .unwrap();
-    assert!(matches!(answered, CallEnd::Answered(_)), "{answered:?}");
+    assert!(
+        matches!(answered, CallEnd::Answered(ref had) if had.as_bytes() == b"1"),
+        "{answered:?}"
+    );
 }
 
 /// A real SIGINT, sent to a program whose handlers are installed, cancels its call: run as a role

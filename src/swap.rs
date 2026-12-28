@@ -1621,8 +1621,8 @@ mod tests {
     const BETWEEN: &str = "|";
 
     /// Whether `shown` by `reg query`, with [`BETWEEN`] between the entries, has one that is `name`
-    /// whole: of the files in use, past the prefix each has there; where none are listed as in use,
-    /// of those configured, up to the sizes that follow.
+    /// whole, past the prefix of object names where it has that: of the files in use; where none
+    /// are listed as in use, of those configured, less the sizes that follow.
     fn shows_whole(shown: &str, name: &str) -> bool {
         let list = |value: &str| {
             shown.lines().find_map(|line| {
@@ -1630,20 +1630,24 @@ mod tests {
                 Some(list.strip_prefix("REG_MULTI_SZ")?.trim_matches(' '))
             })
         };
-        // The least and the greatest size: a third number belongs to a name cut short.
-        let sizes = |rest: &str| {
-            let words: Vec<_> = rest.split_ascii_whitespace().collect();
-            words.len() <= 2
-                && (words.iter()).all(|word| word.bytes().all(|byte| byte.is_ascii_digit()))
+        // The least and the greatest size: a third number belongs to the name.
+        let unsized_name = |entry: &str| {
+            let mut words: Vec<_> = entry.split(' ').collect();
+            for _ in 0..2 {
+                let size =
+                    |word: &&str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
+                if words.len() > 1 && words.last().is_some_and(size) {
+                    words.pop();
+                }
+            }
+            words.join(" ")
         };
+        let whole = |entry: &str| entry.strip_prefix(r"\??\").unwrap_or(entry) == name;
         !name.is_empty()
             && match list("ExistingPageFiles") {
-                Some(used) => (used.split(BETWEEN))
-                    .any(|entry| entry.strip_prefix(r"\??\").unwrap_or(entry) == name),
-                None => (list("PagingFiles").unwrap_or_default().split(BETWEEN)).any(|entry| {
-                    (entry.strip_prefix(name))
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ') && sizes(rest))
-                }),
+                Some(used) => used.split(BETWEEN).any(whole),
+                None => (list("PagingFiles").unwrap_or_default().split(BETWEEN))
+                    .any(|entry| whole(&unsized_name(entry))),
             }
     }
 
@@ -1674,9 +1678,45 @@ mod tests {
             "0page.sys",
             r"F:",
             r"F:\",
+            // With a size, or the prefix.
+            r"C:\pagefile.sys 0",
+            r"C:\pagefile.sys 0 0",
+            r"D:\swap 2 16",
+            r"\??\C:\pagefile.sys",
         ] {
             assert!(!shows_whole(used, cut), "{cut}");
             assert!(!shows_whole(sized, cut), "{cut}");
+        }
+    }
+
+    /// The check of the names and the reader of the registry's list agree on every entry, of both
+    /// lists: with the prefix and without it, with sizes, one size or none, and a name that ends in
+    /// a number.
+    #[test]
+    fn the_check_of_page_file_names_agrees_with_the_reader() {
+        let entries = [
+            r"\??\C:\pagefile.sys",
+            r"C:\pagefile.sys 0 0",
+            r"\??\C:\pagefile.sys 0 0",
+            r"D:\swap 2 16 4096",
+            r"D:\swap 2 16 4096 8",
+            r"E:\my files 2\page 10 0 0",
+            r"E:\one 7",
+            r"F:\0page.sys",
+            r"?:\pagefile.sys",
+        ];
+        for (value, sized) in [("ExistingPageFiles", false), ("PagingFiles", true)] {
+            for entry in entries {
+                let shown = format!("    {value}    REG_MULTI_SZ    {entry}");
+                let list: Vec<u16> = entry.encode_utf16().chain([0, 0]).collect();
+                let [name] = page_files(&list, sized).try_into().unwrap();
+                let name = String::from_utf16(&name).unwrap();
+                assert!(shows_whole(&shown, &name), "{value} {entry}: {name}");
+                // Nothing longer or shorter is taken for it.
+                for other in [&format!("{name} 0"), &name[..name.len() - 1], &name[1..]] {
+                    assert!(!shows_whole(&shown, other), "{value} {entry}: {other}");
+                }
+            }
         }
     }
 
