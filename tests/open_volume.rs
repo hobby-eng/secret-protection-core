@@ -20,6 +20,10 @@ use secret_protection_core::{
     publish_new_file,
 };
 
+#[path = "support/saves.rs"]
+mod saves;
+use saves::{failed_by_its_writer, refuses_no_taken_name, writer_fails};
+
 const WORDS: &[u8] = b"public words";
 
 /// A new folder on the volume, removed with what it holds when dropped.
@@ -83,9 +87,10 @@ fn options_that_save(scratch: &Scratch) -> SaveOptions {
             assert!(!saved.is_private());
             open
         }
-        Err(PublishError::Io(error)) if error.kind() == ErrorKind::Unsupported => {
+        Err(error) if refuses_no_taken_name(&error) => {
             println!("the volume needs a name reserved");
-            assert!(save(open, &scratch.0.join("probe")).is_err());
+            let refused = save(open, &scratch.0.join("probe"));
+            assert!(refused.is_err_and(|error| refuses_no_taken_name(&error)));
             let options = open.reserve_name();
             assert!(!options.try_folder(&scratch.0).unwrap().is_private());
             options
@@ -138,9 +143,7 @@ fn a_save_that_allows_the_volume_is_whole_and_replaces_nothing() {
         let mut options = options;
         let mut made = fill(options);
         // A hard link refuses a taken name for a file alone: a folder may need it reserved there.
-        if matches!(&made, Err(PublishError::Io(error)) if error.kind() == ErrorKind::Unsupported)
-            && has_hard_links(&path)
-        {
+        if made.as_ref().is_err_and(refuses_no_taken_name) && has_hard_links(&path) {
             println!("a folder needs a name reserved");
             options = options.reserve_name();
             made = fill(options);
@@ -151,9 +154,9 @@ fn a_save_that_allows_the_volume_is_whole_and_replaces_nothing() {
         assert!(matches!(again, Err(PublishError::Taken(_))), "{again:?}");
         let failed = options.publish_file(&scratch.0.join("failed.txt"), |file| {
             file.write_all(WORDS)?;
-            Err(ErrorKind::Other.into())
+            Err(writer_fails())
         });
-        assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+        assert!(failed_by_its_writer(&failed), "{failed:?}");
     }
     assert_eq!(scratch.names(), ["a.txt", "a.txt.d", "b.txt", "b.txt.d"]);
 }
@@ -216,7 +219,6 @@ fn a_renamed_file_has_one_number() {
 fn a_folder_removed_meanwhile_leaves_nothing() {
     let scratch = Scratch::new("removed");
     let remove_staged = || fs::remove_dir_all(scratch.0.join(scratch.names().pop().unwrap()));
-    let failure = || std::io::Error::from(ErrorKind::Other);
     let open = SaveOptions::new().allow_open_volume();
     let file = open.publish_file(&scratch.0.join("words.txt"), |file| {
         file.write_all(WORDS)?;
@@ -227,21 +229,18 @@ fn a_folder_removed_meanwhile_leaves_nothing() {
             }
             removed => removed?,
         }
-        Err(failure())
+        Err(writer_fails())
     });
     assert_eq!(scratch.names(), [""; 0]);
     let folder = open.publish_folder(&scratch.0.join("words"), |staged| {
         staged.new_file("words")?.write_all(WORDS)?;
         remove_staged()?;
-        Err::<(), _>(failure())
+        Err::<(), _>(writer_fails())
     });
     assert_eq!(scratch.names(), [""; 0]);
     for failed in [file.map(drop), folder.map(drop)] {
         // The writer's own failure alone.
-        assert!(
-            matches!(&failed, Err(PublishError::Io(error)) if error.kind() == ErrorKind::Other),
-            "{failed:?}"
-        );
+        assert!(failed_by_its_writer(&failed), "{failed:?}");
     }
     let mut granted = WritableFolder::create(scratch.0.join("granted")).unwrap();
     let filled = granted.fill(|folder| {
@@ -310,9 +309,9 @@ fn a_granted_folder_is_filled_after_a_failure() {
     };
     let failed = folder.fill(|folder| {
         write(folder)?;
-        Err::<(), _>(std::io::Error::other("the disk is full"))
+        Err::<(), _>(writer_fails())
     });
-    assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+    assert!(failed_by_its_writer(&failed), "{failed:?}");
     assert!(folder.still_new());
     folder.fill(write).unwrap();
     let inner = scratch.0.join("granted").join("inner").join("words");

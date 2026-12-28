@@ -240,6 +240,7 @@ impl std::os::windows::io::AsHandle for ReservedFile {
 mod tests {
     use super::*;
     use crate::SaveOptions;
+    use crate::saves::{failed_by_its_writer, writer_fails};
     use std::fs;
     use std::io::Write;
 
@@ -249,6 +250,18 @@ mod tests {
             .reserve_file(&folder.join("saved"))
             .unwrap();
         (folder, file)
+    }
+
+    /// Whether a filling that failed says that its copy stays, and whether it failed by
+    /// [`writer_fails`]: not where it was refused before its writer ran.
+    #[cfg(unix)]
+    fn how_it_failed(filled: &Result<Saved, PublishError>) -> [bool; 2] {
+        match filled {
+            Err(PublishError::LeftCopy { cause, .. }) => {
+                [true, crate::saves::is_the_writers(cause)]
+            }
+            filled => [false, failed_by_its_writer(filled)],
+        }
     }
 
     /// The inventory lists the file, and a granted folder, under the number each tells.
@@ -302,9 +315,9 @@ mod tests {
         let path = folder.join("saved");
         let failed = file.fill(|file| {
             file.write_all(b"more than what follows")?;
-            Err(io::Error::other("the disk is full"))
+            Err(writer_fails())
         });
-        assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+        assert!(failed_by_its_writer(&failed), "{failed:?}");
         assert_eq!(fs::metadata(&path).unwrap().len(), 0);
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = file.fill(|file| {
@@ -368,9 +381,9 @@ mod tests {
         };
         let failed = file.fill(|file| {
             swap(file)?;
-            Err(io::Error::other("the writer fails"))
+            Err(writer_fails())
         });
-        assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+        assert!(failed_by_its_writer(&failed), "{failed:?}");
         let held = || [&path, &other].map(|path| fs::metadata(path).unwrap().len());
         assert_eq!(held(), [0, 6]);
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -442,34 +455,32 @@ mod tests {
             unwritten: true,
             ..Mount::default()
         };
+        // Whether the copy is said to stay, and whether the writer ran: its own failure is told
+        // from that of the emptying before it.
         let mut fail = |words: &[u8], during, after| {
             let failed = file.fill(|file| {
                 file.write_all(words)?;
                 MOUNT.set(during);
-                Err(io::Error::other("the writer fails"))
+                Err(writer_fails())
             });
             MOUNT.set(after);
             if let Err(error @ PublishError::LeftCopy { .. }) = &failed {
                 let stays = format!("may stay at {}", folder.join("saved").display());
                 assert!(error.to_string().ends_with(&stays), "{error}");
             }
-            match failed {
-                Err(PublishError::LeftCopy { staging, cause }) => {
-                    assert_eq!(staging, folder.join("saved"));
-                    assert!(matches!(*cause, PublishError::Io(_)), "{cause:?}");
-                    true
-                }
-                Err(PublishError::Io(_)) => false,
-                other => panic!("{other:?}"),
+            if let Err(PublishError::LeftCopy { staging, .. }) = &failed {
+                assert_eq!(*staging, folder.join("saved"));
             }
+            how_it_failed(&failed)
         };
         let there = Mount::default();
-        assert!(fail(b"public words", taken_out, taken_out));
-        assert!(fail(b"", taken_out, there));
-        // The next filling empties it first, which a drive that is there takes.
-        assert!(!fail(b"", there, there));
-        assert!(!fail(b"public words", there, there));
-        assert!(fail(b"public words", taken_out, taken_out));
+        assert_eq!(fail(b"public words", taken_out, taken_out), [true, true]);
+        // The next filling empties it first, which the drive refuses before the writer runs.
+        assert_eq!(fail(b"", taken_out, there), [true, false]);
+        // A drive that is there takes it.
+        assert_eq!(fail(b"", there, there), [false, true]);
+        assert_eq!(fail(b"public words", there, there), [false, true]);
+        assert_eq!(fail(b"public words", taken_out, taken_out), [true, true]);
         // The file reads as empty, and one that is to be empty is no less refused.
         let filled = file.fill(|_| Ok(()));
         assert!(
@@ -504,12 +515,16 @@ mod tests {
                 file.write_all(words)?;
                 MOUNT.set(mount);
                 if mount.unwritten {
-                    return Err(io::Error::other("the writer fails"));
+                    return Err(writer_fails());
                 }
                 Ok(())
             });
             MOUNT.set(there);
-            assert_eq!(filled.is_err(), mount.unwritten, "{filled:?}");
+            if mount.unwritten {
+                assert_eq!(how_it_failed(&filled), [true, true], "{filled:?}");
+            } else {
+                filled.unwrap();
+            }
         }
         file.remove().unwrap();
         assert_eq!(fs::read(folder.join("filled")).unwrap(), b"whole");
@@ -532,16 +547,10 @@ mod tests {
                     ..Mount::default()
                 });
                 file.set_len(0)?;
-                Err(io::Error::other("the writer starts over and fails"))
+                Err(writer_fails())
             });
             MOUNT.set(Mount::default());
-            assert!(
-                matches!(
-                    (&failed, unwritten),
-                    (Err(PublishError::Io(_)), false) | (Err(PublishError::LeftCopy { .. }), true)
-                ),
-                "{unwritten}: {failed:?}"
-            );
+            assert_eq!(how_it_failed(&failed), [unwritten, true], "{failed:?}");
         }
         file.fill(|file| file.write_all(b"whole")).unwrap();
         assert_eq!(fs::read(folder.join("saved")).unwrap(), b"whole");
@@ -557,21 +566,22 @@ mod tests {
         use crate::os::{MOUNT, Mount};
         let (folder, mut file) = reserved("uncut");
         // Once a cut was refused with something in the file, one more counts, empty or not.
-        for (words, stays) in [(&b""[..], false), (b"public words", true), (b"", true)] {
+        // It is asked for before the writer runs then, and refused.
+        for (words, stays, ran) in [
+            (&b""[..], false, true),
+            (b"public words", true, true),
+            (b"", true, false),
+        ] {
             MOUNT.set(Mount {
                 uncut: true,
                 ..Mount::default()
             });
             let failed = file.fill(|file| {
                 file.write_all(words)?;
-                Err(io::Error::other("the writer fails"))
+                Err(writer_fails())
             });
             MOUNT.set(Mount::default());
-            assert_eq!(
-                matches!(failed, Err(PublishError::LeftCopy { .. })),
-                stays,
-                "{failed:?}"
-            );
+            assert_eq!(how_it_failed(&failed), [stays, ran], "{failed:?}");
             fs::write(folder.join("saved"), b"").unwrap();
         }
         file.fill(|file| file.write_all(b"whole")).unwrap();
@@ -652,15 +662,13 @@ mod tests {
         let path = folder.join("saved");
         // Nothing is emptied through a handle that only reads.
         let writable = std::mem::replace(&mut file.file, File::open(&path).unwrap());
-        for words in [&b"public words"[..], b""] {
+        // The second is refused its emptying before its writer runs.
+        for (words, ran) in [(&b"public words"[..], true), (b"", false)] {
             let failed = file.fill(|_| {
                 fs::write(&path, words)?;
-                Err(io::Error::other("the writer fails"))
+                Err(writer_fails())
             });
-            assert!(
-                matches!(failed, Err(PublishError::LeftCopy { .. })),
-                "{failed:?}"
-            );
+            assert_eq!(how_it_failed(&failed), [true, ran], "{failed:?}");
             fs::write(&path, b"").unwrap();
         }
         file.file = writable;

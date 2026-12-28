@@ -222,6 +222,8 @@ fn without_the_name(error: PublishError) -> PublishError {
 #[cfg(any(unix, windows))]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::saves::{failed_by_its_writer, is_the_writers, writer_fails};
     use std::fs;
     use std::io::Write;
 
@@ -395,9 +397,9 @@ mod tests {
         // A failure leaves nothing there either.
         let failed = allowed.publish_file(&folder.join("saved"), |file| {
             file.write_all(b"half")?;
-            Err(io::Error::other("the disk is full"))
+            Err(writer_fails())
         });
-        assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+        assert!(failed_by_its_writer(&failed), "{failed:?}");
         assert_eq!(entries(&folder), 0);
         MOUNT.set(Mount::default());
         fs::remove_dir_all(&folder).unwrap();
@@ -417,10 +419,9 @@ mod tests {
         let tried = [SaveOptions::new().try_folder(&folder)];
         for failed in save_both(SaveOptions::new(), &folder).iter().chain(&tried) {
             assert!(
-                matches!(
-                    failed,
-                    Err(PublishError::Io(error)) if error.kind() == io::ErrorKind::Unsupported
-                ),
+                failed
+                    .as_ref()
+                    .is_err_and(crate::saves::refuses_no_taken_name),
                 "{failed:?}"
             );
         }
@@ -460,13 +461,19 @@ mod tests {
 
     /// Where the answer to the rename over a name reserved was lost, or the rename refused, and no
     /// look can tell which, the answer says that what the save made may be there, empty or whole,
-    /// and not that nothing was saved.
+    /// and not that nothing was saved. A result that is itself empty looks the same both ways.
     #[cfg(unix)]
     #[test]
     fn a_name_that_no_look_can_tell_may_hold_what_was_saved() {
         use crate::os::{MOUNT, Mount, Unanswered};
         let folder = scratch("reservation-unanswered");
-        for given in [true, false] {
+        let options = SaveOptions::new().reserve_name();
+        let save_empty = |folder: &Path| {
+            let file = options.publish_file(&folder.join("saved"), |_| Ok(()));
+            let made = options.publish_folder(&folder.join("export"), |_| Ok(()));
+            [file, made.map(|((), saved)| saved)]
+        };
+        for (given, empty) in [(true, false), (false, false), (true, true), (false, true)] {
             // The number of an error that came before, which is no cause of this one.
             assert!(fs::File::open(folder.join("missing")).is_err());
             MOUNT.set(Mount {
@@ -478,7 +485,11 @@ mod tests {
                 unseen: Some(1),
                 ..Mount::default()
             });
-            let saved = save_both(SaveOptions::new().reserve_name(), &folder);
+            let saved = if empty {
+                save_empty(&folder)
+            } else {
+                save_both(options, &folder)
+            };
             MOUNT.set(Mount::default());
             for (saved, name) in saved.into_iter().zip(["saved", "export"]) {
                 let path = folder.join(name);
@@ -499,7 +510,7 @@ mod tests {
                 let may_stay = format!("may stay at {}, empty or whole", path.display());
                 assert!(told.ends_with(&may_stay), "{told}");
             }
-            if given {
+            if given && !empty {
                 saved_whole(&folder);
             } else {
                 assert_eq!(fs::read(folder.join("saved")).unwrap(), b"");
@@ -1031,7 +1042,7 @@ mod tests {
         }) {
             let taken_out = || {
                 MOUNT.set(mount);
-                io::Error::other("the writer fails")
+                writer_fails()
             };
             let failed = if of_folder {
                 options.publish_folder(&folder.join("export"), |staging| {
@@ -1048,7 +1059,7 @@ mod tests {
             let case = format!("{mount:?} {options:?} {of_folder}: {failed:?}");
             let left = match failed {
                 Err(PublishError::LeftCopy { staging, cause }) => {
-                    assert!(matches!(*cause, PublishError::Io(_)), "{case}");
+                    assert!(is_the_writers(&cause), "{case}");
                     staging
                 }
                 _ => panic!("{case}"),
@@ -1100,12 +1111,13 @@ mod tests {
                     unwritten: true,
                     ..mounted
                 });
-                Err(io::Error::other("the writer fails"))
+                Err(writer_fails())
             });
             MOUNT.set(mounted);
-            let Err(PublishError::LeftCopy { staging, .. }) = failed else {
+            let Err(PublishError::LeftCopy { staging, cause }) = failed else {
                 panic!("{failed:?}");
             };
+            assert!(is_the_writers(&cause), "{cause:?}");
             let record = crate::files::noted(&staging).expect("no record");
             assert!(record.remove().is_err());
             let copy = if options.0.beside {
@@ -1141,7 +1153,7 @@ mod tests {
             let staged = fs::read_dir(folder)?.next().unwrap()?.path();
             fs::remove_dir_all(staged)?;
             MOUNT.set(mount);
-            Err(io::Error::other("the writer fails"))
+            Err(writer_fails())
         };
         let options = SaveOptions::new();
         let file = options.publish_file(&folder.join("saved"), |file| {
@@ -1180,10 +1192,7 @@ mod tests {
         };
         for mount in [Mount::default(), lists_nothing, finds_nothing] {
             for failed in removed_meanwhile(&folder, mount) {
-                assert!(
-                    matches!(failed, Err(PublishError::Io(_))),
-                    "{mount:?}: {failed:?}"
-                );
+                assert!(failed_by_its_writer(&failed), "{mount:?}: {failed:?}");
             }
         }
         fs::remove_dir_all(&folder).unwrap();
@@ -1202,7 +1211,7 @@ mod tests {
         for failed in removed_meanwhile(&folder, unwritten) {
             match failed {
                 Err(PublishError::LeftCopy { staging, cause }) => {
-                    assert!(matches!(*cause, PublishError::Io(_)), "{cause:?}");
+                    assert!(is_the_writers(&cause), "{cause:?}");
                     let record = crate::files::noted(&staging).expect("no record");
                     assert!(record.remove().is_err());
                 }

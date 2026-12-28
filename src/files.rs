@@ -95,8 +95,8 @@ pub enum PublishError {
     /// could not tell whether it is there still: it may stay at `reserved`, empty, or on a network
     /// file system whose answer to the naming was lost, as what was saved, whole. Where the staged
     /// copy stays too, as on a drive taken out, this is the `cause` of a
-    /// [`PublishError::LeftCopy`]. The save removes nothing it cannot tell for its own: what is
-    /// there and not empty is this save's where it holds what was written, else someone else's.
+    /// [`PublishError::LeftCopy`]. The save removes nothing it cannot tell for its own: compare
+    /// what lies there with what was to be saved, which can itself be empty, before removing it.
     LeftReservation {
         /// The name, with the empty file or folder, or what was saved.
         reserved: PathBuf,
@@ -726,6 +726,7 @@ fn staged_folder(place: &Place, name: &OsStr) -> Result<Staged, PublishError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::saves::{failed_by_its_writer, writer_fails};
     use std::io::Write;
 
     fn scratch(name: &str) -> PathBuf {
@@ -914,9 +915,9 @@ mod tests {
         let path = folder.join("saved");
         let failed = publish_new_file(&path, |file| {
             file.write_all(b"half")?;
-            Err(io::Error::other("the disk is full"))
+            Err(writer_fails())
         });
-        assert!(matches!(failed, Err(PublishError::Io(_))));
+        assert!(failed_by_its_writer(&failed), "{failed:?}");
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
         fs::remove_dir_all(&folder).unwrap();
     }
@@ -955,9 +956,9 @@ mod tests {
                 .new_folder("c")?
                 .new_file("d")?
                 .write_all(b"three")?;
-            Err::<(), _>(io::Error::other("failed"))
+            Err::<(), _>(writer_fails())
         });
-        assert!(matches!(failed, Err(PublishError::Io(_))));
+        assert!(failed_by_its_writer(&failed), "{failed:?}");
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
         fs::remove_dir_all(&folder).unwrap();
     }
@@ -1326,10 +1327,9 @@ mod tests {
         });
         for answer in saved.into_iter().flatten() {
             assert!(
-                matches!(
-                    answer,
-                    Err(PublishError::Io(ref error)) if error.kind() == io::ErrorKind::Unsupported
-                ),
+                answer
+                    .as_ref()
+                    .is_err_and(crate::saves::moves_no_name_between_folders),
                 "{answer:?}"
             );
         }

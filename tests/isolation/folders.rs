@@ -8,10 +8,11 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use secret_protection_core::{
-    Isolation, Options, PublishError, SaveOptions, StagedFolder, WritableFolder, open_channels,
-    publish_new_file, publish_new_folder,
+    Isolation, Options, SaveOptions, StagedFolder, WritableFolder, open_channels, publish_new_file,
+    publish_new_folder,
 };
 
+use super::saves::{failed_by_its_writer, moves_no_name_between_folders, writer_fails};
 use super::{ROLE, run, support};
 
 /// The folder of the test a role works in, which the test removes after it.
@@ -130,14 +131,10 @@ fn reserved_file_role() {
     assert!(saved.is_private());
     let failed = again.fill(|file| {
         file.write_all(b"half of other words")?;
-        Err(io::Error::other("the disk is full"))
+        Err(writer_fails())
     });
-    match failed {
-        Err(PublishError::Io(_)) => {
-            again.fill(|file| file.write_all(b"public words")).unwrap();
-        }
-        other => panic!("{other:?}"),
-    }
+    assert!(failed_by_its_writer(&failed), "{failed:?}");
+    again.fill(|file| file.write_all(b"public words")).unwrap();
 }
 
 /// The `filled-folder` role: a granted folder takes a whole folder's files after isolation, once a
@@ -160,9 +157,9 @@ fn filled_folder_role() {
     };
     let failed = folder.fill(|folder| {
         write(folder)?;
-        Err::<(), _>(io::Error::other("the disk is full"))
+        Err::<(), _>(writer_fails())
     });
-    assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+    assert!(failed_by_its_writer(&failed), "{failed:?}");
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
     folder.fill(write).unwrap();
     folder.remove().unwrap();
@@ -335,10 +332,7 @@ fn saves(inside: &Path) {
     } else {
         for saved in [file, folder] {
             assert!(
-                matches!(
-                    saved,
-                    Err(PublishError::Io(ref error)) if error.kind() == io::ErrorKind::Unsupported
-                ),
+                saved.as_ref().is_err_and(moves_no_name_between_folders),
                 "{saved:?}"
             );
         }

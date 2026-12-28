@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use secret_protection_core::{
-    Isolation, Options, Outcome, Protection, PublishError, StagedFolder, WritableFolder,
+    Isolation, Options, Outcome, Protection, StagedFolder, WritableFolder,
 };
 
 /// The folder of the test a role works in, which the test removes after it.
@@ -96,9 +96,9 @@ fn fill_and_remove(filled: &mut WritableFolder, unused: WritableFolder) {
     };
     let failed = filled.fill(|folder| {
         write(folder)?;
-        Err::<(), _>(std::io::Error::other("the disk is full"))
+        Err::<(), _>(crate::saves::writer_fails())
     });
-    assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+    assert!(crate::saves::failed_by_its_writer(&failed), "{failed:?}");
     assert_eq!(std::fs::read_dir(filled.path()).unwrap().count(), 0);
     filled.fill(write).unwrap();
     let path = unused.path().to_owned();

@@ -15,6 +15,10 @@ use std::path::{Path, PathBuf};
 
 use secret_protection_core::{PublishError, SaveOptions, StagedFolder, WritableFolder};
 
+#[path = "support/saves.rs"]
+mod saves;
+use saves::{failed_by_its_writer, refuses_no_taken_name, writer_fails};
+
 const WORDS: &[u8] = b"public words";
 
 /// A new folder on the mount, removed with what it holds when dropped.
@@ -59,7 +63,7 @@ enum Found {
     Saves,
     /// The library refuses a plain save, as the folder keeps no access rights.
     NoRights,
-    /// The folder has no way to refuse a taken name ([`needs_a_reservation`]).
+    /// The folder has no way to refuse a taken name ([`refuses_no_taken_name`]).
     NeedsAReservation,
 }
 
@@ -74,8 +78,8 @@ fn found_by<T: std::fmt::Debug>(answer: &Result<T, PublishError>) -> Result<Foun
         {
             Ok(Found::NoRights)
         }
-        answer if needs_a_reservation(answer) => Ok(Found::NeedsAReservation),
-        answer => Err(format!("{answer:?}")),
+        Err(error) if refuses_no_taken_name(error) => Ok(Found::NeedsAReservation),
+        Err(error) => Err(format!("{error:?}")),
     }
 }
 
@@ -100,9 +104,10 @@ fn ways(scratch: &Scratch) -> [Way; 4] {
     ]
 }
 
-/// Whether the folder has no way to refuse a taken name, for which `reserve_name` is there.
-fn needs_a_reservation<T>(answer: &Result<T, PublishError>) -> bool {
-    matches!(answer, Err(PublishError::Io(error)) if error.kind() == ErrorKind::Unsupported)
+/// Where the folder has no way to refuse a taken name, both ways that reserve none are `refused`:
+/// one alone, by itself or beside the name, was refused for how it stages.
+fn refused_wherever_staged(refused: &[&str]) {
+    assert!([0, 2].contains(&refused.len()), "{refused:?}");
 }
 
 /// Whether `error` of a flush says that the volume knows none of its kind, for which a save has
@@ -144,7 +149,16 @@ fn a_failed_try_is_not_taken_for_what_a_folder_keeps() {
         of(ErrorKind::Unsupported.into()),
         Ok(Found::NeedsAReservation)
     );
-    for code in [libc::EACCES, libc::EPERM, libc::EIO, libc::ENOTCONN] {
+    // Of the same kind, but for which `reserve_name` is no help.
+    let moved = of(std::io::Error::new(ErrorKind::Unsupported, "no move here"));
+    assert!(moved.is_err(), "{moved:?}");
+    for code in [
+        libc::EACCES,
+        libc::EPERM,
+        libc::EIO,
+        libc::ENOTCONN,
+        libc::ENOSYS,
+    ] {
         let answer = of(std::io::Error::from_raw_os_error(code));
         assert!(answer.is_err(), "{code}: {answer:?}");
     }
@@ -181,17 +195,19 @@ fn the_folder_is_of_the_kind_the_checks_are_for() {
 #[ignore = "needs a network folder"]
 fn a_file_is_saved_in_every_way() {
     let scratch = Scratch::new("files");
+    let mut refused = Vec::new();
     for (way, options, reserves) in ways(&scratch) {
         let path = scratch.0.join("words.txt");
         let save = |words: &[u8]| options.publish_file(&path, |file| file.write_all(words));
         let tried = options.try_folder(&scratch.0);
         let saved = save(WORDS);
         println!("a file, {way}: tried {tried:?}, saved {saved:?}");
-        if needs_a_reservation(&tried) {
+        if tried.as_ref().is_err_and(refuses_no_taken_name) {
             // sshfs has hard links, which refuse a taken name.
             assert!(!reserves && !cfg!(target_os = "linux"), "{way}");
-            assert!(needs_a_reservation(&saved), "{way}");
+            assert!(saved.is_err_and(|error| refuses_no_taken_name(&error)));
             assert_eq!(scratch.names(), [""; 0], "{way}");
+            refused.push(way);
             continue;
         }
         tried.unwrap();
@@ -204,15 +220,13 @@ fn a_file_is_saved_in_every_way() {
         assert_eq!(fs::read(&path).unwrap(), WORDS, "{way}");
         let failed = options.publish_file(&scratch.0.join("failed.txt"), |file| {
             file.write_all(WORDS)?;
-            Err(ErrorKind::Other.into())
+            Err(writer_fails())
         });
-        assert!(
-            matches!(&failed, Err(PublishError::Io(error)) if error.kind() == ErrorKind::Other),
-            "{way}: {failed:?}"
-        );
+        assert!(failed_by_its_writer(&failed), "{way}: {failed:?}");
         assert_eq!(scratch.names(), ["words.txt"], "{way}");
         fs::remove_file(&path).unwrap();
     }
+    refused_wherever_staged(&refused);
     assert!(secret_protection_core::remove_left().is_empty());
 }
 
@@ -236,13 +250,15 @@ fn is_filled(folder: &Path) {
 #[ignore = "needs a network folder"]
 fn a_folder_is_saved_in_every_way() {
     let scratch = Scratch::new("folders");
+    let mut refused = Vec::new();
     for (way, options, reserves) in ways(&scratch) {
         let path = scratch.0.join("export");
         let saved = options.publish_folder(&path, fill);
         println!("a folder, {way}: {saved:?}");
-        if needs_a_reservation(&saved) {
+        if saved.as_ref().is_err_and(refuses_no_taken_name) {
             assert!(!reserves, "{way}");
             assert_eq!(scratch.names(), [""; 0], "{way}");
+            refused.push(way);
             continue;
         }
         saved.unwrap();
@@ -255,6 +271,7 @@ fn a_folder_is_saved_in_every_way() {
         assert_eq!(scratch.names(), ["export"], "{way}");
         fs::remove_dir_all(&path).unwrap();
     }
+    refused_wherever_staged(&refused);
     assert!(secret_protection_core::remove_left().is_empty());
 }
 

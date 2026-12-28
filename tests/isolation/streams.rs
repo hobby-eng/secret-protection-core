@@ -8,9 +8,9 @@ use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
-use secret_protection_core::{
-    PublishError, new_private_file, publish_new_file, publish_new_folder,
-};
+use secret_protection_core::{new_private_file, publish_new_file, publish_new_folder};
+
+use super::saves::{failed_by_its_writer, writer_fails};
 
 /// The roles of the check: one standard stream closed, each in turn, and all three.
 pub(crate) const ROLES: [&str; 4] = [
@@ -63,12 +63,9 @@ fn saves(folder: &Path, closed: &[i32]) {
     publish_new_file(&folder.join("published"), writer).unwrap();
     let failed = publish_new_file(&folder.join("failed"), |file| {
         writer(file)?;
-        Err(io::Error::other(WRITER_FAILS))
+        Err(writer_fails())
     });
-    assert!(
-        matches!(&failed, Err(PublishError::Io(error)) if error.to_string() == WRITER_FAILS),
-        "{failed:?}"
-    );
+    assert!(failed_by_its_writer(&failed), "{failed:?}");
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         publish_new_file(&folder.join("unwound"), |file| {
             writer(file)?;
@@ -83,12 +80,9 @@ fn saves(folder: &Path, closed: &[i32]) {
     publish_new_folder(&folder.join("folder"), in_folder).unwrap();
     let failed = publish_new_folder(&folder.join("failed-folder"), |staged| {
         in_folder(staged)?;
-        Err::<(), _>(io::Error::other(WRITER_FAILS))
+        Err::<(), _>(writer_fails())
     });
-    assert!(
-        matches!(&failed, Err(PublishError::Io(error)) if error.to_string() == WRITER_FAILS),
-        "{failed:?}"
-    );
+    assert!(failed_by_its_writer(&failed), "{failed:?}");
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         publish_new_folder::<()>(&folder.join("unwound-folder"), |staged| {
             in_folder(staged)?;
@@ -138,9 +132,6 @@ fn nothing_stays_without_a_descriptor(path: &Path, closed: &[i32]) {
     assert!(!path.exists());
     still_closed(closed);
 }
-
-/// The error a failing writer gives, which the save must give back as it is.
-const WRITER_FAILS: &str = "the writer fails";
 
 /// `file` lies above standard error, and a diagnostic written to each closed stream fails there.
 fn above_streams(file: &impl AsRawFd, closed: &[i32]) {

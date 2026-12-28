@@ -18,6 +18,9 @@
               check panics, as in a test harness"
 )]
 
+#[cfg(any(unix, windows))]
+#[path = "../support/saves.rs"]
+mod saves;
 #[path = "../support/run.rs"]
 mod support;
 use support::run;
@@ -28,6 +31,8 @@ use std::process::{Child, Command, Stdio};
 #[cfg(not(target_arch = "wasm32"))]
 use secret_protection_core as protect;
 use secret_protection_core::Isolation;
+#[cfg(any(unix, windows))]
+use secret_protection_core::PublishError;
 
 /// The variable that gives a child process its role.
 const ROLE: &str = "SECRET_PROTECTION_CORE_TEST_ROLE";

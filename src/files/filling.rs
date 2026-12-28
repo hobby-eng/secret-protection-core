@@ -115,6 +115,7 @@ impl Drop for Unwinding<'_> {
 mod tests {
     use super::*;
     use crate::WritableFolder;
+    use crate::saves::{failed_by_its_writer, is_the_writers, writer_fails};
     use std::fs;
     use std::io::Write;
 
@@ -217,12 +218,12 @@ mod tests {
             fs::write(&theirs, b"theirs")?;
             fs::rename(&theirs, path.join("first"))?;
             fs::write(path.join("inner").join("put in"), b"theirs")?;
-            Err::<(), _>(io::Error::other("the disk is full"))
+            Err::<(), _>(writer_fails())
         });
         match failed {
             Err(PublishError::LeftCopy { staging, cause }) => {
                 assert_eq!(staging, path);
-                assert!(matches!(*cause, PublishError::Io(_)), "{cause:?}");
+                assert!(is_the_writers(&cause), "{cause:?}");
             }
             other => panic!("{other:?}"),
         }
@@ -244,9 +245,9 @@ mod tests {
             two_files(folder)?;
             fs::remove_dir_all(path.join("inner"))?;
             fs::remove_file(path.join("first"))?;
-            Err::<(), _>(io::Error::other("the disk is full"))
+            Err::<(), _>(writer_fails())
         });
-        assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+        assert!(failed_by_its_writer(&failed), "{failed:?}");
         folder.remove().unwrap();
         assert!(!path.exists());
         fs::remove_dir_all(&place).unwrap();
@@ -279,16 +280,16 @@ mod tests {
                         two_files(folder)?;
                     }
                     MOUNT.set(mount);
-                    Err::<(), _>(io::Error::other("the writer fails"))
+                    Err::<(), _>(writer_fails())
                 });
                 MOUNT.set(Mount::default());
                 let case = format!("{mount:?} {makes}: {failed:?}");
                 match failed {
                     Err(PublishError::LeftCopy { staging, cause }) if makes => {
                         assert_eq!(staging, path, "{case}");
-                        assert!(matches!(*cause, PublishError::Io(_)), "{case}");
+                        assert!(is_the_writers(&cause), "{case}");
                     }
-                    Err(PublishError::Io(_)) if !makes => {}
+                    Err(ref error) if !makes && is_the_writers(error) => {}
                     _ => panic!("{case}"),
                 }
                 for name in names(&path) {

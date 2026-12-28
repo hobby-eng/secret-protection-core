@@ -16,6 +16,10 @@ use secret_protection_core::{
     PublishError, SaveOptions, StagedFolder, WritableFolder, remove_left,
 };
 
+#[path = "support/saves.rs"]
+mod saves;
+use saves::{is_the_writers, writer_fails};
+
 const WORDS: &[u8] = b"public words";
 
 fn named(variable: &str) -> PathBuf {
@@ -43,13 +47,13 @@ fn write_in(folder: &StagedFolder) -> io::Result<()> {
 
 /// What each writer answers once the drive went.
 fn gone<T>() -> io::Result<T> {
-    Err(io::Error::other("the drive is gone"))
+    Err(writer_fails())
 }
 
-/// Where `answer` says that the copy stays.
+/// Where `answer`, of a save whose writer failed once the drive went, says that the copy stays.
 fn staying<T: std::fmt::Debug>(answer: Option<Result<T, PublishError>>) -> PathBuf {
     match answer.expect("the writer before it failed") {
-        Err(PublishError::LeftCopy { staging, .. }) => staging,
+        Err(PublishError::LeftCopy { staging, cause }) if is_the_writers(&cause) => staging,
         other => panic!("{other:?}"),
     }
 }

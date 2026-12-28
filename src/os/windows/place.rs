@@ -1037,13 +1037,13 @@ mod tests {
         let options = crate::SaveOptions::new().allow_open_volume();
         let goes = || {
             AWAY.set(true);
-            io::Error::other("the writer fails")
+            crate::saves::writer_fails()
         };
         let told = |failed: Result<(), PublishError>| {
             AWAY.set(false);
             match failed {
                 Err(PublishError::LeftCopy { staging, cause }) => {
-                    assert!(matches!(*cause, PublishError::Io(_)), "{cause:?}");
+                    assert!(crate::saves::is_the_writers(&cause), "{cause:?}");
                     staging
                 }
                 other => panic!("{other:?}"),

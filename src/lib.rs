@@ -96,6 +96,11 @@ pub use worker::{CallEnd, Worker, WorkerError, serve};
 #[cfg(test)]
 use fixtures::fixture_root;
 
+/// By what the tests of saves know an answer, those of the test programs too.
+#[cfg(test)]
+#[path = "../tests/support/saves.rs"]
+mod saves;
+
 #[cfg(test)]
 mod fixtures {
     /// Make a new fixture root. A collision never authorizes using or cleaning the old tree.
