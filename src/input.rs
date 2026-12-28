@@ -768,6 +768,15 @@ mod tests {
         assert_eq!(typed("a\x1b[M\rb", 64), taken("a"));
         // A mouse report at column 95 holds DEL, which is no Backspace there.
         assert_eq!(typed("a\x1b[M \x7f!b\r", 64), taken("ab"));
+        // At column 162 and row 96 the two bytes of the place read as one character, U+0080, and
+        // the next key passes for the row: a letter, and Backspace as DEL, but not Ctrl+H or Enter.
+        assert_eq!(typed("a\x1b[M \u{80}bc\r", 64), taken("ac"));
+        assert_eq!(typed("a\x1b[M \u{80}\x7fc\r", 64), taken("ac"));
+        assert_eq!(typed("a\x1b[M \u{80}\x08c\r", 64), taken("c"));
+        assert_eq!(typed("a\x1b[M \u{80}\rc", 64), taken("a"));
+        // Without a click both take the letter back.
+        assert_eq!(typed("a\x7fc\r", 64), taken("c"));
+        assert_eq!(typed("a\x08c\r", 64), taken("c"));
         // SGR mouse reports, a press and a release, at a column and row past 223.
         assert_eq!(
             typed("a\x1b[<0;300;240Mb\x1b[<0;300;240mc\r", 64),
