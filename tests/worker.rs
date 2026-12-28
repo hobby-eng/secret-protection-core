@@ -33,6 +33,8 @@ use secret_protection_core::{
 
 /// The longest request the worker takes.
 const MOST: usize = 1 << 20;
+/// The answer to one of that length, or longer.
+const WHOLE: &str = "whole";
 /// An answer far beyond what a pipe holds (64 KiB on Linux).
 const HUGE: usize = 4 << 20;
 /// The variable that gives a child of the test its part.
@@ -110,6 +112,8 @@ static REQUESTS: AtomicUsize = AtomicUsize::new(0);
 fn answer(request: &[u8]) -> Secret {
     let had = REQUESTS.fetch_add(1, Ordering::Relaxed) + 1;
     let text = match request {
+        // Short, so that a request longer than the worker may take cannot fail for its answer.
+        long if long.len() >= MOST => WHOLE.to_owned(),
         #[cfg(windows)]
         b"test token metadata" => windows::token_metadata(),
         #[cfg(windows)]
@@ -1063,6 +1067,8 @@ fn a_refused_answer_ends_the_worker() {
 
 fn a_request_beyond_the_limit_ends_the_worker() {
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
+    let longest = worker.call(&vec![b'x'; MOST], 10).unwrap();
+    assert_eq!(longest.as_bytes(), WHOLE.as_bytes());
     // The worker reads the length, takes nothing more and ends: the call fails.
     assert!(worker.call(&vec![b'x'; MOST + 1], 10).is_err());
     assert!(worker.call(b"public", 100).is_err());
@@ -1623,9 +1629,8 @@ fn linux_pidfd(pid: &str) -> bool {
     let needle = format!("Pid:\t{pid}");
     let held = std::fs::read_dir("/proc/thread-self/fdinfo")
         .unwrap()
-        .flatten()
         .any(|entry| {
-            std::fs::read_to_string(entry.path())
+            std::fs::read_to_string(entry.unwrap().path())
                 .is_ok_and(|info| info.lines().any(|line| line == needle))
         });
     let lacking = pidfd::no_pidfd();

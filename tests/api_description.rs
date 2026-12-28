@@ -318,11 +318,26 @@ fn a_field_is_looked_for_beside_its_own_variant() {
         ("Early { at }", "Early::why"),
         ("Late { why }", "Late::at"),
         ("Late { at }", "Late::why"),
+        ("Late { why, .. }", "Late::at"),
+        // What a field is bound to, its type and the fields of what lies in it are none of them.
+        ("Late { why: at, .. }", "Late::at"),
+        ("Late { at: why }", "Late::why"),
+        ("Late { why: Inner { at }, .. }", "Late::at"),
+        ("Late { why: Pair<why, at> }", "Late::at"),
     ] {
         let variant = described.split(' ').next().unwrap();
         let without = whole.replace(&format!("{variant} {{ at, why }}"), described);
         assert_ne!(without, whole);
         assert_eq!(missing(&without), [format!("field Failed::{field} (x.rs)")]);
+    }
+    for described in [
+        "Late { at: u8, why: Pair<u8, u8> }",
+        "Late { why: Inner { at: 1 }, at }",
+        "Late { ref at, why: _ }",
+    ] {
+        let shown = whole.replace("Late { at, why }", described);
+        assert_ne!(shown, whole);
+        assert_eq!(missing(&shown), Vec::<String>::new(), "{described}");
     }
     // A variant of a longer name is another, and so is one of another enum's section.
     let field = item(Some("Failed"), "at", "field", "x.rs");
@@ -809,15 +824,39 @@ fn may_be_of(owner: &str, before: &str) -> bool {
     }
 }
 
-/// The identifiers between the braces that follow `variant` in `span`, as `Early { at, why }` shows
-/// two of `Early`; none where a longer name ends with it, or it is another enum's by its path.
+/// The fields named between the braces that follow `variant` in `span`, as `Early { at, why }`
+/// names two of `Early`; none where a longer name ends with it, or its path makes it another
+/// enum's.
 fn fields_shown(span: &str, owner: &str, variant: &str) -> impl Iterator<Item = String> {
     let opening = format!("{variant} {{");
     let shown = span
         .match_indices(&opening)
         .filter(|(at, _)| may_be_of(owner, &span[..*at]));
-    let fields = shown.filter_map(|(at, _)| span[at + opening.len()..].split('}').next());
-    fields.flat_map(identifiers).collect::<Vec<_>>().into_iter()
+    let fields = shown.flat_map(|(at, _)| labels(&span[at + opening.len()..]));
+    fields.collect::<Vec<_>>().into_iter()
+}
+
+/// The fields that `inside` names, the text after an opening brace: of each part between commas up
+/// to the brace that closes it, the word before a colon, or the last one where there is none. What
+/// lies in brackets of its own, a type's or another pattern's, is passed over.
+fn labels(inside: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut depth = 0_usize;
+    for c in inside.chars() {
+        match c {
+            '}' if depth == 0 => break,
+            '{' | '(' | '[' | '<' => depth += 1,
+            '}' | ')' | ']' | '>' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => parts.push(String::new()),
+            _ if depth == 0 => parts.last_mut().unwrap().push(c),
+            _ => {}
+        }
+    }
+    let label = |part: String| {
+        let label = part.split(':').next()?.split_whitespace().next_back()?;
+        label.chars().all(in_name).then(|| label.to_owned())
+    };
+    parts.into_iter().filter_map(label).collect()
 }
 
 /// Whether an identifier may hold `c`.

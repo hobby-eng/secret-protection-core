@@ -107,7 +107,11 @@ pub(crate) fn late_handles_role() {
         ("saves", &|| {
             SaveOptions::new().try_folder(&place).unwrap();
             publish_new_file(&place.join("saved"), |_| Ok(())).unwrap();
-            drop(SaveOptions::new().reserve_file(&place.join("reserved")));
+            drop(
+                SaveOptions::new()
+                    .reserve_file(&place.join("reserved"))
+                    .unwrap(),
+            );
             std::fs::remove_dir_all(&place).unwrap();
         }),
         ("the isolation", &|| {

@@ -1414,7 +1414,7 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::symlink;
 
         /// An empty folder for a pretended root, gone with its value.
         struct Root(PathBuf);
@@ -1467,11 +1467,13 @@ mod linux {
             assert!(encrypted(&root.0, "zram0", 0));
             root.write(attribute, "/dev/sda3\n");
             assert!(!encrypted(&root.0, "zram0", 0));
+            // A folder is read by nobody, not even by root, whom no mode stops.
             let attribute = root.0.join(attribute);
-            fs::set_permissions(&attribute, fs::Permissions::from_mode(0o000)).unwrap();
-            if fs::read_to_string(&attribute).is_err() {
-                assert!(!encrypted(&root.0, "zram0", 0), "an unreadable attribute");
-            }
+            fs::remove_file(&attribute).unwrap();
+            fs::create_dir(&attribute).unwrap();
+            let error = fs::read_to_string(&attribute).unwrap_err();
+            assert_ne!(error.kind(), std::io::ErrorKind::NotFound);
+            assert!(!encrypted(&root.0, "zram0", 0), "an unreadable attribute");
         }
 
         #[test]

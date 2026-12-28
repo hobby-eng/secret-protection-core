@@ -203,17 +203,27 @@ pub(super) fn without_listing() {
     assert!(!open.complete, "{open:?}");
 }
 
-/// Without a writable `/dev/null`, refusing an oversized request still closes the channel.
-/// Later calls on the same worker return `BrokenPipe`.
+/// Without a writable `/dev/null`, refusing an oversized request still closes the channel, while
+/// the worker is there: it ends only once its gate opens, and a call that waited for that would
+/// end the role. Later calls on the same worker return `BrokenPipe`.
 pub(super) fn without_null() {
+    const GRACE: Duration = Duration::from_millis(1500);
     refuse_read_write_opens();
-    let mut worker = Worker::start(Options::new(), &[]).unwrap();
-    assert_eq!(worker.call(b"linger", 10).unwrap().as_bytes(), b"lingers");
-    assert!(worker.call(&vec![b'x'; MOST + 1], 10).is_err());
-    assert_eq!(
-        worker.call(b"public", 10).unwrap_err().kind(),
-        std::io::ErrorKind::BrokenPipe
-    );
+    within(Duration::from_secs(20), || {
+        let mut worker = Worker::start(Options::new(), &[]).unwrap();
+        worker.set_end_grace(GRACE);
+        let (gate, _id) = exit_gate(&mut worker);
+        let start = std::time::Instant::now();
+        assert!(worker.call(&vec![b'x'; MOST + 1], 10).is_err());
+        // A worker that had ended would be given no grace.
+        let took = start.elapsed();
+        assert!(took >= GRACE, "the worker was gone: {took:?}");
+        assert_eq!(
+            worker.call(b"public", 10).unwrap_err().kind(),
+            std::io::ErrorKind::BrokenPipe
+        );
+        drop(gate);
+    });
 }
 
 /// A worker that cannot leave its parent's session says so and gets no request, on the

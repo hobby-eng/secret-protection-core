@@ -386,20 +386,28 @@ mod tests {
     #[test]
     fn the_first_refusal_is_the_answer() {
         let locked = bit(Guarantee::Locked) | bit(Guarantee::OutOfChildren);
+        let mut seen = None;
+        let mut went_on = false;
         let refused = within(locked, || {
-            assert_eq!(
+            seen = Some((
                 strict_required(),
-                [Guarantee::Locked, Guarantee::OutOfChildren]
-            );
-            assert_eq!(admit(true, false, true), Ok(()));
-            let first = admit(true, true, false);
-            assert_eq!(
-                first,
-                Err(SecretError::NotGuaranteed(Guarantee::OutOfChildren))
-            );
-            assert_eq!(strict_refused(), Some(Guarantee::OutOfChildren));
+                admit(true, false, true),
+                admit(true, true, false),
+                strict_refused(),
+            ));
             admit_or_end(false, true, true);
+            went_on = true;
         });
+        assert_eq!(
+            seen,
+            Some((
+                vec![Guarantee::Locked, Guarantee::OutOfChildren],
+                Ok(()),
+                Err(SecretError::NotGuaranteed(Guarantee::OutOfChildren)),
+                Some(Guarantee::OutOfChildren),
+            ))
+        );
+        assert!(!went_on, "the work went on without its buffer");
         assert!(matches!(
             refused,
             Err(StrictError::NotGuaranteed(Guarantee::OutOfChildren))
@@ -441,6 +449,21 @@ mod tests {
     fn strictly<R>(bits: u8, work: impl FnOnce() -> R) -> R {
         let _scope = Scope::enter(bits).unwrap();
         work()
+    }
+
+    /// Asserts that `call`, in strict work that requires a lock its pages lack, does not come back:
+    /// one that only noted the refusal would leave the work the same answer.
+    fn ended_by_the_lock(name: &str, call: impl FnOnce()) {
+        let mut came_back = false;
+        let ended = within(bit(Guarantee::Locked), || {
+            call();
+            came_back = true;
+        });
+        assert!(!came_back, "{name} came back");
+        assert!(
+            matches!(ended, Err(StrictError::NotGuaranteed(Guarantee::Locked))),
+            "{name}: {ended:?}"
+        );
     }
 
     /// Every constructor asks: where the pages lack a guarantee required, one that answers an
@@ -486,22 +509,18 @@ mod tests {
             Box::new(|| drop(ClosedSecret::with_capacity(8))),
             Box::new(|| drop(ClosedSecret::preferring_lock(8))),
         ];
-        for end in ends {
-            assert!(matches!(
-                within(locked, end),
-                Err(StrictError::NotGuaranteed(Guarantee::Locked))
-            ));
+        for (at, end) in ends.into_iter().enumerate() {
+            ended_by_the_lock(&format!("constructor {at}"), end);
         }
         // The vector handed to from_vec is wiped when the refusal ends the work.
         WIPED.with(|wiped| wiped.set(0));
-        let handed = within(locked, || {
+        ended_by_the_lock("from_vec", || {
             drop(SecretVec::from_vec(vec![
                 Counted(1),
                 Counted(2),
                 Counted(3),
             ]));
         });
-        assert!(handed.is_err());
         assert_eq!(WIPED.with(std::cell::Cell::get), 3);
         LACKING.with(|lack| lack.set(0));
         let given = strictly(bit(Guarantee::OutOfChildren), || {
@@ -558,30 +577,27 @@ mod tests {
     /// buffer lacks `OutOfDumps`: the inner work's refusal, which must be the outer work's too,
     /// and whether the inner work ran.
     fn nested_refusal() -> (Guarantee, bool) {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let ran = AtomicBool::new(false);
-        let mut refused = None;
+        let mut inside = None;
+        let mut seen = None;
         let outer = within(bit(Guarantee::Locked), || {
             let inner = strict(&[Guarantee::OutOfDumps], 1 << 20, || {
-                ran.store(true, Ordering::Relaxed);
-                assert_eq!(
-                    strict_required(),
-                    [Guarantee::Locked, Guarantee::OutOfDumps]
-                );
+                inside = Some(strict_required());
                 admit(true, false, true)
             });
-            let Err(StrictError::NotGuaranteed(guarantee)) = inner else {
-                panic!("{inner:?}");
-            };
-            refused = Some(guarantee);
-            assert_eq!(strict_required(), [Guarantee::Locked]);
-            "went on"
+            seen = Some((inner, strict_required()));
         });
+        let Some((Err(StrictError::NotGuaranteed(refused)), after)) = seen else {
+            panic!("{seen:?}");
+        };
+        assert_eq!(after, [Guarantee::Locked]);
         assert!(
-            matches!(outer, Err(StrictError::NotGuaranteed(guarantee)) if Some(guarantee) == refused),
+            matches!(outer, Err(StrictError::NotGuaranteed(guarantee)) if guarantee == refused),
             "{outer:?}"
         );
-        (refused.unwrap(), ran.load(Ordering::Relaxed))
+        if let Some(required) = &inside {
+            assert_eq!(required, &[Guarantee::Locked, Guarantee::OutOfDumps]);
+        }
+        (refused, inside.is_some())
     }
 
     /// Strict work inside strict work requires both, and its refusal is the outer work's too: the
@@ -617,26 +633,31 @@ mod tests {
     #[test]
     fn strict_work_that_requires_nothing_is_strict_work() {
         let here = std::thread::current().id();
+        let mut seen = None;
         let outer = within(0, || {
             let inner = strict(&[], 1 << 20, || std::thread::current().id());
-            assert!(matches!(inner, Ok(id) if id == here));
-            assert!(strict_required().is_empty());
+            let required = strict_required();
             let refused = strict(&[Guarantee::OutOfDumps], 1 << 20, || {
                 admit(true, false, true)
             });
-            assert!(matches!(
-                refused,
-                Err(StrictError::NotGuaranteed(Guarantee::OutOfDumps)) | Err(StrictError::Stack(_))
-            ));
-            refused.is_ok() || matches!(refused, Err(StrictError::Stack(_)))
+            seen = Some((inner, required, refused));
         });
-        match outer {
-            // A system that gives no such stack refuses before the inner work runs.
-            Ok(no_stack) => assert!(no_stack),
-            Err(error) => assert!(
-                matches!(error, StrictError::NotGuaranteed(Guarantee::OutOfDumps)),
-                "{error}"
+        let Some((inner, required, refused)) = seen else {
+            panic!("{outer:?}");
+        };
+        assert!(matches!(inner, Ok(id) if id == here), "{inner:?}");
+        assert_eq!(required, []);
+        match refused {
+            Err(StrictError::NotGuaranteed(Guarantee::OutOfDumps)) => assert!(
+                matches!(
+                    outer,
+                    Err(StrictError::NotGuaranteed(Guarantee::OutOfDumps))
+                ),
+                "{outer:?}"
             ),
+            // A system that gives no such stack refuses before the inner work runs.
+            Err(StrictError::Stack(_)) => assert!(outer.is_ok(), "{outer:?}"),
+            other => panic!("{other:?}"),
         }
         assert_eq!(strict_refused(), None);
     }

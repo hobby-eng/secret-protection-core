@@ -426,11 +426,25 @@ pub(super) fn a_workers_channel_cannot_be_opened_again() {
 /// lives, where the program was stopped as it came. Linux tells the mask of each thread.
 #[cfg(target_os = "linux")]
 pub(super) fn the_waiting_thread_takes_no_signal() {
+    // A thread that ends between the listing and the look at it is none of them.
+    let waiting = || -> Vec<std::path::PathBuf> {
+        std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .map(|task| task.unwrap().path())
+            .filter(|task| {
+                std::fs::read(task.join("comm")).is_ok_and(|name| name == b"worker-wait\n")
+            })
+            .collect()
+    };
+    // The thread of an earlier check's worker told its end, and may still be ending itself.
+    let late = std::time::Instant::now() + Duration::from_secs(10);
+    while !waiting().is_empty() && std::time::Instant::now() < late {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(waiting().is_empty(), "a thread that waits for no worker");
     let worker = Worker::start(Options::new(), &[]).unwrap();
-    let masks: Vec<u64> = std::fs::read_dir("/proc/self/task")
-        .unwrap()
-        .map(|task| task.unwrap().path())
-        .filter(|task| std::fs::read(task.join("comm")).unwrap() == b"worker-wait\n")
+    let masks: Vec<u64> = waiting()
+        .into_iter()
         .map(|task| {
             let status = std::fs::read_to_string(task.join("status")).unwrap();
             let blocked = status.lines().find_map(|line| line.strip_prefix("SigBlk:"));

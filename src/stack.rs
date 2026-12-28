@@ -1501,9 +1501,12 @@ mod threads {
             asked.recv().unwrap() + 1
         })
         .unwrap();
-        assert_eq!(told.recv().unwrap(), thread.properties());
-        assert!(!thread.is_finished(), "it waits for the caller");
+        let (told, finished) = (told.recv(), thread.is_finished());
+        // Asked before anything is asserted: the handle, dropped by a failed check, waits for the
+        // work, which would wait for the question.
         ask.send(41).unwrap();
+        assert_eq!(told.unwrap(), thread.properties());
+        assert!(!finished, "it waits for the caller");
         let since = Instant::now();
         while !thread.is_finished() {
             assert!(since.elapsed() < Duration::from_secs(60));

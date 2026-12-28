@@ -82,6 +82,11 @@ pub(crate) fn inherited_role() {
     let kept = unsafe { protect::close_inherited(Keep::ReadOnly) }.unwrap();
     // A launcher such as Cargo may hand over more that only read.
     assert!(READING.iter().all(|d| kept.contains(d)), "{kept:?}");
+    // Those told are still open, and only read.
+    for &descriptor in &kept {
+        let flags = crate::terminal::open_flags(descriptor);
+        assert_eq!(flags & libc::O_ACCMODE, libc::O_RDONLY, "{descriptor}");
+    }
     assert!(OTHERS.iter().all(|&d| !open(d) && !kept.contains(&d)));
     // SAFETY: as above; those kept are owned by nothing either.
     let rest = unsafe { protect::close_inherited(Keep::Nothing) };

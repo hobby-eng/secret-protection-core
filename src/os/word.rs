@@ -208,19 +208,21 @@ mod tests {
             let word = super::keys::KeyWord::new();
             assert_eq!(word.get(), 0);
             let start = std::sync::Barrier::new(4);
-            std::thread::scope(|scope| {
-                for own in [1, 2, 3, usize::MAX] {
+            // Asserted once each thread has ended: one that failed between the two meetings would
+            // leave the others waiting for it.
+            let seen = std::thread::scope(|scope| {
+                let threads = [1, 2, 3, usize::MAX].map(|own| {
                     let (word, start) = (&word, &start);
                     scope.spawn(move || {
                         start.wait();
-                        assert!(word.set(own));
+                        let set = word.set(own);
                         start.wait();
-                        assert_eq!(word.get(), own);
-                        assert!(word.set(0));
-                        assert_eq!(word.get(), 0);
-                    });
-                }
+                        (set, word.get(), word.set(0), word.get())
+                    })
+                });
+                threads.map(|thread| thread.join().unwrap())
             });
+            assert_eq!(seen, [1, 2, 3, usize::MAX].map(|own| (true, own, true, 0)));
             assert_eq!(word.get(), 0);
         }
     }

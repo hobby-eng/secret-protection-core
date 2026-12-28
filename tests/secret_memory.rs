@@ -969,14 +969,17 @@ mod linux {
             ));
             return;
         }
+        let named = |channels: &secret_protection_core::OpenChannels| {
+            (channels.shared_mappings.iter())
+                .filter(|mapping| mapping.name == "/secretmem (deleted)")
+                .count()
+        };
         let channels = secret_protection_core::open_channels().unwrap();
-        let named = channels
-            .shared_mappings
-            .iter()
-            .filter(|mapping| mapping.name == "/secretmem (deleted)")
-            .count();
-        assert_eq!(named, 0, "secret memory named a shared mapping");
         drop(secrets);
+        // The look above read the whole list of mappings, and this one is to have read it too: a
+        // look that broke off names none either.
+        assert!(channels.complete, "a look that broke off: {channels:?}");
+        assert_eq!(named(&channels), 0, "secret memory named a shared mapping");
     }
 
     /// The highest lock limit tried, Linux's default: a higher one, or none, only makes the way
@@ -1369,18 +1372,22 @@ exec "$0" "$@""#;
     /// The group that `/proc/self/cgroup`, as a command wrote it out, names under cgroup v2 alone,
     /// without its first `/`; `None` where the system has groups of v1. A command that failed tells
     /// neither: how it ended and what it said.
-    fn unified_group(output: &Output) -> Result<Option<String>, String> {
+    fn unified_group(output: &Output) -> Result<Option<std::path::PathBuf>, String> {
         if !output.status.success() {
             let said = String::from_utf8_lossy(&output.stderr);
             return Err(format!("{}: {}", output.status, said.trim()));
         }
-        Ok(group_in(&String::from_utf8_lossy(&output.stdout)).map(str::to_owned))
+        Ok(group_in(&output.stdout).map(std::path::Path::to_owned))
     }
 
-    /// The group that the text of `/proc/self/cgroup` names, as [`unified_group`] tells it.
-    fn group_in(membership: &str) -> Option<&str> {
-        let group = membership.trim_end().strip_prefix("0::/");
-        group.filter(|group| !group.contains('\n'))
+    /// The group that `/proc/self/cgroup` names, as [`unified_group`] tells it: byte for byte, as a
+    /// name may end with a space or a carriage return, or be no UTF-8, and another group have the
+    /// name without that.
+    fn group_in(membership: &[u8]) -> Option<&std::path::Path> {
+        use std::os::unix::ffi::OsStrExt;
+        let line = membership.strip_suffix(b"\n").unwrap_or(membership);
+        let group = line.strip_prefix(b"0::/")?;
+        (!group.contains(&b'\n')).then(|| std::ffi::OsStr::from_bytes(group).as_ref())
     }
 
     /// What the groups above a scope of the user's say about its memory, read by this test itself.
@@ -1394,7 +1401,7 @@ exec "$0" "$@""#;
 
     impl Above {
         /// `group` is the scope's, from the root of cgroup v2 down.
-        fn the_scope(group: &str) -> Option<Self> {
+        fn the_scope(group: &std::path::Path) -> Option<Self> {
             let root = std::path::Path::new("/sys/fs/cgroup");
             if !root.join("cgroup.controllers").exists() {
                 return None;
@@ -1405,7 +1412,7 @@ exec "$0" "$@""#;
                 limited: namespace != std::path::Path::new("cgroup:[4026531835]"),
                 without_swap: false,
             };
-            for group in std::path::Path::new(group).ancestors().skip(1) {
+            for group in group.ancestors().skip(1) {
                 let limit = |name: &str| {
                     let limit = std::fs::read_to_string(root.join(group).join(name));
                     limit.ok().map(|limit| limit.trim().to_owned())
@@ -1432,9 +1439,14 @@ exec "$0" "$@""#;
     /// goes before the memory runs out; `None` where no group shows a limit, and for a use that
     /// cannot be read.
     fn group_limit() -> Option<(u64, Option<u64>)> {
-        let membership = crate::support::proc_text("/proc/self/cgroup").ok()?;
-        let root = std::path::Path::new("/sys/fs/cgroup");
-        let own = root.join(group_in(&membership)?);
+        let membership = std::fs::read("/proc/self/cgroup").ok()?;
+        limit_beneath(std::path::Path::new("/sys/fs/cgroup"), &membership)
+    }
+
+    /// [`group_limit`] of a process whose `/proc/self/cgroup` is `membership`, with the groups
+    /// shown at `root`.
+    fn limit_beneath(root: &std::path::Path, membership: &[u8]) -> Option<(u64, Option<u64>)> {
+        let own = root.join(group_in(membership)?);
         let limits = own.ancestors().take_while(|group| group.starts_with(root));
         let limits = limits.filter_map(|group| {
             let text = |name| std::fs::read_to_string(group.join(name)).ok();
@@ -1522,7 +1534,7 @@ exec "$0" "$@""#;
         let under = secret_protection_core::available_memory();
         let status = crate::support::proc_text("/proc/self/status").unwrap();
         let data = kib_in(&status, "VmData:");
-        let membership = crate::support::proc_text("/proc/self/cgroup").unwrap_or_default();
+        let membership = std::fs::read("/proc/self/cgroup").unwrap_or_default();
         let group = match group_in(&membership) {
             Some(_) => {
                 group_limit().map(|(limit, used)| limit.saturating_sub(used.unwrap_or(limit)))
@@ -1694,25 +1706,60 @@ exec "$0" "$@""#;
             let told = room_under_a_limit(&ended(code, said), 100, 9);
             assert!(told.is_err(), "{code} {said:?}: {told:?}");
         }
-        let wrote = |membership: &str| Output {
-            stdout: membership.as_bytes().to_vec(),
+        let wrote = |membership: &[u8]| Output {
+            stdout: membership.to_vec(),
             ..ended(0, "")
         };
-        let scope = Some("user.slice/run-1.scope".to_owned());
+        let scope = Some("user.slice/run-1.scope".into());
         assert_eq!(
-            unified_group(&wrote("0::/user.slice/run-1.scope\n")),
+            unified_group(&wrote(b"0::/user.slice/run-1.scope\n")),
             Ok(scope)
         );
-        assert_eq!(unified_group(&wrote("0::/\n")), Ok(Some(String::new())));
+        assert_eq!(unified_group(&wrote(b"0::/\n")), Ok(Some("".into())));
         for v1 in [
-            "4:memory:/user\n0::/user\n",
-            "0::/user\n4:memory:/user\n",
-            "",
+            &b"4:memory:/user\n0::/user\n"[..],
+            b"0::/user\n4:memory:/user\n",
+            b"0::/user\n\n",
+            b"",
         ] {
             assert_eq!(unified_group(&wrote(v1)), Ok(None), "{v1:?}");
         }
         let failed = unified_group(&ended(1, "cat: no such file\n")).unwrap_err();
         assert!(failed.ends_with("cat: no such file"), "{failed}");
+        a_group_with_another_name_has_its_own_limit();
+    }
+
+    /// The limit read is that of the group named, to the last byte of its name, and not that of one
+    /// whose name is the same but for a space, a tab, a carriage return or a byte that is no UTF-8.
+    fn a_group_with_another_name_has_its_own_limit() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = format!("spc-group-names-{}", std::process::id());
+        let root = std::env::temp_dir().join(name);
+        std::fs::create_dir(&root).unwrap();
+        let names = [
+            &b"app"[..],
+            b"app ",
+            b"app\t",
+            b"app\r",
+            b"app\xff",
+            b"app\xef\xbf\xbd",
+        ];
+        let limits = (1_u64..).map(|limit| limit << 20);
+        for (name, limit) in names.into_iter().zip(limits.clone()) {
+            let group = root.join(std::ffi::OsStr::from_bytes(name));
+            std::fs::create_dir(&group).unwrap();
+            std::fs::write(group.join("memory.max"), format!("{limit}\n")).unwrap();
+            std::fs::write(group.join("memory.current"), "4096\n").unwrap();
+        }
+        let found = names.map(|name| {
+            let membership = [b"0::/", name, b"\n"].concat();
+            limit_beneath(&root, &membership)
+        });
+        std::fs::remove_dir_all(&root).unwrap();
+        for ((name, found), limit) in names.into_iter().zip(found).zip(limits) {
+            let name = name.escape_ascii();
+            assert_eq!(found, Some((limit, Some(4096))), "{name}");
+        }
     }
 
     /// What else bounds the figure is the least that is left of the free memory and of each limit
