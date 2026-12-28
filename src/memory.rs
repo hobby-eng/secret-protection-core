@@ -117,8 +117,8 @@ fn least<const N: usize>(figures: [Option<u64>; N]) -> Option<u64> {
 /// On Linux and Android the estimate subtracts `VmLck` from the soft `RLIMIT_MEMLOCK`,
 /// after a one-time attempt to raise it to the hard limit. On macOS it subtracts wired memory.
 /// Unknown usage with a known limit gives `Some(0)`. An unlimited `RLIMIT_MEMLOCK` gives `None`,
-/// and so does Linux for a thread with `CAP_IPC_LOCK` in the initial user namespace. Android
-/// always counts the limit.
+/// and so does Linux for a thread with `CAP_IPC_LOCK` in the initial user namespace: the limit does
+/// not hold for it, and this call then leaves it as it is. Android always counts the limit.
 ///
 /// Windows returns `None`. A new allocation can request a larger working set, which
 /// Windows may refuse. iOS and WebAssembly also return `None` because the limit is unknown.
