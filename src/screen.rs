@@ -596,6 +596,57 @@ fn hold_for_test(hold: &std::sync::atomic::AtomicU8) {
 mod tests {
     use super::*;
 
+    /// Waits until `step` has come. Where it does not within ten seconds, whatever a check holds is
+    /// let go, and a write that waits at the stopped terminal, which is standard error, so that the
+    /// threads of the check end, and the check fails.
+    #[cfg(unix)]
+    fn until(step: &str, has_come: impl Fn() -> bool) {
+        let late = Instant::now() + Duration::from_secs(10);
+        while !has_come() {
+            if Instant::now() >= late {
+                for held in [&crate::os::PAUSE, &HOLD_ENTERING, &HOLD_UP, &HOLD_SEALED] {
+                    held.store(3, Ordering::SeqCst);
+                }
+                #[cfg(target_os = "linux")]
+                crate::os::stop_output_for_test(&std::io::stderr(), false);
+                panic!("not within ten seconds: {step}");
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// Waits until the session's thread is held just before a write, as `PAUSE` asked.
+    #[cfg(unix)]
+    fn until_a_write_is_held() {
+        until("a write that is held", || {
+            crate::os::PAUSE.load(Ordering::SeqCst) == 2
+        });
+    }
+
+    /// Lets the write that is held go once an end of the process has begun on another thread, with
+    /// time for that to come to its wait for the write.
+    #[cfg(unix)]
+    fn let_the_write_go_behind_an_end() {
+        until("the beginning of the end", sealed);
+        std::thread::sleep(Duration::from_millis(200));
+        crate::os::PAUSE.store(3, Ordering::SeqCst);
+    }
+
+    /// Runs `writes` on another thread of `scope` and returns once a write of it is at the
+    /// terminal, whose output is stopped: whatever is asked of the session's thread next comes
+    /// behind that write.
+    #[cfg(target_os = "linux")]
+    fn waiting_at_the_terminal<'scope, T: Send + 'scope>(
+        scope: &'scope std::thread::Scope<'scope, '_>,
+        writes: impl FnOnce() -> T + Send + 'scope,
+    ) -> std::thread::ScopedJoinHandle<'scope, T> {
+        crate::os::PAUSE.store(1, Ordering::SeqCst);
+        let writer = scope.spawn(writes);
+        until_a_write_is_held();
+        crate::os::PAUSE.store(3, Ordering::SeqCst);
+        writer
+    }
+
     /// A write the session's thread took before the panic hook's leave goes out before its
     /// clearing, and none after: the clearing waits in the queue behind the paused write; no
     /// screen is entered after the hook began. Run in a process of its own, standard error a
@@ -614,12 +665,9 @@ mod tests {
         crate::os::PAUSE.store(1, SeqCst);
         let (admitted, cleaned, after) = std::thread::scope(|scope| {
             let writer = scope.spawn(|| screen.write("admitted words"));
-            while crate::os::PAUSE.load(SeqCst) != 2 {
-                std::thread::yield_now();
-            }
+            until_a_write_is_held();
             let hook = scope.spawn(|| abort_cleanup(Instant::now() + Duration::from_secs(5)));
-            std::thread::sleep(Duration::from_millis(200));
-            crate::os::PAUSE.store(3, SeqCst);
+            let_the_write_go_behind_an_end();
             let admitted = writer.join().unwrap();
             let cleaned = hook.join().unwrap();
             (admitted, cleaned, screen.write("late words"))
@@ -665,12 +713,9 @@ mod tests {
         crate::os::PAUSE.store(1, SeqCst);
         let (admitted, after) = std::thread::scope(|scope| {
             let writer = scope.spawn(|| screen.write("admitted words"));
-            while crate::os::PAUSE.load(SeqCst) != 2 {
-                std::thread::yield_now();
-            }
+            until_a_write_is_held();
             let handler = scope.spawn(leave_on_abort);
-            std::thread::sleep(Duration::from_millis(200));
-            crate::os::PAUSE.store(3, SeqCst);
+            let_the_write_go_behind_an_end();
             let admitted = writer.join().unwrap();
             handler.join().unwrap();
             (admitted, screen.write("late words"))
@@ -708,12 +753,9 @@ mod tests {
         crate::os::PAUSE.store(1, SeqCst);
         let left = std::thread::scope(|scope| {
             let leaving = scope.spawn(move || screen.leave());
-            while crate::os::PAUSE.load(SeqCst) != 2 {
-                std::thread::yield_now();
-            }
+            until_a_write_is_held();
             let handler = scope.spawn(leave_on_abort);
-            std::thread::sleep(Duration::from_millis(200));
-            crate::os::PAUSE.store(3, SeqCst);
+            let_the_write_go_behind_an_end();
             handler.join().unwrap();
             leaving.join().unwrap()
         });
@@ -742,9 +784,7 @@ mod tests {
         HOLD_ENTERING.store(1, SeqCst);
         let (entered, cleaned) = std::thread::scope(|scope| {
             let entering = scope.spawn(PrivateScreen::enter);
-            while HOLD_ENTERING.load(SeqCst) != 2 {
-                std::thread::yield_now();
-            }
+            until("an entry that is held", || HOLD_ENTERING.load(SeqCst) == 2);
             let cleaned = abort_cleanup(Instant::now() + Duration::from_secs(5));
             HOLD_ENTERING.store(3, SeqCst);
             (entering.join().unwrap().map(drop), cleaned)
@@ -772,8 +812,7 @@ mod tests {
         screen.write("first words").unwrap();
         crate::os::stop_output_for_test(&terminal, true);
         let (took, cleaned, entered_meanwhile, left) = std::thread::scope(|scope| {
-            let leaving = scope.spawn(move || screen.leave());
-            std::thread::sleep(Duration::from_millis(200));
+            let leaving = waiting_at_the_terminal(scope, move || screen.leave());
             let start = Instant::now();
             let cleaned = abort_cleanup(start + Duration::from_millis(300));
             let took = start.elapsed();
@@ -837,8 +876,7 @@ mod tests {
         let after = screen.write("resumed words");
         crate::os::stop_output_for_test(&terminal, true);
         let (stayed, waited, threads, waiting) = std::thread::scope(|scope| {
-            let writer = scope.spawn(|| screen.write("waiting words"));
-            std::thread::sleep(Duration::from_millis(200));
+            let writer = waiting_at_the_terminal(scope, || screen.write("waiting words"));
             let start = Instant::now();
             let stayed = crate::os::screen_pause().is_none();
             let waited = start.elapsed();
@@ -890,13 +928,9 @@ mod tests {
         HOLD_SEALED.store(1, SeqCst);
         let entered = std::thread::scope(|scope| {
             let entering = scope.spawn(PrivateScreen::enter);
-            while HOLD_UP.load(SeqCst) != 2 {
-                std::thread::yield_now();
-            }
+            until("a screen just up", || HOLD_UP.load(SeqCst) == 2);
             let hook = scope.spawn(|| abort_cleanup(Instant::now() + Duration::from_secs(1)));
-            while HOLD_SEALED.load(SeqCst) != 2 {
-                std::thread::yield_now();
-            }
+            until("the hook's seal", || HOLD_SEALED.load(SeqCst) == 2);
             // The session up and sealed, not stopped: the entry goes on and writes its switch.
             HOLD_UP.store(3, SeqCst);
             let entered = entering.join().unwrap().map(drop);
@@ -963,9 +997,7 @@ mod tests {
         HOLD_SEALED.store(1, SeqCst);
         let (left, cleaned) = std::thread::scope(|scope| {
             let hook = scope.spawn(|| abort_cleanup(Instant::now() + Duration::from_secs(1)));
-            while HOLD_SEALED.load(SeqCst) != 2 {
-                std::thread::yield_now();
-            }
+            until("the hook's seal", || HOLD_SEALED.load(SeqCst) == 2);
             let left = screen.leave();
             HOLD_SEALED.store(3, SeqCst);
             (left, hook.join().unwrap())

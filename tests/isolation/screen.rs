@@ -8,14 +8,14 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::process::{Command, Stdio};
 #[cfg(target_os = "linux")]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use secret_protection_core::{self as protect, PrivateScreen};
 #[cfg(target_os = "linux")]
 use secret_protection_core::{CtrlC, HiddenInput};
 
 #[cfg(target_os = "linux")]
-use crate::terminal::{local_modes, settings};
+use crate::terminal::{local_modes, open_flags, set_waiting, settings};
 use crate::terminal::{pseudo_terminal, shown};
 
 /// Starts the `screen-session` role and expects it to end well.
@@ -213,6 +213,86 @@ pub(crate) fn a_prepared_copy_is_used_only_as_it_was_opened() {
     crate::support::role_ended("screen-lent", output.status, &output.stderr);
 }
 
+/// Where in the kernel the thread `thread` of this process waits; `None` while it runs. The kernel
+/// tells it of a process's own threads, also where it lets nobody trace the process.
+#[cfg(target_os = "linux")]
+fn waits_in(thread: &str) -> Option<String> {
+    let place = crate::support::proc_text(format!("/proc/self/task/{thread}/wchan")).ok()?;
+    (!["", "0"].contains(&place.trim())).then_some(place)
+}
+
+/// Whether this kernel tells it at all: one built without the names of its functions does not.
+#[cfg(target_os = "linux")]
+pub(crate) fn waits_are_told() -> bool {
+    let (say, thread) = std::sync::mpsc::channel();
+    let (end, ended) = std::sync::mpsc::channel::<()>();
+    let waiting = std::thread::spawn(move || {
+        // SAFETY: gettid takes nothing.
+        say.send(unsafe { libc::gettid() }).unwrap();
+        ended.recv()
+    });
+    let thread = thread.recv().unwrap().to_string();
+    let told = found_within(Duration::from_secs(1), || waits_in(&thread)).is_some();
+    drop(end);
+    assert!(waiting.join().unwrap().is_err());
+    told
+}
+
+/// Ends the role as skipped where a write that waits cannot be told, see [`a_write_waits`];
+/// CI must have it.
+#[cfg(target_os = "linux")]
+pub(crate) fn needs_the_waits_of_threads() {
+    if !waits_are_told() {
+        crate::support::skip_role_off_ci("the kernel does not tell what a thread waits in");
+    }
+}
+
+/// What `look` finds, looked for every millisecond and `within` that time.
+#[cfg(target_os = "linux")]
+fn found_within<T>(within: Duration, look: impl Fn() -> Option<T>) -> Option<T> {
+    let late = Instant::now() + within;
+    loop {
+        let found = look();
+        if found.is_some() || Instant::now() >= late {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Where the thread of the private screen waits; `None` while it runs.
+#[cfg(target_os = "linux")]
+fn screen_waits_in() -> Option<String> {
+    let of_the_screen = |thread: &String| {
+        crate::support::proc_text(format!("/proc/self/task/{thread}/comm"))
+            .is_ok_and(|name| name.trim() == "private-screen")
+    };
+    waits_in(&threads().into_iter().find(of_the_screen)?)
+}
+
+/// Where the screen's thread waits for the next write, with none asked of it.
+#[cfg(target_os = "linux")]
+pub(crate) fn screen_at_rest() -> String {
+    found_within(Duration::from_secs(10), screen_waits_in).expect("the screen's thread never rests")
+}
+
+/// Returns once the screen's thread waits elsewhere than `at_rest`: a write of another thread is
+/// at the stopped terminal then. One that comes only after the screen was stopped is refused
+/// before it is asked for, and no check of a write that waits may count that. `false` where none
+/// comes within ten seconds, with the output of standard error's terminal let go again. The caller
+/// says so once standard error leads to its parent: in a panic here the words would be lost.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub(crate) fn a_write_waits(at_rest: &str) -> bool {
+    let elsewhere = || screen_waits_in().filter(|place| place != at_rest);
+    let found = found_within(Duration::from_secs(10), elsewhere).is_some();
+    if !found {
+        // SAFETY: tcflow takes integers.
+        unsafe { libc::tcflow(2, libc::TCOON) };
+    }
+    found
+}
+
 /// The `screen-lent` role: the prepared descriptor's copy is used only where it is standard
 /// error's terminal open for writing alone without waiting. With standard error moved to another
 /// terminal the screen goes there; with the prepared descriptor set to wait the terminal is opened
@@ -225,6 +305,7 @@ pub(crate) fn screen_lent_role() {
     else {
         crate::support::skip_role_off_ci("no pseudo-terminal");
     };
+    needs_the_waits_of_threads();
     // SAFETY: alarm, dup and dup2 take integers; the descriptors are this process's.
     let saved_error = unsafe {
         libc::alarm(20);
@@ -242,20 +323,18 @@ pub(crate) fn screen_lent_role() {
     // SAFETY: dup2 takes integers.
     unsafe { libc::dup2(other.as_raw_fd(), 2) };
     let moved = shown_in("moved words").map_err(|error| error.to_string());
-    // SAFETY: dup2, fcntl and tcflow take integers; the prepared descriptor lives for the process.
-    unsafe {
-        libc::dup2(terminal.as_raw_fd(), 2);
-        let flags = libc::fcntl(prepared, libc::F_GETFL);
-        libc::fcntl(prepared, libc::F_SETFL, flags & !libc::O_NONBLOCK);
-    }
+    // SAFETY: dup2 takes integers.
+    unsafe { libc::dup2(terminal.as_raw_fd(), 2) };
+    set_waiting(prepared, true);
     let screen = PrivateScreen::enter().unwrap();
+    let at_rest = screen_at_rest();
     // SAFETY: tcflow takes integers.
     unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOOFF) };
-    let refused = std::thread::scope(|scope| {
+    let (waited, refused) = std::thread::scope(|scope| {
         let writer = scope.spawn(|| screen.write(&"blocked words ".repeat(2000)).is_err());
-        std::thread::sleep(Duration::from_millis(200));
+        let waited = a_write_waits(&at_rest);
         protect::restore_terminal_on_signal();
-        writer.join().unwrap()
+        (waited, writer.join().unwrap())
     });
     // SAFETY: tcflow takes integers.
     unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOON) };
@@ -269,6 +348,7 @@ pub(crate) fn screen_lent_role() {
     assert_eq!(moved, Ok(()), "{shown_other:?}");
     assert!(shown_other.contains("moved words"), "{shown_other:?}");
     assert!(!shown.contains("moved words"), "{shown:?}");
+    assert!(waited, "no write waits within ten seconds: {shown:?}");
     assert!(refused && left.is_ok(), "{left:?} {shown:?}");
     assert!(!shown.contains("blocked words"), "{shown:?}");
 }
@@ -348,8 +428,7 @@ pub(crate) fn screen_prepared_role() {
     unsafe { libc::dup2(saved_error.as_raw_fd(), 2) };
     let shown = shown(&controller);
     let descriptor = prepared.clone().unwrap().unwrap();
-    // SAFETY: fcntl takes a descriptor and a command.
-    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
+    let flags = open_flags(descriptor);
     assert_eq!(early, Ok(()), "{shown:?}");
     assert_eq!(threads_before, 1);
     assert!(isolation.whole_process, "{isolation:?}");
@@ -680,6 +759,7 @@ pub(crate) fn screen_held_role() {
     let Some((controller, terminal)) = pseudo_terminal() else {
         crate::support::skip_role_off_ci("no pseudo-terminal");
     };
+    needs_the_waits_of_threads();
     // SAFETY: dup and dup2 take integers; the descriptors are this process's.
     let saved_error = unsafe {
         let saved = libc::dup(2);
@@ -694,19 +774,20 @@ pub(crate) fn screen_held_role() {
             .map_err(|error| error.to_string()),
         Err(error) => Err(error.clone()),
     };
+    let at_rest = written.is_ok().then(screen_at_rest);
     // SAFETY: alarm and tcflow take integers.
     let stopped = unsafe {
-        libc::alarm(10);
+        libc::alarm(20);
         libc::tcflow(terminal.as_raw_fd(), libc::TCOOFF)
     };
-    let waiting = std::thread::scope(|scope| {
+    let (waited, waiting) = std::thread::scope(|scope| {
         let writer = scope.spawn(|| {
             let screen = screen.as_ref().ok()?;
             Some(screen.write(&"waiting words ".repeat(100)).is_err())
         });
-        std::thread::sleep(Duration::from_millis(300));
+        let waited = at_rest.as_deref().is_some_and(a_write_waits);
         protect::restore_terminal_on_signal();
-        writer.join().unwrap()
+        (waited, writer.join().unwrap())
     });
     let up = PrivateScreen::is_up();
     let refused = screen
@@ -725,6 +806,7 @@ pub(crate) fn screen_held_role() {
     let shown = shown(&controller);
     assert_eq!(written, Ok(()), "{shown:?}");
     assert_eq!((stopped, resumed), (0, 0));
+    assert!(waited, "no write waits within ten seconds: {shown:?}");
     assert!(
         up,
         "a clearing that did not go out counted the screen as left"
@@ -792,23 +874,23 @@ fn held_in_another_table(independent: &OwnedFd, terminal: &OwnedFd) -> Option<Re
                     screen
                         .write("fourth words")
                         .map_err(|error| error.to_string())?;
-                    // SAFETY: fcntl and tcflow take integers; the descriptors live for the calls.
-                    unsafe {
-                        let fd = independent.as_raw_fd();
-                        let flags = libc::fcntl(fd, libc::F_GETFL);
-                        libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
-                        libc::tcflow(terminal.as_raw_fd(), libc::TCOOFF);
-                    }
-                    let refused = std::thread::scope(|inner| {
+                    let at_rest = screen_at_rest();
+                    set_waiting(independent.as_raw_fd(), true);
+                    // SAFETY: tcflow takes integers; the descriptor lives for the call.
+                    unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOOFF) };
+                    let (waited, refused) = std::thread::scope(|inner| {
                         let writer =
                             inner.spawn(|| screen.write(&"blocked words ".repeat(2000)).is_err());
-                        std::thread::sleep(Duration::from_millis(200));
+                        let waited = a_write_waits(&at_rest);
                         protect::restore_terminal_on_signal();
-                        writer.join().unwrap()
+                        (waited, writer.join().unwrap())
                     });
                     // SAFETY: tcflow takes integers.
                     unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOON) };
                     screen.leave().map_err(|error| error.to_string())?;
+                    if !waited {
+                        return Err("no write waits within ten seconds".to_owned());
+                    }
                     refused
                         .then_some(())
                         .ok_or_else(|| "a write went on".to_owned())
@@ -872,6 +954,7 @@ pub(crate) fn screen_tables_role() {
     else {
         crate::support::skip_role_off_ci("no pseudo-terminal");
     };
+    needs_the_waits_of_threads();
     let mut name = [0 as libc::c_char; 256];
     // SAFETY: ttyname_r writes a NUL-terminated name of at most the buffer's length into it; open
     // reads it; alarm, dup and dup2 take integers, and the descriptors are this process's.
@@ -888,8 +971,7 @@ pub(crate) fn screen_tables_role() {
             libc::O_WRONLY | libc::O_NOCTTY | libc::O_NONBLOCK,
         );
         assert!(independent >= 0);
-        let flags = libc::fcntl(other.as_raw_fd(), libc::F_GETFL);
-        libc::fcntl(other.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+        set_waiting(other.as_raw_fd(), false);
         // The other terminal without echo, so that a restore meant for the first one shows there.
         let mut quiet = settings(other.as_raw_fd());
         quiet.c_lflag &= !libc::ECHO;

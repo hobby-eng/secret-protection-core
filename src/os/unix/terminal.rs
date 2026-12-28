@@ -1538,6 +1538,8 @@ fn found_in_front(input: RawFd, before: usize) -> io::Result<(libc::termios, lib
     }
     come_to_front(input, before)?;
     let front = group_in_front(input);
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    tests::unread_for_test()?;
     Ok((settings(input)?, front))
 }
 
@@ -2940,10 +2942,50 @@ mod tests {
         Ok(())
     }
 
+    std::thread_local! {
+        /// Asked of the next look at the settings under a claim: that it fails.
+        static UNREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The refusal that [`UNREAD`] asks for, as of a terminal that hung up since it was looked at.
+    pub(super) fn unread_for_test() -> io::Result<()> {
+        if !UNREAD.take() {
+            return Ok(());
+        }
+        assert!(claimed_now(), "read before the terminal was claimed");
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    }
+
     /// The terminal is claimed before its settings are read, and given back when they cannot be:
-    /// a descriptor that is no terminal is refused for that each time, never as busy.
+    /// the next reading or hidden echo has it.
     #[test]
-    fn a_failed_read_of_the_settings_gives_the_claim_back() {
+    fn a_failed_read_of_the_settings_gives_the_claim_back() -> io::Result<()> {
+        let _one = one_reading();
+        let (_controller, terminal) = pseudo_terminal();
+        let before = settings(terminal.as_raw_fd())?;
+        let quiet = || QuietTerminal::of(SavedTerminal::of(terminal.try_clone()?)?);
+        let opens: [&dyn Fn() -> io::Result<()>; 2] =
+            [&|| self::hidden(&terminal)?.restore(), &|| {
+                quiet()?.restore()
+            }];
+        for (at, open) in opens.into_iter().enumerate() {
+            UNREAD.set(true);
+            let refused = open().map_err(|error| error.raw_os_error());
+            assert!(!UNREAD.take(), "{at}: refused before the look: {refused:?}");
+            assert_eq!(refused, Err(Some(libc::EIO)), "{at}");
+            assert!(!claimed_now(), "{at}");
+            for open in opens {
+                open()?;
+            }
+            assert!(same(&settings(terminal.as_raw_fd())?, &before), "{at}");
+        }
+        Ok(())
+    }
+
+    /// A descriptor that is no terminal is refused for that each time, never as busy, and before
+    /// anything is claimed.
+    #[test]
+    fn what_is_no_terminal_is_refused_for_that() {
         let _one = one_reading();
         let mut ends = [0; 2];
         // SAFETY: pipe writes two new descriptors into the array, each owned once below.
@@ -2955,8 +2997,8 @@ mod tests {
             let refused = HiddenTerminal::on(reader.as_raw_fd(), None, CtrlC::Key)
                 .map(|_| ())
                 .map_err(|error| error.kind());
-            assert_ne!(refused, Err(io::ErrorKind::ResourceBusy));
-            assert!(refused.is_err());
+            assert_eq!(refused, Err(io::ErrorKind::NotFound));
+            assert!(!claimed_now());
         }
     }
 

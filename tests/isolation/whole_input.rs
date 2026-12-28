@@ -255,6 +255,7 @@ fn without_a_wait(input: &mut StandardInput) {
         // SAFETY: fcntl reads and sets the flags of standard input, and touches no memory.
         unsafe {
             let flags = libc::fcntl(0, libc::F_GETFL);
+            assert_ne!(flags, -1, "{}", std::io::Error::last_os_error());
             let flags = if on {
                 flags | libc::O_NONBLOCK
             } else {

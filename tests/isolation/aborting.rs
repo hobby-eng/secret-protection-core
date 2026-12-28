@@ -40,6 +40,13 @@ pub(crate) fn an_abort_leaves_the_private_screen() {
         cases.extend(["stopped", "isolated"]);
     }
     for case in cases {
+        #[cfg(target_os = "linux")]
+        if case == "stopped" && !crate::screen::waits_are_told() {
+            crate::support::not_checked(
+                "an abort beside a write that waits: the kernel tells none",
+            );
+            continue;
+        }
         let Some((status, seen)) = ended_on_a_terminal(&format!("{ROLES}{case}")) else {
             return crate::support::skip("no pseudo-terminal");
         };
@@ -142,6 +149,7 @@ pub(crate) fn screen_exit_role(role: &str) {
             std::thread::park();
         }
         "opening" => {
+            drop(HiddenInput::open(CtrlC::Key).unwrap());
             ready.send(()).unwrap();
             // Until the exit refuses the next one.
             while HiddenInput::open(CtrlC::Key).is_ok() {}
@@ -161,7 +169,20 @@ pub(crate) fn screen_exit_role(role: &str) {
         }
         _ => {
             let _screen = up();
-            ready.send(()).unwrap();
+            // The reading waits by the time the exit begins: it has switched the terminal. One that
+            // is refused never does, and the check fails.
+            let before = settings(0).c_lflag;
+            std::thread::spawn(move || {
+                let late = Instant::now() + Duration::from_secs(10);
+                while settings(0).c_lflag == before {
+                    assert!(
+                        Instant::now() < late,
+                        "no hidden reading within ten seconds"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                ready.send(()).unwrap();
+            });
             let mut line = SecretLine::with_capacity(16);
             // No one types: the reading waits, or the exit's restore ends it.
             let _ = read_hidden_line("", &mut line);
@@ -200,13 +221,19 @@ pub(crate) fn screen_abort_role(role: &str) {
             screen.write("parent words").unwrap();
             std::mem::forget(screen);
         }
-        "writing" | "stopped" => {
-            if case == "stopped" {
-                // SAFETY: tcflow takes integers.
-                assert_eq!(unsafe { libc::tcflow(2, libc::TCOOFF) }, 0);
-            }
+        "writing" => {
             std::thread::spawn(move || while screen.write("waiting words ").is_ok() {});
             std::thread::sleep(Duration::from_millis(20));
+        }
+        #[cfg(target_os = "linux")]
+        "stopped" => {
+            let at_rest = crate::screen::screen_at_rest();
+            // SAFETY: tcflow takes integers.
+            assert_eq!(unsafe { libc::tcflow(2, libc::TCOOFF) }, 0);
+            std::thread::spawn(move || screen.write("waiting words "));
+            // The parent reads this terminal.
+            let waits = crate::screen::a_write_waits(&at_rest);
+            assert!(waits, "no write waits within ten seconds");
         }
         // Up until the abort.
         _ => std::mem::forget(screen),

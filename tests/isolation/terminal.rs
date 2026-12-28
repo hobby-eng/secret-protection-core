@@ -8,6 +8,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 use secret_protection_core::{self as protect, CtrlC, HiddenInput, PrivateScreen};
 
@@ -305,6 +307,7 @@ pub(crate) fn screen_ctrl_c_role() {
     let Some((controller, terminal)) = pseudo_terminal() else {
         crate::support::skip_role_off_ci("no pseudo-terminal");
     };
+    crate::screen::needs_the_waits_of_threads();
     // SAFETY: setsid and ioctl take integers; sigemptyset, sigaddset and pthread_sigmask write and
     // read a set that lives for the calls; dup and dup2 take this process's descriptors.
     let saved_error = unsafe {
@@ -341,8 +344,9 @@ pub(crate) fn screen_ctrl_c_role() {
         let mut controller = std::fs::File::from(controller.try_clone().unwrap());
         controller.write_all(keys).unwrap();
     };
-    let done = AtomicBool::new(false);
-    let (stopped_by, waited, put_back) = std::thread::scope(|scope| {
+    let at_rest = crate::screen::screen_at_rest();
+    let (refused, done) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (stopped_by, waits, waited, put_back) = std::thread::scope(|scope| {
         let stop = scope.spawn(|| {
             // SAFETY: the set lives for the calls, and sigwait writes the signal taken.
             let signal = unsafe {
@@ -354,6 +358,7 @@ pub(crate) fn screen_ctrl_c_role() {
                 signal
             };
             protect::restore_terminal_on_signal();
+            refused.store(true, Ordering::SeqCst);
             let put_back = local_modes(&terminal);
             let left = screen
                 .lock()
@@ -364,15 +369,27 @@ pub(crate) fn screen_ctrl_c_role() {
             (signal, left, put_back)
         });
         // The user: Ctrl+C while the main thread waits; output resumes only where it stays
-        // stopped after the stop thread began its leave.
+        // stopped after the stop thread refused the write and had time for its leave. Before that
+        // the write would find room.
         let user = scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(300));
+            let waits = crate::screen::a_write_waits(&at_rest);
             typed(b"\x03");
+            let late = Instant::now() + Duration::from_secs(10);
+            while !refused.load(Ordering::SeqCst) && Instant::now() < late {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             std::thread::sleep(Duration::from_millis(700));
             if !done.load(Ordering::SeqCst) {
                 // SAFETY: tcflow takes integers.
                 unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOON) };
             }
+            // Where no write waited, the output went on and filled the terminal: read, it gives the
+            // leave room, and the role gets to its reason before its alarm.
+            while !waits && !done.load(Ordering::SeqCst) {
+                shown(&controller);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            waits
         });
         // SAFETY: tcflow takes integers.
         let stopped = unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOOFF) };
@@ -382,9 +399,9 @@ pub(crate) fn screen_ctrl_c_role() {
             .unwrap()
             .as_ref()
             .map(|screen| screen.write(&"waiting words ".repeat(2000)).is_err());
-        user.join().unwrap();
+        let waits = user.join().unwrap();
         let (signal, left, put_back) = stop.join().unwrap();
-        ((signal, left), waited, put_back)
+        ((signal, left), waits, waited, put_back)
     });
     let up_after = PrivateScreen::is_up();
     drop(input);
@@ -394,6 +411,7 @@ pub(crate) fn screen_ctrl_c_role() {
         libc::dup2(saved_error.as_raw_fd(), 2);
     }
     let shown = shown(&controller);
+    assert!(waits, "no write waits within ten seconds: {shown:?}");
     assert_ne!(hidden, original);
     assert_eq!(shown_first, Some(true), "{shown:?}");
     assert_eq!(stopped_by, (libc::SIGINT, Some(true)), "{shown:?}");
@@ -521,14 +539,29 @@ fn handle_interrupt() {
     }
 }
 
+/// The flags `descriptor` is open with. A call that fails answers -1, which has every flag set.
+pub(crate) fn open_flags(descriptor: libc::c_int) -> libc::c_int {
+    // SAFETY: fcntl with F_GETFL takes integers and only asks.
+    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
+    assert!(flags >= 0, "F_GETFL: {}", io::Error::last_os_error());
+    flags
+}
+
+/// Sets whether what is read or written through `descriptor` `waits`.
+pub(crate) fn set_waiting(descriptor: libc::c_int, waits: bool) {
+    let flags = match waits {
+        true => open_flags(descriptor) & !libc::O_NONBLOCK,
+        false => open_flags(descriptor) | libc::O_NONBLOCK,
+    };
+    // SAFETY: fcntl with F_SETFL takes integers.
+    let set = unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags) };
+    assert_eq!(set, 0, "F_SETFL: {}", io::Error::last_os_error());
+}
+
 /// What the terminal showed: all the controller can read now.
 pub(crate) fn shown(controller: &OwnedFd) -> String {
     let descriptor = controller.as_raw_fd();
-    // SAFETY: fcntl takes a descriptor and integers.
-    unsafe {
-        let flags = libc::fcntl(descriptor, libc::F_GETFL);
-        libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK);
-    }
+    set_waiting(descriptor, false);
     let mut shown = Vec::new();
     let mut buffer = [0_u8; 256];
     loop {
