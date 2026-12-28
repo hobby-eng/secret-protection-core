@@ -33,11 +33,12 @@ impl std::fmt::Display for TerminalKept {
 
 impl std::error::Error for TerminalKept {}
 
-/// Whether the process leads its session, so that it keeps its controlling terminal
+/// Whether the process leads its session, so that it keeps the controlling terminal it has
 /// ([`crate::Options::leave_terminal`] then reads `Refused`): the first program of a terminal
-/// window or a container does, one started from a shell's prompt does not. `None` where the system
-/// does not tell, as on Windows, which has no sessions of this kind, and on Linux in a PID
-/// namespace that the session's leader is not in.
+/// window or a container does, one started from a shell's prompt does not. A leader without a
+/// terminal, as after `setsid`, has none to give up: [`give_up_terminal`] is `Ok` there, and the
+/// isolation reads `Confirmed`. `None` where the system does not tell, as on Windows, which has no
+/// sessions of this kind, and on Linux in a PID namespace that the session's leader is not in.
 pub fn leads_session() -> Option<bool> {
     #[cfg(unix)]
     return crate::os::leads_session();

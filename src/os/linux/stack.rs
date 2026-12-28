@@ -104,9 +104,9 @@ impl Stack {
     }
 }
 
-/// How far down a clearing from `here` may write, the stack found kept per thread while the
-/// caller lies on it: `here` itself, so nothing, on memory that is no stack the system names or
-/// off the thread's known stack, and where the lookup fails.
+/// How far down a clearing from `here` may write, by the stack found for the thread, which is kept,
+/// in a child of `fork` too: `here` itself, so nothing, on memory that is no stack the system names
+/// or off the thread's known stack, and where the lookup fails.
 pub(crate) fn stack_end(here: usize, step: usize) -> Option<StackEnd> {
     let main_known = || MAIN.get().is_some() && main_thread();
     let mut end = None;

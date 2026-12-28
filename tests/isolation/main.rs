@@ -167,6 +167,8 @@ fn main() {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("terminal-leader") => leaving::terminal_leader_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Ok("terminal-none") => leaving::terminal_none_role(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("terminal-member") => leaving::terminal_member_role(),
         #[cfg(not(target_arch = "wasm32"))]
         Ok("deep-clearing") => leaving::deep_clearing_role(),
@@ -791,7 +793,7 @@ fn started_and_terminal_checks() {
     );
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     run(
-        "a session leader keeps its terminal, and a member of its session gives it up",
+        "a session leader keeps the terminal it has, and a member of its session gives it up",
         leaving::a_session_leader_keeps_its_terminal_and_a_member_gives_it_up,
     );
     #[cfg(unix)]

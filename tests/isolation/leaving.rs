@@ -1,7 +1,7 @@
-//! Giving up a real controlling terminal, as `Options::leave_terminal` asks, by a session leader
-//! and by a member of its session; a clearing of the main thread's stack deeper than it is, with
-//! the least margin and a raised one; and a clearing in a child of `fork` that another thread
-//! made.
+//! Giving up a real controlling terminal, as `Options::leave_terminal` asks, by a session leader,
+//! by a member of its session and by a leader that has none; a clearing of the main thread's stack
+//! deeper than it is, with the least margin and a raised one; and a clearing in a child of `fork`
+//! that another thread made.
 
 use std::process::{Command, Stdio};
 
@@ -23,7 +23,23 @@ fn role_ends_well(role: &str, prepare: impl FnOnce(&mut Command)) {
 /// Starts the `terminal-leader` role, which makes a pseudo-terminal its controlling terminal.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn a_session_leader_keeps_its_terminal_and_a_member_gives_it_up() {
+    role_ends_well("terminal-none", |_| {});
     role_ends_well("terminal-leader", |_| {});
+}
+
+/// The `terminal-none` role: the leader of a session of its own that has no controlling terminal
+/// keeps none, and both the call and the isolation say that it is without one.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn terminal_none_role() {
+    use protect::{Isolation, Options, Outcome, Protection};
+    // SAFETY: setsid takes nothing; this process leads no group.
+    assert!(unsafe { libc::setsid() } > 0);
+    assert_eq!(protect::leads_session(), Some(true));
+    assert!(!controlling_terminal_opens(), "a new session has none");
+    assert_eq!(protect::give_up_terminal(), Ok(()));
+    let isolation = Isolation::enter_with(Options::new().leave_terminal());
+    let outcome = isolation.outcome(Protection::NoControllingTerminal);
+    assert_eq!(outcome, Outcome::Confirmed, "{isolation:?}");
 }
 
 /// The `terminal-leader` role: the leader of a session of its own with a controlling terminal
@@ -50,6 +66,9 @@ pub(crate) fn terminal_leader_role() {
     assert!(controlling_terminal_opens(), "the role has its terminal");
     // The member first: once isolated, this process starts no program.
     role_ends_well("terminal-member", |_| {});
+    assert_eq!(protect::leads_session(), Some(true));
+    let kept = protect::give_up_terminal();
+    assert_eq!(kept, Err(protect::TerminalKept::SessionLeader));
     let isolation = Isolation::enter_with(Options::new().leave_terminal());
     assert_eq!(
         isolation.outcome(Protection::NoControllingTerminal),
@@ -68,6 +87,7 @@ pub(crate) fn terminal_leader_role() {
 pub(crate) fn terminal_member_role() {
     use protect::{Isolation, Options, Outcome, Protection};
     assert!(controlling_terminal_opens(), "the member has the terminal");
+    assert_eq!(protect::leads_session(), Some(false));
     let isolation = Isolation::enter_with(Options::new().leave_terminal());
     assert_eq!(
         isolation.outcome(Protection::NoControllingTerminal),
@@ -497,32 +517,48 @@ pub(crate) fn a_child_forked_by_a_thread_clears_that_threads_stack() {
 /// The `thread-fork-clearing` role: isolated on its main thread, which notes that thread's stack,
 /// it forks from a thread of 4 MiB. The child is the process's first thread but runs on the
 /// forking thread's stack, and a clearing deeper than that stack takes most of it, which only that
-/// thread's own end gives: the main stack's would clear nothing, the default depth 128 KiB.
+/// thread's own end gives: the main stack's would clear nothing, the default depth 128 KiB. A child
+/// made before the thread cleared anything looks for that end itself, one made after has it.
 #[cfg(target_os = "linux")]
 pub(crate) fn thread_fork_clearing_role() {
     let _isolation = protect::Isolation::enter();
     let forking = std::thread::Builder::new()
         .stack_size(4 << 20)
         .spawn(|| {
-            // SAFETY: glibc's fork takes malloc's locks before and resets them in the child, so
-            // the clearing may allocate there; the child then only ends.
-            let child = unsafe { libc::fork() };
-            if child == 0 {
-                let cleared = protect::clear_stack_bytes(usize::MAX);
-                let whole = ((2 << 20)..(4 << 20)).contains(&cleared);
-                // SAFETY: _exit ends the child at once.
-                unsafe { libc::_exit(i32::from(!whole)) };
-            }
-            assert!(child > 0);
-            let mut status = 0;
-            // SAFETY: waitpid writes the child's status into the int, which lives for the call.
-            assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
-            status
+            let of_a_child = cleared_by_a_child();
+            assert!(took_the_stack(protect::clear_stack_bytes(usize::MAX)));
+            [of_a_child, cleared_by_a_child()]
         })
         .unwrap();
-    let status = forking.join().unwrap();
-    assert!(
-        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
-        "the child's clearing did not take the forking thread's stack: {status}"
-    );
+    for (made, status) in ["before", "after"].iter().zip(forking.join().unwrap()) {
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+            "a child made {made} the thread's own clearing did not take its stack: {status}"
+        );
+    }
+}
+
+/// Whether a clearing that wrote `cleared` bytes took most of a stack of 4 MiB.
+#[cfg(target_os = "linux")]
+fn took_the_stack(cleared: usize) -> bool {
+    ((2 << 20)..(4 << 20)).contains(&cleared)
+}
+
+/// How a child of `fork` ended that cleared all of this thread's stack below it: with 0 where that
+/// was the stack of 4 MiB.
+#[cfg(target_os = "linux")]
+fn cleared_by_a_child() -> libc::c_int {
+    // SAFETY: glibc's fork takes malloc's locks before and resets them in the child, so the
+    // clearing may allocate there; the child then only ends.
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        let whole = took_the_stack(protect::clear_stack_bytes(usize::MAX));
+        // SAFETY: _exit ends the child at once.
+        unsafe { libc::_exit(i32::from(!whole)) };
+    }
+    assert!(child > 0);
+    let mut status = 0;
+    // SAFETY: waitpid writes the child's status into the int, which lives for the call.
+    assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+    status
 }

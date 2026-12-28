@@ -975,8 +975,9 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         }
         (P::NoFileChanges, O::Refused) => "a new file was not refused",
         (P::NoFileChanges, O::Unknown) => {
-            "a new file was refused, but this crate's sandbox profile is not in; or no place \
-             to try one lies outside the granted folders, or its name was taken"
+            "a new file was refused, but this crate's sandbox profile is not in; or no trial told: \
+             no folder to try one in lies outside the granted ones, there was no random name for \
+             it, or it failed for a reason that is not the sandbox's (EPERM)"
         }
         (P::FolderWrites, O::Confirmed) => {
             "this call put the sandbox in with a write rule beneath each folder"

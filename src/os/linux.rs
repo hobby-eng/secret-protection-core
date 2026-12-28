@@ -1338,7 +1338,7 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
             "the filter answers its mark, and opening for writing was refused"
         }
         (P::NoFileChanges, O::Refused) => {
-            "the filter is missing, or opening for writing was not refused"
+            "the filter is missing, or it was not seen to refuse opening /dev/null for writing"
         }
         (P::SpeculationLimited, O::Confirmed) => {
             "both kinds read back off for good, or the processor is not affected"
@@ -1357,14 +1357,18 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         (P::FileLocksRefused, O::Confirmed) => {
             "the filter has the rule, and a lock on /dev/null was refused"
         }
-        (P::FileLocksRefused, O::Refused) => "a lock on /dev/null was not refused",
+        (P::FileLocksRefused, O::Refused) => {
+            "the filter lacks the rule, and no lock on /dev/null was seen refused"
+        }
         (P::FileLocksRefused, O::Unknown) => {
-            "a lock was refused without this crate's rule, or the rule could not be probed"
+            "a lock was refused without this crate's rule, or the filter has the rule and was not \
+             seen to refuse a lock on /dev/null"
         }
         (P::SendmsgRefused, O::Confirmed) => "the filter has the rule, and sendmsg was refused",
         (P::SendmsgRefused, O::Refused) => "sendmsg was not refused",
         (P::SendmsgRefused, O::Unknown) => {
-            "sendmsg was refused without this crate's rule, or the rule could not be probed"
+            "sendmsg was refused without this crate's rule, or the filter has the rule and sendmsg \
+             was not refused"
         }
         (P::SignalsToSelfOnly, O::Confirmed) => {
             "the filter answers its mark with the rule, which names this process"
