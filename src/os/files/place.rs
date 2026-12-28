@@ -353,8 +353,8 @@ impl Place {
             if !own_alone(&found, 0o700) || past_the_mode(&place.folder) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "others may change what lies in the folder: a save cannot stage beside the \
-                     name there",
+                    "the folder was not found to be this user's alone, with mode 0700: a save \
+                     cannot stage beside the name there",
                 ));
             }
         }
@@ -1004,6 +1004,7 @@ impl Left {
 mod tests {
     use super::super::mount::{Mount, Put};
     use super::*;
+    use crate::saves::{NO_NAMES, names_in};
 
     fn scratch(name: &str) -> PathBuf {
         crate::fixture_root(&format!("place-{name}"))
@@ -1159,7 +1160,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        assert_eq!(names_in(&folder), NO_NAMES);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -1378,7 +1379,7 @@ mod tests {
             std::fs::remove_file(folder.join("saved")).unwrap();
             place.finish(&staged).unwrap();
         }
-        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        assert_eq!(names_in(&folder), NO_NAMES);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -1395,7 +1396,7 @@ mod tests {
         let full = || io::Error::from(io::ErrorKind::StorageFull);
         let failed = place.stage::<()>(OsStr::new(".staging"), &name, |_, _| Err(full()));
         assert_eq!(failed.map(drop).unwrap_err().kind(), full().kind());
-        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        assert_eq!(names_in(&folder), NO_NAMES);
         if crate::os::modes_refuse("a private folder that stays after a failure") {
             let failed = place.stage::<()>(OsStr::new(".staging"), &name, |_, _| {
                 mode(0o500);

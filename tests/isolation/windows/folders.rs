@@ -99,7 +99,10 @@ fn fill_and_remove(filled: &mut WritableFolder, unused: WritableFolder) {
         Err::<(), _>(crate::saves::writer_fails())
     });
     assert!(crate::saves::failed_by_its_writer(&failed), "{failed:?}");
-    assert_eq!(std::fs::read_dir(filled.path()).unwrap().count(), 0);
+    assert_eq!(
+        crate::saves::names_in(filled.path()),
+        crate::saves::NO_NAMES
+    );
     filled.fill(write).unwrap();
     let path = unused.path().to_owned();
     unused.remove().unwrap();

@@ -10,7 +10,7 @@ use std::path::Path;
 
 use secret_protection_core::{new_private_file, publish_new_file, publish_new_folder};
 
-use super::saves::{failed_by_its_writer, writer_fails};
+use super::saves::{failed_by_its_writer, names_in, writer_fails};
 
 /// The roles of the check: one standard stream closed, each in turn, and all three.
 pub(crate) const ROLES: [&str; 4] = [
@@ -96,14 +96,8 @@ fn saves(folder: &Path, closed: &[i32]) {
     for saved in ["private", "published", "folder/inside"] {
         assert_eq!(fs::read(folder.join(saved)).unwrap(), b"public", "{saved}");
     }
-    let mut left: Vec<String> = fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    left.sort();
-    assert_eq!(left, ["folder", "private", "published"]);
-    let inside: Vec<_> = fs::read_dir(folder.join("folder")).unwrap().collect();
-    assert_eq!(inside.len(), 1);
+    assert_eq!(names_in(folder), ["folder", "private", "published"]);
+    assert_eq!(names_in(&folder.join("folder")), ["inside"]);
 }
 
 /// With no number allowed above standard error, a new private file gets that of a closed stream and

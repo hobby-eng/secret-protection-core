@@ -54,7 +54,7 @@ pub(crate) use files::{
     written_out,
 };
 #[cfg(all(unix, test))]
-pub(crate) use files::{MOUNT, Mount, Unanswered};
+pub(crate) use files::{MOUNT, Mount, Put, Unanswered};
 #[cfg(unix)]
 pub(crate) use files::{gone_with_its_folder, remove_folder};
 #[cfg(any(unix, windows))]
@@ -158,7 +158,7 @@ pub(crate) use unix::{Drive, screen_pause, stop_output_for_test};
 #[cfg(all(test, unix))]
 pub(crate) use unix::{
     ErrorTo, PAUSE, WAIT_GATE, alone, is_alone, modes_refuse, pipe_at, pseudo_terminal, relay_turn,
-    set_nonblocking_for_test, waiting_command,
+    set_nonblocking_for_test, under_umask, waiting_command,
 };
 #[cfg(unix)]
 pub(crate) use unix::{

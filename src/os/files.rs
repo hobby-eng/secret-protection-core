@@ -271,12 +271,14 @@ fn past_the_mode(_file: &std::fs::File) -> bool {
     false
 }
 
-/// The refusal of a file system that keeps no private modes.
+/// The refusal of what was made and does not read back as this user's alone, whatever the reason:
+/// the volume, the umask, an access list, or another program that put its own there.
 #[cfg(unix)]
 fn not_private() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
-        "the file system keeps no private modes here: nothing saved there is private",
+        "what was made was not found to be this user's alone, with mode 0600, a folder 0700: the \
+         file system may keep no such modes, or the umask take some away",
     )
 }
 
@@ -316,7 +318,7 @@ pub(crate) enum Given {
 #[cfg(test)]
 mod mount;
 #[cfg(all(unix, test))]
-pub(crate) use mount::{MOUNT, Mount, Unanswered};
+pub(crate) use mount::{MOUNT, Mount, Put, Unanswered};
 #[cfg(unix)]
 mod place;
 #[cfg(unix)]

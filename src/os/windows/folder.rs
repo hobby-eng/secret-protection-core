@@ -253,11 +253,11 @@ pub(super) fn create_folder(name: &[u16]) -> io::Result<()> {
     Ok(())
 }
 
-/// The refusal of a volume that keeps no access lists.
+/// The refusal of what was made and does not read back as this user's alone, whatever the reason.
 pub(super) fn not_private() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
-        "the volume keeps no access lists: nothing saved there is private",
+        "what was made was not found to be this user's alone: the volume may keep no access lists",
     )
 }
 

@@ -12,7 +12,9 @@ use secret_protection_core::{
     publish_new_folder,
 };
 
-use super::saves::{failed_by_its_writer, moves_no_name_between_folders, writer_fails};
+use super::saves::{
+    NO_NAMES, failed_by_its_writer, moves_no_name_between_folders, names_in, writer_fails,
+};
 use super::{ROLE, run, support};
 
 /// The folder of the test a role works in, which the test removes after it.
@@ -47,8 +49,8 @@ pub(crate) fn checks() {
                 let filled = place.join("filled");
                 assert_eq!(fs::read(filled.join("words")).unwrap(), b"public words");
                 assert_eq!(fs::read(filled.join("sub/more")).unwrap(), b"more words");
-                assert_eq!(fs::read_dir(&filled).unwrap().count(), 2);
-                assert_eq!(fs::read_dir(place.join("empty")).unwrap().count(), 0);
+                assert_eq!(names_in(&filled), ["sub", "words"]);
+                assert_eq!(names_in(&place.join("empty")), NO_NAMES);
             });
         },
     );
@@ -160,7 +162,7 @@ fn filled_folder_role() {
         Err::<(), _>(writer_fails())
     });
     assert!(failed_by_its_writer(&failed), "{failed:?}");
-    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+    assert_eq!(names_in(folder.path()), NO_NAMES);
     folder.fill(write).unwrap();
     folder.remove().unwrap();
     refused(empty.remove(), "the removal of a granted folder");

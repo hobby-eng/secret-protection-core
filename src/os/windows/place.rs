@@ -905,6 +905,7 @@ fn alone(handle: std::os::windows::io::RawHandle, folder: bool) -> io::Result<bo
 mod tests {
     use super::super::folder::{AWAY, BACK, UNTOLD};
     use super::{Place, delete};
+    use crate::saves::{NO_NAMES, names_in};
     use std::ffi::OsStr;
     use std::io;
 
@@ -1077,7 +1078,7 @@ mod tests {
             assert!(record.remove().unwrap());
             // Gone as the last handle of it closes.
             drop(record);
-            assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+            assert_eq!(names_in(&folder), NO_NAMES);
         }
         let granted = folder.join("granted");
         let mut writable = crate::WritableFolder::create(&granted).unwrap();

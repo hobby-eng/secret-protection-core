@@ -58,7 +58,7 @@ pub(crate) use test_support::{Drive, no_pidfd, no_pidfd_by, stop_output_for_test
 #[cfg(test)]
 pub(crate) use test_support::{
     ErrorTo, LetThrough, WAIT_GATE, alone, is_alone, modes_refuse, pipe_at, pseudo_terminal,
-    relay_turn, set_nonblocking_for_test, waiting_command,
+    relay_turn, set_nonblocking_for_test, under_umask, waiting_command,
 };
 pub(crate) use worker::WorkerProcess;
 

@@ -190,7 +190,7 @@ impl WritableFolder {
     /// still leads to it, through no link at its name; an error where it was not removed, as
     /// `NotFound` where nothing is at its path, or may not have been, as on a drive taken out. A
     /// filled one stays, and that is no error. An isolation that granted it refuses its removal,
-    /// and it stays, empty. Dropped, the folder stays.
+    /// and it stays. Dropped, the folder stays.
     pub fn remove(self) -> io::Result<()> {
         if self.filled {
             return Ok(());

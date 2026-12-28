@@ -35,7 +35,9 @@ pub use reserved::ReservedFile;
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum PublishError {
-    /// Something is at the name already, or took it meanwhile; nothing was replaced.
+    /// Something is at the name already, or took it meanwhile; nothing was replaced. Also what a
+    /// second [`ReservedFile::fill`] or `WritableFolder::fill` answers, which writes nothing,
+    /// wherever what the first one saved lies by then.
     Taken(PathBuf),
     /// A stop signal had come when the writing ended, where the save looks for one
     /// ([`crate::stop_signal`]); nothing was published.
@@ -110,7 +112,11 @@ impl std::fmt::Display for PublishError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Taken(path) => {
-                write!(f, "{} exists already; nothing was replaced", path.display())
+                let path = path.display();
+                write!(
+                    f,
+                    "{path} exists already, or was saved there before; nothing was replaced"
+                )
             }
             Self::Stopped => f.write_str("a stop signal ended the save"),
             Self::Replaced(path) => {
@@ -189,6 +195,17 @@ pub(crate) fn noted(path: &Path) -> Option<Left> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let at = staged.iter().position(|left| left.path() == path)?;
     Some(staged.remove(at))
+}
+
+/// Takes the records of what was staged in `folder` out, for a test: each holds descriptors of the
+/// save open, also once the folder is gone.
+#[cfg(all(test, unix))]
+pub(crate) fn noted_in(folder: &Path) -> Vec<Left> {
+    let mut staged = STAGED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let lies_there = |left: &mut Left| left.path().parent() == Some(folder);
+    staged.extract_if(.., lies_there).collect()
 }
 
 fn forget(path: &Path) {
@@ -728,7 +745,7 @@ fn staged_folder(place: &Place, name: &OsStr) -> Result<Staged, PublishError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::saves::{failed_by_its_writer, writer_fails};
+    use crate::saves::{NO_NAMES, failed_by_its_writer, names_in, writer_fails};
     use std::io::Write;
 
     fn scratch(name: &str) -> PathBuf {
@@ -829,7 +846,7 @@ mod tests {
         let again = publish_new_file(&path, |file| file.write_all(b"other"));
         assert!(matches!(again, Err(PublishError::Taken(_))));
         assert_eq!(fs::read(&path).unwrap(), b"public words");
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert_eq!(names_in(&folder), ["saved"]);
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -860,7 +877,7 @@ mod tests {
         });
         MOUNT.set(Mount::default());
         assert!(saved.is_ok(), "{saved:?}");
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert_eq!(names_in(&folder), ["saved"]);
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -906,7 +923,7 @@ mod tests {
             });
         });
         assert!(staged.is_err());
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        assert_eq!(names_in(&folder), NO_NAMES);
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -920,7 +937,7 @@ mod tests {
             Err(writer_fails())
         });
         assert!(failed_by_its_writer(&failed), "{failed:?}");
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        assert_eq!(names_in(&folder), NO_NAMES);
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -961,7 +978,7 @@ mod tests {
             Err::<(), _>(writer_fails())
         });
         assert!(failed_by_its_writer(&failed), "{failed:?}");
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert_eq!(names_in(&folder), ["export"]);
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -982,7 +999,7 @@ mod tests {
             refused.map_err(|error| error.kind()),
             Err(io::ErrorKind::PermissionDenied)
         );
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        assert_eq!(names_in(&folder), NO_NAMES);
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -1178,7 +1195,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        assert_eq!(names_in(&target), NO_NAMES);
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -1229,7 +1246,7 @@ mod tests {
                 assert_eq!(kind, Err(io::ErrorKind::InvalidInput), "{name:?}");
             }
         }
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        assert_eq!(names_in(&folder), ["taken", "taken.txt"]);
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -1250,7 +1267,7 @@ mod tests {
                 assert_eq!(kind, Err(io::ErrorKind::InvalidInput), "{end}");
             }
         }
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert_eq!(names_in(&folder), ["file"]);
         fs::create_dir(folder.join("inner")).unwrap();
         rename_new(&folder.join("inner"), &folder.join("moved\\.")).unwrap();
         assert!(folder.join("moved").is_dir());
@@ -1285,7 +1302,7 @@ mod tests {
         .unwrap();
         assert_eq!(fs::read(folder.join(&file)).unwrap(), b"long");
         assert_eq!(fs::read(folder.join(&inner).join("a")).unwrap(), b"one");
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        assert_eq!(names_in(&folder), [inner, file]);
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -1310,7 +1327,7 @@ mod tests {
                 "{path}: {refused:?}"
             );
         }
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        assert_eq!(names_in(&folder), NO_NAMES);
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -1335,7 +1352,7 @@ mod tests {
                 "{answer:?}"
             );
         }
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        assert_eq!(names_in(&folder), NO_NAMES);
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -1360,7 +1377,7 @@ mod tests {
             matches!(&kept, Err(PublishError::Io(error)) if error.raw_os_error().is_some()),
             "{kept:?}"
         );
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        assert_eq!(names_in(&folder), NO_NAMES);
         publish_new_folder(&target, |staging| staging.new_file("inner").map(drop)).unwrap();
         assert_eq!(fs::read(target.join("inner")).unwrap(), b"");
         fs::remove_dir_all(&folder).unwrap();

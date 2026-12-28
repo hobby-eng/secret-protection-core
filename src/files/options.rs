@@ -1,6 +1,7 @@
 //! [`SaveOptions`]: a save where [`publish_new_file`](super::publish_new_file) would refuse, on
 //! what its caller allows, and what a program makes or tries before it saves.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -113,8 +114,10 @@ impl SaveOptions {
     /// Creates missing folders along `path` and returns their paths, outermost first.
     /// Existing folders keep their permissions. New folders are private unless
     /// [`Self::allow_open_volume`] permits a volume that cannot enforce this.
-    /// On error the call tries to remove the empty folders it made, checking their
-    /// identities where the volume keeps access rights.
+    /// A folder that another program makes meanwhile is taken as it is. One that the call made and
+    /// then refused is an error, also where it could not be removed. On error the call tries to
+    /// remove the empty folders it made, checking their identities where the volume keeps access
+    /// rights.
     pub fn make_folders(self, path: &Path) -> io::Result<Vec<PathBuf>> {
         let missing: Vec<&Path> = path
             .ancestors()
@@ -122,10 +125,29 @@ impl SaveOptions {
             .collect();
         let mut made: Vec<(PathBuf, MadeAs)> = Vec::new();
         for folder in missing.into_iter().rev() {
-            match self.make_folder(folder) {
+            #[cfg(all(test, any(unix, windows)))]
+            tests::meanwhile(folder, tests::Before::TheLook);
+            let new = match self.place_of(folder) {
+                Ok((place, name)) => {
+                    #[cfg(all(test, any(unix, windows)))]
+                    tests::meanwhile(folder, tests::Before::TheMaking);
+                    let new = place.make_folder(&name);
+                    let theirs = |error: &io::Error| error.kind() == io::ErrorKind::AlreadyExists;
+                    if new.as_ref().is_err_and(theirs) && folder.is_dir() {
+                        // Made meanwhile by someone else.
+                        continue;
+                    }
+                    // Any other error is the call's, whatever lies there now: it may be the very
+                    // folder that was made here, refused, and that could not be removed.
+                    new
+                }
+                // Made meanwhile by someone else, or a path that goes back up (`..`): nothing was
+                // made here yet.
+                Err(_) if folder.is_dir() => continue,
+                Err(error) => Err(error),
+            };
+            match new {
                 Ok(as_made) => made.push((folder.to_owned(), as_made)),
-                // Made meanwhile by someone else, or a path that goes back up (`..`).
-                Err(_) if folder.is_dir() => {}
                 Err(error) => {
                     for (folder, as_made) in made.iter().rev() {
                         let _ = Place::of(folder, Allowed::default())
@@ -138,15 +160,15 @@ impl SaveOptions {
         Ok(made.into_iter().map(|(folder, _)| folder).collect())
     }
 
-    fn make_folder(self, path: &Path) -> io::Result<MadeAs> {
+    /// Where a new folder at `path` goes, and its name there; nothing is made at that name yet.
+    fn place_of(self, path: &Path) -> io::Result<(Place, OsString)> {
         super::not_there(path)?;
         // Nothing is staged, so nothing lies beside the name.
         let allowed = Allowed {
             open_volume: self.0.open_volume,
             ..Allowed::default()
         };
-        let (place, name) = Place::of(path, allowed)?;
-        place.make_folder(&name)
+        Place::of(path, allowed)
     }
 
     /// Whether this program may save a file in `folder` as things are now, its own isolation
@@ -223,6 +245,7 @@ fn without_the_name(error: PublishError) -> PublishError {
 #[cfg(any(unix, windows))]
 mod tests {
     use super::*;
+    use crate::saves::names_in;
     #[cfg(unix)]
     use crate::saves::{failed_by_its_writer, is_the_writers, writer_fails};
     use std::fs;
@@ -233,7 +256,7 @@ mod tests {
     }
 
     fn entries(folder: &Path) -> usize {
-        fs::read_dir(folder).unwrap().count()
+        names_in(folder).len()
     }
 
     fn save_both(options: SaveOptions, folder: &Path) -> [Result<Saved, PublishError>; 2] {
@@ -342,6 +365,147 @@ mod tests {
                 .is_err()
         );
         assert!(!folder.join("new").exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// The moment in the making of a folder at which something else may happen.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Before {
+        /// Before anything is looked at for it.
+        TheLook,
+        /// Right before it is made.
+        TheMaking,
+    }
+
+    type Meanwhile = Box<dyn Fn(&Path, Before)>;
+
+    thread_local! {
+        /// What a test has happen while this thread's call makes a folder.
+        static MEANWHILE: std::cell::RefCell<Option<Meanwhile>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Has happen to `folder` what a test asks for at this moment.
+    pub(super) fn meanwhile(folder: &Path, now: Before) {
+        MEANWHILE.with_borrow(|happens| {
+            if let Some(happens) = happens {
+                happens(folder, now);
+            }
+        });
+    }
+
+    /// Makes the missing folders of `path` while `happens` does what it does to each.
+    fn made_while(
+        path: &Path,
+        happens: impl Fn(&Path, Before) + 'static,
+    ) -> io::Result<Vec<PathBuf>> {
+        MEANWHILE.set(Some(Box::new(happens)));
+        let made = SaveOptions::new().make_folders(path);
+        MEANWHILE.set(None);
+        made
+    }
+
+    /// Lets `folder` take no new one, or lets it again; Unix alone has such a mode.
+    fn close(folder: &Path, closed: bool) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if closed { 0o500 } else { 0o700 };
+            fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        #[cfg(windows)]
+        let _ = (folder, closed);
+    }
+
+    /// A folder that another program makes while the call does is taken as it is, whenever that
+    /// comes and whether or not the folder above still takes a new one; the answer names those the
+    /// call made alone, also of a path that goes back up.
+    #[test]
+    fn a_folder_made_meanwhile_by_another_is_taken() {
+        let folder = scratch("meanwhile");
+        let first = folder.join("first");
+        let paths = [
+            first.clone(),
+            first.join("second"),
+            first.join("second").join("third"),
+        ];
+        for theirs in &paths {
+            for when in [Before::TheLook, Before::TheMaking] {
+                for closed in [false, true] {
+                    let case = format!("{} {when:?} {closed}", theirs.display());
+                    let name = theirs.clone();
+                    let made = made_while(&paths[2], move |folder, now| {
+                        if folder == name && now == when {
+                            fs::create_dir(folder).unwrap();
+                            close(folder.parent().unwrap(), closed);
+                        }
+                    });
+                    close(theirs.parent().unwrap(), false);
+                    let ours: Vec<_> = paths.iter().filter(|path| *path != theirs).collect();
+                    assert_eq!(made.unwrap().iter().collect::<Vec<_>>(), ours, "{case}");
+                    fs::remove_dir_all(&first).unwrap();
+                }
+            }
+        }
+        // Windows takes a name and the `..` after it out of the path without looking either up.
+        let up = first.join("..").join("second");
+        let made = SaveOptions::new().make_folders(&up).unwrap();
+        if cfg!(windows) {
+            assert_eq!(made, [up]);
+            assert_eq!(names_in(&folder), ["second"]);
+        } else {
+            assert_eq!(made, [first, up]);
+            assert_eq!(names_in(&folder), ["first", "second"]);
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A folder that the call made and then refused is an error, also where one stays at its name,
+    /// as another program's lies there by then: a folder is there, but not one that was there
+    /// before. The folder made before it goes again where nothing stays in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_folder_refused_is_an_error_where_one_stays_at_its_name() {
+        use crate::os::{MOUNT, Mount, Put};
+        let folder = scratch("refused-stays");
+        let (one, two) = (folder.join("one"), folder.join("one").join("two"));
+        let open = Mount {
+            without_modes: true,
+            ..Mount::default()
+        };
+        let swapped = Mount {
+            swapped: true,
+            ..open
+        };
+        let filled = Mount {
+            put: Some(Put::Filled),
+            ..Mount::default()
+        };
+        // Not the inner one swapped too: the removal of the outer one would meet the same.
+        for (mount, stays, which) in [
+            (open, false, [&one, &two].as_slice()),
+            (swapped, true, &[&one]),
+            (filled, true, &[&one, &two]),
+        ] {
+            for &refused in which {
+                let case = format!("{mount:?} {}", refused.display());
+                let name = refused.clone();
+                let made = made_while(&two, move |folder, _| {
+                    MOUNT.set(if folder == name {
+                        mount
+                    } else {
+                        Mount::default()
+                    });
+                });
+                MOUNT.set(Mount::default());
+                let kind = made.map_err(|error| error.kind());
+                assert_eq!(kind, Err(io::ErrorKind::PermissionDenied), "{case}");
+                assert_eq!(refused.is_dir(), stays, "{case}");
+                assert_eq!(entries(&folder) > 0, stays, "{case}");
+                fs::remove_dir_all(&folder).unwrap();
+                fs::create_dir(&folder).unwrap();
+            }
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -958,8 +1122,14 @@ mod tests {
     #[test]
     fn a_volume_without_a_full_flush_is_saved_on() {
         use crate::os::{MOUNT, Mount};
-        let folder = scratch("no-full-flush");
+        // By its real path, by which a save records what it staged.
+        let folder = fs::canonicalize(scratch("no-full-flush")).unwrap();
         let options = SaveOptions::new();
+        // What was staged on a drive that confirms nothing stays recorded, its descriptors open.
+        let emptied = || {
+            drop(crate::files::noted_in(&folder));
+            fs::remove_dir_all(&folder).unwrap();
+        };
         let save = |mount| {
             let mut reserved = options.reserve_file(&folder.join("reserved")).unwrap();
             MOUNT.set(mount);
@@ -991,7 +1161,7 @@ mod tests {
                 assert!(saved.is_err(), "{answer} {name}: {saved:?}");
             }
             assert!(!folder.join("saved").exists());
-            fs::remove_dir_all(&folder).unwrap();
+            emptied();
             fs::create_dir(&folder).unwrap();
         }
         let refused = save(Mount {
@@ -1001,7 +1171,21 @@ mod tests {
         for (name, saved) in refused {
             assert!(saved.is_err(), "{name}: {saved:?}");
         }
-        fs::remove_dir_all(&folder).unwrap();
+        emptied();
+        #[cfg(target_os = "linux")]
+        assert!(!held_open_in(&folder), "a descriptor of a save stays open");
+    }
+
+    /// Whether this process holds `folder` open or something that lies, or lay, in it. The kernel
+    /// puts a word behind the path of what was removed, the folder's own path too.
+    #[cfg(target_os = "linux")]
+    fn held_open_in(folder: &Path) -> bool {
+        let mut removed = folder.as_os_str().to_owned();
+        removed.push(" (deleted)");
+        fs::read_dir("/proc/self/fd").unwrap().any(|number| {
+            fs::read_link(number.unwrap().path())
+                .is_ok_and(|held| held.starts_with(folder) || held == *removed)
+        })
     }
 
     /// Whether this process holds what lies at `path` open.
@@ -1540,11 +1724,68 @@ mod tests {
             }
             assert_eq!(entries(&folder), 0);
             let options = SaveOptions::new().stage_beside();
-            assert!(options.try_folder(&folder).is_err());
+            // 0755 lets others read there and change nothing: the words claim no more.
+            let refused = options.try_folder(&folder).unwrap_err().to_string();
+            let why = "was not found to be this user's alone, with mode 0700";
+            assert!(refused.contains(why), "{refused}");
             let made = folder.join("cards");
             assert_eq!(options.make_folders(&made).unwrap(), vec![made.clone()]);
             assert!(options.try_folder(&made).unwrap().is_private());
             fs::remove_dir(&made).unwrap();
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_umask_that_takes_the_users_own_rights_is_not_called_the_volumes_doing_alone() {
+        crate::os::alone(
+            module_path!(),
+            "a_umask_that_takes_the_users_own_rights_is_told_as_it_is",
+        );
+    }
+
+    /// Under a umask that takes one of the user's own rights, what is made reads back with another
+    /// mode than asked for and is refused, on a volume that keeps every mode: the refusal says what
+    /// was found and names the umask beside the volume. Apart from the check above, as the umask is
+    /// the process's.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run in a process of its own by the check above"]
+    fn a_umask_that_takes_the_users_own_rights_is_told_as_it_is() {
+        if !crate::os::is_alone() {
+            return;
+        }
+        let folder = scratch("umask");
+        for (umask, refused) in [(0o077, false), (0o277, true)] {
+            let answers = crate::os::under_umask(umask, || {
+                [
+                    crate::new_private_file(&folder.join("file")).map(drop),
+                    crate::new_private_folder(&folder.join("folder")),
+                    SaveOptions::new()
+                        .make_folders(&folder.join("made"))
+                        .map(drop),
+                ]
+            });
+            for answer in answers {
+                let Err(error) = answer else {
+                    assert!(!refused, "{umask:o}");
+                    continue;
+                };
+                assert!(refused, "{umask:o}: {error}");
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                let said = error.to_string();
+                assert!(
+                    said.contains("was not found to be this user's alone"),
+                    "{said}"
+                );
+                assert!(said.contains("umask"), "{said}");
+            }
+            assert_eq!(entries(&folder), if refused { 0 } else { 3 });
+            for name in ["folder", "made"] {
+                let _ = fs::remove_dir(folder.join(name));
+            }
+            let _ = fs::remove_file(folder.join("file"));
         }
         fs::remove_dir_all(&folder).unwrap();
     }

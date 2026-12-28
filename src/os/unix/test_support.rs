@@ -75,6 +75,17 @@ pub(crate) fn stop_output_for_test(terminal: &impl std::os::fd::AsRawFd, stopped
     assert_eq!(unsafe { libc::tcflow(terminal.as_raw_fd(), action) }, 0);
 }
 
+/// Runs `work` while the process, and with it every thread, has the umask `umask`: for a test in a
+/// process of its own.
+pub(crate) fn under_umask<T>(umask: libc::mode_t, work: impl FnOnce() -> T) -> T {
+    // SAFETY: umask takes a mode and answers with the one before.
+    let before = unsafe { libc::umask(umask) };
+    let done = work();
+    // SAFETY: as above.
+    unsafe { libc::umask(before) };
+    done
+}
+
 /// Lets a signal through on this thread while it lives, as the program that started the tests may
 /// have left it blocked, and puts the mask back after.
 pub(crate) struct LetThrough(libc::sigset_t);

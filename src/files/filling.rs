@@ -115,7 +115,9 @@ impl Drop for Unwinding<'_> {
 mod tests {
     use super::*;
     use crate::WritableFolder;
-    use crate::saves::{failed_by_its_writer, is_the_writers, writer_fails};
+    #[cfg(unix)]
+    use crate::saves::NO_NAMES;
+    use crate::saves::{failed_by_its_writer, is_the_writers, names_in, writer_fails};
     use std::fs;
     use std::io::Write;
 
@@ -123,15 +125,6 @@ mod tests {
         let place = crate::fixture_root(&format!("filling-{name}"));
         let folder = WritableFolder::create(place.join("results")).unwrap();
         (place, folder)
-    }
-
-    fn names(folder: &Path) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(folder)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
     }
 
     /// Two files, one of them two folders deep.
@@ -155,7 +148,7 @@ mod tests {
             .unwrap();
         open.write_all(b"written later").unwrap();
         drop(open);
-        assert_eq!(names(&path), ["first", "inner", "open"]);
+        assert_eq!(names_in(&path), ["first", "inner", "open"]);
         let second = path.join("inner").join("deeper").join("second");
         assert_eq!(fs::read(&second).unwrap(), b"more of them");
         #[cfg(unix)]
@@ -167,7 +160,7 @@ mod tests {
         let again = folder.fill(|_| Ok(()));
         assert!(matches!(again, Err(PublishError::Taken(_))), "{again:?}");
         folder.remove().unwrap();
-        assert_eq!(names(&path), ["first", "inner", "open"]);
+        assert_eq!(names_in(&path), ["first", "inner", "open"]);
         fs::remove_dir_all(&place).unwrap();
     }
 
@@ -189,7 +182,7 @@ mod tests {
                 if error.kind() == io::ErrorKind::AlreadyExists),
             "{failed:?}"
         );
-        assert_eq!(names(&path), ["theirs"]);
+        assert_eq!(names_in(&path), ["theirs"]);
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = folder.fill(|folder| -> io::Result<()> {
                 let _open = folder.new_file("open")?;
@@ -198,10 +191,10 @@ mod tests {
             });
         }));
         assert!(panicked.is_err());
-        assert_eq!(names(&path), ["theirs"]);
+        assert_eq!(names_in(&path), ["theirs"]);
         assert_eq!(fs::read(path.join("theirs")).unwrap(), b"theirs");
         folder.fill(two_files).unwrap();
-        assert_eq!(names(&path), ["first", "inner", "theirs"]);
+        assert_eq!(names_in(&path), ["first", "inner", "theirs"]);
         drop(folder);
         fs::remove_dir_all(&place).unwrap();
     }
@@ -227,9 +220,9 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        assert_eq!(names(&path), ["first", "inner"]);
+        assert_eq!(names_in(&path), ["first", "inner"]);
         assert_eq!(fs::read(path.join("first")).unwrap(), b"theirs");
-        assert_eq!(names(&path.join("inner")), ["put in"]);
+        assert_eq!(names_in(&path.join("inner")), ["put in"]);
         // It holds something, so it is not removed.
         let kept = folder.remove().map_err(|error| error.kind());
         assert_eq!(kept, Err(io::ErrorKind::DirectoryNotEmpty));
@@ -292,7 +285,7 @@ mod tests {
                     Err(ref error) if !makes && is_the_writers(error) => {}
                     _ => panic!("{case}"),
                 }
-                for name in names(&path) {
+                for name in names_in(&path) {
                     let name = path.join(name);
                     let _ = fs::remove_file(&name).or_else(|_| fs::remove_dir_all(&name));
                 }
@@ -382,7 +375,7 @@ mod tests {
             Ok(())
         });
         MOUNT.set(Mount::default());
-        assert_eq!(names(&place), [""; 0]);
+        assert_eq!(names_in(&place), NO_NAMES);
         fs::remove_dir_all(&place).unwrap();
         filled
     }
@@ -447,15 +440,15 @@ mod tests {
             matches!(during, Err(PublishError::Replaced(_))),
             "{during:?}"
         );
-        assert_eq!(names(&moved), [""; 0]);
+        assert_eq!(names_in(&moved), NO_NAMES);
         let before = folder.fill(two_files);
         assert!(
             matches!(before, Err(PublishError::Replaced(_))),
             "{before:?}"
         );
         folder.remove().unwrap_err();
-        assert_eq!(names(&path), ["first"]);
-        assert_eq!(names(&moved), [""; 0]);
+        assert_eq!(names_in(&path), ["first"]);
+        assert_eq!(names_in(&moved), NO_NAMES);
         fs::remove_dir_all(&place).unwrap();
     }
 

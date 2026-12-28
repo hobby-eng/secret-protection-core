@@ -4,9 +4,30 @@
 //! the module that it lies in.
 #![allow(dead_code, reason = "each test program uses a part of it")]
 
+use std::ffi::OsString;
 use std::io;
 
 use super::PublishError;
+
+/// The names of an empty folder.
+pub(crate) const NO_NAMES: [&str; 0] = [];
+
+/// The names in `folder`, in order. A listing that breaks off fails the check: the error in it is
+/// no entry, and counted as one it would stand for a file that is not there.
+pub(crate) fn names_in(folder: &std::path::Path) -> Vec<String> {
+    std::fs::read_dir(folder)
+        .and_then(|entries| whole(entries.map(|entry| Ok(entry?.file_name()))))
+        .unwrap_or_else(|error| panic!("{}: {error}", folder.display()))
+}
+
+/// The names of a listing, in order, or the error that it broke off with.
+fn whole(listing: impl Iterator<Item = io::Result<OsString>>) -> io::Result<Vec<String>> {
+    let mut names = listing
+        .map(|name| name.map(|name| name.to_string_lossy().into_owned()))
+        .collect::<io::Result<Vec<_>>>()?;
+    names.sort();
+    Ok(names)
+}
 
 /// What [`writer_fails`] carries, so that no other error is taken for it, whatever it says.
 #[derive(Debug)]
@@ -75,6 +96,16 @@ fn a_failure_before_the_writers_own_is_not_taken_for_it() {
         staging: "copy".into(),
         cause: Box::new(PublishError::Io(writer_fails())),
     })));
+}
+
+/// An error among the entries of a folder is told, and counts as none of them.
+#[test]
+fn a_listing_that_breaks_off_is_no_list_of_names() {
+    let entry = |name: &str| Ok(name.into());
+    let listed = whole([entry("second"), entry("first")].into_iter());
+    assert_eq!(listed.unwrap(), ["first", "second"]);
+    let broken = whole([entry("first"), Err(io::ErrorKind::StorageFull.into())].into_iter());
+    assert_eq!(broken.unwrap_err().kind(), io::ErrorKind::StorageFull);
 }
 
 /// The two refusals of the kind `Unsupported` are told apart, and from one of the system's.
