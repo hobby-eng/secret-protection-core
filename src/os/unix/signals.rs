@@ -71,14 +71,15 @@ fn signal_of(number: libc::c_int) -> Option<StopSignal> {
 /// set its own handlers takes it; whether there was a command. Its number stays its own until
 /// this process reaps it, which it does only after it forgot it.
 fn pass_on(number: libc::c_int) -> bool {
-    pass_to(taken_then(|| {}), number)
+    pass_to(taken_then(|_| {}), number)
 }
 
 /// What the stop signals go to now, taken before `record` runs, which records a handler's
-/// signal: a signal the program saw recorded and forgot, before it started another command, then
-/// reaches only the command it came for. Safe in a handler.
+/// signal and is told whether there is anything: a signal the program saw recorded and forgot,
+/// before it started another command, then reaches only the command it came for. Safe in a
+/// handler.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn taken_then(record: impl FnOnce()) -> u32 {
+fn taken_then(record: impl FnOnce(bool)) -> u32 {
     super::relay::taken_then(record)
 }
 
@@ -92,14 +93,14 @@ fn pass_to(target: u32, number: libc::c_int) -> bool {
 /// As above, by the command's number, where a thread shares the process's one table of
 /// descriptors: the handler counts in [`PASSING`] from taking it to sending to it.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn taken_then(record: impl FnOnce()) -> libc::pid_t {
+fn taken_then(record: impl FnOnce(bool)) -> libc::pid_t {
     PASSING.fetch_add(1, Ordering::SeqCst);
     let command = if ours(&COMMAND_OWNER) {
         COMMAND.load(Ordering::SeqCst)
     } else {
         0
     };
-    record();
+    record(command > 0);
     command
 }
 
@@ -130,6 +131,8 @@ fn pass_to(command: libc::pid_t, number: libc::c_int) -> bool {
 /// leaves it unreaped. Safe in a handler.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn send(command: libc::pid_t, number: libc::c_int) {
+    #[cfg(test)]
+    tests::sending(number);
     // SAFETY: kill takes integers.
     if unsafe { libc::kill(command, number) } != 0 {
         note_refused(io::Error::last_os_error().raw_os_error());
@@ -215,7 +218,7 @@ extern "C" fn on_signal(number: libc::c_int) {
         } else {
             return;
         };
-        let target = taken_then(|| crate::signals::record(signal));
+        let target = taken_then(|sent_on| crate::signals::record(signal, sent_on));
         crate::restore_terminal_on_signal();
         pass_to(target, number_of(signal));
         wake(signal);
@@ -654,14 +657,18 @@ pub(crate) fn stop_job() {
     take_what_waits();
 }
 
-/// Passes the stop signals on to `command` from now, none after `None`; a signal that came
-/// before, which no handler could pass on, goes to it at once. On Linux and Android an error where
-/// no relay can be held for the command (see `relay`).
+/// Passes the stop signals on to `command` from now, none after `None`. The first signal recorded
+/// goes to it at once where no handler passes it on, so that it goes once either way; a second one
+/// that came before this does not. On Linux and Android an error where no relay can be held for the
+/// command (see `relay`).
 pub(crate) fn pass_stop_signals_to(command: Option<u32>) -> io::Result<()> {
     let id = command.and_then(|id| libc::pid_t::try_from(id).ok());
+    #[cfg(test)]
+    tests::meanwhile(tests::Step::GoesToNone);
     if id.is_some() {
         REFUSED.store(false, Ordering::SeqCst);
         own(&COMMAND_OWNER);
+        crate::signals::none_sent_on();
     }
     // The number before the relay, and after it at the end: a SIGABRT that finds the relay finds
     // the number too, to wait for the command.
@@ -683,7 +690,11 @@ pub(crate) fn pass_stop_signals_to(command: Option<u32>) -> io::Result<()> {
     while PASSING.load(Ordering::SeqCst) != 0 {
         std::thread::yield_now();
     }
-    if let Some(signal) = crate::signals::stop_signal() {
+    #[cfg(test)]
+    tests::meanwhile(tests::Step::GoesToIt);
+    if id.is_some()
+        && let Some(signal) = crate::signals::stop_signal_not_sent_on()
+    {
         pass_on(number_of(signal));
     }
     Ok(())
@@ -849,8 +860,154 @@ pub(super) fn closed_on_exec_pipe() -> io::Result<(std::os::fd::OwnedFd, std::os
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// How many signals went out to a command, SIGCONT not counted.
+    static SENT: AtomicUsize = AtomicUsize::new(0);
+
+    /// Counts `number`, which goes out to a command. Safe in a handler.
+    pub(crate) fn sending(number: libc::c_int) {
+        if number != libc::SIGCONT {
+            SENT.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn sent() -> usize {
+        SENT.load(Ordering::SeqCst)
+    }
+
+    /// A moment in the start or the end of a command's taking of the signals.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Step {
+        /// They go to no command yet; at the end still to the one that ended.
+        GoesToNone,
+        /// They go to the command, and one that came before was not looked for yet.
+        GoesToIt,
+    }
+
+    type Meanwhile = Box<dyn Fn(Step)>;
+
+    thread_local! {
+        /// What a test has happen on this thread while it gives the signals to a command.
+        static MEANWHILE: std::cell::RefCell<Option<Meanwhile>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn meanwhile(now: Step) {
+        MEANWHILE.with_borrow(|happens| {
+            if let Some(happens) = happens {
+                happens(now);
+            }
+        });
+    }
+
+    #[test]
+    fn a_stop_signal_goes_once_to_a_command_that_starts_in_a_process_of_its_own() {
+        crate::os::alone(
+            module_path!(),
+            "a_stop_signal_goes_once_to_a_command_that_starts",
+        );
+    }
+
+    /// The first stop signal goes to a command once, whenever it comes in the command's start:
+    /// before the signals go to it, right after, before the start looks for one that came earlier,
+    /// though its handler sent it on already, and after that. A second one goes too once the
+    /// signals go to the command, and not where both came before. One that came under an earlier
+    /// command goes to the next once too, as does a Ctrl+C that a reading took as a key before the
+    /// start or during it. Apart from the check above, as the signals recorded are the process's.
+    #[test]
+    #[ignore = "run in a process of its own by the check above"]
+    fn a_stop_signal_goes_once_to_a_command_that_starts() {
+        use crate::signals::{forget_cancel, record_cancel, repeated_stop_signal, stop_signal};
+        if !crate::os::is_alone() {
+            return;
+        }
+        /// When a cancel comes, and as what.
+        #[derive(Clone, Copy, Debug)]
+        enum Comes {
+            Before,
+            At(Step),
+            KeyBefore,
+            KeyAt(Step),
+            After,
+        }
+        use Comes::{After, At, Before, KeyAt, KeyBefore};
+        use Step::{GoesToIt, GoesToNone};
+        // Two of one kind that wait to go out together go as one, as the system's do, so each is
+        // out before the next one comes.
+        let out = |all: usize| {
+            let start = std::time::Instant::now();
+            while sent() < all && start.elapsed().as_secs() < 10 {
+                std::thread::yield_now();
+            }
+        };
+        // The handler, as a signal to this thread runs it.
+        let signal = move || {
+            let all = sent() + usize::from(command_taken());
+            on_signal(libc::SIGINT);
+            out(all);
+        };
+        let cases: [(&[Comes], usize); 14] = [
+            (&[], 0),
+            (&[Before], 1),
+            (&[At(GoesToNone)], 1),
+            (&[At(GoesToIt)], 1),
+            (&[After], 1),
+            (&[KeyBefore], 1),
+            (&[KeyAt(GoesToNone)], 1),
+            (&[KeyAt(GoesToIt)], 1),
+            (&[Before, At(GoesToNone)], 1),
+            (&[Before, At(GoesToIt)], 2),
+            (&[At(GoesToNone), At(GoesToIt)], 2),
+            (&[Before, After], 2),
+            (&[At(GoesToIt), After], 2),
+            (&[KeyBefore, At(GoesToIt)], 2),
+        ];
+        for (comes, times) in cases {
+            forget_cancel();
+            let mut command = crate::os::unix::waiting_command(30).spawn().unwrap();
+            // Twice: the command after this one gets once what is recorded by then.
+            for (again, times) in [(false, times), (true, usize::from(times > 0))] {
+                let before = sent();
+                let now = if again { &[] } else { comes };
+                for came in now {
+                    match came {
+                        Before => signal(),
+                        KeyBefore => record_cancel(),
+                        _ => {}
+                    }
+                }
+                let during = now.to_vec();
+                MEANWHILE.set(Some(Box::new(move |step| {
+                    for came in &during {
+                        match came {
+                            At(at) if *at == step => signal(),
+                            KeyAt(at) if *at == step => record_cancel(),
+                            _ => {}
+                        }
+                    }
+                })));
+                pass_stop_signals_to(Some(command.id())).unwrap();
+                MEANWHILE.set(None);
+                if now.iter().any(|came| matches!(came, After)) {
+                    out(before + times - 1);
+                    signal();
+                }
+                // The end sends what is still marked.
+                pass_stop_signals_to(None).unwrap();
+                assert_eq!(sent() - before, times, "{comes:?} {again}");
+                // The program finds them recorded all the same, whoever sent them on.
+                let interrupt = |after| (comes.len() > after).then_some(StopSignal::Interrupt);
+                assert_eq!(stop_signal(), interrupt(0), "{comes:?} {again}");
+                if !again {
+                    assert_eq!(repeated_stop_signal(), interrupt(1), "{comes:?}");
+                }
+            }
+            command.kill().unwrap();
+            command.wait().unwrap();
+        }
+    }
 
     /// The mark that a stop is under way is read right: on a command that is stopped, not once it
     /// is continued, and never on this process, which runs.

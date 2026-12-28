@@ -410,9 +410,8 @@ impl HiddenTerminal {
             || cancelled(lease),
             |budget| self.key_waiting(budget),
             |slice| {
-                let milliseconds = u32::try_from(slice.as_millis().max(1)).unwrap_or(100);
                 // SAFETY: waits on the console input handle of this process.
-                match unsafe { WaitForSingleObject(input, milliseconds) } {
+                match unsafe { WaitForSingleObject(input, whole_milliseconds(slice)) } {
                     WAIT_OBJECT_0 | WAIT_TIMEOUT => Ok(()),
                     _ => Err(io::Error::last_os_error()),
                 }
@@ -696,6 +695,13 @@ fn stands_for_nul(key: &KEY_EVENT_RECORD) -> bool {
         && !(VK_SHIFT..=VK_MENU).contains(&key.wVirtualKeyCode)
         && held(SHIFT_PRESSED)
         && held(LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)
+}
+
+/// The time of one wait for input as Windows takes it: no more than `slice` is asked for. The wait
+/// can still end a tick of the system's timer later. A last part under a millisecond is no wait at
+/// all, and the looks that follow each other then end with it.
+fn whole_milliseconds(slice: Duration) -> u32 {
+    u32::try_from(slice.as_millis()).unwrap_or(100)
 }
 
 /// The looks of [`HiddenTerminal::key_within`], with the console's calls given: `count` tells how
@@ -1839,6 +1845,50 @@ mod tests {
             },
         );
         assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    }
+
+    /// A wait asks Windows for no more than the time that is left, to the last part of a
+    /// millisecond, and one of less than that ends all the same, with a look at what came.
+    #[test]
+    fn no_wait_for_a_key_asks_for_more_than_is_left() {
+        for (left, asked) in [
+            (0, 0),
+            (1, 0),
+            (499, 0),
+            (500, 0),
+            (999, 0),
+            (1000, 1),
+            (1001, 1),
+            (1999, 1),
+            (100_000, 100),
+        ] {
+            assert_eq!(
+                whole_milliseconds(Duration::from_micros(left)),
+                asked,
+                "{left}"
+            );
+        }
+        for wait in [1, 700, 2300].map(Duration::from_micros) {
+            let (start, looks) = (Instant::now(), std::cell::Cell::new(0));
+            let found = looks_within(
+                wait,
+                || {
+                    looks.set(looks.get() + 1);
+                    Ok(0)
+                },
+                || false,
+                |_| Ok(Some(false)),
+                |slice| {
+                    assert!(slice <= wait);
+                    std::thread::sleep(Duration::from_millis(whole_milliseconds(slice).into()));
+                    Ok(())
+                },
+            );
+            assert!(!found.unwrap());
+            assert!(start.elapsed() >= wait);
+            // At the call and once the time was up.
+            assert_eq!(looks.get(), 2, "{wait:?}");
+        }
     }
 
     /// A pipe is no console screen buffer and gives no size.

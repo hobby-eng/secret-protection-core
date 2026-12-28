@@ -44,7 +44,7 @@ unsafe extern "system" fn on_event(event: u32) -> BOOL {
 /// allows.
 pub(super) fn stop(signal: StopSignal, ending: bool) {
     let until = Instant::now() + CLOSE_WAIT;
-    crate::signals::record(signal);
+    crate::signals::record(signal, false);
     crate::restore_terminal_on_signal();
     if let Some(work) = WORK.get() {
         work(signal);

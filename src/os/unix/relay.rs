@@ -119,13 +119,13 @@ static PASSED: AtomicU32 = AtomicU32::new(0);
 /// until none is, before it looks for a signal recorded.
 static TAKING: AtomicU32 = AtomicU32::new(0);
 
-/// The generation of the command that takes the signals now, taken before `record` runs: a
-/// signal the program saw recorded and forgot, before it started another command, then reaches
-/// only the command it came for. Safe in a handler.
-pub(super) fn taken_then(record: impl FnOnce()) -> u32 {
+/// The generation of the command that takes the signals now, taken before `record` runs, which is
+/// told whether there is one: a signal the program saw recorded and forgot, before it started
+/// another command, then reaches only the command it came for. Safe in a handler.
+pub(super) fn taken_then(record: impl FnOnce(bool)) -> u32 {
     TAKING.fetch_add(1, Ordering::SeqCst);
     let generation = GENERATION.load(Ordering::SeqCst);
-    record();
+    record(generation != 0);
     TAKING.fetch_sub(1, Ordering::SeqCst);
     generation
 }
@@ -186,6 +186,8 @@ enum Target {
 
 impl Target {
     fn send(&self, number: libc::c_int) -> io::Result<()> {
+        #[cfg(test)]
+        super::signals::tests::sending(number);
         match self {
             Self::Pidfd(fd) => send_through(fd, number),
             // SAFETY: kill takes integers.
@@ -339,8 +341,8 @@ pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
         (Err(error), _) => return Err(error),
     };
     GENERATION.store(generation, Ordering::SeqCst);
-    // A handler that took the generation before has recorded its signal once none is taking:
-    // the caller then finds it recorded and passes it on.
+    // A handler that took no generation has recorded its signal once none is taking: the caller
+    // then finds it recorded and passes it on.
     while TAKING.load(Ordering::SeqCst) != 0 {
         std::thread::yield_now();
     }
