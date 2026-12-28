@@ -93400,7 +93400,7 @@
           "kind": "finding",
           "title": "A Unix key wait can miss a key that arrived within the requested time",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/unix/terminal.rs:395–424, src/input/hidden.rs:90–102 and docs/API.md:959",
           "reproduction": "Run wait.sh on Linux with a debug library. A new PTY receives a public q at 250 ms in a 650 ms wait. Compare normal scheduling with a 900 ms delay returning from the first 100 ms poll.",
@@ -93420,7 +93420,7 @@
           "kind": "finding",
           "title": "The Linux whole-process explanation assumes a thread received a restriction",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/linux.rs:420–448,485–490,1353–1355",
           "reproduction": "Trace the first entry with more than one thread and no successful installation or previous recorded layer.",
@@ -93439,7 +93439,7 @@
           "kind": "finding",
           "title": "The usage tolerance can admit a value larger than the applied data limit",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/secret_memory.rs:1474–1505,1521–1551",
           "reproduction": "Run compare.py with 128 MiB requested, 64 MiB effective, 256 KiB in use and an answer of 64.5 MiB.",
@@ -93458,7 +93458,7 @@
           "kind": "finding",
           "title": "The cgroup test cannot explain zero from a spent process limit",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/secret_memory.rs:1450–1456,1543–1551,1667–1701 and src/memory.rs:95–113,191–194",
           "reproduction": "Run compare.py. Keep 512 MiB available and 128 MiB of group room. Set data or address usage equal to a 64 MiB process limit in the input to linux_figures.",
@@ -93477,7 +93477,7 @@
           "kind": "finding",
           "title": "The configured page-file comparison disagrees with the parser on prefixes and sizes",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/swap.rs:169–203,1626–1647,1870–1886",
           "reproduction": "Run compare.py with a configured path carrying the object prefix from the existing parser test, then a plain path followed by two zero sizes.",
@@ -93496,7 +93496,7 @@
           "kind": "finding",
           "title": "The network folder test treats different unsupported operations as one",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/network_folder.rs:68–86,103–105,243–246 and src/os/files/place.rs:318–328,593–600",
           "reproduction": "Compare the folder test branch on Unsupported with the conversion of a failed move between folders.",
@@ -93515,7 +93515,7 @@
           "kind": "finding",
           "title": "Several rollback tests can succeed before their writer runs",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/open_volume.rs:152–156,311–317, tests/isolation/folders.rs:131–137,161–167 and tests/isolation/windows/folders.rs:97–103",
           "reproduction": "Read each failing write closure and follow an I/O failure during preparation or the first write, before the deliberate error.",
@@ -93531,7 +93531,7 @@
           "kind": "finding",
           "title": "The Linux namespace test can label a failed child launch as missing platform support",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/isolation/linux.rs:798–820",
           "reproduction": "Compare a failed pre-exec namespace request with a failure to prepare the child streams or start the program.",
@@ -93550,7 +93550,7 @@
           "kind": "finding",
           "title": "The Windows watchdog tests use sleep as evidence that work has started",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "src/os/windows/worker.rs:277–312,1989–2012,2025–2046",
           "reproduction": "Trace a flag already set before within starts its work and compare the observed child exit with the watchdog path.",
@@ -93570,7 +93570,7 @@
           "kind": "finding",
           "title": "The pre-cancelled worker check does not establish that no request went out",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/worker/cancel.rs:153–168 and src/worker.rs:476–482",
           "reproduction": "Compare the requests immediately before, during and after a pre-set cancellation.",
@@ -93586,7 +93586,7 @@
           "kind": "finding",
           "title": "The repeated-entry test assumes the administrator reading cannot become unknown",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "tests/isolation/main.rs:915–938, tests/isolation/linux/threads.rs:184–197, src/os/unix.rs:678–699 and src/os/linux.rs:400–413",
           "reproduction": "Compare the two calls when a process starts with mapped IDs outside the initial user namespace and the first call enters its own namespace with no ID map.",
@@ -93602,7 +93602,7 @@
           "kind": "finding",
           "title": "An empty final object is not enough to identify an unused reservation",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "docs/API.md:1190, src/os/files/place.rs:618–646 and src/files/options.rs:466–511",
           "reproduction": "Read the LeftReservation instruction after a lost reply. Compare the two successful empty outputs made by clients.rs with the two possible states of the final path.",
@@ -93621,7 +93621,7 @@
           "kind": "finding",
           "title": "A DEL key after an ambiguous legacy mouse report can be consumed",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "docs/API.md:914,921 and src/input.rs:447–458,515–516",
           "reproduction": "Use clients.rs to compare Backspace as BS and DEL, first alone and then after legacy mouse coordinates that decode into one UTF-8 character.",
@@ -93637,7 +93637,7 @@
           "kind": "finding",
           "title": "The technical guide rules out the Linux main-thread stack fallback",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "docs/TECHNICAL.md:227, docs/API.md:829 and src/os/linux/stack.rs:227–257",
           "reproduction": "Compare the broad statement excluding the C library answer with the Linux branch after first fails.",
@@ -93656,7 +93656,7 @@
           "kind": "finding",
           "title": "The shared swap error paragraph omits Android hibernation",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "docs/API.md:583,609 and src/swap.rs:82–122",
           "reproduction": "Read the general Unsupported statement alongside the Android branches of swap_state and hibernation_possible.",
@@ -93672,7 +93672,7 @@
           "kind": "finding",
           "title": "The recorded timer description attributes every excluded interval to a whole-test pause",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "docs/audits/0.5.0.md:474 and tests/support/run.rs:385–415",
           "reproduction": "Compare the AUD-090-BLD005 verification wording to the sampling thread that measures elapsed intervals.",
@@ -93691,7 +93691,7 @@
           "kind": "finding",
           "title": "The conditional reader table omits the platform restriction on DROPPED_BYTES",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "evidence": "docs/API.md:1283–1298 and src/fuzzing.rs:129–132",
           "reproduction": "Compare the constant in the reader table with its compilation condition and the platform column for the adjacent line reader.",
@@ -93817,121 +93817,121 @@
         },
         {
           "id": "AUD-091-API001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "bd1f20d5b29fcbf73c6bb33a8e2e1d7859e95da2",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "When the time is up, the wait looks at the input once more without waiting. A key that came while the thread was held up is found by the same call. The guide and the comment say so. `a_key_that_came_while_the_thread_was_held_up_is_found` failed with the old order. `wait.sh` of this audit, which failed, now passes."
         },
         {
           "id": "AUD-091-API002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "eeac7d6a27efbf80ed7fb6bc0d38d4eead199fc0",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "Where the whole process is not covered, the line says that not every thread was shown to be isolated and that each measure says how far it goes. It claims nothing for the calling thread. The changelog has the change. The new role `nothing-applied`, in which the system takes neither the filter nor the layer, and the check of one isolated thread beside others. Both failed with the old words."
         },
         {
           "id": "AUD-091-BLD001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "6e886fd71e6c76c0edf37402440f29b765b6e93d",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The figure must not exceed the whole of the limit in force. The 1 MiB for what may be taken between the two looks does not raise that bound. `a_failed_measure_is_not_taken_for_a_missing_scope` refuses a figure one byte above the limit. With the bound taken out it fails."
         },
         {
           "id": "AUD-091-BLD002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "6e886fd71e6c76c0edf37402440f29b765b6e93d",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "Each role tells the least that the test itself finds left of everything else that bounds the figure: free memory, the process's limits of data and of addresses, and in the role with a data limit the group. Where cgroup v1 has a part in the groups, the library's own figure without that limit stands for them. A zero is accepted where that is zero too, and an unexplained one still fails. `a_spent_limit_of_the_process_leaves_nothing` tries spent, partly used, unread and absent limits. The roles were also run under real limits, where their reading and the library's agreed to the byte. `compare.py` of this audit still counts two differences here: it puts the free memory alone in the first figure, which now stands for all the other limits."
         },
         {
           "id": "AUD-091-BLD003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "fa73e038d0810ef51d9dd4d90d16f06ff3fec00d",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The check takes the prefix of object names off in both lists and at most two sizes off a configured entry, and then compares the whole name. A size is no longer taken for a part of it. `the_check_of_page_file_names_agrees_with_the_reader` puts nine entries through the check and through the reader of the list. The registry comparisons of `compare.py` now agree."
         },
         {
           "id": "AUD-091-BLD004",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "3df0d1f43e152297f9a6dd069439541741b37435",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "Only the bare `Unsupported`, which the library gives where a folder cannot refuse a taken name, counts as a need for `reserve_name`. The refusal to move a name between folders and an error of the system fail the check. Where one way to save was refused so, the other without a reservation must be too. `a_refused_move_is_not_taken_for_a_folder_that_refuses_no_name` and two more errors in the check of the first try. The tests on open volumes use the same helper."
         },
         {
           "id": "AUD-091-BLD005",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "3df0d1f43e152297f9a6dd069439541741b37435",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "A writer that fails on purpose gives an error of a type of its own, and the tests accept no other. This holds for the five places of the finding, for the unit tests of saves, reserved files and granted folders and for the test whose drive is taken out. `a_failure_before_the_writers_own_is_not_taken_for_it`. In two tests of reserved files a refused emptying had come before the writer. They now say so and check it."
         },
         {
           "id": "AUD-091-BLD006",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "eeac7d6a27efbf80ed7fb6bc0d38d4eead199fc0",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The role itself enters the namespace and then starts the program anew. Only a refusal of the namespace leaves the check out, with the system's own error. A program that does not start or a role that fails fails the check. Tried on a system service without namespaces, where the check is named as left out, and with the program removed before its start, where the role fails."
         },
         {
           "id": "AUD-091-BLD007",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "fa73e038d0810ef51d9dd4d90d16f06ff3fec00d",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The flag turns true only once the work has said that it runs, with a deadline far off or none. The deadline that comes first is shown by the work itself, which sets the flag after the deadline has ended the worker. A flag or a deadline that is there already has a check of its own, in which the work must not run. The check that a deadline goes by the clock also requires that its work ran, and tries a longer deadline where a machine under load was past the short one before that. `a_cancel_ends_the_worker_and_its_work`, `a_deadline_before_a_cancel_decides`, `a_call_that_is_over_as_it_starts_does_no_work` and `a_deadline_goes_by_the_clock`, three times under Wine."
         },
         {
           "id": "AUD-091-BLD008",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "fa73e038d0810ef51d9dd4d90d16f06ff3fec00d",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The worker counts its requests and tells the count when asked. After a call that was cancelled before it began, the count shows that the worker was sent nothing. The call that only a repeated Ctrl+C ends is checked in the same way. With a library that sends the cancelled request all the same, both checks fail."
         },
         {
           "id": "AUD-091-BLD009",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "eeac7d6a27efbf80ed7fb6bc0d38d4eead199fc0",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "Two reports are compared by one function. The user IDs alone may turn unknown, and must, where the program started in a user namespace that is not the first and is now in one without a map. The new role `in-mapped-namespace` and the one with threads, each started in a namespace that maps the user and its group. The whole test program also passes when it is started in one, where it failed before."
         },
         {
           "id": "AUD-091-DOC001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "3df0d1f43e152297f9a6dd069439541741b37435",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The guide asks to compare what lies at the name with what was to be saved before anything is removed, and says that an empty result looks like the empty file or folder that held the name. The comment says the same. `a_name_that_no_look_can_tell_may_hold_what_was_saved` also saves an empty file and an empty folder, with the name given and not, and finds the same at the name."
         },
         {
           "id": "AUD-091-DOC002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "f4ca650b6d7fe9318e0d7e114273afae5bb6bf7d",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The guide says that a Backspace sent as DEL is lost after such a click too, and that Enter, a Backspace sent as Ctrl+H and the other control keys below the space count as ever. `keys_edit_a_line_until_enter` types a letter, DEL, Ctrl+H and Enter after such a click, and both forms of Backspace without one."
         },
         {
           "id": "AUD-091-DOC003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "f4ca650b6d7fe9318e0d7e114273afae5bb6bf7d",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The technical guide says that the C library's answer is no first choice for the main thread, and when Linux asks for it. Read against `lookup` in src/os/linux/stack.rs and the passage in docs/API.md."
         },
         {
           "id": "AUD-091-DOC004",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "f4ca650b6d7fe9318e0d7e114273afae5bb6bf7d",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The paragraph names Android for `hibernation_possible`. Read against src/swap.rs, whose comments said it already."
         },
         {
           "id": "AUD-091-DOC005",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": null,
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The entry of AUD-090-BLD005 says what the clock adds up and what it leaves out. Read against `unpaused` in tests/support/run.rs."
         },
         {
           "id": "AUD-091-DOC006",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "f4ca650b6d7fe9318e0d7e114273afae5bb6bf7d",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "`DROPPED_BYTES` is marked for Unix and Windows, and so are the two rows beside it that lacked it, the editor's functions and `secret_lines`. Every row of the table was read against the conditions in src/fuzzing.rs."
         }
       ],
@@ -96869,7 +96869,7 @@
           "title": "A closed Unix terminal can look like a pending key",
           "category": "API",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/os/unix/terminal.rs:397–416,709–726, src/input/hidden.rs:90–102 and docs/API.md:958–959",
@@ -96885,7 +96885,7 @@
           "title": "The Windows console cleanup loop can request sleep past its deadline",
           "category": "API",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/os/windows/signals.rs:23–28,45–63,110–120, src/signals.rs:139–145 and docs/API.md:1107",
@@ -96901,7 +96901,7 @@
           "title": "A cgroup test assumes PID 1 is a different process",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/swap.rs:586–595,1167,1204–1205",
@@ -96917,7 +96917,7 @@
           "title": "The nested strict test derives its expected refusal from the selector it checks",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/protect/strict.rs:141–144,244–248,483–498,538–550",
@@ -96933,7 +96933,7 @@
           "title": "Six documented device types have no independent positive example",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/swap.rs:1366–1374,1508–1529 and docs/TECHNICAL.md:177",
@@ -96949,7 +96949,7 @@
           "title": "A failed retry can be attributed to emptying even when the name check failed",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/files/reserved.rs:98–100,119–126,158–165,258–264,458–479,568–585,665–672",
@@ -96965,7 +96965,7 @@
           "title": "A Windows test can pass before it opens the file it should keep open",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/files.rs:477–494,1340–1350",
@@ -96981,7 +96981,7 @@
           "title": "The staging directory check drops individual directory read errors",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "tests/isolation/folders.rs:341–347",
@@ -96997,7 +96997,7 @@
           "title": "A failed test directory creation is reported as an absent second volume",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/os/unix/test_support.rs:204–218, src/files/reserved.rs:597–600 and src/files/filling.rs:358–362",
@@ -97013,7 +97013,7 @@
           "title": "Input cancellation tests do not establish when the read started",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "tests/isolation/whole_input.rs:73–85,108–130,171–178, tests/isolation/console.rs:514–548 and tests/isolation/main.rs:477,492",
@@ -97029,7 +97029,7 @@
           "title": "The new Unix wait regression assumes the first look precedes the deadline",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/os/unix/terminal.rs:667–680,2146–2157",
@@ -97045,7 +97045,7 @@
           "title": "The cleanup guide says nothing was removed when deletion could already have succeeded",
           "category": "DOC",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "docs/API.md:1146,1190, src/files.rs:48–59, src/os/files/place.rs:648–651,956–969 and src/files/options.rs:608–635",
@@ -97061,7 +97061,7 @@
           "title": "The lock-limit description promises an attempt before every first estimate",
           "category": "DOC",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "docs/TECHNICAL.md:31, docs/API.md:655, src/memory.rs:125–134 and src/os/unix.rs:311–346",
@@ -97077,7 +97077,7 @@
           "title": "The README omits the deadline exception to keeping a cancelled worker",
           "category": "DOC",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "README.md:46, docs/API.md:713–715, src/worker.rs:464–486 and tests/worker/cancel.rs:228–237",
@@ -97093,7 +97093,7 @@
           "title": "A historical registry example contains a NUL byte in place of two printable characters",
           "category": "DOC",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "docs/audits/0.5.0.md:15047, docs/audits/json/0.5.0.json:85164 and 21d69a0:src/swap.rs:1622",
@@ -97109,7 +97109,7 @@
           "title": "The prior audit matrix omits the Clippy result on some built rows",
           "category": "DOC",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "docs/audits/json/0.5.0.json, AUD-091 targetMatrix, and FULL_AUDIT_GUIDE_V2.md section 17.5",
@@ -97260,114 +97260,114 @@
         },
         {
           "id": "AUD-092-API001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "52d764c0ffc888564c0634d5fb70c4febfc9cf94",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The answer stays `true`: a caller that asks until a key comes would never end on `false`. The guide and the comments now say that on Unix the end of the input counts as a key that waits, and that the next read then gives `None`. `a_closed_terminal_waits_as_a_key_and_reads_as_the_end` closes a pseudoterminal and asks with no time and with five seconds. With an answer that counts waiting bytes alone it fails."
         },
         {
           "id": "AUD-092-API002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "6d99472c1b2499598851cbe2b6c4eaabd8c8a3e1",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "Each sleep is as long as the time left, 50 ms at most, in whole milliseconds rounded down. None is asked for once the time is over. The guide says that a sleep can still last a tick of the system's timer longer. The changelog has the change. `no_sleep_is_asked_to_go_past_the_end` hands the loop a clock and a sleep of its own, from 0 to 4,501 ms after the signal. It passed under Wine. The model of `clock.py`, given the loop with its clock handed in, ends at 4,500 ms in every case where it went up to 4,549."
         },
         {
           "id": "AUD-092-BLD001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "406c166e7f3ff17a5e265bb11e633541b4f27b10",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The number of another process is 1, or 2 where the test itself is process 1. A look for the same fault found `who_leads_the_session_is_told_where_there_is_one`: in a process namespace without a session of its own the system names no leader, and the test asked for one. It now goes by what the system says, and the comment and the guide name the case. The whole unit test program run as process 1: two tests failed before, none after."
         },
         {
           "id": "AUD-092-BLD002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "406c166e7f3ff17a5e265bb11e633541b4f27b10",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The probe of a stack names the first missing guarantee by itself. A table gives the answer for each of the 64 combinations of what is required and what is there, and a second test has two guarantees missing in strict work inside strict work. With the first two guarantees swapped in the library, both new tests fail."
         },
         {
           "id": "AUD-092-BLD003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "406c166e7f3ff17a5e265bb11e633541b4f27b10",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The seven names are written out in the test. With one name misspelt in the library's list the test fails."
         },
         {
           "id": "AUD-092-BLD004",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "951860df6e6d2e01ae53ffe90b42e612101518d5",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The checks tell three failures apart: the writer's own, the writer's own with a copy that stays, and a refused emptying before the writer ran, by the system's error. They also look at the path and at whether the writer ran. Any other failure ends the test. A failure of the name put before the emptying, and the emptying before the writer left out, each fail these tests."
         },
         {
           "id": "AUD-092-BLD005",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "951860df6e6d2e01ae53ffe90b42e612101518d5",
-          "verificationCommit": null,
-          "evidence": "The test notes that the file was made, wants an error of the system from the naming, and publishes the same folder with the file closed. Under Wine, which keeps no access lists, the file cannot be made. The old test passed there and the new one says so. On Windows itself the native run has to show it."
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
+          "evidence": "The test notes that the file was made, wants an error of the system from the naming, and publishes the same folder with the file closed. Under Wine, which keeps no access lists, the file cannot be made. The old test passed there and the new one says so. On Windows itself it is made, and the test passed on the three builds of the native runs."
         },
         {
           "id": "AUD-092-BLD006",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "406c166e7f3ff17a5e265bb11e633541b4f27b10",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "An entry that cannot be read ends the check with the folder and the error. By reading. No folder with an unreadable entry was made."
         },
         {
           "id": "AUD-092-BLD007",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "951860df6e6d2e01ae53ffe90b42e612101518d5",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "Only a missing `/dev/shm`, or one on the test's own volume, counts as no second volume. One that takes no folder of this user's is named as that, with the error. Any other failure ends the test. Where the folder's name is taken, the next one is tried, and what lay there stays. `only_a_system_without_a_second_volume_has_none` goes through nine cases. It fails where every failure counts as none. The tests also ran in namespaces of their own without `/dev/shm`, with one mounted read-only, and with folders of the same names left in it."
         },
         {
           "id": "AUD-092-BLD008",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "406c166e7f3ff17a5e265bb11e633541b4f27b10",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The three integration checks are named after what they show, the order of a stop and the input after it. That a stop during a wait ends the reading, and leaves what came, is shown in the library's own tests: the reading asks for a stop before each wait and after it, and the test gives its input at the second question. For a Windows console the test hands in its own read of a unit. `a_stop_during_a_wait_leaves_what_ended_it` on Unix fails without the question after the wait, and does not come back without the one before it. The two Windows tests passed under Wine."
         },
         {
           "id": "AUD-092-BLD009",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "52d764c0ffc888564c0634d5fb70c4febfc9cf94",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The wait takes its clock from the caller, and the test gives the times: no delay, a delay before the first look, between two looks, and past the end. The test fails without the last look, and where the first look is told more time than is left. `clock.py`, adapted to the clock handed in, passes."
         },
         {
           "id": "AUD-092-DOC001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "951860df6e6d2e01ae53ffe90b42e612101518d5",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The guide and the comments say that a leftover or the empty file may be gone already, where the system removed it and the drive did not confirm that. The advice to compare before removing anything stays. The messages for a file that was saved with a leftover, and for a step that left one, claimed the same and now say that it may stay. `remove_left` is described as also giving the paths whose removal was not confirmed. The changelog has the change. By reading against the save's removal and its flush."
         },
         {
           "id": "AUD-092-DOC002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "ab7e8ed3a8d94c63be749276ecf543afbbcea884",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The guide, the technical description and the comment say that on Linux a thread free of the limit gets its answer without an attempt to raise it. By reading against `lockable_bytes`."
         },
         {
           "id": "AUD-092-DOC003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "ab7e8ed3a8d94c63be749276ecf543afbbcea884",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The README says that a deadline that has passed when the call starts comes first and gives the worker up. `tests/worker/cancel.rs` checks that case already."
         },
         {
           "id": "AUD-092-DOC004",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": null,
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The byte zero in the notes of AUD-087 is written as the two characters `\\0` that were meant, in both forms of this report. No byte zero is left in either form."
         },
         {
           "id": "AUD-092-DOC005",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": null,
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "AUD-091 has a list of the 23 rows with the Clippy run that belongs to each, from its own evidence. Its table stays as it was. For ten rows whose own callers were built apart, the list says that no Clippy run of the caller was kept. The list names every required row without a Clippy result, once each."
         }
       ],
@@ -100411,7 +100411,7 @@
           "title": "A failed creation check can turn into a successful folder list",
           "category": "API",
           "severity": "medium",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": true,
           "kind": "finding",
           "evidence": "src/files/options.rs:118–149, src/os/files/place.rs:158–166,248–270, src/os/windows/place.rs:102–119, docs/API.md:1167",
@@ -100427,7 +100427,7 @@
           "title": "A stop event can be forwarded twice as a command starts",
           "category": "API",
           "severity": "medium",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": true,
           "kind": "finding",
           "evidence": "src/command.rs:113–133, src/os/unix/signals.rs:218–221,657–688, src/os/unix/relay.rs:125–153,305–320,329–349, src/signals.rs:226–229,263–265",
@@ -100443,7 +100443,7 @@
           "title": "Character set selection leaves its last letter on screen",
           "category": "API",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/terminal_filter.rs:37–47,267–271,319–324, docs/API.md:774",
@@ -100459,7 +100459,7 @@
           "title": "The Windows key wait requests a full millisecond for a shorter remainder",
           "category": "API",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/input/hidden.rs:90–103, src/os/windows/console.rs:412–415,701–707,738–748, docs/API.md:959",
@@ -100475,7 +100475,7 @@
           "title": "Save refusals claim a cause that the mode check does not establish",
           "category": "API",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/os/files.rs:221–237,254–260,274–280, src/os/files/place.rs:351–358, docs/API.md:1144,1160",
@@ -100491,7 +100491,7 @@
           "title": "A second fill reports an existing name even after a rename",
           "category": "API",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/files.rs:38–39,112–114, src/files/reserved.rs:95–100, src/protect/folder.rs:176–181, docs/API.md:390,1180",
@@ -100507,7 +100507,7 @@
           "title": "The memory reference reader changes the name of a control group",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "tests/secret_memory.rs:1372–1384,1434–1449,1525–1533,1584–1594, src/swap.rs:779–786,940–945",
@@ -100523,7 +100523,7 @@
           "title": "Assertions inside a refused strict scope can fail without failing the test",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/protect/strict.rs:199–212,395–406,482–505,573–584",
@@ -100539,7 +100539,7 @@
           "title": "The 600-buffer test accepts an incomplete second census",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "tests/secret_memory.rs:962–978, src/os/linux/mappings.rs:66–89, src/os/unix.rs:560–568, src/channels.rs:101–104",
@@ -100555,7 +100555,7 @@
           "title": "Two thread checks can wait forever while reporting an assertion failure",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/stack.rs:1496–1511, src/os/word.rs:210–223, src/os/unix/stack.rs:237–254, src/os/windows.rs:1775–1788",
@@ -100571,7 +100571,7 @@
           "title": "A readable mode-zero file silently omits the zram error case",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/swap.rs:1460–1475, docs/audits/TARGETS.md:43",
@@ -100587,7 +100587,7 @@
           "title": "A directory iteration error counts as a saved entry",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/files.rs:832,863,964,1232,1253,1288, src/files/options.rs:235–236,258, tests/isolation/folders.rs:50, tests/isolation/streams.rs:99–106",
@@ -100603,7 +100603,7 @@
           "title": "The Windows handle census can skip a successful reservation",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "tests/isolation/windows/census.rs:104–111,119–127",
@@ -100619,7 +100619,7 @@
           "title": "The rollback test fails before acquiring the terminal claim",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/os/unix/terminal.rs:204–225,2943–2961, src/os/unix/screen.rs:1081–1085",
@@ -100635,7 +100635,7 @@
           "title": "The exit check can finish without a hidden reading in progress",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "tests/isolation/aborting.rs:87–98,162–178",
@@ -100651,7 +100651,7 @@
           "title": "Screen checks use elapsed sleeps as evidence of a queued write",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/screen.rs:838–860, src/os/unix/screen.rs:423–446,750–753,930–963, tests/isolation/screen.rs:254–259,702–710,802–808, tests/isolation/terminal.rs:356–384,397–400",
@@ -100667,7 +100667,7 @@
           "title": "A failed descriptor query can satisfy the nonblocking assertion",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "tests/isolation/screen.rs:350–352,370–374",
@@ -100683,7 +100683,7 @@
           "title": "The oversized request checks can fail on the reply instead",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "tests/worker.rs:35,223,1064–1080, tests/worker/linux.rs:208–216, tests/worker/unix.rs:126–136, src/worker.rs:549–555,773–776",
@@ -100699,7 +100699,7 @@
           "title": "The no-null worker role can wait out the whole linger period",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "tests/worker/linux.rs:69–74,206–217, tests/worker.rs:48–50,329–345,751–754,1069–1080",
@@ -100715,7 +100715,7 @@
           "title": "The read-only inheritance check accepts a listed but closed descriptor",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "tests/isolation/inherited.rs:80–91, src/os/unix/inherited.rs:39–49",
@@ -100731,7 +100731,7 @@
           "title": "The example checker omits the body of the test example",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "docs/audits/harnesses/0.5.0/AUD-090/examples.py:37–44, docs/API.md:1269, docs/audits/0.5.0.md:16483",
@@ -100747,7 +100747,7 @@
           "title": "A pattern binding can count as an enum field in the guide checker",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "tests/api_description.rs:299–315,780–784,814–820",
@@ -100763,7 +100763,7 @@
           "title": "The flush failure test retains staging records until the runner exits",
           "category": "BLD",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/files/options.rs:959–1005,1068–1088, src/files.rs:176–197,662–676, src/os/files/place.rs:819–830,956–969, src/os/files/removal.rs:420–470",
@@ -100779,7 +100779,7 @@
           "title": "A reservation that could not be removed need not be empty",
           "category": "DOC",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/files/reserved.rs:17–19,110–113,146–156,175–179,592–610, src/os/files/removal.rs:487–491, docs/API.md:1184–1188",
@@ -100795,7 +100795,7 @@
           "title": "The fork description skips the inherited stack cache",
           "category": "DOC",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "docs/API.md:829, docs/TECHNICAL.md:227, src/os/linux/stack.rs:110–121,165–205,227–245, tests/isolation/leaving.rs:502–514",
@@ -100811,7 +100811,7 @@
           "title": "A detached session leader can already have no terminal",
           "category": "DOC",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/session.rs:36–40, src/os/unix.rs:901–909,924–949, docs/API.md:444",
@@ -100827,7 +100827,7 @@
           "title": "Two isolation explanations omit an inconclusive preparation step",
           "category": "DOC",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "src/os/linux.rs:493–500,546–554,628–635,1360–1362, src/os/apple.rs:602–641,977–980",
@@ -100843,7 +100843,7 @@
           "title": "The AUD-092 link lands on the AUD-091 supplement",
           "category": "DOC",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "docs/audits/README.md:100, docs/audits/0.5.0.md:16402–16436, docs/audits/json/0.5.0.json:93400",
@@ -100859,7 +100859,7 @@
           "title": "Earlier required build rows lack explicit source lint attribution",
           "category": "DOC",
           "severity": "low",
-          "status": "fixed",
+          "status": "verified",
           "releaseBlocking": false,
           "kind": "finding",
           "evidence": "docs/audits/json/0.4.1.json:168–169, docs/audits/json/0.5.0.json:90118–90145, FULL_AUDIT_GUIDE_V2.md:642",
@@ -101138,205 +101138,205 @@
         },
         {
           "id": "AUD-093-API001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "46dcc947737cc4dc2b1309e5ee15ade7c0848639",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "Only two things count as a folder made meanwhile by another program: the system's answer that the name is taken, and a look at the place that failed before anything was made. Any other error of the making is the call's error, whatever lies at the name. `a_new_folder_refused_is_an_error_where_one_stays_at_its_name` failed before. `a_folder_made_meanwhile_by_another_is_taken` makes the folder at both moments, with the folder above closed and not. `directory.rs` of this audit has the error now."
         },
         {
           "id": "AUD-093-API002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "6641899b791d3ecda58b0520078925353b6fb228",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The record of a stop signal has a mark that its handler sends it on to the command of now. The start of a command sends only a signal without that mark, and takes the marks off first. `a_stop_signal_goes_once_to_a_command_that_starts` sends the signal at the moment in question and counts one, where it counted two. It also holds what the guide now says of two signals that both come before the command takes them: only the first is sent. It ran 200 times. `a_signal_sent_on_is_told_apart_until_the_next_command` tries all four combinations."
         },
         {
           "id": "AUD-093-API003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "721a6d53500c37ea425fbfa8d8b8665140479a9a",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The filter has a state for the bytes between ESC and the last one, and drops them with it. An ESC inside begins a new sequence. `an_escape_sequence_goes_with_every_byte_of_it`, with the writes parted at every byte. It failed before."
         },
         {
           "id": "AUD-093-API004",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "6641899b791d3ecda58b0520078925353b6fb228",
-          "verificationCommit": null,
-          "evidence": "The time left is rounded down to whole milliseconds. A wait with less than one left asks without waiting. `no_wait_for_a_key_asks_for_more_than_is_left`, under Wine."
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
+          "evidence": "The time left is rounded down to whole milliseconds. A wait with less than one left asks without waiting. `no_wait_for_a_key_asks_for_more_than_is_left`, under Wine and on the three Windows builds of the native runs."
         },
         {
           "id": "AUD-093-API005",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "46dcc947737cc4dc2b1309e5ee15ade7c0848639",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The refusal says that what was made was not found to be this user's alone, and names the volume and the umask as what may be the reason. The one of `stage_beside` says that the folder was not found to be this user's alone. `a_umask_that_takes_the_users_own_rights_is_told_as_it_is`, in a process of its own, and the message for a folder with mode 0755. Both failed with the old words."
         },
         {
           "id": "AUD-093-API006",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "46dcc947737cc4dc2b1309e5ee15ade7c0848639",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The message says that the name is taken or that the reservation was filled already. The comment names both calls that answer so. The check of a second `fill` after the file was moved away."
         },
         {
           "id": "AUD-093-BLD001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "12f4040206c82c8f358afc69b6b99ae3e4342231",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The membership is read as bytes, one line end is taken off and nothing else. `a_group_with_another_name_has_its_own_limit` has six groups whose names differ in a space, a tab, a return or a byte that is no UTF-8, each with a limit of its own."
         },
         {
           "id": "AUD-093-BLD002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "12f4040206c82c8f358afc69b6b99ae3e4342231",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "What the strict work saw is brought out of it and asserted there. A constructor that must end the process is asked for by a helper that fails where it comes back. Read, and tried with the first refusal and the nested one turned round."
         },
         {
           "id": "AUD-093-BLD003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "12f4040206c82c8f358afc69b6b99ae3e4342231",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The channel check must be complete before its count is used. `many_secrets_stay_out_of_the_channel_check`."
         },
         {
           "id": "AUD-093-BLD004",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "12f4040206c82c8f358afc69b6b99ae3e4342231",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "Threads that meet at a barrier return what they saw, and it is asserted after all have ended. The second test with that form has the same repair. With the assertion turned round both end at once with a failure."
         },
         {
           "id": "AUD-093-BLD005",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "12f4040206c82c8f358afc69b6b99ae3e4342231",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "A folder stands at the attribute's name, whose reading fails for root as well. `zram_is_safe_only_without_a_backing_device`."
         },
         {
           "id": "AUD-093-BLD006",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "46dcc947737cc4dc2b1309e5ee15ade7c0848639",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "One helper lists a folder for the tests and fails where the listing breaks off. The tests that counted a folder's entries compare names now. The list of a process's descriptors in a worker's test has the same repair. `a_listing_that_breaks_off_is_no_list_of_names`."
         },
         {
           "id": "AUD-093-BLD007",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "12f4040206c82c8f358afc69b6b99ae3e4342231",
-          "verificationCommit": null,
-          "evidence": "The three steps of the Windows census that dropped a result require success first. Compiled for Windows. To be run on native Windows."
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
+          "evidence": "The three steps of the Windows census that dropped a result require success first. The census tests passed on the three Windows builds of the native runs."
         },
         {
           "id": "AUD-093-BLD008",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "5cda583fe735dbde780e474c942a620d89427b86",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The descriptor that is no terminal has a check of its own, which requires `NotFound` and no claim. For the claim a real pseudoterminal is claimed and the reading of its settings then fails once, for a hidden reading and for a hidden echo. After each the other two open and put the settings back. `a_failed_read_of_the_settings_gives_the_claim_back`. With either release taken out it fails."
         },
         {
           "id": "AUD-093-BLD009",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "5cda583fe735dbde780e474c942a620d89427b86",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The role ends only once the terminal has the hidden settings. The role that opens again and again must open once before. `screen_exit_role`, cases reading and opening."
         },
         {
           "id": "AUD-093-BLD010",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "5cda583fe735dbde780e474c942a620d89427b86",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The unit tests hold the write at the terminal by the hook they already had, and the end of the process must have begun before it is let go. The roles look where in the kernel the screen's thread waits, and go on only once that is another place than at rest. Where the kernel does not tell, the check is left out by name, and fails in CI. Five unit tests and five roles. Where no write waits, each fails within its time and says so."
         },
         {
           "id": "AUD-093-BLD011",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "5cda583fe735dbde780e474c942a620d89427b86",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "Two helpers read and set the flags of a descriptor and fail where the call does. They stand in all five places of the tests. Read against every `F_GETFL` in tests."
         },
         {
           "id": "AUD-093-BLD012",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "12f4040206c82c8f358afc69b6b99ae3e4342231",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The worker answers a request of its limit or more with a short word, so that the answer cannot be what fails. A request of exactly the limit must be answered. With a limit one lower and one higher in the library the check fails."
         },
         {
           "id": "AUD-093-BLD013",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "12f4040206c82c8f358afc69b6b99ae3e4342231",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The worker's end is held by a gate. The refused call must come back after its grace, which a worker that had ended would not get, and well before the worker's own end. The role `without-null`. With the gate opened first it fails."
         },
         {
           "id": "AUD-093-BLD014",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "12f4040206c82c8f358afc69b6b99ae3e4342231",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "Each descriptor told must be open and only read before the second call. The role `inherited`. With the descriptors told and closed it fails."
         },
         {
           "id": "AUD-093-BLD015",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": null,
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "A new check in `harnesses/0.5.0/AUD-093-fixes` compiles a block with a test in test mode. It then puts a type mismatch into each function and requires the compiler to refuse it. The old script and its hash stay. 31 blocks and 32 function bodies, all checked. Built the old way, the same check names the one body that was left out. The SHA-256 of `examples.py` is `77c40cc23dfeff9da3ebf6ed80712c019fe6bccc002418ddcae8ef65e6cff3ce`."
         },
         {
           "id": "AUD-093-BLD016",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "12f4040206c82c8f358afc69b6b99ae3e4342231",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "Of what stands between the braces only a word in the place of a field counts: the one before a colon, or alone between commas. A type, a pattern and a new name are none. Eight more examples in `a_field_is_looked_for_beside_its_own_variant`, both of this audit among them."
         },
         {
           "id": "AUD-093-BLD017",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "46dcc947737cc4dc2b1309e5ee15ade7c0848639",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The test takes out the records of what it staged before it removes the folder, and then requires that no descriptor of the folder is open. `a_volume_without_a_full_flush_is_saved_on`. With the records left it fails, and with the folder alone left open too. No other test of saves leaves one."
         },
         {
           "id": "AUD-093-DOC001",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "46dcc947737cc4dc2b1309e5ee15ade7c0848639",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The comments and the guide say that a file which cannot be removed is empty where nothing was written or the failed `fill` emptied it, and may hold what was written after `LeftCopy` or a panic. `a_file_that_cannot_go_stays_with_what_could_not_be_emptied`: three cases, each by `remove` and by a drop."
         },
         {
           "id": "AUD-093-DOC002",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "2de33b74632879e20109a466ba796887857dce4c",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The guide and the technical guide begin with the stack that a thread found at its first clearing and a child of `fork` keeps. What is read without such a record comes after. The role `thread-fork-clearing` makes one child before the thread's first clearing and one after. `the_bound_comes_from_the_known_stack_first` allows no look where the stack is known."
         },
         {
           "id": "AUD-093-DOC003",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "2de33b74632879e20109a466ba796887857dce4c",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The comment and the guide speak of the terminal that a leader has. One without a terminal has none to give up, and the isolation confirms that. The new role `terminal-none`. The roles of a leader with a terminal and of a member check both calls too."
         },
         {
           "id": "AUD-093-DOC004",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": "2de33b74632879e20109a466ba796887857dce4c",
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The lines say what was seen: that no lock on `/dev/null`, or no opening of it for writing, was seen refused. On macOS the reasons for `Unknown` include a missing random name and a failure that is not the sandbox's. `SendmsgRefused` had the same fault. Read against the four checks."
         },
         {
           "id": "AUD-093-DOC005",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": null,
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "The anchor stands at the heading of AUD-092. The supplement to AUD-091 stays where it is. `ledger.py` of this audit: the anchors of AUD-090 to AUD-092 lead to their headings."
         },
         {
           "id": "AUD-093-DOC006",
-          "status": "fixed",
+          "status": "verified",
           "fixCommit": null,
-          "verificationCommit": null,
+          "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
           "evidence": "Each of the 61 rows of the eight earlier audits has a supplement in its own audit, by that audit's own evidence and commit. The tables and verdicts are unchanged. For 10 rows the audit's own caller was compiled apart and no Clippy run of it was kept, which is written there. `ledger.py` finds no row left. Each log and extract was hashed again and compared."
         }
       ],
@@ -110253,7 +110253,7 @@
     {
       "id": "AUD-091-API001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "A Unix key wait can miss a key that arrived within the requested time",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110263,13 +110263,13 @@
       "fixCommits": [
         "bd1f20d5b29fcbf73c6bb33a8e2e1d7859e95da2"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "When the time is up, the wait looks at the input once more without waiting. A key that came while the thread was held up is found by the same call. The guide and the comment say so. `a_key_that_came_while_the_thread_was_held_up_is_found` failed with the old order. `wait.sh` of this audit, which failed, now passes."
     },
     {
       "id": "AUD-091-API002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The Linux whole-process explanation assumes a thread received a restriction",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110279,13 +110279,13 @@
       "fixCommits": [
         "eeac7d6a27efbf80ed7fb6bc0d38d4eead199fc0"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "Where the whole process is not covered, the line says that not every thread was shown to be isolated and that each measure says how far it goes. It claims nothing for the calling thread. The changelog has the change. The new role `nothing-applied`, in which the system takes neither the filter nor the layer, and the check of one isolated thread beside others. Both failed with the old words."
     },
     {
       "id": "AUD-091-BLD001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The usage tolerance can admit a value larger than the applied data limit",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110295,13 +110295,13 @@
       "fixCommits": [
         "6e886fd71e6c76c0edf37402440f29b765b6e93d"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The figure must not exceed the whole of the limit in force. The 1 MiB for what may be taken between the two looks does not raise that bound. `a_failed_measure_is_not_taken_for_a_missing_scope` refuses a figure one byte above the limit. With the bound taken out it fails."
     },
     {
       "id": "AUD-091-BLD002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The cgroup test cannot explain zero from a spent process limit",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110311,13 +110311,13 @@
       "fixCommits": [
         "6e886fd71e6c76c0edf37402440f29b765b6e93d"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "Each role tells the least that the test itself finds left of everything else that bounds the figure: free memory, the process's limits of data and of addresses, and in the role with a data limit the group. Where cgroup v1 has a part in the groups, the library's own figure without that limit stands for them. A zero is accepted where that is zero too, and an unexplained one still fails. `a_spent_limit_of_the_process_leaves_nothing` tries spent, partly used, unread and absent limits. The roles were also run under real limits, where their reading and the library's agreed to the byte. `compare.py` of this audit still counts two differences here: it puts the free memory alone in the first figure, which now stands for all the other limits."
     },
     {
       "id": "AUD-091-BLD003",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The configured page-file comparison disagrees with the parser on prefixes and sizes",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110327,13 +110327,13 @@
       "fixCommits": [
         "fa73e038d0810ef51d9dd4d90d16f06ff3fec00d"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The check takes the prefix of object names off in both lists and at most two sizes off a configured entry, and then compares the whole name. A size is no longer taken for a part of it. `the_check_of_page_file_names_agrees_with_the_reader` puts nine entries through the check and through the reader of the list. The registry comparisons of `compare.py` now agree."
     },
     {
       "id": "AUD-091-BLD004",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The network folder test treats different unsupported operations as one",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110343,13 +110343,13 @@
       "fixCommits": [
         "3df0d1f43e152297f9a6dd069439541741b37435"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "Only the bare `Unsupported`, which the library gives where a folder cannot refuse a taken name, counts as a need for `reserve_name`. The refusal to move a name between folders and an error of the system fail the check. Where one way to save was refused so, the other without a reservation must be too. `a_refused_move_is_not_taken_for_a_folder_that_refuses_no_name` and two more errors in the check of the first try. The tests on open volumes use the same helper."
     },
     {
       "id": "AUD-091-BLD005",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "Several rollback tests can succeed before their writer runs",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110359,13 +110359,13 @@
       "fixCommits": [
         "3df0d1f43e152297f9a6dd069439541741b37435"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "A writer that fails on purpose gives an error of a type of its own, and the tests accept no other. This holds for the five places of the finding, for the unit tests of saves, reserved files and granted folders and for the test whose drive is taken out. `a_failure_before_the_writers_own_is_not_taken_for_it`. In two tests of reserved files a refused emptying had come before the writer. They now say so and check it."
     },
     {
       "id": "AUD-091-BLD006",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The Linux namespace test can label a failed child launch as missing platform support",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110375,13 +110375,13 @@
       "fixCommits": [
         "eeac7d6a27efbf80ed7fb6bc0d38d4eead199fc0"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The role itself enters the namespace and then starts the program anew. Only a refusal of the namespace leaves the check out, with the system's own error. A program that does not start or a role that fails fails the check. Tried on a system service without namespaces, where the check is named as left out, and with the program removed before its start, where the role fails."
     },
     {
       "id": "AUD-091-BLD007",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The Windows watchdog tests use sleep as evidence that work has started",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110391,13 +110391,13 @@
       "fixCommits": [
         "fa73e038d0810ef51d9dd4d90d16f06ff3fec00d"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The flag turns true only once the work has said that it runs, with a deadline far off or none. The deadline that comes first is shown by the work itself, which sets the flag after the deadline has ended the worker. A flag or a deadline that is there already has a check of its own, in which the work must not run. The check that a deadline goes by the clock also requires that its work ran, and tries a longer deadline where a machine under load was past the short one before that. `a_cancel_ends_the_worker_and_its_work`, `a_deadline_before_a_cancel_decides`, `a_call_that_is_over_as_it_starts_does_no_work` and `a_deadline_goes_by_the_clock`, three times under Wine."
     },
     {
       "id": "AUD-091-BLD008",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The pre-cancelled worker check does not establish that no request went out",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110407,13 +110407,13 @@
       "fixCommits": [
         "fa73e038d0810ef51d9dd4d90d16f06ff3fec00d"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The worker counts its requests and tells the count when asked. After a call that was cancelled before it began, the count shows that the worker was sent nothing. The call that only a repeated Ctrl+C ends is checked in the same way. With a library that sends the cancelled request all the same, both checks fail."
     },
     {
       "id": "AUD-091-BLD009",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The repeated-entry test assumes the administrator reading cannot become unknown",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110423,13 +110423,13 @@
       "fixCommits": [
         "eeac7d6a27efbf80ed7fb6bc0d38d4eead199fc0"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "Two reports are compared by one function. The user IDs alone may turn unknown, and must, where the program started in a user namespace that is not the first and is now in one without a map. The new role `in-mapped-namespace` and the one with threads, each started in a namespace that maps the user and its group. The whole test program also passes when it is started in one, where it failed before."
     },
     {
       "id": "AUD-091-DOC001",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "An empty final object is not enough to identify an unused reservation",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110439,13 +110439,13 @@
       "fixCommits": [
         "3df0d1f43e152297f9a6dd069439541741b37435"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The guide asks to compare what lies at the name with what was to be saved before anything is removed, and says that an empty result looks like the empty file or folder that held the name. The comment says the same. `a_name_that_no_look_can_tell_may_hold_what_was_saved` also saves an empty file and an empty folder, with the name given and not, and finds the same at the name."
     },
     {
       "id": "AUD-091-DOC002",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "A DEL key after an ambiguous legacy mouse report can be consumed",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110455,13 +110455,13 @@
       "fixCommits": [
         "f4ca650b6d7fe9318e0d7e114273afae5bb6bf7d"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The guide says that a Backspace sent as DEL is lost after such a click too, and that Enter, a Backspace sent as Ctrl+H and the other control keys below the space count as ever. `keys_edit_a_line_until_enter` types a letter, DEL, Ctrl+H and Enter after such a click, and both forms of Backspace without one."
     },
     {
       "id": "AUD-091-DOC003",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The technical guide rules out the Linux main-thread stack fallback",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110471,13 +110471,13 @@
       "fixCommits": [
         "f4ca650b6d7fe9318e0d7e114273afae5bb6bf7d"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The technical guide says that the C library's answer is no first choice for the main thread, and when Linux asks for it. Read against `lookup` in src/os/linux/stack.rs and the passage in docs/API.md."
     },
     {
       "id": "AUD-091-DOC004",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The shared swap error paragraph omits Android hibernation",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110487,13 +110487,13 @@
       "fixCommits": [
         "f4ca650b6d7fe9318e0d7e114273afae5bb6bf7d"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The paragraph names Android for `hibernation_possible`. Read against src/swap.rs, whose comments said it already."
     },
     {
       "id": "AUD-091-DOC005",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The recorded timer description attributes every excluded interval to a whole-test pause",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110501,13 +110501,13 @@
         "sourceFingerprint": "591299697f712a00753d540a84d88b7db0ac88a1e3687270535658729e8d67cf"
       },
       "fixCommits": [],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The entry of AUD-090-BLD005 says what the clock adds up and what it leaves out. Read against `unpaused` in tests/support/run.rs."
     },
     {
       "id": "AUD-091-DOC006",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "title": "The conditional reader table omits the platform restriction on DROPPED_BYTES",
       "foundIn": {
         "auditId": "AUD-091",
@@ -110517,14 +110517,14 @@
       "fixCommits": [
         "f4ca650b6d7fe9318e0d7e114273afae5bb6bf7d"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "`DROPPED_BYTES` is marked for Unix and Windows, and so are the two rows beside it that lacked it, the editor's functions and `secret_lines`. Every row of the table was read against the conditions in src/fuzzing.rs."
     },
     {
       "id": "AUD-092-API001",
       "title": "A closed Unix terminal can look like a pending key",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110533,14 +110533,14 @@
       "fixCommits": [
         "52d764c0ffc888564c0634d5fb70c4febfc9cf94"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The answer stays `true`: a caller that asks until a key comes would never end on `false`. The guide and the comments now say that on Unix the end of the input counts as a key that waits, and that the next read then gives `None`. `a_closed_terminal_waits_as_a_key_and_reads_as_the_end` closes a pseudoterminal and asks with no time and with five seconds. With an answer that counts waiting bytes alone it fails."
     },
     {
       "id": "AUD-092-API002",
       "title": "The Windows console cleanup loop can request sleep past its deadline",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110549,14 +110549,14 @@
       "fixCommits": [
         "6d99472c1b2499598851cbe2b6c4eaabd8c8a3e1"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "Each sleep is as long as the time left, 50 ms at most, in whole milliseconds rounded down. None is asked for once the time is over. The guide says that a sleep can still last a tick of the system's timer longer. The changelog has the change. `no_sleep_is_asked_to_go_past_the_end` hands the loop a clock and a sleep of its own, from 0 to 4,501 ms after the signal. It passed under Wine. The model of `clock.py`, given the loop with its clock handed in, ends at 4,500 ms in every case where it went up to 4,549."
     },
     {
       "id": "AUD-092-BLD001",
       "title": "A cgroup test assumes PID 1 is a different process",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110565,14 +110565,14 @@
       "fixCommits": [
         "406c166e7f3ff17a5e265bb11e633541b4f27b10"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The number of another process is 1, or 2 where the test itself is process 1. A look for the same fault found `who_leads_the_session_is_told_where_there_is_one`: in a process namespace without a session of its own the system names no leader, and the test asked for one. It now goes by what the system says, and the comment and the guide name the case. The whole unit test program run as process 1: two tests failed before, none after."
     },
     {
       "id": "AUD-092-BLD002",
       "title": "The nested strict test derives its expected refusal from the selector it checks",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110581,14 +110581,14 @@
       "fixCommits": [
         "406c166e7f3ff17a5e265bb11e633541b4f27b10"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The probe of a stack names the first missing guarantee by itself. A table gives the answer for each of the 64 combinations of what is required and what is there, and a second test has two guarantees missing in strict work inside strict work. With the first two guarantees swapped in the library, both new tests fail."
     },
     {
       "id": "AUD-092-BLD003",
       "title": "Six documented device types have no independent positive example",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110597,14 +110597,14 @@
       "fixCommits": [
         "406c166e7f3ff17a5e265bb11e633541b4f27b10"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The seven names are written out in the test. With one name misspelt in the library's list the test fails."
     },
     {
       "id": "AUD-092-BLD004",
       "title": "A failed retry can be attributed to emptying even when the name check failed",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110613,14 +110613,14 @@
       "fixCommits": [
         "951860df6e6d2e01ae53ffe90b42e612101518d5"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The checks tell three failures apart: the writer's own, the writer's own with a copy that stays, and a refused emptying before the writer ran, by the system's error. They also look at the path and at whether the writer ran. Any other failure ends the test. A failure of the name put before the emptying, and the emptying before the writer left out, each fail these tests."
     },
     {
       "id": "AUD-092-BLD005",
       "title": "A Windows test can pass before it opens the file it should keep open",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110629,14 +110629,14 @@
       "fixCommits": [
         "951860df6e6d2e01ae53ffe90b42e612101518d5"
       ],
-      "verificationCommit": null,
-      "evidence": "The test notes that the file was made, wants an error of the system from the naming, and publishes the same folder with the file closed. Under Wine, which keeps no access lists, the file cannot be made. The old test passed there and the new one says so. On Windows itself the native run has to show it."
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
+      "evidence": "The test notes that the file was made, wants an error of the system from the naming, and publishes the same folder with the file closed. Under Wine, which keeps no access lists, the file cannot be made. The old test passed there and the new one says so. On Windows itself it is made, and the test passed on the three builds of the native runs."
     },
     {
       "id": "AUD-092-BLD006",
       "title": "The staging directory check drops individual directory read errors",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110645,14 +110645,14 @@
       "fixCommits": [
         "406c166e7f3ff17a5e265bb11e633541b4f27b10"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "An entry that cannot be read ends the check with the folder and the error. By reading. No folder with an unreadable entry was made."
     },
     {
       "id": "AUD-092-BLD007",
       "title": "A failed test directory creation is reported as an absent second volume",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110661,14 +110661,14 @@
       "fixCommits": [
         "951860df6e6d2e01ae53ffe90b42e612101518d5"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "Only a missing `/dev/shm`, or one on the test's own volume, counts as no second volume. One that takes no folder of this user's is named as that, with the error. Any other failure ends the test. Where the folder's name is taken, the next one is tried, and what lay there stays. `only_a_system_without_a_second_volume_has_none` goes through nine cases. It fails where every failure counts as none. The tests also ran in namespaces of their own without `/dev/shm`, with one mounted read-only, and with folders of the same names left in it."
     },
     {
       "id": "AUD-092-BLD008",
       "title": "Input cancellation tests do not establish when the read started",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110677,14 +110677,14 @@
       "fixCommits": [
         "406c166e7f3ff17a5e265bb11e633541b4f27b10"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The three integration checks are named after what they show, the order of a stop and the input after it. That a stop during a wait ends the reading, and leaves what came, is shown in the library's own tests: the reading asks for a stop before each wait and after it, and the test gives its input at the second question. For a Windows console the test hands in its own read of a unit. `a_stop_during_a_wait_leaves_what_ended_it` on Unix fails without the question after the wait, and does not come back without the one before it. The two Windows tests passed under Wine."
     },
     {
       "id": "AUD-092-BLD009",
       "title": "The new Unix wait regression assumes the first look precedes the deadline",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110693,14 +110693,14 @@
       "fixCommits": [
         "52d764c0ffc888564c0634d5fb70c4febfc9cf94"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The wait takes its clock from the caller, and the test gives the times: no delay, a delay before the first look, between two looks, and past the end. The test fails without the last look, and where the first look is told more time than is left. `clock.py`, adapted to the clock handed in, passes."
     },
     {
       "id": "AUD-092-DOC001",
       "title": "The cleanup guide says nothing was removed when deletion could already have succeeded",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110709,14 +110709,14 @@
       "fixCommits": [
         "951860df6e6d2e01ae53ffe90b42e612101518d5"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The guide and the comments say that a leftover or the empty file may be gone already, where the system removed it and the drive did not confirm that. The advice to compare before removing anything stays. The messages for a file that was saved with a leftover, and for a step that left one, claimed the same and now say that it may stay. `remove_left` is described as also giving the paths whose removal was not confirmed. The changelog has the change. By reading against the save's removal and its flush."
     },
     {
       "id": "AUD-092-DOC002",
       "title": "The lock-limit description promises an attempt before every first estimate",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110725,14 +110725,14 @@
       "fixCommits": [
         "ab7e8ed3a8d94c63be749276ecf543afbbcea884"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The guide, the technical description and the comment say that on Linux a thread free of the limit gets its answer without an attempt to raise it. By reading against `lockable_bytes`."
     },
     {
       "id": "AUD-092-DOC003",
       "title": "The README omits the deadline exception to keeping a cancelled worker",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110741,42 +110741,42 @@
       "fixCommits": [
         "ab7e8ed3a8d94c63be749276ecf543afbbcea884"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The README says that a deadline that has passed when the call starts comes first and gives the worker up. `tests/worker/cancel.rs` checks that case already."
     },
     {
       "id": "AUD-092-DOC004",
       "title": "A historical registry example contains a NUL byte in place of two printable characters",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
         "sourceFingerprint": "312ffc5fbcb1e59f78bf70a3879e7ffb3aafe607cd3420cb362853a1eaceaa7f"
       },
       "fixCommits": [],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The byte zero in the notes of AUD-087 is written as the two characters `\\0` that were meant, in both forms of this report. No byte zero is left in either form."
     },
     {
       "id": "AUD-092-DOC005",
       "title": "The prior audit matrix omits the Clippy result on some built rows",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-092",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
         "sourceFingerprint": "312ffc5fbcb1e59f78bf70a3879e7ffb3aafe607cd3420cb362853a1eaceaa7f"
       },
       "fixCommits": [],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "AUD-091 has a list of the 23 rows with the Clippy run that belongs to each, from its own evidence. Its table stays as it was. For ten rows whose own callers were built apart, the list says that no Clippy run of the caller was kept. The list names every required row without a Clippy result, once each."
     },
     {
       "id": "AUD-093-API001",
       "title": "A failed creation check can turn into a successful folder list",
       "severity": "medium",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110785,14 +110785,14 @@
       "fixCommits": [
         "46dcc947737cc4dc2b1309e5ee15ade7c0848639"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "Only two things count as a folder made meanwhile by another program: the system's answer that the name is taken, and a look at the place that failed before anything was made. Any other error of the making is the call's error, whatever lies at the name. `a_new_folder_refused_is_an_error_where_one_stays_at_its_name` failed before. `a_folder_made_meanwhile_by_another_is_taken` makes the folder at both moments, with the folder above closed and not. `directory.rs` of this audit has the error now."
     },
     {
       "id": "AUD-093-API002",
       "title": "A stop event can be forwarded twice as a command starts",
       "severity": "medium",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110801,14 +110801,14 @@
       "fixCommits": [
         "6641899b791d3ecda58b0520078925353b6fb228"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The record of a stop signal has a mark that its handler sends it on to the command of now. The start of a command sends only a signal without that mark, and takes the marks off first. `a_stop_signal_goes_once_to_a_command_that_starts` sends the signal at the moment in question and counts one, where it counted two. It also holds what the guide now says of two signals that both come before the command takes them: only the first is sent. It ran 200 times. `a_signal_sent_on_is_told_apart_until_the_next_command` tries all four combinations."
     },
     {
       "id": "AUD-093-API003",
       "title": "Character set selection leaves its last letter on screen",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110817,14 +110817,14 @@
       "fixCommits": [
         "721a6d53500c37ea425fbfa8d8b8665140479a9a"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The filter has a state for the bytes between ESC and the last one, and drops them with it. An ESC inside begins a new sequence. `an_escape_sequence_goes_with_every_byte_of_it`, with the writes parted at every byte. It failed before."
     },
     {
       "id": "AUD-093-API004",
       "title": "The Windows key wait requests a full millisecond for a shorter remainder",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110833,14 +110833,14 @@
       "fixCommits": [
         "6641899b791d3ecda58b0520078925353b6fb228"
       ],
-      "verificationCommit": null,
-      "evidence": "The time left is rounded down to whole milliseconds. A wait with less than one left asks without waiting. `no_wait_for_a_key_asks_for_more_than_is_left`, under Wine."
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
+      "evidence": "The time left is rounded down to whole milliseconds. A wait with less than one left asks without waiting. `no_wait_for_a_key_asks_for_more_than_is_left`, under Wine and on the three Windows builds of the native runs."
     },
     {
       "id": "AUD-093-API005",
       "title": "Save refusals claim a cause that the mode check does not establish",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110849,14 +110849,14 @@
       "fixCommits": [
         "46dcc947737cc4dc2b1309e5ee15ade7c0848639"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The refusal says that what was made was not found to be this user's alone, and names the volume and the umask as what may be the reason. The one of `stage_beside` says that the folder was not found to be this user's alone. `a_umask_that_takes_the_users_own_rights_is_told_as_it_is`, in a process of its own, and the message for a folder with mode 0755. Both failed with the old words."
     },
     {
       "id": "AUD-093-API006",
       "title": "A second fill reports an existing name even after a rename",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110865,14 +110865,14 @@
       "fixCommits": [
         "46dcc947737cc4dc2b1309e5ee15ade7c0848639"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The message says that the name is taken or that the reservation was filled already. The comment names both calls that answer so. The check of a second `fill` after the file was moved away."
     },
     {
       "id": "AUD-093-BLD001",
       "title": "The memory reference reader changes the name of a control group",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110881,14 +110881,14 @@
       "fixCommits": [
         "12f4040206c82c8f358afc69b6b99ae3e4342231"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The membership is read as bytes, one line end is taken off and nothing else. `a_group_with_another_name_has_its_own_limit` has six groups whose names differ in a space, a tab, a return or a byte that is no UTF-8, each with a limit of its own."
     },
     {
       "id": "AUD-093-BLD002",
       "title": "Assertions inside a refused strict scope can fail without failing the test",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110897,14 +110897,14 @@
       "fixCommits": [
         "12f4040206c82c8f358afc69b6b99ae3e4342231"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "What the strict work saw is brought out of it and asserted there. A constructor that must end the process is asked for by a helper that fails where it comes back. Read, and tried with the first refusal and the nested one turned round."
     },
     {
       "id": "AUD-093-BLD003",
       "title": "The 600-buffer test accepts an incomplete second census",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110913,14 +110913,14 @@
       "fixCommits": [
         "12f4040206c82c8f358afc69b6b99ae3e4342231"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The channel check must be complete before its count is used. `many_secrets_stay_out_of_the_channel_check`."
     },
     {
       "id": "AUD-093-BLD004",
       "title": "Two thread checks can wait forever while reporting an assertion failure",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110929,14 +110929,14 @@
       "fixCommits": [
         "12f4040206c82c8f358afc69b6b99ae3e4342231"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "Threads that meet at a barrier return what they saw, and it is asserted after all have ended. The second test with that form has the same repair. With the assertion turned round both end at once with a failure."
     },
     {
       "id": "AUD-093-BLD005",
       "title": "A readable mode-zero file silently omits the zram error case",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110945,14 +110945,14 @@
       "fixCommits": [
         "12f4040206c82c8f358afc69b6b99ae3e4342231"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "A folder stands at the attribute's name, whose reading fails for root as well. `zram_is_safe_only_without_a_backing_device`."
     },
     {
       "id": "AUD-093-BLD006",
       "title": "A directory iteration error counts as a saved entry",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110961,14 +110961,14 @@
       "fixCommits": [
         "46dcc947737cc4dc2b1309e5ee15ade7c0848639"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "One helper lists a folder for the tests and fails where the listing breaks off. The tests that counted a folder's entries compare names now. The list of a process's descriptors in a worker's test has the same repair. `a_listing_that_breaks_off_is_no_list_of_names`."
     },
     {
       "id": "AUD-093-BLD007",
       "title": "The Windows handle census can skip a successful reservation",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110977,14 +110977,14 @@
       "fixCommits": [
         "12f4040206c82c8f358afc69b6b99ae3e4342231"
       ],
-      "verificationCommit": null,
-      "evidence": "The three steps of the Windows census that dropped a result require success first. Compiled for Windows. To be run on native Windows."
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
+      "evidence": "The three steps of the Windows census that dropped a result require success first. The census tests passed on the three Windows builds of the native runs."
     },
     {
       "id": "AUD-093-BLD008",
       "title": "The rollback test fails before acquiring the terminal claim",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -110993,14 +110993,14 @@
       "fixCommits": [
         "5cda583fe735dbde780e474c942a620d89427b86"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The descriptor that is no terminal has a check of its own, which requires `NotFound` and no claim. For the claim a real pseudoterminal is claimed and the reading of its settings then fails once, for a hidden reading and for a hidden echo. After each the other two open and put the settings back. `a_failed_read_of_the_settings_gives_the_claim_back`. With either release taken out it fails."
     },
     {
       "id": "AUD-093-BLD009",
       "title": "The exit check can finish without a hidden reading in progress",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -111009,14 +111009,14 @@
       "fixCommits": [
         "5cda583fe735dbde780e474c942a620d89427b86"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The role ends only once the terminal has the hidden settings. The role that opens again and again must open once before. `screen_exit_role`, cases reading and opening."
     },
     {
       "id": "AUD-093-BLD010",
       "title": "Screen checks use elapsed sleeps as evidence of a queued write",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -111025,14 +111025,14 @@
       "fixCommits": [
         "5cda583fe735dbde780e474c942a620d89427b86"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The unit tests hold the write at the terminal by the hook they already had, and the end of the process must have begun before it is let go. The roles look where in the kernel the screen's thread waits, and go on only once that is another place than at rest. Where the kernel does not tell, the check is left out by name, and fails in CI. Five unit tests and five roles. Where no write waits, each fails within its time and says so."
     },
     {
       "id": "AUD-093-BLD011",
       "title": "A failed descriptor query can satisfy the nonblocking assertion",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -111041,14 +111041,14 @@
       "fixCommits": [
         "5cda583fe735dbde780e474c942a620d89427b86"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "Two helpers read and set the flags of a descriptor and fail where the call does. They stand in all five places of the tests. Read against every `F_GETFL` in tests."
     },
     {
       "id": "AUD-093-BLD012",
       "title": "The oversized request checks can fail on the reply instead",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -111057,14 +111057,14 @@
       "fixCommits": [
         "12f4040206c82c8f358afc69b6b99ae3e4342231"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The worker answers a request of its limit or more with a short word, so that the answer cannot be what fails. A request of exactly the limit must be answered. With a limit one lower and one higher in the library the check fails."
     },
     {
       "id": "AUD-093-BLD013",
       "title": "The no-null worker role can wait out the whole linger period",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -111073,14 +111073,14 @@
       "fixCommits": [
         "12f4040206c82c8f358afc69b6b99ae3e4342231"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The worker's end is held by a gate. The refused call must come back after its grace, which a worker that had ended would not get, and well before the worker's own end. The role `without-null`. With the gate opened first it fails."
     },
     {
       "id": "AUD-093-BLD014",
       "title": "The read-only inheritance check accepts a listed but closed descriptor",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -111089,28 +111089,28 @@
       "fixCommits": [
         "12f4040206c82c8f358afc69b6b99ae3e4342231"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "Each descriptor told must be open and only read before the second call. The role `inherited`. With the descriptors told and closed it fails."
     },
     {
       "id": "AUD-093-BLD015",
       "title": "The example checker omits the body of the test example",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
         "sourceFingerprint": "f79df456f12c9bfd0a12cabe6b33983651fa0af0cd62ff9d7055fbae44ac4cfc"
       },
       "fixCommits": [],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "A new check in `harnesses/0.5.0/AUD-093-fixes` compiles a block with a test in test mode. It then puts a type mismatch into each function and requires the compiler to refuse it. The old script and its hash stay. 31 blocks and 32 function bodies, all checked. Built the old way, the same check names the one body that was left out. The SHA-256 of `examples.py` is `77c40cc23dfeff9da3ebf6ed80712c019fe6bccc002418ddcae8ef65e6cff3ce`."
     },
     {
       "id": "AUD-093-BLD016",
       "title": "A pattern binding can count as an enum field in the guide checker",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -111119,14 +111119,14 @@
       "fixCommits": [
         "12f4040206c82c8f358afc69b6b99ae3e4342231"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "Of what stands between the braces only a word in the place of a field counts: the one before a colon, or alone between commas. A type, a pattern and a new name are none. Eight more examples in `a_field_is_looked_for_beside_its_own_variant`, both of this audit among them."
     },
     {
       "id": "AUD-093-BLD017",
       "title": "The flush failure test retains staging records until the runner exits",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -111135,14 +111135,14 @@
       "fixCommits": [
         "46dcc947737cc4dc2b1309e5ee15ade7c0848639"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The test takes out the records of what it staged before it removes the folder, and then requires that no descriptor of the folder is open. `a_volume_without_a_full_flush_is_saved_on`. With the records left it fails, and with the folder alone left open too. No other test of saves leaves one."
     },
     {
       "id": "AUD-093-DOC001",
       "title": "A reservation that could not be removed need not be empty",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -111151,14 +111151,14 @@
       "fixCommits": [
         "46dcc947737cc4dc2b1309e5ee15ade7c0848639"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The comments and the guide say that a file which cannot be removed is empty where nothing was written or the failed `fill` emptied it, and may hold what was written after `LeftCopy` or a panic. `a_file_that_cannot_go_stays_with_what_could_not_be_emptied`: three cases, each by `remove` and by a drop."
     },
     {
       "id": "AUD-093-DOC002",
       "title": "The fork description skips the inherited stack cache",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -111167,14 +111167,14 @@
       "fixCommits": [
         "2de33b74632879e20109a466ba796887857dce4c"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The guide and the technical guide begin with the stack that a thread found at its first clearing and a child of `fork` keeps. What is read without such a record comes after. The role `thread-fork-clearing` makes one child before the thread's first clearing and one after. `the_bound_comes_from_the_known_stack_first` allows no look where the stack is known."
     },
     {
       "id": "AUD-093-DOC003",
       "title": "A detached session leader can already have no terminal",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -111183,14 +111183,14 @@
       "fixCommits": [
         "2de33b74632879e20109a466ba796887857dce4c"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The comment and the guide speak of the terminal that a leader has. One without a terminal has none to give up, and the isolation confirms that. The new role `terminal-none`. The roles of a leader with a terminal and of a member check both calls too."
     },
     {
       "id": "AUD-093-DOC004",
       "title": "Two isolation explanations omit an inconclusive preparation step",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
@@ -111199,35 +111199,35 @@
       "fixCommits": [
         "2de33b74632879e20109a466ba796887857dce4c"
       ],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The lines say what was seen: that no lock on `/dev/null`, or no opening of it for writing, was seen refused. On macOS the reasons for `Unknown` include a missing random name and a failure that is not the sandbox's. `SendmsgRefused` had the same fault. Read against the four checks."
     },
     {
       "id": "AUD-093-DOC005",
       "title": "The AUD-092 link lands on the AUD-091 supplement",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
         "sourceFingerprint": "f79df456f12c9bfd0a12cabe6b33983651fa0af0cd62ff9d7055fbae44ac4cfc"
       },
       "fixCommits": [],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "The anchor stands at the heading of AUD-092. The supplement to AUD-091 stays where it is. `ledger.py` of this audit: the anchors of AUD-090 to AUD-092 lead to their headings."
     },
     {
       "id": "AUD-093-DOC006",
       "title": "Earlier required build rows lack explicit source lint attribution",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-093",
         "commit": "74d9327319eb5dc17f7c95bc805ccb4308adf0dc",
         "sourceFingerprint": "f79df456f12c9bfd0a12cabe6b33983651fa0af0cd62ff9d7055fbae44ac4cfc"
       },
       "fixCommits": [],
-      "verificationCommit": null,
+      "verificationCommit": "7b3dcdbd59c9779f798dbd2efb13e0c18238139c",
       "evidence": "Each of the 61 rows of the eight earlier audits has a supplement in its own audit, by that audit's own evidence and commit. The tables and verdicts are unchanged. For 10 rows the audit's own caller was compiled apart and no Clippy run of it was kept, which is written there. `ledger.py` finds no row left. Each log and extract was hashed again and compared."
     }
   ],
