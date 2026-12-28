@@ -154,10 +154,10 @@ pub(crate) use unix::keeping_sigpipe;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub(crate) use unix::lock_limit;
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use unix::{Drive, alone, is_alone, screen_pause, stop_output_for_test};
+pub(crate) use unix::{Drive, screen_pause, stop_output_for_test};
 #[cfg(all(test, unix))]
 pub(crate) use unix::{
-    ErrorTo, PAUSE, WAIT_GATE, modes_refuse, pipe_at, pseudo_terminal, relay_turn,
+    ErrorTo, PAUSE, WAIT_GATE, alone, is_alone, modes_refuse, pipe_at, pseudo_terminal, relay_turn,
     set_nonblocking_for_test, waiting_command,
 };
 #[cfg(unix)]

@@ -17,7 +17,7 @@ pub(crate) const ROLES: [&str; 5] = [PIPE, FILE, EMPTY, BYTE_AFTER_A_STOP, END_A
 const PIPE: &str = "whole-input-pipe";
 const FILE: &str = "whole-input-file";
 const EMPTY: &str = "whole-input-empty";
-/// A stop recorded while the reading waits, then a byte or the end of the input.
+/// A stop recorded, then a byte or the end of the input.
 const BYTE_AFTER_A_STOP: &str = "whole-input-stop-byte";
 const END_AFTER_A_STOP: &str = "whole-input-stop-end";
 
@@ -71,7 +71,9 @@ pub(crate) fn a_stop_ends_a_reading_which_goes_on_after() {
 }
 
 /// Starts [`BYTE_AFTER_A_STOP`] and [`END_AFTER_A_STOP`] and sends each its input only once it says
-/// that the stop is recorded, by when it waits for the input but on a machine held up.
+/// that the stop is recorded. Whether the reading waited by then no program sees from outside: that
+/// a stop during the wait ends it is checked in the library's `os::unix::input` and
+/// `os::windows::input`.
 pub(crate) fn a_stop_comes_before_input_that_came_after_it() {
     for (role, sent) in [(BYTE_AFTER_A_STOP, &b"x"[..]), (END_AFTER_A_STOP, b"")] {
         for _ in 0..3 {
@@ -114,7 +116,8 @@ pub(crate) fn role(role: &str) {
             std::thread::scope(|scope| {
                 scope.spawn(|| {
                     start.wait();
-                    // The reading is in its wait by then; one that begins later ends all the same.
+                    // Time for the reading to come to its wait; one that begins later ends all the
+                    // same.
                     std::thread::sleep(Duration::from_millis(12));
                     record_cancel();
                     std::io::stdout().write_all(b".").unwrap();
@@ -168,7 +171,8 @@ fn pipe() {
     let mut rest = [0; 64];
     input.read_exact(&mut rest[..4]).unwrap();
     assert_eq!(&rest[..4], b"irst");
-    // Recorded on another thread while the reading waits.
+    // Recorded on another thread, with time for the reading to come to its wait before; one that
+    // begins later ends all the same.
     std::thread::scope(|scope| {
         scope.spawn(|| {
             std::thread::sleep(Duration::from_millis(300));

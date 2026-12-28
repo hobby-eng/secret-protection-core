@@ -474,7 +474,7 @@ fn roles_of_0_5_0() {
     );
     #[cfg(any(unix, windows))]
     run(
-        "a stop recorded during a wait for input comes before what came after it",
+        "a stop comes before the input that came after it, which the next reading gives",
         whole_input::a_stop_comes_before_input_that_came_after_it,
     );
     #[cfg(any(unix, windows))]
@@ -489,7 +489,7 @@ fn roles_of_0_5_0() {
     );
     #[cfg(windows)]
     run(
-        "a stop recorded during a wait at a console comes before the line typed after it",
+        "a stop comes before the line typed at a console after it, which the next reading gives",
         console::a_stop_comes_before_a_line_typed_after_it,
     );
     #[cfg(windows)]

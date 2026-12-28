@@ -36,7 +36,8 @@ impl std::error::Error for TerminalKept {}
 /// Whether the process leads its session, so that it keeps its controlling terminal
 /// ([`crate::Options::leave_terminal`] then reads `Refused`): the first program of a terminal
 /// window or a container does, one started from a shell's prompt does not. `None` where the system
-/// does not tell, as on Windows, which has no sessions of this kind.
+/// does not tell, as on Windows, which has no sessions of this kind, and on Linux in a PID
+/// namespace that the session's leader is not in.
 pub fn leads_session() -> Option<bool> {
     #[cfg(unix)]
     return crate::os::leads_session();
@@ -79,23 +80,44 @@ pub fn detach_from_terminal(command: &mut std::process::Command) -> &mut std::pr
 mod tests {
     use super::*;
 
-    /// Without a session to lead there is no answer, and elsewhere the answer is the ID's.
+    /// Without a session to lead there is no answer, nor where the system names none, as in a PID
+    /// namespace made without a session of its own; elsewhere there is one.
     #[test]
+    #[cfg_attr(unix, expect(unsafe_code, reason = "getsid is a foreign function"))]
     fn who_leads_the_session_is_told_where_there_is_one() {
-        assert_eq!(leads_session().is_some(), cfg!(unix));
+        #[cfg(unix)]
+        // SAFETY: getsid takes nothing but the number 0, which names this process.
+        let named = unsafe { libc::getsid(0) } > 0;
+        #[cfg(not(unix))]
+        let named = false;
+        assert_eq!(leads_session().is_some(), named);
         if cfg!(not(unix)) {
             assert_eq!(give_up_terminal(), Err(TerminalKept::Unsupported));
         }
     }
 
-    /// A program started detached leads a session of its own, where it has no controlling
-    /// terminal, and a stream set after the call stays as set.
     #[cfg(all(unix, not(target_os = "ios")))]
     #[test]
+    fn a_detached_program_leads_a_session_without_a_terminal_in_a_process_of_its_own() {
+        crate::os::alone(
+            module_path!(),
+            "a_detached_program_leads_a_session_without_a_terminal",
+        );
+    }
+
+    /// A program started detached leads a session of its own, where it has no controlling
+    /// terminal, and a stream set after the call stays as set. Apart from the check above, as its
+    /// start forks.
+    #[cfg(all(unix, not(target_os = "ios")))]
+    #[test]
+    #[ignore = "run in a process of its own by the check above"]
     #[expect(unsafe_code, reason = "getsid is a foreign function")]
     fn a_detached_program_leads_a_session_without_a_terminal() {
         use std::io::{BufRead, BufReader, Read};
         use std::process::{Command, Stdio};
+        if !crate::os::is_alone() {
+            return;
+        }
         let shell = if cfg!(target_os = "android") {
             "/system/bin/sh"
         } else {

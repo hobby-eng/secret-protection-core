@@ -238,13 +238,16 @@ impl Drop for Drive {
     }
 }
 
-/// Whether [`alone`] started this process, for one test that changes what is the whole process's.
+/// Whether [`alone`] started this process for one test.
 pub(crate) fn is_alone() -> bool {
     std::env::var_os(ALONE).is_some()
 }
 
 /// Runs the ignored test `name` of the module at `path`, as `module_path!` gives it, in a process
-/// of its own, as what it changes is the whole process's. What it says it left out is passed on.
+/// of its own: one that changes what is the whole process's, that a mapping or a program of another
+/// test's would disturb, or that forks, since a child made while another test has a protected stack
+/// in use can end by a memory fault ([`crate::run_on_protected_stack`]). What it says it left out
+/// is passed on.
 pub(crate) fn alone(path: &str, name: &str) {
     let (_, module) = path.split_once("::").unwrap();
     let output = std::process::Command::new(crate::own_program().unwrap())

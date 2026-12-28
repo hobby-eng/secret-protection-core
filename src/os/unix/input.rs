@@ -93,6 +93,34 @@ mod tests {
     use std::io::Write;
     use std::time::Instant;
 
+    /// A stop that comes while a reading waits ends it, and what ended the wait just then, a byte
+    /// or the end of the input, stays for the next read; one that came before ends it with no wait.
+    /// The reading asks for a stop before each wait and after the one that input ended, so that its
+    /// second question comes once it has waited, at an input that was empty, and its third once
+    /// the input came.
+    #[test]
+    fn a_stop_during_a_wait_leaves_what_ended_it() {
+        use std::cell::{Cell, RefCell};
+        for (sent, left) in [(&b"x"[..], &b"x"[..]), (b"", b"")] {
+            let (reader, writer) = std::io::pipe().unwrap();
+            let mut input = InputSource(reader.into());
+            let mut buffer = [0; 8];
+            assert_eq!(input.read(&mut buffer, || true).unwrap(), None);
+            let (asked, writer) = (Cell::new(0), RefCell::new(Some(writer)));
+            let read = input.read(&mut buffer, || {
+                asked.set(asked.get() + 1);
+                if asked.get() == 2 {
+                    // Written, or closed with nothing written, while the reading goes on to wait.
+                    writer.take().unwrap().write_all(sent).unwrap();
+                }
+                asked.get() == 3
+            });
+            assert_eq!((read.unwrap(), asked.get()), (None, 3), "{sent:?}");
+            let read = input.read(&mut buffer, || false).unwrap().unwrap();
+            assert_eq!(&buffer[..read], left);
+        }
+    }
+
     /// A terminal set to give keys without waiting for a line gives them whatever it says of a read
     /// that finds none, and never an empty read, which would say that the input ended: neither no
     /// key at all nor its timer ends a wait, and a stop does.

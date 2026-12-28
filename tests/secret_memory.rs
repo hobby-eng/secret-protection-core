@@ -1501,9 +1501,9 @@ exec "$0" "$@""#;
 
     /// Says how much memory `available_memory` finds under a soft `RLIMIT_DATA` of [`DATA_LIMIT`],
     /// and what the test itself reads just after: the least that is left of anything else that
-    /// bounds the figure, the limit then in force and how much data the process has. Where cgroup v1
-    /// has a part in the process's groups, which the test does not read, the library's own figure
-    /// without that limit stands for them.
+    /// bounds the figure, the limit then in force and how much data the process has. Where cgroup
+    /// v1 has a part in the process's groups, which the test does not read, the library's own
+    /// figure without that limit stands for them.
     pub(super) fn tells_available_memory_under_a_data_limit() {
         let without = secret_protection_core::available_memory();
         let mut limit = libc::rlimit {

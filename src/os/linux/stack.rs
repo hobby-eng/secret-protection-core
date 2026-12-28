@@ -526,27 +526,23 @@ mod tests {
         assert_eq!(stack_in(b"not a map", here, None, page), None);
     }
 
+    #[test]
+    fn the_lowest_page_reached_is_found_above_the_gap_in_a_process_of_its_own() {
+        crate::os::alone(
+            module_path!(),
+            "the_lowest_page_reached_is_found_above_the_gap",
+        );
+    }
+
     /// The lowest page mapped is found up from the gap below, whatever lies under the gap, and a
     /// stack mapped down to its end gives that end; the stack holds a caller above the gap only.
-    /// In a child of fork, whose one thread no other test's mapping can race into the gap.
+    /// Apart from the check above, so that no other test's mapping can race into the gap.
     #[test]
+    #[ignore = "run in a process of its own by the check above"]
     fn the_lowest_page_reached_is_found_above_the_gap() {
-        let page = crate::os::unix::page_size();
-        // SAFETY: the child makes only mmap, munmap and mincore calls, then ends with _exit.
-        let child = unsafe { libc::fork() };
-        if child == 0 {
-            let found = gap_found(page);
-            // SAFETY: _exit ends the child at once.
-            unsafe { libc::_exit(i32::from(!found)) };
+        if crate::os::is_alone() {
+            assert!(gap_found(crate::os::unix::page_size()));
         }
-        assert!(child > 0);
-        let mut status = 0;
-        // SAFETY: waitpid writes the child's status into the int, which lives for the call.
-        assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
-        assert!(
-            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
-            "{status}"
-        );
     }
 
     /// Over a mapping of 1,100 pages, more than two pieces, with a hole of three pages above an

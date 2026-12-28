@@ -300,6 +300,61 @@ pub(crate) fn admit_or_end(locked: bool, out_of_dumps: bool, out_of_children: bo
 mod tests {
     use super::*;
 
+    /// The first guarantee lacking is the lock, then the keeping out of dumps, then out of
+    /// children, whatever is required and whatever is there. The answers are written out here, not
+    /// found the way the library finds them.
+    #[test]
+    fn the_first_guarantee_lacking_is_the_one_named() {
+        use Guarantee::{Locked, OutOfChildren, OutOfDumps};
+        assert_eq!([Locked, OutOfDumps, OutOfChildren].map(bit), [1, 2, 4]);
+        // By the bits of what is required and not there.
+        let named = [
+            None,
+            Some(Locked),
+            Some(OutOfDumps),
+            Some(Locked),
+            Some(OutOfChildren),
+            Some(Locked),
+            Some(OutOfDumps),
+            Some(Locked),
+        ];
+        for required in 0..8_u8 {
+            for there in 0..8_u8 {
+                let first = lacking(required, there & 1 != 0, there & 2 != 0, there & 4 != 0);
+                let missing = usize::from(required & !there);
+                assert_eq!(first, named[missing], "{required:03b} {there:03b}");
+            }
+        }
+    }
+
+    /// Where a buffer lacks two guarantees, the first of them is the answer of the strict work that
+    /// asked for it, and of the one around that too, in whatever order they were required.
+    #[test]
+    fn a_refusal_for_two_guarantees_names_the_first_to_both() {
+        use Guarantee::{Locked, OutOfChildren, OutOfDumps};
+        for (lack, required, first) in [
+            (1 | 2, [OutOfDumps, Locked], Locked),
+            (1 | 4, [OutOfChildren, Locked], Locked),
+            (2 | 4, [OutOfChildren, OutOfDumps], OutOfDumps),
+        ] {
+            LACKING.with(|lacking| lacking.set(lack));
+            let mut inner = None;
+            let outer = within(1 | 2 | 4, || {
+                let refused = strict(&required, 1 << 20, || admit(true, true, true));
+                inner = Some((refused, strict_refused()));
+            });
+            LACKING.with(|lacking| lacking.set(0));
+            let Some((Err(StrictError::NotGuaranteed(told)), recorded)) = inner else {
+                panic!("{inner:?}");
+            };
+            assert_eq!((told, recorded), (first, Some(first)), "{required:?}");
+            assert!(
+                matches!(outer, Err(StrictError::NotGuaranteed(told)) if told == first),
+                "{required:?}: {outer:?}"
+            );
+        }
+    }
+
     /// Outside strict work every buffer is admitted and nothing is required.
     #[test]
     fn outside_strict_work_nothing_is_required() {
@@ -490,12 +545,11 @@ mod tests {
         };
         match run_on_protected_stack(1 << 20, required, || ()) {
             Ok(_) => None,
-            Err(StackError::NotProtected(has)) => lacking(
-                bit(Guarantee::Locked) | bit(Guarantee::OutOfDumps),
-                has.locked,
-                has.out_of_dumps,
-                has.out_of_children,
-            ),
+            Err(StackError::NotProtected(has)) => match (has.locked, has.out_of_dumps) {
+                (false, _) => Some(Guarantee::Locked),
+                (true, false) => Some(Guarantee::OutOfDumps),
+                (true, true) => panic!("refused with all that was asked: {has:?}"),
+            },
             Err(error) => panic!("{error}"),
         }
     }

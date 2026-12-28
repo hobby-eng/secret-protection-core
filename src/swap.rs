@@ -1164,7 +1164,10 @@ pub(crate) mod cgroup {
             std::fs::write(folder.join("memory.swap.max"), "max\n").unwrap();
             std::fs::write(base.join("slice/memory.swap.max"), "0\n").unwrap();
             let procs = folder.join("cgroup.procs");
-            std::fs::write(&procs, format!("1\n{}\n", std::process::id())).unwrap();
+            // This process may itself be the first of its PID namespace, as in a container.
+            let own = std::process::id();
+            let other = if own == 1 { 2 } else { 1 };
+            std::fs::write(&procs, format!("{other}\n{own}\n")).unwrap();
             let link = base.join("link");
             std::os::unix::fs::symlink(&folder, &link).unwrap();
             let mount = mount_of_file(&File::open(&folder).unwrap()).unwrap();
@@ -1201,7 +1204,7 @@ pub(crate) mod cgroup {
             );
             assert_eq!(limits_at(&place(&folder, mount + 1, 1)), None);
             assert_eq!(limits_at(&place(&link, mount, 1)), None);
-            std::fs::write(&procs, "1\n").unwrap();
+            std::fs::write(&procs, format!("{other}\n")).unwrap();
             assert_eq!(limits_at(&place(&folder, mount, 1)), None);
             std::fs::remove_dir_all(&base).unwrap();
         }
@@ -1519,7 +1522,10 @@ mod linux {
                 let risky = areas(state_by(&root.0, number));
                 assert!(risky.contains(&PathBuf::from("/swap file")), "{kind}");
             }
-            for kind in ENCRYPTING {
+            // Named here again, not taken from the list that the code goes by.
+            for kind in [
+                "LUKS1", "LUKS2", "PLAIN", "LOOPAES", "TCRYPT", "BITLK", "FVAULT2",
+            ] {
                 root.write(uuid, &format!("CRYPT-{kind}-0456-home\n"));
                 assert_eq!(areas(state_by(&root.0, number)), plain, "{kind}");
             }

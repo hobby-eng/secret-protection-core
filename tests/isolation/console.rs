@@ -511,8 +511,10 @@ pub(crate) fn console_whole_role() {
     assert_eq!(&after, b"third\r\n");
 }
 
-/// A stop that no key of the console gave, recorded while a reading waits there, comes before the
-/// line or the end typed after it, which the next readings give.
+/// A stop that no key of the console gave comes before the line or the end typed after it, which
+/// the next readings give. Whether the reading waited when the stop was recorded is not seen here:
+/// that one during the console's read ends the reading is checked in the library's
+/// `os::windows::input`.
 pub(crate) fn a_stop_comes_before_a_line_typed_after_it() {
     let mut console = OnConsole::start("console-stop");
     console.type_after("[first]", "line\r");
@@ -528,7 +530,8 @@ pub(crate) fn console_stop_role() {
     for (told, expected) in [("[first]", &b"line\r\n"[..]), ("[second]", b"")] {
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                // The reading waits by then; one that begins later ends all the same.
+                // Time for the reading to come to its wait; one that begins later ends all the
+                // same.
                 std::thread::sleep(Duration::from_millis(300));
                 secret_protection_core::record_cancel();
                 std::io::stderr().write_all(told.as_bytes()).unwrap();

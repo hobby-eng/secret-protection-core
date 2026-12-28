@@ -882,11 +882,24 @@ mod tests {
         command.wait().unwrap();
     }
 
+    #[test]
+    fn an_abort_on_the_thread_starting_a_command_hangs_it_up_in_a_process_of_its_own() {
+        crate::os::alone(
+            module_path!(),
+            "an_abort_on_the_thread_starting_a_command_hangs_it_up",
+        );
+    }
+
     /// An abort on the thread starting a command, before the signals go to it, hangs the command
     /// up by its number at once, rather than wait out the second for a start that cannot go on
-    /// under it; before the start has the number, it waits for nothing and sends nothing.
+    /// under it; before the start has the number, it waits for nothing and sends nothing. Apart
+    /// from the check above, as it forks.
     #[test]
+    #[ignore = "run in a process of its own by the check above"]
     fn an_abort_on_the_thread_starting_a_command_hangs_it_up() {
+        if !crate::os::is_alone() {
+            return;
+        }
         let mut command = crate::os::unix::waiting_command(30);
         // SAFETY: the child sets SIGHUP to its default and lets it through before `exec`, calls a
         // child of `fork` may make: a parent that ignores it, as under `nohup`, or blocks it would
