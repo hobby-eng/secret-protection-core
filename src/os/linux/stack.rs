@@ -1,9 +1,9 @@
-//! How far down a clearing of the calling thread's stack may write on Linux and Android: the C
-//! library's answer for a thread it made; for the first thread the kernel's own rule, read from
-//! /proc/self/maps, and no more than a page or a step, the larger, below what that stack has
-//! reached, so that a clearing makes it grow by that, a step and the frame that stops at most.
+//! How far down a clearing of the calling thread's stack may write on Linux and Android: for a
+//! thread that the C library made, down to the lowest page that can be read of the stack it names;
+//! for the first thread the kernel's own rule, read from /proc/self/maps, and no more than a page
+//! or a step, the larger, below what that stack has reached, so that a clearing makes it grow by
+//! that, a step and the frame that stops at most.
 
-use std::cell::Cell;
 use std::sync::OnceLock;
 
 use crate::os::StackEnd;
@@ -11,7 +11,8 @@ use crate::os::StackEnd;
 /// The pages one mincore call asks about, a byte each in a buffer on the stack.
 const PIECE: usize = 512;
 
-/// The first thread's stack, read as isolation begins on that thread ([`note_main_stack`]).
+/// The first thread's stack, read as isolation begins on that thread ([`note_main_stack`]) or, on
+/// Android, at its own first clearing ([`known::keep`]).
 static MAIN: OnceLock<Stack> = OnceLock::new();
 
 /// A stack the system names, and how far down a clearing on it may write.
@@ -67,16 +68,11 @@ impl Stack {
     /// step, the larger, below the lowest page the stack has reached, as the pages under that
     /// never held anything; where mincore does not answer, below the stack's start as it was read.
     fn end(self, here: usize, step: usize) -> StackEnd {
+        let page = crate::os::unix::page_size();
         match self {
             // A stack the C library made has no limit to read.
-            Self::Made { end, .. } => StackEnd::at(end),
-            Self::First { .. } => self.end_with(
-                here,
-                step,
-                stack_limit(),
-                crate::os::unix::page_size(),
-                reached,
-            ),
+            Self::Made { end, .. } => StackEnd::at(open_from(end, here, page)),
+            Self::First { .. } => self.end_with(here, step, stack_limit(), page, reached),
         }
     }
 
@@ -109,31 +105,88 @@ impl Stack {
     }
 }
 
-/// How far down a clearing from `here` may write, the stack found kept per thread while the
-/// caller lies on it: `here` itself, so nothing, on memory that is no stack the system names or
-/// off the thread's known stack, and where the lookup fails.
-#[cfg_attr(
-    target_os = "android",
-    allow(
-        clippy::missing_const_for_thread_local,
-        reason = "the initializer is const; clippy reports Android's thread_local! expansion \
-                  in one installation and not in another, so no expectation can hold"
-    )
-)]
+/// How far down a clearing from `here` may write, by the stack found for the thread, which is kept,
+/// in a child of `fork` too: `here` itself, so nothing, on memory that is no stack the system names
+/// or off the thread's known stack, and where the lookup fails.
 pub(crate) fn stack_end(here: usize, step: usize) -> Option<StackEnd> {
+    let main_known = || MAIN.get().is_some() && main_thread();
+    let mut end = None;
+    // The caller may read errno after the work it clears up behind, for a call that failed there.
+    crate::os::keeping_errno(|| {
+        end = match choose(known::get(), here, || lookup(here), main_known) {
+            Bound::Stack(stack) => {
+                known::keep(stack);
+                Some(stack.end(here, step))
+            }
+            Bound::Nothing => Some(StackEnd::at(here)),
+            Bound::Default => crate::os::unread_end(here),
+        };
+    });
+    end
+}
+
+/// The stack found for the calling thread.
+#[cfg(target_os = "linux")]
+mod known {
+    use super::Stack;
+    use std::cell::Cell;
+
     thread_local! {
         static KNOWN: Cell<Option<Stack>> = const { Cell::new(None) };
     }
-    let main_known = || MAIN.get().is_some() && main_thread();
-    match choose(KNOWN.get(), here, || lookup(here), main_known) {
-        Bound::Stack(stack) => {
-            KNOWN.set(Some(stack));
-            Some(stack.end(here, step))
-        }
-        Bound::Nothing => Some(StackEnd::at(here)),
-        Bound::Default => crate::os::unread_end(here),
+
+    pub(super) fn get() -> Option<Stack> {
+        KNOWN.get()
+    }
+
+    pub(super) fn keep(stack: Stack) {
+        KNOWN.set(Some(stack));
     }
 }
+
+/// The stack found for the calling thread, in two words: a thread-local of Rust's would take heap
+/// memory on Android ([`crate::os::ThreadWord`]). What the words have no room for, the first
+/// thread's stack, is the process's own ([`super::MAIN`]).
+#[cfg(any(target_os = "android", test))]
+mod known_in_words {
+    use super::{MAIN, Stack};
+
+    /// The word [`TOP`] of a thread whose stack is the first thread's; no stack ends there.
+    const FIRST: usize = 1;
+
+    crate::os::thread_word! {
+        /// The top of the thread's stack, or [`FIRST`]; 0 before one was found.
+        static TOP;
+    }
+    crate::os::thread_word! {
+        /// The end of the thread's stack, where [`TOP`] tells its top.
+        static END;
+    }
+
+    pub(super) fn get() -> Option<Stack> {
+        match TOP.get() {
+            0 => None,
+            FIRST => MAIN.get().copied(),
+            top => Some(Stack::Made {
+                end: END.get(),
+                top,
+            }),
+        }
+    }
+
+    /// Where the system cannot keep the words, the next clearing looks the stack up again.
+    pub(super) fn keep(stack: Stack) {
+        let _kept = match stack {
+            Stack::Made { end, top } => END.set(end) && TOP.set(top),
+            Stack::First { .. } => {
+                MAIN.get_or_init(|| stack);
+                TOP.set(FIRST)
+            }
+        };
+    }
+}
+#[cfg(target_os = "android")]
+use known_in_words as known;
 
 /// The bound of a clearing from `here`: the thread's known stack decides alone, holding the caller
 /// or not, as a thread's stack does not move; else what `lookup` finds, nothing off any stack, and
@@ -195,7 +248,7 @@ fn lookup(here: usize) -> Option<Lookup> {
 
 /// The first thread's stack, from /proc/self/maps and the stack limit, where `here` lies on it.
 fn first(here: usize) -> Option<Lookup> {
-    let maps = std::fs::read("/proc/self/maps").ok()?;
+    let maps = super::read_told("/proc/self/maps")?;
     stack_in(&maps, here, stack_limit()?, crate::os::unix::page_size())
 }
 
@@ -340,6 +393,36 @@ fn mapped(from: usize, to: usize, page: usize) -> Option<bool> {
     Some(true)
 }
 
+/// Where the pages of a stack that can be read begin, from `end` up to the caller at `here`. The
+/// lowest ones that the C library names may be closed: Android counts a thread's guard as its
+/// stack, 16 KiB since Android 15, as glibc did before 2.27, and a Java runtime closes a page above
+/// that once it knows the thread, so each clearing looks again.
+fn open_from(end: usize, here: usize, page: usize) -> usize {
+    let mut from = end;
+    while from < here && !readable(from) {
+        from = (from - from % page).saturating_add(page);
+    }
+    from
+}
+
+/// Whether what lies at `address` can be read. The kernel tells: it copies a signal mask from there
+/// before it refuses the call for its first argument, which names no change of the mask.
+fn readable(address: usize) -> bool {
+    let mask = std::ptr::without_provenance::<libc::c_void>(address);
+    let unknown: libc::c_int = -1;
+    // SAFETY: the kernel reads 8 bytes, or answers EFAULT where it cannot, and changes nothing.
+    let answer = unsafe {
+        libc::syscall(
+            libc::SYS_rt_sigprocmask,
+            unknown,
+            mask,
+            std::ptr::null_mut::<libc::c_void>(),
+            8_usize,
+        )
+    };
+    answer == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EFAULT)
+}
+
 /// The start and size of the calling thread's stack as pthread_getattr_np gives them, or `None`
 /// where it gives nothing.
 fn read_stack() -> Option<(usize, usize)> {
@@ -370,6 +453,39 @@ mod tests {
             Lookup::Found(Stack::First { gap, limited, .. }) => Some(gap.max(limited)),
             _ => None,
         }
+    }
+
+    /// The words in which Android keeps a thread's stack give back what was kept: nothing at first,
+    /// a thread's own stack whole, and for the first thread's the one of the process.
+    #[test]
+    fn a_stack_kept_in_words_comes_back() {
+        use super::known_in_words::{get, keep};
+        std::thread::spawn(|| {
+            assert_eq!(get(), None);
+            let own = Stack::Made {
+                end: 0x1000,
+                top: usize::MAX - 0xfff,
+            };
+            keep(own);
+            assert_eq!(get(), Some(own));
+            // The path of a mapped file need not be UTF-8.
+            let maps = std::fs::read("/proc/self/maps").unwrap();
+            let maps = String::from_utf8_lossy(&maps);
+            let line = maps.lines().find(|line| line.ends_with("[stack]"));
+            let (range, _) = line.unwrap().split_once(' ').unwrap();
+            let (start, _) = range.split_once('-').unwrap();
+            let Some(Lookup::Found(main)) = first(usize::from_str_radix(start, 16).unwrap()) else {
+                panic!("the first thread's stack was not found");
+            };
+            keep(main);
+            assert!(matches!(get(), Some(Stack::First { .. })));
+            assert_eq!(get(), MAIN.get().copied());
+            std::thread::spawn(|| assert_eq!(get(), None))
+                .join()
+                .unwrap();
+        })
+        .join()
+        .unwrap();
     }
 
     /// The stack grows down to its top less its limit, and never into the 256 pages above the
@@ -411,27 +527,23 @@ mod tests {
         assert_eq!(stack_in(b"not a map", here, None, page), None);
     }
 
+    #[test]
+    fn the_lowest_page_reached_is_found_above_the_gap_in_a_process_of_its_own() {
+        crate::os::alone(
+            module_path!(),
+            "the_lowest_page_reached_is_found_above_the_gap",
+        );
+    }
+
     /// The lowest page mapped is found up from the gap below, whatever lies under the gap, and a
     /// stack mapped down to its end gives that end; the stack holds a caller above the gap only.
-    /// In a child of fork, whose one thread no other test's mapping can race into the gap.
+    /// Apart from the check above, so that no other test's mapping can race into the gap.
     #[test]
+    #[ignore = "run in a process of its own by the check above"]
     fn the_lowest_page_reached_is_found_above_the_gap() {
-        let page = crate::os::unix::page_size();
-        // SAFETY: the child makes only mmap, munmap and mincore calls, then ends with _exit.
-        let child = unsafe { libc::fork() };
-        if child == 0 {
-            let found = gap_found(page);
-            // SAFETY: _exit ends the child at once.
-            unsafe { libc::_exit(i32::from(!found)) };
+        if crate::os::is_alone() {
+            assert!(gap_found(crate::os::unix::page_size()));
         }
-        assert!(child > 0);
-        let mut status = 0;
-        // SAFETY: waitpid writes the child's status into the int, which lives for the call.
-        assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
-        assert!(
-            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
-            "{status}"
-        );
     }
 
     /// Over a mapping of 1,100 pages, more than two pieces, with a hole of three pages above an
@@ -518,6 +630,42 @@ mod tests {
             };
             assert_eq!(found, expected, "{page} {limit:?}");
         }
+    }
+
+    /// The pages that can be read begin above the closed ones, wherever in a page the stack is said
+    /// to end; with none closed they begin at that end, and with all closed at the caller, which
+    /// clears nothing.
+    #[test]
+    fn a_stack_begins_above_the_pages_closed_at_its_end() {
+        let page = crate::os::unix::page_size();
+        // SAFETY: a new private mapping, owned here.
+        let base = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                8 * page,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(base, libc::MAP_FAILED);
+        let end = base.addr();
+        let here = end + 7 * page + 100;
+        for closed in [0, 1, 3, 7] {
+            // SAFETY: the lowest pages of that mapping, which nothing else uses.
+            let shut = unsafe { libc::mprotect(base, closed * page, libc::PROT_NONE) };
+            assert_eq!(shut, 0);
+            let open = end + closed * page;
+            assert_eq!(open_from(end, here, page), open);
+            assert_eq!(open_from(end + 24, here, page), open.max(end + 24));
+        }
+        // SAFETY: as above, all of it.
+        let shut = unsafe { libc::mprotect(base, 8 * page, libc::PROT_NONE) };
+        assert_eq!(shut, 0);
+        assert!(open_from(end, here, page) >= here);
+        // SAFETY: the mapping made above, given back once.
+        assert_eq!(unsafe { libc::munmap(base, 8 * page) }, 0);
     }
 
     /// Where the lookup fails and no stack is known, a clearing writes nothing.

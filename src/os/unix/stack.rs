@@ -7,6 +7,7 @@
 
 use std::io;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(not(target_vendor = "apple"))]
 use libc::pthread_attr_setstack;
@@ -56,6 +57,8 @@ struct StackJob<F, R> {
     result: Option<std::thread::Result<R>>,
     /// What protects the stack; one that is not locked is counted once the work starts on it.
     has: crate::StackProperties,
+    /// Whether the work has ended and left its result, for a starter that does not wait.
+    ended: AtomicBool,
 }
 
 impl<F: FnOnce(crate::StackProperties) -> R, R> StackJob<F, R> {
@@ -64,6 +67,7 @@ impl<F: FnOnce(crate::StackProperties) -> R, R> StackJob<F, R> {
             work: Some(work),
             result: None,
             has,
+            ended: AtomicBool::new(false),
         }
     }
 
@@ -72,23 +76,32 @@ impl<F: FnOnce(crate::StackProperties) -> R, R> StackJob<F, R> {
     /// # Safety
     ///
     /// `job` and `stack` must stay as they are, untouched by any other thread, until
-    /// [`join_stack`] returns for the thread given back.
+    /// [`join_stack`] returns for the thread given back; `ended` alone may be read before.
     unsafe fn start(job: *mut Self, stack: &Pages, size: usize) -> io::Result<libc::pthread_t> {
         extern "C" fn run<F: FnOnce(crate::StackProperties) -> R, R>(
             job: *mut libc::c_void,
         ) -> *mut libc::c_void {
+            let job = job.cast::<StackJob<F, R>>();
             // SAFETY: the caller of `start` keeps the job alive until the join returns, and only
-            // this thread touches it meanwhile.
-            let job = unsafe { &mut *job.cast::<StackJob<F, R>>() };
-            if let Some(work) = job.work.take() {
-                if !job.has.locked {
+            // this thread touches these fields of it meanwhile; `ended`, which another may read,
+            // is borrowed by itself.
+            let (work, result, has, ended) = unsafe {
+                (
+                    &mut (*job).work,
+                    &mut (*job).result,
+                    (*job).has,
+                    &(*job).ended,
+                )
+            };
+            if let Some(work) = work.take() {
+                if !has.locked {
                     crate::memory::count_unlocked(crate::memory::Unlocked::Stack);
                 }
-                let has = job.has;
-                job.result = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                *result = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                     || work(has),
                 )));
             }
+            ended.store(true, Ordering::Release);
             ptr::null_mut()
         }
         // SAFETY: the attribute is initialized before use and destroyed once; the pages of the
@@ -166,43 +179,31 @@ type SpawnedJob<R> = StackJob<SpawnedWork<R>, R>;
 pub(crate) struct StackThread<R> {
     /// The thread, its job and its stack, until the join.
     running: Option<(libc::pthread_t, ptr::NonNull<SpawnedJob<R>>, Pages)>,
-    finished: std::sync::Arc<std::sync::atomic::AtomicBool>,
     has: crate::StackProperties,
 }
 
 // SAFETY: the job behind the pointer is the thread's own until the join, which any thread may make
 // once; its result, sent from the thread, is `Send`.
 unsafe impl<R: Send> Send for StackThread<R> {}
-// SAFETY: a shared reference reads the properties and the atomic flag alone.
+// SAFETY: a shared reference reads the properties and the job's atomic flag alone.
 unsafe impl<R: Send> Sync for StackThread<R> {}
 
-/// Starts `work` on a new thread as [`run_on_stack`] runs it, without waiting for it.
+/// Starts `work` on a new thread as [`run_on_stack`] runs it, without waiting for it. The work and
+/// what is shared with the thread go on the heap, and an error comes back where it has no room.
 pub(crate) fn spawn_on_stack<R: Send + 'static>(
     bytes: usize,
     required: crate::StackProperties,
     work: impl FnOnce(crate::StackProperties) -> R + Send + 'static,
 ) -> Result<StackThread<R>, crate::StackError> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    /// Marks the work ended, also where it panics.
-    struct Ends(std::sync::Arc<AtomicBool>);
-    impl Drop for Ends {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
-        }
-    }
+    let full = || crate::StackError::System(io::ErrorKind::OutOfMemory.into());
     let (stack, size, has) = protected_stack(bytes, required)?;
-    let finished = std::sync::Arc::new(AtomicBool::new(false));
-    let ends = Ends(std::sync::Arc::clone(&finished));
-    let work: SpawnedWork<R> = Box::new(move |has| {
-        let _ends = ends;
-        work(has)
-    });
-    let job = ptr::NonNull::from(Box::leak(Box::new(StackJob::new(work, has))));
+    let work: SpawnedWork<R> = crate::os::boxed(work).ok_or_else(full)?;
+    let job = crate::os::boxed(StackJob::new(work, has)).ok_or_else(full)?;
+    let job = ptr::NonNull::from(Box::leak(job));
     // SAFETY: the job, leaked, and the stack stay until the join, and nothing touches them before.
     match unsafe { StackJob::start(job.as_ptr(), &stack, size) } {
         Ok(thread) => Ok(StackThread {
             running: Some((thread, job, stack)),
-            finished,
             has,
         }),
         Err(error) => {
@@ -219,7 +220,11 @@ impl<R> StackThread<R> {
     }
 
     pub(crate) fn is_finished(&self) -> bool {
-        self.finished.load(std::sync::atomic::Ordering::Acquire)
+        self.running.as_ref().is_none_or(|(_, job, _)| {
+            // SAFETY: the job stays until the join, which takes it out of `running`; its thread
+            // borrows this field only as shared.
+            unsafe { &(*job.as_ptr()).ended }.load(Ordering::Acquire)
+        })
     }
 
     pub(crate) fn join(mut self) -> std::thread::Result<R> {

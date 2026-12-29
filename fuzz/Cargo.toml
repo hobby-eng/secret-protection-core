@@ -120,6 +120,15 @@ test = false
 doc = false
 bench = false
 
+# The numbers in a control group's files, fdinfo, meminfo and a status file, whose first line holds
+# a name the program chooses, as available_memory, lockable_bytes and isolation read them.
+[[bin]]
+name = "proc_numbers"
+path = "fuzz_targets/proc_numbers.rs"
+test = false
+doc = false
+bench = false
+
 # The page files a Windows registry value names, as unencrypted_swap reads them.
 [[bin]]
 name = "page_files"

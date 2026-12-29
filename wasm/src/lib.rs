@@ -1,5 +1,5 @@
-//! The crate's checks on `wasm32-unknown-unknown`, which has no test runner of its own: each
-//! export runs a group of checks and returns how many passed, and `run.mjs` compares the counts.
+//! On wasm32-unknown-unknown, run.mjs checks the counts returned by eight test groups.
+//! The other exports supply addresses, margins, clearing depths and work results for stack tests.
 #![allow(
     unsafe_code,
     reason = "each check is an export with a name of its own, and `fallbacks` calls the crate's two \
@@ -236,8 +236,8 @@ pub extern "C" fn clear_below(kib: u32, levels: u32) -> u32 {
     cleared
 }
 
-/// Clears `bytes` in steps of `kib` KiB, 1 to 16, with `margin` above the stack's start, and
-/// returns the depth covered; 0 for another size. `run.mjs` looks at what the clearing leaves.
+/// Requests `bytes` of clearing with `margin` above the stack start. Supported step sizes are
+/// 1, 2, 4, 8 and 16 KiB. Returns the depth cleared, or zero for an unsupported size.
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub extern "C" fn clear_in_steps(kib: u32, bytes: u32, margin: u32) -> u32 {

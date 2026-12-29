@@ -69,16 +69,20 @@ pub fn unlocked_counts() -> UnlockedCounts {
 pub fn available_memory() -> Option<u64> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let figures = {
-        let status = std::fs::read("/proc/self/status").unwrap_or_default();
-        let [data, address] = crate::os::data_and_address_limits();
-        [
-            std::fs::read("/proc/meminfo")
-                .ok()
-                .and_then(|meminfo| kib_field(&meminfo, b"MemAvailable:")),
+        let read = |path| std::fs::read(path).unwrap_or_default();
+        let [data, address, lock] = crate::os::soft_limits();
+        let counted = crate::os::new_pages_are_locked() && lock_limit_lifted() != Some(true);
+        linux_figures(
+            &read("/proc/meminfo"),
+            &read("/proc/self/status"),
             crate::swap::cgroup::memory_room(),
-            room(data, kib_field(&status, b"VmData:")),
-            room(address, kib_field(&status, b"VmSize:")),
-        ]
+            [data, address, lock.filter(|_| counted)],
+            [
+                &read("/proc/sys/vm/overcommit_memory"),
+                &read("/proc/sys/vm/admin_reserve_kbytes"),
+                &read("/proc/sys/vm/user_reserve_kbytes"),
+            ],
+        )
     };
     #[cfg(target_vendor = "apple")]
     let figures = [crate::os::free_memory()];
@@ -91,18 +95,69 @@ pub fn available_memory() -> Option<u64> {
         windows
     )))]
     let figures: [Option<u64>; 0] = [];
+    least(figures)
+}
+
+/// What Linux and Android tell: the system's free memory from /proc/meminfo, the room `group` that
+/// the process's groups leave, the room under its limits of data, of addresses and, where every new
+/// mapping is locked, of locked memory, whose use /proc/self/status gives, and what the system still
+/// promises where it promises no more than it has.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn linux_figures(
+    meminfo: &[u8],
+    status: &[u8],
+    group: Option<u64>,
+    [data, address, lock]: [Option<u64>; 3],
+    overcommit: [&[u8]; 3],
+) -> [Option<u64>; 6] {
+    [
+        kib_field(meminfo, b"MemAvailable:"),
+        group,
+        room(data, kib_field(status, b"VmData:")),
+        room(address, kib_field(status, b"VmSize:")),
+        room(lock, kib_field(status, b"VmLck:")),
+        commit_room(meminfo, status, overcommit),
+    ]
+}
+
+/// What a process may still have promised where vm.overcommit_memory, `mode`, is 2: the kernel then
+/// refuses memory past `CommitLimit`, less what the two settings of vm.admin_reserve_kbytes and
+/// vm.user_reserve_kbytes keep back, the second no more than a 32nd of the process's addresses
+/// (`__vm_enough_memory` in mm/util.c). `None` in the other modes, which set no such limit. A
+/// setting that cannot be read counts as the most the kernel sets by itself.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn commit_room(meminfo: &[u8], status: &[u8], [mode, admin, user]: [&[u8]; 3]) -> Option<u64> {
+    if mode.trim_ascii() != b"2" {
+        return None;
+    }
+    let setting = |text: &[u8], most_kib: u64| {
+        let told = std::str::from_utf8(text).ok();
+        let told = told.and_then(|text| text.trim_ascii().parse().ok());
+        told.unwrap_or(most_kib).saturating_mul(1024)
+    };
+    let user = setting(user, 128 << 10);
+    let of_process = kib_field(status, b"VmSize:").map_or(user, |size| user.min(size / 32));
+    let kept = setting(admin, 8 << 10).saturating_add(of_process);
+    let used = kib_field(meminfo, b"Committed_AS:").map(|used| used.saturating_add(kept));
+    room(kib_field(meminfo, b"CommitLimit:"), used)
+}
+
+/// The least of the figures the system told: zero where a limit leaves no room.
+fn least<const N: usize>(figures: [Option<u64>; N]) -> Option<u64> {
     figures.into_iter().flatten().min()
 }
 
-/// How many more bytes the process may lock now: the soft `RLIMIT_MEMLOCK`, raised to the hard one
-/// as before the crate's first lock, less what the process holds locked, `VmLck` on Linux and
-/// Android, its wired memory on macOS. `None` where nothing limits it: with `CAP_IPC_LOCK` in the
-/// first user namespace on Linux, or on Windows, where each buffer grows the working set it is
-/// locked in; and where the limit cannot be told, as on iOS and WebAssembly. Android, which cannot
-/// tell the namespace, always counts the limit. `Some(0)` where a limit is there and what the
-/// process holds locked cannot be read, as no room is then known. A program can warn before a
-/// secret is typed that it will not be locked. The pages the crate keeps for new secrets are given
-/// back first, so that the answer counts them as room.
+/// Estimates how many more bytes the process can lock. The crate first tries to return
+/// cached pages. If the cache is busy, those pages still count as in use.
+///
+/// On Linux and Android the estimate subtracts `VmLck` from the soft `RLIMIT_MEMLOCK`,
+/// after a one-time attempt to raise it to the hard limit. On macOS it subtracts wired memory.
+/// Unknown usage with a known limit gives `Some(0)`. An unlimited `RLIMIT_MEMLOCK` gives `None`,
+/// and so does Linux for a thread with `CAP_IPC_LOCK` in the initial user namespace: the limit does
+/// not hold for it, and this call then leaves it as it is. Android always counts the limit.
+///
+/// Windows returns `None`. A new allocation can request a larger working set, which
+/// Windows may refuse. iOS and WebAssembly also return `None` because the limit is unknown.
 pub fn lockable_bytes() -> Option<u64> {
     #[cfg(any(unix, windows))]
     crate::os::give_back_kept();
@@ -140,7 +195,7 @@ pub(crate) fn lock_limit_lifted() -> Option<bool> {
 /// bit 14, which lets that thread lock past the limit in the first user namespace
 /// ([`first_user_namespace`]); not where they cannot be read.
 #[cfg(any(target_os = "linux", target_os = "android", test))]
-fn locks_without_limit(status: &[u8]) -> bool {
+pub(crate) fn locks_without_limit(status: &[u8]) -> bool {
     const CAP_IPC_LOCK: u32 = 14;
     (status.split(|&byte| byte == b'\n'))
         .find_map(|line| line.strip_prefix(b"CapEff:"))
@@ -162,15 +217,21 @@ fn first_user_namespace() -> Option<bool> {
 
 /// The room under a process limit, from its use: `None` without a limit; a use that cannot be
 /// read takes the whole limit.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", test))]
-fn room(limit: Option<u64>, used: Option<u64>) -> Option<u64> {
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows,
+    test
+))]
+pub(crate) fn room(limit: Option<u64>, used: Option<u64>) -> Option<u64> {
     let limit = limit?;
     Some(limit.saturating_sub(used.unwrap_or(limit)))
 }
 
 /// The value of a /proc line "Name:   1234 kB", in bytes.
 #[cfg(any(target_os = "linux", target_os = "android", test))]
-fn kib_field(text: &[u8], name: &[u8]) -> Option<u64> {
+pub(crate) fn kib_field(text: &[u8], name: &[u8]) -> Option<u64> {
     let line = text
         .split(|&byte| byte == b'\n')
         .find_map(|line| line.strip_prefix(name))?;
@@ -220,22 +281,181 @@ mod tests {
         assert!(!locks_without_limit(b"CapEff:\tzz\n"));
     }
 
-    /// The figure is no more than the system's free memory, where it gives one.
+    /// The least figure told counts, a limit used up as zero, and nothing told is no figure.
     #[test]
-    fn the_figure_is_within_the_free_memory() {
+    fn the_least_room_told_counts() {
+        assert_eq!(least([]), None);
+        assert_eq!(least([None, None]), None);
+        assert_eq!(least([Some(7), None, Some(3), Some(5)]), Some(3));
+        let spent = [room(Some(10), Some(12)), room(Some(10), None)];
+        assert_eq!(spent, [Some(0); 2]);
+        assert_eq!(least([Some(7), spent[0], None]), Some(0));
+    }
+
+    /// On Linux and Android the figure is the least of the free memory, the groups' room and what
+    /// the process's use leaves of either limit, worked out here by hand from one set of files.
+    #[test]
+    fn the_figure_is_the_least_of_what_linux_tells() {
+        const MIB: u64 = 1 << 20;
+        let meminfo = b"MemTotal: 4194304 kB\nMemFree: 8 kB\nMemAvailable: 1048576 kB\n";
+        let status = b"VmSize:\t  204800 kB\nVmLck:\t  10240 kB\nVmData:\t  102400 kB\n";
+        let least_of = |group, limits| {
+            least(linux_figures(
+                meminfo,
+                status,
+                group,
+                limits,
+                [b"0\n", b"", b""],
+            ))
+        };
+        assert_eq!(least_of(None, [None; 3]), Some(1024 * MIB));
+        // Each limit is lower than the free memory only by what the process uses of it.
+        let (data, address, lock) = (Some(1100 * MIB), Some(1200 * MIB), Some(1010 * MIB));
+        assert_eq!(least_of(None, [data, None, None]), Some(1000 * MIB));
+        assert_eq!(least_of(None, [None, address, None]), Some(1000 * MIB));
+        assert_eq!(least_of(None, [None, None, lock]), Some(1000 * MIB));
+        assert_eq!(
+            least_of(Some(900 * MIB), [data, address, lock]),
+            Some(900 * MIB)
+        );
+        assert_eq!(least_of(Some(2048 * MIB), [None; 3]), Some(1024 * MIB));
+        // A use that is not told takes the whole limit; free memory not told leaves the others.
+        let untold = linux_figures(b"", b"", Some(MIB), [data, None, lock], [b""; 3]);
+        assert_eq!(untold, [None, Some(MIB), Some(0), None, Some(0), None]);
+        // Where neither /proc nor a limit tells anything there is no figure.
+        assert_eq!(
+            least(linux_figures(b"", b"", None, [None; 3], [b""; 3])),
+            None
+        );
+    }
+
+    /// Where the system promises no more memory than it has, what it keeps back is no room either,
+    /// and in the other modes of vm.overcommit_memory nothing is counted.
+    #[test]
+    fn a_system_that_promises_no_more_than_it_has_leaves_the_rest_of_that() {
+        const MIB: u64 = 1 << 20;
+        let meminfo = b"MemAvailable: 9 kB\nCommitLimit: 1048576 kB\nCommitted_AS: 524288 kB\n";
+        // A 32nd of the process's addresses: 10 MiB and 1 GiB.
+        let (small, large) = (b"VmSize: 327680 kB\n", b"VmSize: 33554432 kB\n");
+        let (admin, user) = (b"8192\n", b"131072\n");
+        let room = |status: &[u8], settings| commit_room(meminfo, status, settings);
+        assert_eq!(
+            room(small, [b"2\n", admin, user]),
+            Some((512 - 8 - 10) * MIB)
+        );
+        assert_eq!(
+            room(large, [b"2\n", admin, user]),
+            Some((512 - 8 - 128) * MIB)
+        );
+        assert_eq!(room(large, [b"2\n", b"0\n", b"1024\n"]), Some(511 * MIB));
+        // What is not told is taken as the most the kernel sets by itself.
+        assert_eq!(room(b"", [b"2\n", b"", b""]), Some((512 - 8 - 128) * MIB));
+        for other in [&b"0\n"[..], b"1\n", b"22\n", b""] {
+            assert_eq!(room(small, [other, admin, user]), None, "{other:?}");
+        }
+        let two: [&[u8]; 3] = [b"2\n", b"", b""];
+        assert_eq!(
+            commit_room(b"CommitLimit: 1048576 kB\n", small, two),
+            Some(0)
+        );
+        let spent = b"CommitLimit: 1024 kB\nCommitted_AS: 2048 kB\n";
+        assert_eq!(commit_room(spent, small, two), Some(0));
+        assert_eq!(commit_room(b"Committed_AS: 1 kB\n", small, two), None);
+    }
+
+    /// Runs the check below apart: it locks every later mapping of its process.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn once_all_memory_is_locked_the_lock_limit_counts() {
+        crate::os::alone(module_path!(), "all_memory_locked_counts_alone");
+    }
+
+    /// Once every new mapping is locked the figure is what the lock limit leaves, no matter who
+    /// asked for that: a mapping of more is refused, one of less is had.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    #[ignore = "locks the memory of its process; run by once_all_memory_is_locked_the_lock_limit_counts"]
+    #[expect(
+        unsafe_code,
+        reason = "mlockall, munlockall, setrlimit, mmap and munmap are foreign functions"
+    )]
+    fn all_memory_locked_counts_alone() {
+        const MOST: u64 = 8 << 20;
+        // What the harness's own thread may take between two looks.
+        const BETWEEN: u64 = 1 << 20;
+        if lock_limit_lifted() != Some(false) {
+            return crate::os::not_checked("the lock limit, which does not hold here");
+        }
+        assert!(!crate::os::new_pages_are_locked());
+        let hard = crate::os::lock_limit().unwrap_or(MOST).min(MOST);
+        let soft = libc::rlim_t::try_from(hard).unwrap();
+        let limit = libc::rlimit {
+            rlim_cur: soft,
+            rlim_max: soft,
+        };
+        let before = available_memory().unwrap();
+        // SAFETY: setrlimit reads the struct; mlockall takes flags.
+        let locked = unsafe {
+            assert_eq!(libc::setrlimit(libc::RLIMIT_MEMLOCK, &raw const limit), 0);
+            libc::mlockall(libc::MCL_FUTURE | libc::MCL_ONFAULT) == 0
+        };
+        if !locked {
+            return crate::os::not_checked("a lock of all memory, which the system refuses");
+        }
+        let told = crate::os::new_pages_are_locked();
+        let figure = available_memory();
+        let maps = |bytes: u64| {
+            let bytes = usize::try_from(bytes).unwrap();
+            let kind = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+            let read = libc::PROT_READ;
+            // SAFETY: a new mapping that nothing uses, given back at once.
+            unsafe {
+                let new = libc::mmap(std::ptr::null_mut(), bytes, read, kind, -1, 0);
+                new != libc::MAP_FAILED && libc::munmap(new, bytes) == 0
+            }
+        };
+        let more = figure.is_some_and(|figure| maps(figure + BETWEEN));
+        let less = figure.is_none_or(|figure| figure <= 2 * BETWEEN || maps(figure - BETWEEN));
+        // Before an answer is given: Android's allocator ends the process where a mapping of its
+        // own is refused past the limit, as one was that the harness needed after this check.
+        // SAFETY: munlockall takes nothing.
+        assert_eq!(unsafe { libc::munlockall() }, 0);
+        assert!(told);
+        let figure = figure.unwrap();
+        assert!(
+            figure <= hard && figure < before,
+            "{figure}, before {before}"
+        );
+        assert!(!more, "more than {figure} was had");
+        assert!(less, "less than {figure} was refused");
+    }
+
+    /// Every system but WebAssembly gives a figure, Linux and Android where /proc/meminfo can be
+    /// read, which a sandbox may refuse. How large it is changes from one moment to the next, so no
+    /// second reading bounds it here.
+    #[test]
+    fn a_figure_is_told_where_the_system_has_one() {
         let figure = available_memory();
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
-            let meminfo = std::fs::read("/proc/meminfo").unwrap();
-            let free = kib_field(&meminfo, b"MemAvailable:").unwrap();
-            // Others take or give memory between the two readings.
-            assert!(
-                figure.is_some_and(|figure| figure <= free + (64 << 20)),
-                "{figure:?}"
-            );
+            use std::io::ErrorKind::{NotFound, PermissionDenied};
+            let told = match std::fs::read_to_string("/proc/meminfo") {
+                Err(hidden) if [NotFound, PermissionDenied].contains(&hidden.kind()) => false,
+                text => text.unwrap().contains("MemAvailable:"),
+            };
+            if !told {
+                let what = "the system's free memory, which /proc/meminfo does not tell";
+                return crate::os::not_checked(what);
+            }
         }
-        #[cfg(any(target_vendor = "apple", windows))]
-        assert!(figure.is_some_and(|figure| figure > 0));
+        // Zero is an answer too, as where the job of a Windows process leaves it no room.
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            windows
+        ))]
+        assert!(figure.is_some());
         #[cfg(target_arch = "wasm32")]
         assert_eq!(figure, None);
     }

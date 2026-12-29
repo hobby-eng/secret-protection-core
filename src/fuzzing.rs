@@ -10,9 +10,10 @@ use crate::SecretLine;
 use crate::{Isolation, Options, Secret};
 
 /// What a worker writes to the terminal, cut into writes to its two streams as the first byte
-/// says, through a [`crate::TerminalFilter`]: what passes is only what the filter is documented to
-/// let through, it passes a new filter unchanged, and a screen given back is down. Panics where one
-/// of the three fails.
+/// says, through a [`crate::TerminalFilter`] of each of its three forms: what passes is only what
+/// the filter is documented to let through, it passes a new filter unchanged, the screens told to
+/// be up are those that the switches passed left up, and one given back is down. Panics where one
+/// of the four fails.
 pub fn terminal_filter(data: &[u8]) {
     crate::terminal_filter::filter_any(data);
 }
@@ -190,6 +191,41 @@ pub fn cgroup_memory_place(
     })
 }
 
+/// The room that one memory control group leaves, as `available_memory` reads its files, each
+/// `None` where the group lacks it: `memory.max`, `memory.current`, `memory.stat` and
+/// `memory.high`, or where `v1` `memory.stat` and `memory.usage_in_bytes`; `None` for a group
+/// without a limit.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn cgroup_room(v1: bool, files: &[Option<Vec<u8>>]) -> Option<u64> {
+    use crate::swap::cgroup::Version;
+    let version = if v1 { Version::V1 } else { Version::V2 };
+    crate::swap::cgroup::room(version, files)
+}
+
+/// The ID of the mount that a file lies on, from the text of its file in /proc/self/fdinfo, as the
+/// readings of a control group's files hold each to the group's mount.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn mount_id(fdinfo: &[u8]) -> Option<u64> {
+    crate::swap::cgroup::mount_id(fdinfo)
+}
+
+/// The bytes that the line `name` of /proc/meminfo or of a status file gives in kB, as
+/// `available_memory` and `lockable_bytes` read them.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn kib_field(text: &[u8], name: &[u8]) -> Option<u64> {
+    crate::memory::kib_field(text, name)
+}
+
+/// The number of threads and whether `CAP_IPC_LOCK` is effective, from the text of a status file,
+/// whose first line holds a name the program chooses.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn status_numbers(status: &[u8]) -> (Option<usize>, bool) {
+    (
+        crate::os::threads_in(status),
+        crate::memory::locks_without_limit(status),
+    )
+}
+
 /// Exercises the stack map reader on raw bytes, and the shared mapping parser on a line of them
 /// as the reader of the smaps file takes each: a byte that is not UTF-8 reads as U+FFFD.
 #[cfg(target_os = "linux")]
@@ -205,17 +241,17 @@ pub fn shared_mappings(bytes: &[u8]) -> Option<Vec<crate::SharedMapping>> {
     crate::os::mappings_in(bytes)
 }
 
-/// The ID that `id` maps to through `map`, the text of a `/proc/self/uid_map`, as `NotAdministrator`
-/// reads the IDs of a process that started in a user namespace of its own.
+/// The ID that `id` maps to through `map`, the text of a `/proc/self/uid_map`, by which
+/// `NotAdministrator` tells whether a user has that number in a user namespace of its own.
 #[cfg(target_os = "linux")]
 pub fn uid_map(map: &str, id: u32) -> Option<u32> {
     crate::os::map_id(map, id)
 }
 
 /// The page files a REG_MULTI_SZ value of Windows names, as `unencrypted_swap` reads
-/// `ExistingPageFiles` and `PagingFiles`.
-pub fn page_files(multi: &[u16]) -> Vec<Vec<u16>> {
-    crate::swap::page_files(multi)
+/// `ExistingPageFiles` and, where `sized`, `PagingFiles`, which gives sizes after each name.
+pub fn page_files(multi: &[u16], sized: bool) -> Vec<Vec<u16>> {
+    crate::swap::page_files(multi, sized)
 }
 
 /// A worker's channel in memory: it reads `input` and keeps what is written.

@@ -7,10 +7,11 @@
 //! Linux and Android both read what the kernel writes, /proc/swaps, /proc/self/cgroup and
 //! /proc/self/mountinfo, whose group names and mount points a user may choose; a form they do not
 //! expect answers the cautious way. The swap check reads `vm.swapusage` and `vm.swapfileprefix` on
-//! macOS and the registry's page files and their setting on Windows. The cgroup files have the
-//! `cgroup` fuzz target and the registry's list of page files `page_files` (RUST-18). The kernel
-//! writes `/proc/swaps` from the areas an administrator gave `swapon`, no input an attacker of the
-//! program writes, so it has none.
+//! macOS and the registry's page files and their setting on Windows. The lists of groups and mounts
+//! have the `cgroup` fuzz target, the numbers in a group's own files and the mount's in fdinfo
+//! `proc_numbers`, and the registry's list of page files `page_files` (RUST-18). The kernel writes
+//! `/proc/swaps` from the areas an administrator gave `swapon`, no input an attacker of the program
+//! writes, so it has none.
 
 use std::path::PathBuf;
 
@@ -69,10 +70,15 @@ pub enum SwapState {
 /// Hibernation writes all memory to a disk, locked pages too: see [`hibernation_possible`]. Show a
 /// path through [`crate::displayable_os`].
 pub fn unencrypted_swap() -> Result<Vec<PathBuf>, SwapError> {
-    swap_state().map(|state| match state {
+    swap_state().map(unencrypted_of)
+}
+
+/// The areas of `state` that may write memory to a disk unencrypted.
+fn unencrypted_of(state: SwapState) -> Vec<PathBuf> {
+    match state {
         SwapState::Unencrypted(areas) => areas,
         SwapState::Off | SwapState::Safe => Vec::new(),
-    })
+    }
 }
 
 /// Whether the system has swap, and whether what it has may write the memory of the process to a
@@ -160,11 +166,12 @@ pub(crate) fn written_since_start(written: u64, now: u64, running: u64) -> bool 
 }
 
 /// The page files a REG_MULTI_SZ value of Windows names, each as UTF-16: its strings end with a
-/// NUL, and a NUL follows the last. `ExistingPageFiles` names each as `\??\C:\pagefile.sys`, the
-/// prefix of the system's object names, and `PagingFiles` as `C:\pagefile.sys 0 0`, its sizes
-/// after it; both are taken off, and `?:` for a drive Windows chooses stays.
+/// NUL, and a NUL follows the last. `ExistingPageFiles` names each as `\??\C:\pagefile.sys`, with
+/// the prefix of the system's object names, which is taken off, and `PagingFiles`, which is
+/// `sized`, as `C:\pagefile.sys 0 0`, whose sizes are taken off too; in the other a name may end as
+/// they do. `?:` for a drive Windows chooses stays.
 #[cfg(any(windows, test, fuzzing))]
-pub(crate) fn page_files(multi: &[u16]) -> Vec<Vec<u16>> {
+pub(crate) fn page_files(multi: &[u16], sized: bool) -> Vec<Vec<u16>> {
     let space = u16::from(b' ');
     let prefix: Vec<u16> = r"\??\".encode_utf16().collect();
     multi
@@ -173,7 +180,7 @@ pub(crate) fn page_files(multi: &[u16]) -> Vec<Vec<u16>> {
         .map(|text| {
             let mut path = text.strip_prefix(prefix.as_slice()).unwrap_or(text);
             // At most the two sizes, each a number after a space.
-            for _ in 0..2 {
+            for _ in 0..if sized { 2 } else { 0 } {
                 if let Some(at) = path.iter().rposition(|&unit| unit == space)
                     && path[at + 1..]
                         .iter()
@@ -186,6 +193,19 @@ pub(crate) fn page_files(multi: &[u16]) -> Vec<Vec<u16>> {
             path.to_vec()
         })
         .collect()
+}
+
+/// The page files Windows has, as [`page_files`] names them, from the values that `list` reads by
+/// their names: those in use, an empty list where none is, or where that value is not there those
+/// configured, which alone are given with sizes.
+#[cfg(any(windows, test))]
+pub(crate) fn page_files_of(
+    list: impl Fn(&str) -> Result<Option<Vec<u16>>, SwapError>,
+) -> Result<Vec<Vec<u16>>, SwapError> {
+    Ok(match list("ExistingPageFiles")? {
+        Some(used) => page_files(&used, false),
+        None => page_files(&list("PagingFiles")?.unwrap_or_default(), true),
+    })
 }
 
 /// Whether the control group of this process, or one above it, lets it use no swap now: cgroup
@@ -485,7 +505,7 @@ pub(crate) mod cgroup {
         Some(levels.into_iter().flatten().flatten().collect())
     }
 
-    /// [`memory_limited`]'s files of each group.
+    /// [`memory_limited`]'s files of each group; [`memory_room`] counts both too.
     #[cfg(target_os = "linux")]
     const LIMITS: [&str; 2] = ["memory.max", "memory.high"];
 
@@ -607,7 +627,9 @@ pub(crate) mod cgroup {
 
     /// The least room the process's groups leave for new memory, from its own up: a group's limit
     /// less what it uses, but for the file cache the kernel drops before it runs out; `None` where
-    /// no group has a limit or the groups cannot be read for sure.
+    /// no group has a limit or the groups cannot be read for sure. Past `memory.high` the kernel
+    /// ends nothing, but swaps the group's memory out and slows it down, so the lower of the two
+    /// counts.
     pub(crate) fn memory_room() -> Option<u64> {
         let membership = std::fs::read("/proc/self/cgroup").unwrap_or_default();
         let mounts = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
@@ -623,7 +645,7 @@ pub(crate) mod cgroup {
     ) -> Option<u64> {
         let (version, place) = memory_place(membership, mounts)?;
         let names: &[&str] = match version {
-            Version::V2 => &["memory.max", "memory.current", "memory.stat"],
+            Version::V2 => &["memory.max", "memory.current", "memory.stat", "memory.high"],
             Version::V1 => &["memory.stat", "memory.usage_in_bytes"],
         };
         let levels = files(&place, names)?;
@@ -632,10 +654,14 @@ pub(crate) mod cgroup {
 
     /// The room one group leaves, from its files as [`memory_room_with`] names them: `None` for a
     /// group without a limit. A use that cannot be read takes the whole limit.
-    fn room(version: Version, files: &[Option<Vec<u8>>]) -> Option<u64> {
+    pub(crate) fn room(version: Version, files: &[Option<Vec<u8>>]) -> Option<u64> {
         let text = |at: usize| files.get(at).and_then(Option::as_deref);
         let (limit, used, stat, cache) = match version {
-            Version::V2 => (number(text(0)?)?, text(1), text(2), &b"inactive_file"[..]),
+            Version::V2 => {
+                let limits = [text(0), text(3)].into_iter().flatten();
+                let limit = limits.filter_map(number).min()?;
+                (limit, text(1), text(2), &b"inactive_file"[..])
+            }
             Version::V1 => {
                 let stat = text(0)?;
                 let limit = stat_value(stat, b"hierarchical_memory_limit")?;
@@ -686,7 +712,11 @@ pub(crate) mod cgroup {
     /// The ID of the mount `file` lies on, from this thread's fdinfo, as mountinfo numbers mounts.
     pub(super) fn mount_of_file(file: &File) -> Option<u64> {
         use std::os::fd::AsRawFd;
-        let info = std::fs::read(format!("/proc/thread-self/fdinfo/{}", file.as_raw_fd())).ok()?;
+        mount_id(&std::fs::read(format!("/proc/thread-self/fdinfo/{}", file.as_raw_fd())).ok()?)
+    }
+
+    /// The mount's ID in the text of a file of fdinfo.
+    pub(crate) fn mount_id(info: &[u8]) -> Option<u64> {
         let line = info
             .split(|&byte| byte == b'\n')
             .find_map(|line| line.strip_prefix(b"mnt_id:"))?;
@@ -1075,27 +1105,41 @@ pub(crate) mod cgroup {
             let run = b"0::/user.slice/run.scope\n";
             let room = |files| memory_room_with(run, MOUNTS, files);
             const CACHE: Option<&str> = Some("anon 1\ninactive_file 104857600\nactive_file 5\n");
+            const MAX: Option<&str> = Some("max\n");
             assert_eq!(
                 room(levels(&[
-                    &[Some("1073741824\n"), Some("629145600\n"), CACHE],
-                    &[Some("max\n"), Some("1\n"), None],
-                    &[None, None, None],
+                    &[Some("1073741824\n"), Some("629145600\n"), CACHE, MAX],
+                    &[MAX, Some("1\n"), None, MAX],
+                    &[None, None, None, None],
                 ])),
                 Some(1_073_741_824 - 524_288_000)
             );
             assert_eq!(
                 room(levels(&[
-                    &[Some("1073741824\n"), Some("104857600\n"), None],
-                    &[Some("2147483648\n"), Some("2040109465\n"), None],
+                    &[Some("1073741824\n"), Some("104857600\n"), None, None],
+                    &[Some("2147483648\n"), Some("2040109465\n"), None, MAX],
                 ])),
                 Some(2_147_483_648 - 2_040_109_465)
             );
-            assert_eq!(room(levels(&[&[Some("max\n"), Some("9\n"), None]])), None);
-            assert_eq!(room(levels(&[&[Some("4096\n"), None, None]])), Some(0));
+            assert_eq!(room(levels(&[&[MAX, Some("9\n"), None, MAX]])), None);
+            assert_eq!(room(levels(&[&[Some("4096\n"), None, None, MAX]])), Some(0));
             assert_eq!(
-                room(levels(&[&[Some("4096\n"), Some("8192\n"), None]])),
+                room(levels(&[&[Some("4096\n"), Some("8192\n"), None, None]])),
                 Some(0)
             );
+            // The bound from which the kernel swaps counts as the one from which it ends a program,
+            // whichever is lower, in the group itself and above it.
+            let high = Some("1073741824\n");
+            for (max, high) in [(MAX, high), (Some("2147483648\n"), high), (high, MAX)] {
+                assert_eq!(
+                    memory_room_with(run, MOUNTS, |_: &Place, _: &[&str]| {
+                        let of = |file: Option<&str>| file.map(|text| text.as_bytes().to_vec());
+                        let group = [max, Some("629145600\n"), CACHE, high].map(of);
+                        Some(vec![vec![of(MAX), None, None, of(MAX)], group.to_vec()])
+                    }),
+                    Some(1_073_741_824 - 524_288_000)
+                );
+            }
             assert_eq!(
                 memory_room_with(run, MOUNTS, |_: &Place, _: &[&str]| None),
                 None
@@ -1145,7 +1189,10 @@ pub(crate) mod cgroup {
             std::fs::write(folder.join("memory.swap.max"), "max\n").unwrap();
             std::fs::write(base.join("slice/memory.swap.max"), "0\n").unwrap();
             let procs = folder.join("cgroup.procs");
-            std::fs::write(&procs, format!("1\n{}\n", std::process::id())).unwrap();
+            // This process may itself be the first of its PID namespace, as in a container.
+            let own = std::process::id();
+            let other = if own == 1 { 2 } else { 1 };
+            std::fs::write(&procs, format!("{other}\n{own}\n")).unwrap();
             let link = base.join("link");
             std::os::unix::fs::symlink(&folder, &link).unwrap();
             let mount = mount_of_file(&File::open(&folder).unwrap()).unwrap();
@@ -1173,10 +1220,7 @@ pub(crate) mod cgroup {
                 Some(apart) => assert_eq!(apart, both),
                 None => {
                     assert!(std::env::var_os("CI").is_none(), "unshare refused on CI");
-                    #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
-                    {
-                        eprintln!("skipped: this thread cannot have a descriptor table of its own");
-                    }
+                    crate::os::not_checked("limits read by a thread with its own descriptors");
                 }
             }
             assert_eq!(
@@ -1185,7 +1229,7 @@ pub(crate) mod cgroup {
             );
             assert_eq!(limits_at(&place(&folder, mount + 1, 1)), None);
             assert_eq!(limits_at(&place(&link, mount, 1)), None);
-            std::fs::write(&procs, "1\n").unwrap();
+            std::fs::write(&procs, format!("{other}\n")).unwrap();
             assert_eq!(limits_at(&place(&folder, mount, 1)), None);
             std::fs::remove_dir_all(&base).unwrap();
         }
@@ -1395,7 +1439,7 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::symlink;
 
         /// An empty folder for a pretended root, gone with its value.
         struct Root(PathBuf);
@@ -1448,11 +1492,13 @@ mod linux {
             assert!(encrypted(&root.0, "zram0", 0));
             root.write(attribute, "/dev/sda3\n");
             assert!(!encrypted(&root.0, "zram0", 0));
+            // A folder is read by nobody, not even by root, whom no mode stops.
             let attribute = root.0.join(attribute);
-            fs::set_permissions(&attribute, fs::Permissions::from_mode(0o000)).unwrap();
-            if fs::read_to_string(&attribute).is_err() {
-                assert!(!encrypted(&root.0, "zram0", 0), "an unreadable attribute");
-            }
+            fs::remove_file(&attribute).unwrap();
+            fs::create_dir(&attribute).unwrap();
+            let error = fs::read_to_string(&attribute).unwrap_err();
+            assert_ne!(error.kind(), std::io::ErrorKind::NotFound);
+            assert!(!encrypted(&root.0, "zram0", 0), "an unreadable attribute");
         }
 
         #[test]
@@ -1503,7 +1549,10 @@ mod linux {
                 let risky = areas(state_by(&root.0, number));
                 assert!(risky.contains(&PathBuf::from("/swap file")), "{kind}");
             }
-            for kind in ENCRYPTING {
+            // Named here again, not taken from the list that the code goes by.
+            for kind in [
+                "LUKS1", "LUKS2", "PLAIN", "LOOPAES", "TCRYPT", "BITLK", "FVAULT2",
+            ] {
                 root.write(uuid, &format!("CRYPT-{kind}-0456-home\n"));
                 assert_eq!(areas(state_by(&root.0, number)), plain, "{kind}");
             }
@@ -1539,6 +1588,34 @@ mod linux {
             assert_eq!(state_under(&root.0), Ok(SwapState::Off));
         }
 
+        /// A table that opens and is not read to its end, or whose first line is cut short, is no
+        /// answer, as none at all is.
+        #[test]
+        fn a_table_not_read_whole_is_no_answer() {
+            let whole = "Filename\tType\tSize\tUsed\tPriority\n";
+            let root = Root::new("unread");
+            assert_eq!(state_under(&root.0), Err(SwapError::Unreadable));
+            for cut in [
+                "",
+                "\n",
+                "Filename\tType\tSize\tUsed\tPrio",
+                "Filename\tType\n",
+            ] {
+                root.write("proc/swaps", cut);
+                assert_eq!(state_under(&root.0), Err(SwapError::Unreadable), "{cut:?}");
+            }
+            root.write("proc/swaps", whole);
+            assert_eq!(state_under(&root.0), Ok(SwapState::Off));
+            let table = root.0.join("proc/swaps");
+            fs::remove_file(&table).unwrap();
+            fs::create_dir(&table).unwrap();
+            assert!(
+                fs::File::open(&table).is_ok(),
+                "a folder opens, and is not read"
+            );
+            assert_eq!(state_under(&root.0), Err(SwapError::Unreadable));
+        }
+
         /// The kernel names `disk` among its sleep states only where it would hibernate; no
         /// file, no answer.
         #[cfg(target_os = "linux")]
@@ -1550,6 +1627,14 @@ mod linux {
             assert_eq!(hibernation_under(&root.0), Ok(true));
             root.write("sys/power/state", "freeze mem\n");
             assert_eq!(hibernation_under(&root.0), Ok(false));
+            let states = root.0.join("sys/power/state");
+            fs::remove_file(&states).unwrap();
+            fs::create_dir(&states).unwrap();
+            assert!(
+                fs::File::open(&states).is_ok(),
+                "a folder opens, and is not read"
+            );
+            assert_eq!(hibernation_under(&root.0), Err(SwapError::Unreadable));
         }
     }
 }
@@ -1558,21 +1643,58 @@ mod linux {
 mod tests {
     use super::*;
 
-    /// Every Mac encrypts its swap, so macOS names no area; a Windows page file is named by its
-    /// file, which ends in `.sys`. Linux and Android read `/proc/swaps`, which Android's SELinux
-    /// refuses to apps and to the shell: where this process cannot open it, the answer is
-    /// `Unreadable`.
+    /// The areas named are those of the state, and none where swap is off or safe.
+    #[test]
+    fn the_areas_named_are_those_of_the_state() {
+        let areas = || vec![PathBuf::from("/dev/sda2"), PathBuf::from("/swapfile")];
+        assert_eq!(unencrypted_of(SwapState::Unencrypted(areas())), areas());
+        assert_eq!(unencrypted_of(SwapState::Safe), Vec::<PathBuf>::new());
+        assert_eq!(unencrypted_of(SwapState::Off), Vec::<PathBuf>::new());
+    }
+
+    /// What `read` gives while `state` stays as it is, with that: a reading beside a change of the
+    /// swap, which the system may make at any moment, is taken again.
+    fn unchanged<S: PartialEq, T>(state: impl Fn() -> S, read: impl Fn() -> T) -> (S, T) {
+        for _ in 0..100 {
+            let (before, found) = (state(), read());
+            if state() == before {
+                return (before, found);
+            }
+        }
+        panic!("the swap changed at every look");
+    }
+
+    /// A reading beside a change is not the answer, and one between two equal states is.
+    #[test]
+    fn a_reading_beside_a_change_is_taken_again() {
+        let looks = std::cell::Cell::new(0);
+        let state = || {
+            looks.set(looks.get() + 1);
+            looks.get().min(4)
+        };
+        assert_eq!(unchanged(state, || looks.get()), (4, 5));
+    }
+
+    /// Whether the process reads the kernel's table of swap to its end, its first line whole: a
+    /// file that opens may still refuse to be read.
+    fn reads_the_table() -> bool {
+        std::fs::read_to_string("/proc/swaps").is_ok_and(|table| {
+            let columns = ["Filename", "Type", "Size", "Used", "Priority"];
+            let first = table.split_once('\n').map(|(first, _)| first);
+            first.is_some_and(|first| first.split_whitespace().eq(columns))
+        })
+    }
+
+    /// Every Mac encrypts its swap, so macOS names no area; a Windows page file is one that
+    /// Windows's own tool shows in the registry. Linux and Android read `/proc/swaps`, which
+    /// Android's SELinux refuses to apps and to the shell: where this process cannot read it, the
+    /// answer is `Unreadable`.
     #[test]
     fn swap_is_read_where_the_system_says_what_it_is() {
-        let (found, state) = (unencrypted_swap(), swap_state());
-        match &state {
-            Ok(SwapState::Unencrypted(areas)) => assert_eq!(found.as_ref(), Ok(areas)),
-            Ok(_) => assert_eq!(found, Ok(Vec::new())),
-            Err(error) => assert_eq!(found, Err(*error)),
-        }
-        let proc_swaps_closed = cfg!(any(target_os = "linux", target_os = "android"))
-            && std::fs::File::open("/proc/swaps").is_err();
-        if proc_swaps_closed {
+        let (state, found) = unchanged(swap_state, unencrypted_swap);
+        assert_eq!(found, state.map(unencrypted_of));
+        let of_the_kernel = cfg!(any(target_os = "linux", target_os = "android"));
+        if of_the_kernel && !reads_the_table() {
             assert_eq!(found, Err(SwapError::Unreadable));
         } else if cfg!(any(
             target_os = "linux",
@@ -1587,12 +1709,175 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert_eq!(found, Ok(Vec::new()));
         }
-        if cfg!(windows) {
+        #[cfg(windows)]
+        if found != Ok(Vec::new()) {
+            let (found, shown) = unchanged(unencrypted_swap, shown_page_files);
             for path in found.unwrap() {
-                let name = path.to_string_lossy().to_lowercase();
-                assert!(name.ends_with(".sys"), "{name}");
+                let name = path.to_string_lossy();
+                // The tool writes in the console's code page, which may lack other letters.
+                if name.is_ascii() {
+                    assert!(shows_whole(&shown, &name), "{name}: {shown}");
+                } else {
+                    crate::os::not_checked("a page file with other letters than ASCII in its name");
+                }
             }
         }
+    }
+
+    /// What `reg query` puts between the entries of a list for these tests: no path holds it, while
+    /// the `\0` it puts there by itself is also how a name that begins with a zero follows its
+    /// folder.
+    const BETWEEN: &str = "|";
+
+    /// Whether `shown` by `reg query`, with [`BETWEEN`] between the entries, has one that is `name`
+    /// whole, past the prefix of object names where it has that: of the files in use; where none
+    /// are listed as in use, of those configured, less the sizes that follow.
+    fn shows_whole(shown: &str, name: &str) -> bool {
+        let list = |value: &str| {
+            shown.lines().find_map(|line| {
+                let list = line.trim_start().strip_prefix(value)?.trim_start();
+                Some(list.strip_prefix("REG_MULTI_SZ")?.trim_matches(' '))
+            })
+        };
+        // The least and the greatest size: a third number belongs to the name.
+        let unsized_name = |entry: &str| {
+            let mut words: Vec<_> = entry.split(' ').collect();
+            for _ in 0..2 {
+                let size =
+                    |word: &&str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
+                if words.len() > 1 && words.last().is_some_and(size) {
+                    words.pop();
+                }
+            }
+            words.join(" ")
+        };
+        let whole = |entry: &str| entry.strip_prefix(r"\??\").unwrap_or(entry) == name;
+        !name.is_empty()
+            && match list("ExistingPageFiles") {
+                Some(used) => used.split(BETWEEN).any(whole),
+                None => (list("PagingFiles").unwrap_or_default().split(BETWEEN))
+                    .any(|entry| whole(&unsized_name(entry))),
+            }
+    }
+
+    /// The check of the page files' names takes none that a reader cut short, among the files in
+    /// use and among those configured, whose sizes follow the name.
+    #[test]
+    fn a_page_file_name_cut_short_is_not_shown_whole() {
+        let used = r"    ExistingPageFiles    REG_MULTI_SZ    \??\C:\pagefile.sys|\??\D:\swap 2|\??\F:\0page.sys";
+        let sized = r"    PagingFiles    REG_MULTI_SZ    C:\pagefile.sys 0 0|D:\swap 2 16 4096|F:\0page.sys 0 0|E:\one";
+        for whole in [r"C:\pagefile.sys", r"D:\swap 2", r"F:\0page.sys"] {
+            assert!(shows_whole(used, whole), "{whole}");
+            assert!(shows_whole(sized, whole), "{whole}");
+        }
+        assert!(shows_whole(sized, r"E:\one"));
+        for cut in [
+            "",
+            r"C:\page",
+            r"D:\swap",
+            r"D:\swa",
+            // Without its drive, or its folder too.
+            r":\pagefile.sys",
+            r"\pagefile.sys",
+            "pagefile.sys",
+            "swap 2",
+            "2",
+            // On either side of a zero that begins a name.
+            "page.sys",
+            "0page.sys",
+            r"F:",
+            r"F:\",
+            // With a size, or the prefix.
+            r"C:\pagefile.sys 0",
+            r"C:\pagefile.sys 0 0",
+            r"D:\swap 2 16",
+            r"\??\C:\pagefile.sys",
+        ] {
+            assert!(!shows_whole(used, cut), "{cut}");
+            assert!(!shows_whole(sized, cut), "{cut}");
+        }
+    }
+
+    /// The check of the names and the reader of the registry's list agree on every entry, of both
+    /// lists: with the prefix and without it, with sizes, one size or none, and a name that ends in
+    /// a number.
+    #[test]
+    fn the_check_of_page_file_names_agrees_with_the_reader() {
+        let entries = [
+            r"\??\C:\pagefile.sys",
+            r"C:\pagefile.sys 0 0",
+            r"\??\C:\pagefile.sys 0 0",
+            r"D:\swap 2 16 4096",
+            r"D:\swap 2 16 4096 8",
+            r"E:\my files 2\page 10 0 0",
+            r"E:\one 7",
+            r"F:\0page.sys",
+            r"?:\pagefile.sys",
+        ];
+        for (value, sized) in [("ExistingPageFiles", false), ("PagingFiles", true)] {
+            for entry in entries {
+                let shown = format!("    {value}    REG_MULTI_SZ    {entry}");
+                let list: Vec<u16> = entry.encode_utf16().chain([0, 0]).collect();
+                let [name] = page_files(&list, sized).try_into().unwrap();
+                let name = String::from_utf16(&name).unwrap();
+                assert!(shows_whole(&shown, &name), "{value} {entry}: {name}");
+                // Nothing longer or shorter is taken for it.
+                for other in [&format!("{name} 0"), &name[..name.len() - 1], &name[1..]] {
+                    assert!(!shows_whole(&shown, other), "{value} {entry}: {other}");
+                }
+            }
+        }
+    }
+
+    /// The system's own tool shows two entries apart, also where a name begins with a zero: tried
+    /// on a key of this test's, which goes again.
+    #[cfg(windows)]
+    #[test]
+    fn a_name_that_begins_with_a_zero_is_shown_whole_by_the_tool() {
+        let key = format!(
+            r"HKCU\Software\secret-protection-core-test-{}",
+            std::process::id()
+        );
+        let pair = [r"\??\C:\0pagefile.sys", r"\??\D:\swap 2"].join(BETWEEN);
+        let list = ["/v", "ExistingPageFiles", "/t", "REG_MULTI_SZ"];
+        let _ = reg(&[
+            &["add", &key][..],
+            &list,
+            &["/s", BETWEEN, "/d", &pair, "/f"],
+        ]
+        .concat());
+        let shown = std::panic::catch_unwind(|| shown_lists(&key));
+        let _ = reg(&["delete", &key, "/f"]);
+        let shown = shown.unwrap();
+        for whole in [r"C:\0pagefile.sys", r"D:\swap 2"] {
+            assert!(shows_whole(&shown, whole), "{whole}: {shown}");
+        }
+        for cut in ["pagefile.sys", "0pagefile.sys", r"C:", r"D:\swap"] {
+            assert!(!shows_whole(&shown, cut), "{cut}: {shown}");
+        }
+    }
+
+    /// What `reg` says when run with `arguments`, which it must take.
+    #[cfg(windows)]
+    fn reg(arguments: &[&str]) -> String {
+        let output = std::process::Command::new("reg")
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// What `reg query` shows of `key`, its lists with [`BETWEEN`] between their entries.
+    #[cfg(windows)]
+    fn shown_lists(key: &str) -> String {
+        reg(&["query", key, "/se", BETWEEN])
+    }
+
+    /// What `reg query` shows of the key that names the page files.
+    #[cfg(windows)]
+    fn shown_page_files() -> String {
+        shown_lists(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management")
     }
 
     /// macOS names its swap files only where it reports swap there and unencrypted; no swap at
@@ -1629,23 +1914,48 @@ mod tests {
         );
     }
 
-    /// The mode `pmset` shows, where this Mac has one.
+    /// The mode in what `pmset -g` shows, `None` where it shows none, as on a Mac without the
+    /// setting: a line that names the setting and gives no mode is no such Mac.
+    fn hibernate_mode_in(shown: &str) -> Option<i64> {
+        let mut lines = shown.lines().map(str::split_whitespace);
+        let mut words =
+            lines.find_map(|mut words| (words.next()? == "hibernatemode").then_some(words))?;
+        let mode = words.next().and_then(|mode| mode.parse().ok());
+        assert!(mode.is_some(), "no mode after hibernatemode: {shown}");
+        mode
+    }
+
+    /// The mode is read from the line of its setting alone, and where that line has none, the
+    /// check fails instead of taking the Mac for one without the setting.
+    #[test]
+    fn the_mode_pmset_shows_is_read_or_told_as_absent() {
+        let around = |line: &str| format!("Currently in use:\n standby 1\n{line}\n sleep 1\n");
+        for (line, mode) in [
+            (" hibernatemode        3", Some(3)),
+            (" hibernatemode        0", Some(0)),
+            (" hibernatemode        25 (changed)", Some(25)),
+            (" hibernatefile        /var/vm/sleepimage", None),
+            ("", None),
+        ] {
+            assert_eq!(hibernate_mode_in(&around(line)), mode, "{line}");
+        }
+        for line in [" hibernatemode", " hibernatemode        on"] {
+            let shown = around(line);
+            let said = crate::panics::panic_of(|| hibernate_mode_in(&shown));
+            let expected = format!("no mode after hibernatemode: {shown}");
+            assert_eq!(said, Some(expected), "{line}");
+        }
+    }
+
+    /// The mode `pmset` shows, `None` where this Mac has none.
     #[cfg(target_os = "macos")]
     fn shown_by_pmset() -> Option<i64> {
-        let shown = std::process::Command::new("/usr/bin/pmset")
+        let output = std::process::Command::new("/usr/bin/pmset")
             .arg("-g")
             .output()
             .unwrap();
-        String::from_utf8(shown.stdout)
-            .unwrap()
-            .lines()
-            .find_map(|line| {
-                line.trim()
-                    .strip_prefix("hibernatemode")?
-                    .trim()
-                    .parse()
-                    .ok()
-            })
+        assert!(output.status.success(), "{output:?}");
+        hibernate_mode_in(&String::from_utf8(output.stdout).unwrap())
     }
 
     /// Hibernation is told on Linux, macOS and Windows; a Linux container may hide it.
@@ -1655,11 +1965,12 @@ mod tests {
         if cfg!(any(target_os = "macos", windows)) {
             assert!(found.is_ok(), "{found:?}");
             #[cfg(target_os = "macos")]
-            if let Some(shown) = shown_by_pmset() {
-                assert_eq!(found, Ok(shown != 0), "pmset shows {shown}");
+            match shown_by_pmset() {
+                Some(shown) => assert_eq!(found, Ok(shown != 0), "pmset shows {shown}"),
+                None => crate::os::not_checked("the hibernation mode: pmset shows none here"),
             }
         } else if cfg!(target_os = "linux") {
-            let told = std::fs::File::open("/sys/power/state").is_ok();
+            let told = std::fs::read("/sys/power/state").is_ok();
             assert_eq!(found.is_ok(), told, "{found:?}");
         } else {
             assert_eq!(found, Err(SwapError::Unsupported));
@@ -1681,6 +1992,53 @@ mod tests {
         assert!(!written_since_start(0, 5, u64::MAX));
     }
 
+    /// A page file in use is named whole but for the prefix of object names, also where its name
+    /// ends as a size does.
+    #[test]
+    fn a_page_file_in_use_keeps_its_whole_name() {
+        let wide = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+        let value = wide(concat!(
+            "\\??\\C:\\pagefile.sys\0\\??\\D:\\swap 2\0",
+            "\\??\\D:\\my 0 0\0\\??\\E:\\my files 2\\page 10\0\0",
+        ));
+        assert_eq!(
+            page_files(&value, false),
+            [
+                wide("C:\\pagefile.sys"),
+                wide("D:\\swap 2"),
+                wide("D:\\my 0 0"),
+                wide("E:\\my files 2\\page 10"),
+            ]
+        );
+        assert_eq!(
+            page_files(&wide("D:\\swap 2 0 0\0\0"), true),
+            [wide("D:\\swap 2")]
+        );
+    }
+
+    /// The page files in use come first, whole and also where there are none; those configured
+    /// stand in only where that value is missing, and lose their sizes; a value unread is no
+    /// answer.
+    #[test]
+    fn page_files_in_use_come_before_those_configured() {
+        let wide = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+        let of = |used: Result<Option<&str>, SwapError>, configured: Option<&str>| {
+            page_files_of(|name| match name {
+                "ExistingPageFiles" => used.map(|text| text.map(wide)),
+                "PagingFiles" => Ok(configured.map(wide)),
+                _ => panic!("{name}"),
+            })
+        };
+        let configured = Some("D:\\swap 2 0 0\0\0");
+        let used = Ok(Some("\\??\\C:\\swap 1\0\0"));
+        assert_eq!(of(used, configured), Ok(vec![wide("C:\\swap 1")]));
+        assert_eq!(of(Ok(Some("\0")), configured), Ok(Vec::new()));
+        assert_eq!(of(Ok(None), configured), Ok(vec![wide("D:\\swap 2")]));
+        assert_eq!(of(Ok(None), None), Ok(Vec::new()));
+        let unread = Err(SwapError::Unreadable);
+        assert_eq!(of(unread, configured), Err(SwapError::Unreadable));
+    }
+
     /// A page file is named without the prefix of object names or its sizes, as Windows writes
     /// both values, a path with a space in it whole, and nothing for an empty value.
     #[test]
@@ -1690,15 +2048,15 @@ mod tests {
             "\\??\\C:\\pagefile.sys\0D:\\swap files\\pagefile.sys 1024 4096\0?:\\pagefile.sys\0\0",
         );
         assert_eq!(
-            page_files(&value),
+            page_files(&value, true),
             [
                 wide("C:\\pagefile.sys"),
                 wide("D:\\swap files\\pagefile.sys"),
                 wide("?:\\pagefile.sys"),
             ]
         );
-        assert!(page_files(&[0, 0]).is_empty());
-        assert_eq!(page_files(&wide("E:\\x 12\0\0")), [wide("E:\\x")]);
-        assert_eq!(page_files(&wide("E:\\ 12\0")), [wide("E:\\")]);
+        assert!(page_files(&[0, 0], true).is_empty());
+        assert_eq!(page_files(&wide("E:\\x 12\0\0"), true), [wide("E:\\x")]);
+        assert_eq!(page_files(&wide("E:\\ 12\0"), true), [wide("E:\\")]);
     }
 }

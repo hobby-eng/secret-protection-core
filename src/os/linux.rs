@@ -6,7 +6,7 @@
 //! this module skips secret memory, Landlock, `unshare` and io_uring.
 #![allow(
     unsafe_code,
-    reason = "memfd_secret, ftruncate, mmap, madvise, getrandom, munmap, sysconf, prctl, unshare, \
+    reason = "memfd_secret, ftruncate, mmap, madvise, getrandom, munmap, prctl, unshare, \
               socket, open, close, mlockall, pthread_atfork and the io_uring and Landlock calls \
               are foreign functions, and a new mapping is written through a raw pointer"
 )]
@@ -60,23 +60,25 @@ pub(super) fn secret_pages(bytes: usize) -> Option<NonNull<u8>> {
     if unsafe { libc::ftruncate(file.as_raw_fd(), size) } != 0 {
         return None;
     }
-    let start = super::unix::reserve(bytes)?;
-    // SAFETY: a shared mapping of that file, between the guard pages of the reservation just
-    // made, which nothing else refers to and which it replaces there.
-    let mapped = unsafe {
+    // Where the kernel chooses, not over a reservation at once: a refused `mmap` with MAP_FIXED may
+    // have taken away what lay there, as kernels do that refuse past the lock limit here, and the
+    // place then goes to whichever thread asks next.
+    // SAFETY: a new shared mapping of that file, which takes no memory that anything else owns.
+    let found = unsafe {
         libc::mmap(
-            start.as_ptr().cast(),
+            std::ptr::null_mut(),
             bytes,
             libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_SHARED | libc::MAP_FIXED,
+            libc::MAP_SHARED,
             file.as_raw_fd(),
             0,
         )
     };
-    if mapped == libc::MAP_FAILED {
-        super::unix::release(start, bytes);
+    if found == libc::MAP_FAILED {
         return None;
     }
+    let start = super::unix::move_between_guards(found, bytes)?;
+    let mapped = start.as_ptr().cast();
     // The mapping is shared, so a child process would share the secret: it gets no mapping
     // instead, or the pages are given back and anonymous ones taken.
     // SAFETY: madvise marks the pages of the mapping just made and changes no content.
@@ -350,6 +352,10 @@ fn record_dumps_and_reading(found: &mut Findings, core_limit: bool, dumpable: bo
 /// limit at 0, on Android the dumpable flag cleared, and whether a user ID is root's; nothing that
 /// the window needs, as its sockets, its files and on Linux the portal of its dialogs.
 pub(crate) fn enter_for_window() -> Isolation {
+    // Asked for now, as in a full isolation: a window's toolkit starts threads before the program
+    // makes its first secret.
+    #[cfg(target_os = "linux")]
+    prepare_secret_pages();
     let core_limit = super::unix::forbid_core_dumps();
     // On Linux the dumpable flag stays as it is: xdg-desktop-portal, through which a sandboxed
     // program opens its file dialogs, refuses a process that is not dumpable, as it cannot open
@@ -359,7 +365,11 @@ pub(crate) fn enter_for_window() -> Isolation {
     give_up_dumpable();
     let mut found = Findings::none_requested();
     record_dumps_and_reading(&mut found, core_limit, dumpable());
-    found.set(Protection::NotAdministrator, super::unix::not_root(), true);
+    found.set(
+        Protection::NotAdministrator,
+        super::unix::root::not_root(),
+        true,
+    );
     found.set(Protection::ProtectedReturns, protected_returns(), false);
     found.check(Protection::WholeProcess, true, true);
     found.finish()
@@ -391,14 +401,20 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
     // there, which passes Yama, and only a cleared dumpable flag still keeps it out.
     let core_limit = super::unix::forbid_core_dumps();
     // Read before the filter, which leaves the call alone, as a matter of order only.
-    let not_root = super::unix::not_root();
+    let not_root = super::unix::root::not_root();
     // Once the filter holds, it refuses this call, and the flag stays 0.
     give_up_dumpable();
     // A host policy can refuse that call: without the flag read back as cleared, no namespace.
     #[cfg(target_os = "linux")]
     let undumpable = !dumpable();
     #[cfg(target_os = "linux")]
-    let empty_network = whole_process && undumpable && enter_own_namespaces() && network_empty();
+    let own_namespaces = if whole_process && undumpable {
+        enter_own_namespaces()
+    } else {
+        OWN_NAMESPACES.load(Ordering::Relaxed)
+    };
+    #[cfg(target_os = "linux")]
+    let empty_network = own_namespaces && network_empty();
     let speculation = limit_speculation();
     let memory = lock_memory(options.lock_all);
     let wanted = (u32::from(options.file_locks) * seccomp::FILE_LOCKS)
@@ -427,6 +443,9 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
         }
     };
     let held = restricted.held;
+    if whole_process || held.is_some() {
+        UNFILTERED.store(held.is_none(), Ordering::Relaxed);
+    }
     // How far the per-thread restrictions reach: the filter, and the layer where there is one.
     let filter_wide = whole_process || restricted.filter_synced;
     let layer_wide = whole_process || restricted.layer_synced;
@@ -455,15 +474,22 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
         held.is_some() && writing_refused(),
         filter_wide && (!folders_held || layer_wide),
     );
-    found.set(P::SpeculationLimited, speculation, whole_process);
+    found.set(
+        P::SpeculationLimited,
+        speculation,
+        whole_process
+            || speculation.to_bits()
+                == ALONE[P::SpeculationLimited.index()].load(Ordering::Relaxed),
+    );
     found.set(
         P::NoNewPrograms,
         probed(filter, programs_refused()),
         filter_wide,
     );
+    let unfiltered = held.is_none() && UNFILTERED.load(Ordering::Relaxed);
     found.check(
         P::WholeProcess,
-        filter_wide && (!layered || layer_wide),
+        (filter_wide || unfiltered) && (!layered || layer_wide),
         true,
     );
     let rule = |bit: u32| held.is_some_and(|rules| rules & bit != 0);
@@ -504,6 +530,7 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
         restricted.granted && rule(seccomp::FOLDERS),
         filter_wide && layer_wide,
     );
+    found.compare(&ALONE, whole_process);
     found.finish()
 }
 
@@ -582,6 +609,27 @@ fn lock_memory(asked: bool) -> Outcome {
     }
     let marked = mark.map(|mark| mark.load(Ordering::Relaxed) == 1);
     lock_outcome(asked, locked, marked, UNMARKED.load(Ordering::Relaxed))
+}
+
+/// Whether every new mapping of the process is locked as it is made, as after [`lock_memory`] or
+/// any other `mlockall` with `MCL_FUTURE`, so that all of it counts against the lock limit: asked
+/// of one new page, as nothing in /proc tells it. `MADV_DONTNEED` refuses a locked page with
+/// `EINVAL`, and the limit a page that it has no room for with `EAGAIN`.
+pub(crate) fn new_pages_are_locked() -> bool {
+    let page = super::unix::page_size();
+    let kind = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+    let told = |code| std::io::Error::last_os_error().raw_os_error() == Some(code);
+    // SAFETY: a new mapping of one page, at an address the kernel picks, that nothing reads or
+    // writes; madvise and munmap act on that page alone, which no other code knows of.
+    unsafe {
+        let new = libc::mmap(std::ptr::null_mut(), page, libc::PROT_NONE, kind, -1, 0);
+        if new == libc::MAP_FAILED {
+            return told(libc::EAGAIN);
+        }
+        let locked = libc::madvise(new, page, libc::MADV_DONTNEED) != 0 && told(libc::EINVAL);
+        libc::munmap(new, page);
+        locked
+    }
 }
 
 /// What a call says of the lock of all memory. `locked` is this call's own lock; `marked` is
@@ -932,9 +980,9 @@ pub(crate) fn in_first_user_namespace() -> bool {
         .is_ok_and(|name| name.as_os_str() == "user:[4026531837]")
 }
 
-/// Whether the process has one thread: only then may it enter a user namespace of its own, and
-/// only then do the filters, which a thread passes on to the threads it starts, hold for the whole
-/// process. An Android app always has other threads.
+/// Whether the process has one thread; an Android app always has others. Entering a new user
+/// namespace requires a single thread. Filters normally apply to the calling thread and its future
+/// children. With `all_threads`, Linux can also synchronize filters across existing threads.
 pub(crate) fn one_thread() -> bool {
     #[cfg(target_os = "linux")]
     return thread_count() == Some(1);
@@ -955,9 +1003,72 @@ pub(crate) fn attaching_restricted() -> bool {
 /// How many threads the process has, as the kernel counts them ("Threads:" of
 /// /proc/self/status): a listing of /proc/self/task can miss one that another ends meanwhile.
 fn thread_count() -> Option<usize> {
-    let status = std::fs::read("/proc/self/status").ok()?;
-    let count = status_field(&status, b"Threads:")?.trim_ascii();
-    std::str::from_utf8(count).ok()?.parse().ok()
+    threads_in(std::fs::File::open("/proc/self/status").ok()?)
+}
+
+/// Fills `room` from `file`, and returns how much it took: less than all only where the file ends
+/// there. `None` where it cannot be read.
+fn read_some(file: &mut impl std::io::Read, room: &mut [u8]) -> Option<usize> {
+    let mut read = 0;
+    while read < room.len() {
+        match file.read(&mut room[read..]) {
+            Ok(0) => break,
+            Ok(more) => read += more,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    Some(read)
+}
+
+/// What a file of /proc tells, whole; `None` where it cannot be read or the heap has no room for
+/// it. A clearing of the stack may read one on its way, and goes on without it then:
+/// `std::fs::read` ends the process where the heap refuses it the first bytes.
+fn read_told(path: &str) -> Option<Vec<u8>> {
+    /// More than a status or a short list of mappings takes, so that most are read at once.
+    const ROOM: usize = 4096;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut text = Vec::new();
+    let mut read = 0;
+    loop {
+        text.try_reserve(ROOM).ok()?;
+        text.resize(text.capacity(), 0);
+        read += read_some(&mut file, &mut text[read..])?;
+        if read < text.len() {
+            text.truncate(read);
+            return Some(text);
+        }
+    }
+}
+
+/// [`thread_count`] from the process's `status`, read a part at a time into room on the stack,
+/// however long the lines of a user in many groups are: the first secret counts the threads once
+/// for all, and a heap that is full just then would keep the process out of secret memory for good.
+pub(crate) fn threads_in(mut status: impl std::io::Read) -> Option<usize> {
+    const COUNT: &[u8] = b"Threads:";
+    let number = |count: &[u8]| std::str::from_utf8(count.trim_ascii()).ok()?.parse().ok();
+    let mut part = [0; 512];
+    // The start of the line, and its length: the count's line, with a number of any size, fits.
+    let (mut line, mut length) = ([0; 64], 0_usize);
+    loop {
+        let read = read_some(&mut status, &mut part)?;
+        for &byte in &part[..read] {
+            if byte == b'\n' {
+                if let Some(count) = line.get(..length).and_then(|line| line.strip_prefix(COUNT)) {
+                    return number(count);
+                }
+                length = 0;
+            } else {
+                if let Some(place) = line.get_mut(length) {
+                    *place = byte;
+                }
+                length = length.saturating_add(1);
+            }
+        }
+        if read < part.len() {
+            return number(line.get(..length)?.strip_prefix(COUNT)?);
+        }
+    }
 }
 
 /// The rest of the line of a status file that starts with `name`, read as bytes: the thread's
@@ -1010,6 +1121,21 @@ impl Drop for Entering {
     }
 }
 
+/// Whether [`enter_own_namespaces`] made the namespaces. The process had one thread then, so every
+/// thread started since is in them too: a later call reads it however many there are.
+#[cfg(target_os = "linux")]
+static OWN_NAMESPACES: AtomicBool = AtomicBool::new(false);
+
+/// Whether the last call made while the process had one thread left it without a filter of this
+/// crate's, as on a processor it writes none for: every thread is alike in that until one gets it.
+static UNFILTERED: AtomicBool = AtomicBool::new(false);
+
+/// What the last call made while the process had one thread found, as [`Findings::compare`] keeps
+/// it; [`u8::MAX`] before one. Each thread started since has its limits on speculation from that
+/// one, and none of them can lift a limit: a later call that finds them confirmed as well finds
+/// them so for the whole process.
+static ALONE: [AtomicU8; Protection::COUNT] = [const { AtomicU8::new(u8::MAX) }; Protection::COUNT];
+
 /// Moves the process into its own empty network namespace and its own IPC namespace, inside a new
 /// user namespace (needed without root), all in one call: a system such as Ubuntu takes the
 /// capabilities of an unprivileged process once it is inside, so a second call would be refused.
@@ -1017,15 +1143,14 @@ impl Drop for Entering {
 /// exist now, from this call or an earlier one.
 #[cfg(target_os = "linux")]
 fn enter_own_namespaces() -> bool {
-    static MADE: AtomicBool = AtomicBool::new(false);
     // Where the program started, read before it leaves for a namespace of its own.
     started_in_first_user_namespace();
     // SAFETY: unshare takes flags only and touches no memory of this process.
     if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWIPC) } == 0
     {
-        MADE.store(true, Ordering::Relaxed);
+        OWN_NAMESPACES.store(true, Ordering::Relaxed);
     }
-    MADE.load(Ordering::Relaxed)
+    OWN_NAMESPACES.load(Ordering::Relaxed)
 }
 
 /// Whether the network namespace holds only the loopback interface and no IPv4 route. The kernel
@@ -1207,10 +1332,11 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         }
         (P::NoCoreDumps, O::Refused) => "RLIMIT_CORE or the dumpable flag did not read back",
         (P::NotAdministrator, O::Confirmed | O::Refused) => {
-            return super::unix::root_evidence(outcome);
+            return super::unix::root::root_evidence(outcome);
         }
         (P::NotAdministrator, O::Unknown) => {
-            "the user IDs could not be read, or only in a user namespace other than the first"
+            "the user IDs could not be read, or nothing tells which one is root's in a user \
+             namespace other than the first"
         }
         (P::NoMemoryReading, O::Confirmed) => "not dumpable, and no thread has a tracer",
         (P::NoMemoryReading, O::Refused) => "the process is dumpable, or a thread has a tracer",
@@ -1236,7 +1362,7 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
             "the filter answers its mark, and opening for writing was refused"
         }
         (P::NoFileChanges, O::Refused) => {
-            "the filter is missing, or opening for writing was not refused"
+            "the filter is missing, or it was not seen to refuse opening /dev/null for writing"
         }
         (P::SpeculationLimited, O::Confirmed) => {
             "both kinds read back off for good, or the processor is not affected"
@@ -1249,20 +1375,24 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
             "what this call isolates reaches the whole process; each measure says how far it goes"
         }
         (P::WholeProcess, O::Refused) => {
-            "the process had other threads, or could not be shown to have one, and the filter or \
-             the layer reaches only the calling thread and the threads it starts"
+            "the process had other threads, or could not be shown to have one, and not every \
+             thread was shown to be isolated; each measure says how far it goes"
         }
         (P::FileLocksRefused, O::Confirmed) => {
             "the filter has the rule, and a lock on /dev/null was refused"
         }
-        (P::FileLocksRefused, O::Refused) => "a lock on /dev/null was not refused",
+        (P::FileLocksRefused, O::Refused) => {
+            "the filter lacks the rule, and no lock on /dev/null was seen refused"
+        }
         (P::FileLocksRefused, O::Unknown) => {
-            "a lock was refused without this crate's rule, or the rule could not be probed"
+            "a lock was refused without this crate's rule, or the filter has the rule and was not \
+             seen to refuse a lock on /dev/null"
         }
         (P::SendmsgRefused, O::Confirmed) => "the filter has the rule, and sendmsg was refused",
         (P::SendmsgRefused, O::Refused) => "sendmsg was not refused",
         (P::SendmsgRefused, O::Unknown) => {
-            "sendmsg was refused without this crate's rule, or the rule could not be probed"
+            "sendmsg was refused without this crate's rule, or the filter has the rule and sendmsg \
+             was not refused"
         }
         (P::SignalsToSelfOnly, O::Confirmed) => {
             "the filter answers its mark with the rule, which names this process"
@@ -1279,8 +1409,8 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
              only in the granted forms"
         }
         (P::FolderWrites, O::Refused) => {
-            "a folder was no longer the new, empty one made, Landlock refused its rule or is \
-             missing, or an earlier filter or layer keeps every write closed"
+            "a folder was no longer the new, empty one made, Landlock refused its rule, Landlock or \
+             this crate's filter is missing, or an earlier filter or layer keeps every write closed"
         }
         (P::MemoryLocked, O::Confirmed) => "mlockall was accepted in this process",
         (P::MemoryLocked, O::Refused) => "mlockall was refused",
@@ -1393,5 +1523,27 @@ mod tests {
         assert_eq!(shadow_stack(on), Outcome::Confirmed);
         assert_eq!(shadow_stack(b"Name:\t\xc3\n"), Outcome::Unknown);
         assert_eq!(status_field(b"Name:\tx\n", b"Threads:"), None);
+    }
+
+    /// The threads are counted in a status of any length, whichever part of it their line falls
+    /// into, and however long the line of the groups before it is, whose end is no line of its own.
+    #[test]
+    fn the_threads_are_counted_in_a_status_of_any_length() {
+        let before = "Name:\tThreads:\nState:\tR (running)\nGroups:\t";
+        for groups in (0..1100).chain([4095, 4096, 4097, 1 << 20]) {
+            let groups = "7".repeat(groups) + "Threads:\t9";
+            let told = |line: &str| format!("{before}{groups}\n{line}Seccomp:\t0\n");
+            assert_eq!(threads_in(told("Threads:\t1\n").as_bytes()), Some(1));
+            assert_eq!(
+                threads_in(told("Threads:\t4194304\n").as_bytes()),
+                Some(1 << 22)
+            );
+            assert_eq!(threads_in(told("").as_bytes()), None);
+            assert_eq!(threads_in(told("Threads:\tx\n").as_bytes()), None);
+            let last = format!("{before}{groups}\nThreads:\t12");
+            assert_eq!(threads_in(last.as_bytes()), Some(12));
+        }
+        assert_eq!(threads_in(&b""[..]), None);
+        assert_eq!(thread_count().map(|count| count > 0), Some(true));
     }
 }

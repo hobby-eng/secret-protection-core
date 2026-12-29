@@ -218,10 +218,11 @@ steps! {
     Step16K: 16384, "16 KiB";
 }
 
-/// Runs `work` in a frame of its own, then overwrites [`CLEARED_STACK_BYTES`] of the calling
-/// thread's stack below the caller's frame, where `work` and what it called kept their locals,
-/// also when `work` panics, as the panic is caught and resumed after the clearing, and zeroes the
-/// registers a call may change, but AArch64's x18. What `work` captures and returns leaves no second
+/// Runs `work` in a frame of its own, then overwrites up to [`CLEARED_STACK_BYTES`] of the calling
+/// thread's stack below the caller's frame, where `work` and what it called kept their locals; the
+/// stack's end can cut that short. An unwinding panic resumes after the clearing. An abort skips
+/// it. On x86, x86-64 and AArch64 it also zeroes the registers a call may change, but AArch64's
+/// x18, APX's r16 to r31 and AMX's tiles. What `work` captures and returns leaves no second
 /// copy in this call's frames in an optimized build; without optimization the compiler copies a
 /// value captured by move between them, and those copies stay, as does what the caller's own frames
 /// hold, so capture secrets by reference. Best effort: heap copies and other threads' stacks stay
@@ -247,11 +248,11 @@ pub(crate) fn with_cleared<T>(bytes: usize, margin: usize, work: impl FnOnce() -
 
 /// As [`with_cleared_stack`], with every size the program's: `work` runs `CUSHION` bytes below
 /// this frame, at least [`CLEARING_CUSHION_BYTES`] or the build fails, and then
-/// [`clear_stack_steps`] overwrites `bytes` and the cushion's excess over the least, so that a
-/// larger cushion clears as much of the work, in steps of `S`, with `margin` above the stack's
-/// end. A panic is caught, and raised again once the stack is cleared: the MSVC toolchain runs
-/// the drops of an unwinding panic below the frames that panicked, where a clearing would miss
-/// them.
+/// [`clear_stack_steps`] requests `bytes` plus the excess cushion, in steps of `S`. The
+/// available stack and `margin` can limit the actual depth. With unwinding enabled, the
+/// call catches a panic and resumes it after the clearing attempt. An abort skips it.
+/// MSVC runs destructors below the frames that panicked, so clearing during unwinding
+/// would miss those frames.
 ///
 /// ```compile_fail
 /// // A cushion under the least does not build.
@@ -298,6 +299,43 @@ pub fn with_cleared_stack_steps<S: Step, const CUSHION: usize, T>(
     unsafe { slot.take() }
 }
 
+crate::os::thread_word! {
+    /// 1 on a thread while a [`with_cleared_stack_once`] on it runs work that it clears up after.
+    static ONCE;
+}
+
+/// As [`with_cleared_stack`], for a call made of others that clear the stack themselves: of such
+/// calls one inside another on a thread, the outermost alone clears it, once, at its end. In strict
+/// work ([`crate::strict`]) none does, as the whole stack is wiped after it, on Windows down to the
+/// margin a clearing leaves above its end. A library puts it around each of its calls on secrets,
+/// and a program around many small ones. Until the end what the calls left stays on the stack, and
+/// what lies deeper than [`CLEARED_STACK_BYTES`] then stays after it. The other calls that clear
+/// the stack do so inside it too. Where the system cannot keep the mark that tells a call it is
+/// inside another, each call asks for a clearing of its own. The same shortage can stop a thread's
+/// first clearing, which then clears nothing; a thread that has cleared its stack before can go on
+/// doing so. The mark takes no heap memory whose lack could end the process, but in a library that
+/// a program for Linux loads while it runs.
+#[inline(always)]
+pub fn with_cleared_stack_once<T>(work: impl FnOnce() -> T) -> T {
+    /// Takes the mark back, also where the work panics.
+    struct Inside;
+    impl Drop for Inside {
+        fn drop(&mut self) {
+            // Where the mark could not be set there is none to take back.
+            let _kept = ONCE.set(0);
+        }
+    }
+    if ONCE.get() != 0 || crate::strict_active() {
+        return work();
+    }
+    with_cleared_stack(|| {
+        let _inside = Inside;
+        // Where the system cannot keep the mark, each call inside asks for its own clearing.
+        let _kept = ONCE.set(1);
+        work()
+    })
+}
+
 /// Runs `work` below `CUSHION` bytes of this frame, never written: a clearing that starts in this
 /// frame's caller overwrites all the work's frames, its locals among them.
 #[inline(never)]
@@ -312,24 +350,25 @@ fn run<T>(work: impl FnOnce() -> T) -> T {
     work()
 }
 
-/// Overwrites [`CLEARED_STACK_BYTES`] of the calling thread's stack below the caller's frame: on
-/// each thread of a pool after secret work it ran, such as the lanes of a password hash.
-/// [`clear_stack_steps`] with [`Step4K`] and [`STACK_END_MARGIN_BYTES`].
+/// Overwrites up to [`CLEARED_STACK_BYTES`] of the calling thread's stack below the caller's frame
+/// with zeros, as [`clear_stack_steps`] does with [`Step4K`] and [`STACK_END_MARGIN_BYTES`].
+/// In a pool, call it on each thread that handled secrets.
 #[inline(always)]
 pub fn clear_stack() {
     clear_stack_steps::<Step4K>(CLEARED_STACK_BYTES, STACK_END_MARGIN_BYTES);
 }
 
-/// [`clear_stack_steps`] of `bytes` with [`Step4K`] and [`STACK_END_MARGIN_BYTES`]: at least
-/// `bytes`, in steps of 4 KiB, the last of them 20 KiB above the stack's end.
+/// Overwrites `bytes` of the calling thread's stack with zeros, rounded up to steps of 4 KiB, as
+/// [`clear_stack_steps`] does with [`STACK_END_MARGIN_BYTES`], and returns the depth it covered,
+/// possibly zero.
 #[inline(always)]
 pub fn clear_stack_bytes(bytes: usize) -> usize {
     clear_stack_steps::<Step4K>(bytes, STACK_END_MARGIN_BYTES)
 }
 
-/// Overwrites at least `bytes` of the calling thread's stack below the caller's frame, in whole
-/// steps of `S` (`bytes` rounded up to them), and returns the depth it covered, steps times their
-/// size. Where the system names the stack's end (Linux, Android, Apple's systems, Windows,
+/// Overwrites `bytes` of the calling thread's stack below the caller's frame with zeros, rounded
+/// up to whole steps of `S`, and returns the depth it covered. The stack's end can cut that short,
+/// down to zero. Where the system names the stack's end (Linux, Android, Apple's systems, Windows,
 /// WebAssembly) it leaves `margin` free above it, at least [`STACK_END_MARGIN_BYTES`], below its
 /// deepest frame, the last array a step higher, and clears nothing where that lookup fails;
 /// elsewhere a depth past the stack ends the program at its guard page. On the first thread of
@@ -370,8 +409,18 @@ fn first_pass<S: Step>(bytes: usize, margin: usize) -> usize {
     if steps == 0 || here.saturating_sub(floor) < S::BYTES {
         return 0;
     }
-    FLOOR.set(floor);
+    // Without a floor the frames would run past the stack's end.
+    if !FLOOR.set(floor) {
+        return 0;
+    }
     clear_steps::<S>(steps) * S::BYTES
+}
+
+/// Whether the system can keep the floor of a clearing on this thread: without it none runs. Once it
+/// could, it can again ([`crate::os::ThreadWord`]).
+#[cfg(windows)]
+pub(crate) fn floor_can_be_kept() -> bool {
+    FLOOR.set(0)
 }
 
 /// The lowest address a clearing below `here` in steps of `step` lets an array start at, 0 where
@@ -409,26 +458,15 @@ fn half_a_step_lower<S: Step>(steps: usize) {
     half.as_mut().zeroize();
 }
 
-/// The lowest address a step of this thread's clearing may start at, 0 where nothing bounds it.
-/// Each frame reads it here rather than taking it as an argument, so that a frame keeps no more
-/// across its call than its 4 KiB and the registers it saves: a slot of its own that it never
-/// wrote keeps what lay there until the second pass writes over it, which the tests below check.
-/// AddressSanitizer's redzones around the array are such bytes, which no write of the program
-/// reaches.
-#[cfg_attr(
-    target_os = "android",
-    allow(
-        clippy::missing_const_for_thread_local,
-        reason = "the initializer is const; clippy reports Android's thread_local! expansion \
-                  in one installation and not in another, so no expectation can hold"
-    )
-)]
-mod floor {
-    thread_local! {
-        pub(super) static FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
+crate::os::thread_word! {
+    /// The lowest address a step of this thread's clearing may start at, 0 where nothing bounds it.
+    /// Each frame reads it here rather than taking it as an argument, so that a frame keeps no more
+    /// across its call than its 4 KiB and the registers it saves: a slot of its own that it never
+    /// wrote keeps what lay there until the second pass writes over it, which the tests below check.
+    /// AddressSanitizer's redzones around the array are such bytes, which no write of the program
+    /// reaches.
+    static FLOOR;
 }
-use floor::FLOOR;
 
 /// Overwrites up to `steps` frames of a step of `S`, each below the one before, and returns how
 /// many it overwrote. A frame whose bytes would start below the floor writes nothing and goes no
@@ -465,10 +503,12 @@ fn clear_steps<S: Step>(steps: usize) -> usize {
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[allow(
     unsafe_code,
-    reason = "mach_vm_read_overwrite and ReadProcessMemory are foreign functions"
+    reason = "mach_vm_read_overwrite, ReadProcessMemory, mmap, munmap, close, signal, raise and \
+              the pthread calls that make a thread on a stack given to it are foreign functions"
 )]
 mod clearing {
     use super::*;
+    use crate::panics::panic_of;
     use std::hint::black_box;
 
     /// After the clearing the stack below the caller holds none of the work. Work left uncleared
@@ -569,6 +609,19 @@ mod clearing {
         static WORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
+    /// Runs `work` on this thread's stack, held as that of a thread for protected work.
+    #[cfg(windows)]
+    fn held<R>(
+        work: impl FnOnce(StackProperties) -> R,
+    ) -> Result<(R, StackProperties), super::StackError> {
+        crate::os::on_held_stack(
+            256 << 10,
+            StackProperties::default(),
+            |_| {},
+            &mut Some(work),
+        )
+    }
+
     /// On Windows a protected stack is the thread's own, which Windows gives back when the thread
     /// ends: the work's bytes are gone from it when the work ends, before the thread does.
     #[cfg(windows)]
@@ -584,8 +637,7 @@ mod clearing {
                 clear_stack();
                 assert_eq!(work(SEEN), returned(SEEN));
                 assert!(stack_holds(!SEEN));
-                let none = StackProperties::default();
-                let (value, _) = crate::os::on_held_stack(256 << 10, none, |_| work(MARK)).unwrap();
+                let (value, _) = held(|_| work(MARK)).unwrap();
                 assert_eq!(value, returned(MARK));
                 assert!(!stack_holds(!MARK));
             })
@@ -606,8 +658,7 @@ mod clearing {
             .stack_size(512 << 10)
             .spawn(|| {
                 clear_stack();
-                let none = StackProperties::default();
-                let (value, _) = crate::os::on_held_stack(256 << 10, none, |_| {
+                let (value, _) = held(|_| {
                     let mut words = [black_box(inside(MARK)); 1024];
                     black_box(&mut words);
                     !words[5]
@@ -616,7 +667,7 @@ mod clearing {
                 assert_eq!(value, returned(MARK));
                 assert!(!stack_holds(!MARK));
                 let caught = std::panic::catch_unwind(|| {
-                    crate::os::on_held_stack(256 << 10, none, |_| {
+                    held(|_| {
                         let mut words = [black_box(inside(PANIC)); 1024];
                         black_box(&mut words);
                         std::panic::panic_any(!words[3]);
@@ -694,18 +745,18 @@ mod clearing {
     #[test]
     fn a_margin_is_at_least_the_least_and_a_larger_one_stops_higher() {
         let on_a_small_stack = |margin: usize| {
+            let clearing = move || clear_stack_steps::<Step4K>(usize::MAX, margin);
+            #[cfg(target_os = "linux")]
+            {
+                let (room, cleared) = on_a_painted_stack(0, &clearing);
+                let kept = margin.max(STACK_END_MARGIN_BYTES);
+                assert!(room > kept - (2 << 10), "{margin}: {room}");
+                cleared
+            }
+            #[cfg(not(target_os = "linux"))]
             std::thread::Builder::new()
                 .stack_size(256 << 10)
-                .spawn(move || {
-                    let cleared = clear_stack_steps::<Step4K>(usize::MAX, margin);
-                    #[cfg(target_os = "linux")]
-                    {
-                        let (room, page) = untouched_above_the_end();
-                        let kept = margin.max(STACK_END_MARGIN_BYTES);
-                        assert!(room + page > kept - (2 << 10), "{margin}: {room}");
-                    }
-                    cleared
-                })
+                .spawn(clearing)
                 .unwrap()
                 .join()
                 .unwrap()
@@ -798,64 +849,137 @@ mod clearing {
     /// at every offset of its frames from the floor, for every step: the margin walks a step and
     /// 4 KiB more in 16 bytes, which moves the floor over every place a frame can stop at. A frame
     /// past the stack's end would end this test program at the guard page; on Linux the lowest
-    /// page the clearings touched shows the room they left, less a frame's own bytes.
+    /// byte the clearings wrote shows the room they left, less a frame's own bytes, above pages
+    /// too that are closed though the C library names them as stack: Android counts its guard so,
+    /// a page of it, or four since Android 15, and its Java runtime closes one more above that.
     #[test]
     fn a_clearing_at_every_offset_from_the_floor_keeps_the_margin_free() {
-        fn walk<S: Step>() {
+        fn walk<S: Step>() -> usize {
+            let mut margin = STACK_END_MARGIN_BYTES;
+            while margin < STACK_END_MARGIN_BYTES + S::BYTES + (4 << 10) {
+                let cleared = clear_stack_steps::<S>(usize::MAX, margin);
+                assert!(cleared > 0, "{} bytes, margin {margin}", S::BYTES);
+                margin += 16;
+            }
+            margin
+        }
+        fn on_small_stacks<S: Step + 'static>() {
+            #[cfg(target_os = "linux")]
+            for closed in [0, 1, 4, 5] {
+                let (room, _) = on_a_painted_stack(closed, &walk::<S>);
+                assert!(
+                    room > STACK_END_MARGIN_BYTES - (2 << 10),
+                    "{} bytes, {closed} pages closed: {room} untouched",
+                    S::BYTES
+                );
+            }
+            #[cfg(not(target_os = "linux"))]
             std::thread::Builder::new()
                 .stack_size(256 << 10)
-                .spawn(|| {
-                    let mut margin = STACK_END_MARGIN_BYTES;
-                    while margin < STACK_END_MARGIN_BYTES + S::BYTES + (4 << 10) {
-                        let cleared = clear_stack_steps::<S>(usize::MAX, margin);
-                        assert!(cleared > 0, "{} bytes, margin {margin}", S::BYTES);
-                        margin += 16;
-                    }
-                    #[cfg(target_os = "linux")]
-                    {
-                        let (room, page) = untouched_above_the_end();
-                        assert!(
-                            room + page > STACK_END_MARGIN_BYTES - (2 << 10),
-                            "{} bytes: {room} untouched",
-                            S::BYTES
-                        );
-                    }
-                })
+                .spawn(walk::<S>)
                 .unwrap()
                 .join()
                 .unwrap();
         }
-        walk::<Step1K>();
-        walk::<Step2K>();
-        walk::<Step4K>();
-        walk::<Step8K>();
-        walk::<Step16K>();
+        on_small_stacks::<Step1K>();
+        on_small_stacks::<Step2K>();
+        on_small_stacks::<Step4K>();
+        on_small_stacks::<Step8K>();
+        on_small_stacks::<Step16K>();
     }
 
-    /// How many bytes above the calling thread's stack end, as the clearing reads it, nothing has
-    /// touched, in whole pages that mincore does not find resident, and the page's size.
+    /// Runs `work` on a thread with 256 KiB of stack above `closed` pages that refuse every access,
+    /// all of it what the C library names as the thread's stack, and returns how many bytes above
+    /// those pages nothing wrote, with what the work returned. The pages are closed once the thread
+    /// has cleared a first step, as a Java runtime closes its own on a thread that it meets later.
     #[cfg(target_os = "linux")]
-    fn untouched_above_the_end() -> (usize, usize) {
-        let here = 0_u8;
-        let here = black_box(&raw const here) as usize;
-        let end = crate::os::stack_end(here, Step4K::BYTES).unwrap().end;
+    fn on_a_painted_stack(closed: usize, work: &(dyn Fn() -> usize + Sync)) -> (usize, usize) {
+        const PAINT: u8 = 0xa5;
+        struct Job<'a> {
+            stack: *mut libc::c_void,
+            closed: usize,
+            work: &'a (dyn Fn() -> usize + Sync),
+            returned: Option<usize>,
+        }
+        extern "C" fn run(job: *mut libc::c_void) -> *mut libc::c_void {
+            // SAFETY: the job that the caller below made and keeps until this thread has ended.
+            let job = unsafe { &mut *job.cast::<Job<'_>>() };
+            let (stack, closed, work) = (job.stack, job.closed, job.work);
+            job.returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                assert_eq!(clear_stack_bytes(1), Step4K::BYTES);
+                // SAFETY: the lowest pages of this thread's stack, which nothing has used.
+                assert_eq!(unsafe { libc::mprotect(stack, closed, libc::PROT_NONE) }, 0);
+                work()
+            }))
+            .ok();
+            std::ptr::null_mut()
+        }
         // SAFETY: sysconf reads a setting of the system.
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
-        let start = end.next_multiple_of(page);
-        let pages = (here - start) / page;
-        let mut resident = vec![0_u8; pages];
-        // SAFETY: mincore looks the pages from `start` up and writes a byte for each into
-        // `resident`, which holds one for each; it touches none of the pages.
-        let answer = unsafe {
-            libc::mincore(
-                std::ptr::without_provenance_mut(start),
-                pages * page,
-                resident.as_mut_ptr(),
+        let closed = closed * page;
+        let size = closed + (256 << 10);
+        // SAFETY: a new private mapping, owned here, given back below.
+        let stack = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                size,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
             )
         };
-        assert_eq!(answer, 0, "{}", io::Error::last_os_error());
-        let untouched = resident.iter().position(|&state| state & 1 != 0);
-        (start - end + untouched.unwrap_or(pages) * page, page)
+        assert_ne!(stack, libc::MAP_FAILED, "{}", io::Error::last_os_error());
+        // SAFETY: the mapping just made, all of it.
+        unsafe { stack.cast::<u8>().write_bytes(PAINT, size) };
+        let mut job = Job {
+            stack,
+            closed,
+            work,
+            returned: None,
+        };
+        let mut attributes = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
+        let mut thread = std::mem::MaybeUninit::<libc::pthread_t>::uninit();
+        // SAFETY: attributes made and destroyed here; the stack is this mapping, and the thread is
+        // joined before the job and the mapping go.
+        unsafe {
+            assert_eq!(libc::pthread_attr_init(attributes.as_mut_ptr()), 0);
+            let attributes = attributes.assume_init_mut();
+            assert_eq!(libc::pthread_attr_setstack(attributes, stack, size), 0);
+            let made = libc::pthread_create(
+                thread.as_mut_ptr(),
+                attributes,
+                run,
+                (&raw mut job).cast::<libc::c_void>(),
+            );
+            assert_eq!(made, 0);
+            assert_eq!(
+                libc::pthread_join(thread.assume_init(), std::ptr::null_mut()),
+                0
+            );
+            assert_eq!(libc::pthread_attr_destroy(attributes), 0);
+        }
+        // SAFETY: the part of the mapping above its closed pages, which no thread uses any more.
+        let open = unsafe {
+            std::slice::from_raw_parts(stack.cast::<u8>().wrapping_add(closed), size - closed)
+        };
+        let room = open.iter().take_while(|&&byte| byte == PAINT).count();
+        // SAFETY: the mapping made above, given back once.
+        assert_eq!(unsafe { libc::munmap(stack, size) }, 0);
+        (room, job.returned.expect("the work panicked"))
+    }
+
+    /// A clearing leaves `errno` as it finds it, whatever it asks the system on its way: a caller
+    /// may read it after the work, for a call that failed there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_clearing_leaves_errno_as_it_was() {
+        let failed = with_cleared_stack(|| {
+            // SAFETY: a descriptor that is none, which close refuses.
+            unsafe { libc::close(-1) }
+        });
+        let error = io::Error::last_os_error();
+        assert_eq!((failed, error.raw_os_error()), (-1, Some(libc::EBADF)));
     }
 
     /// On a large stack, where each frame's surplus over its 4 KiB adds up past the margin, the
@@ -910,6 +1034,42 @@ mod clearing {
         assert!(!stack_holds(!MARK));
     }
 
+    /// Of such calls one inside another the outermost alone clears, at its end; also after a panic
+    /// that ended one before, and on each thread for itself.
+    #[test]
+    fn of_calls_inside_each_other_the_outermost_clears_once() {
+        const INNER: u64 = 0x5350_435f_4f4e_4321; // "SPC_ONC!"
+        const AFTER: u64 = 0x5350_435f_4146_5421; // "SPC_AFT!"
+        const OTHER: u64 = 0x5350_435f_4f54_4821; // "SPC_OTH!"
+        clear_stack();
+        with_cleared_stack_once(|| {
+            assert_eq!(with_cleared_stack_once(|| work(INNER)), returned(INNER));
+            assert!(stack_holds(!INNER), "the inner call cleared");
+            let other = std::thread::spawn(|| {
+                assert_eq!(with_cleared_stack_once(|| work(OTHER)), returned(OTHER));
+                stack_holds(!OTHER)
+            });
+            assert!(!other.join().unwrap(), "another thread was not cleared");
+        });
+        assert!(!stack_holds(!INNER));
+        let said = panic_of(|| with_cleared_stack_once(|| panic!("the work's own")));
+        assert_eq!(said.as_deref(), Some("the work's own"));
+        assert_eq!(with_cleared_stack_once(|| work(AFTER)), returned(AFTER));
+        assert!(!stack_holds(!AFTER));
+    }
+
+    /// In strict work such a call leaves the clearing to the wiping of the whole stack.
+    #[test]
+    fn in_strict_work_a_call_made_of_others_clears_nothing() {
+        const MARK: u64 = 0x5350_435f_5354_5221; // "SPC_STR!"
+        let held = crate::strict(&[], 512 << 10, || {
+            clear_stack();
+            let done = with_cleared_stack_once(|| work(MARK));
+            (stack_holds(!MARK), done)
+        });
+        assert_eq!(held.unwrap(), (true, returned(MARK)));
+    }
+
     /// Locals of the closure itself, which an optimized build keeps in the frame that runs it,
     /// are cleared too.
     #[test]
@@ -940,6 +1100,163 @@ mod clearing {
             Some(&returned(MARK))
         );
         assert!(!stack_holds(!MARK));
+    }
+
+    /// The values of a vector go into pages of their own past no frame of the move: none of them
+    /// stays on the stack, nor in a register that a later call or a signal saves there. One taken
+    /// by value on the way shows that the reading finds it.
+    #[test]
+    fn values_moved_into_pages_of_their_own_leave_no_copy_on_the_stack() {
+        const SEEN: u64 = 0x5350_435f_5645_4321; // "SPC_VEC!"
+        const MARK: u64 = 0x5350_435f_4d4f_5621; // "SPC_MOV!"
+        type Rows<const N: usize> = Vec<[u64; N]>;
+        type Kept<const N: usize> = crate::SecretVec<[u64; N]>;
+
+        /// Rows of the word of `mark`, put on the heap a word at a time.
+        #[inline(never)]
+        fn rows<const N: usize>(mark: u64) -> Rows<N> {
+            let mut rows = vec![[0; N]; 4];
+            rows.iter_mut()
+                .flatten()
+                .for_each(|word| *word = black_box(inside(mark)));
+            rows
+        }
+        /// Has the system save every register on this thread's stack, as any signal with a
+        /// handler does on Unix, and any exception on Windows.
+        #[cfg(any(
+            all(target_arch = "x86", unix),
+            target_arch = "x86_64",
+            target_arch = "aarch64"
+        ))]
+        fn save_registers() {
+            #[cfg(unix)]
+            // SAFETY: a signal that nothing else here uses, for this thread alone.
+            assert_eq!(unsafe { libc::raise(libc::SIGWINCH) }, 0);
+            #[cfg(windows)]
+            {
+                use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, RtlCaptureContext};
+                /// Aligned as the call writes the vector registers.
+                #[repr(align(16))]
+                struct Saved(std::mem::MaybeUninit<CONTEXT>);
+                let mut saved = Saved(std::mem::MaybeUninit::uninit());
+                // SAFETY: the call writes one CONTEXT, into `saved`, which nothing reads as one.
+                unsafe { RtlCaptureContext(saved.0.as_mut_ptr()) };
+                black_box(&mut saved);
+            }
+        }
+        /// Runs `work`, then `after`, 8 KiB down, so that the reading's own frames write over
+        /// nothing they left.
+        #[inline(never)]
+        fn deeper<const N: usize>(
+            work: fn(Rows<N>) -> Kept<N>,
+            rows: Rows<N>,
+            after: fn(),
+        ) -> Kept<N> {
+            let mut frame = [0_u8; 8 << 10];
+            black_box(&mut frame);
+            let kept = black_box(work)(rows);
+            after();
+            black_box(&mut frame);
+            kept
+        }
+        #[inline(never)]
+        fn by_value<const N: usize>(rows: Rows<N>) -> Kept<N> {
+            let mut kept = crate::SecretVec::with_capacity(rows.len());
+            for mut row in zeroize::Zeroizing::new(rows).drain(..) {
+                black_box(&mut row);
+                kept.push(row).unwrap();
+            }
+            kept
+        }
+        /// Whether every word is that of `mark`. In a frame of its own, as a check that compared
+        /// them itself would keep one in a register, which its next calls save on the stack.
+        #[inline(never)]
+        fn all_of<const N: usize>(kept: &Kept<N>, mark: u64) -> bool {
+            let word = returned(mark);
+            kept.iter().flatten().all(|&kept| !kept == word)
+        }
+        /// Moves `rows`, then loads their first word into a vector register that a call may change:
+        /// on AArch64 one that no copy of memory uses, as moving what this returns may be one.
+        #[cfg(any(
+            all(target_arch = "x86", unix),
+            target_arch = "x86_64",
+            target_arch = "aarch64"
+        ))]
+        #[inline(never)]
+        fn in_a_register<const N: usize>(rows: Rows<N>) -> Kept<N> {
+            let kept = crate::SecretVec::from_vec(rows);
+            let from = kept.as_ptr();
+            // SAFETY: reads the first word, which `kept` holds, into a register named as changed.
+            unsafe {
+                #[cfg(not(target_arch = "aarch64"))]
+                std::arch::asm!("movsd xmm5, [{}]", in(reg) from, out("xmm5") _,
+                    options(nostack, readonly));
+                #[cfg(target_arch = "aarch64")]
+                std::arch::asm!("ldr d29, [{}]", in(reg) from, out("v29") _,
+                    options(nostack, readonly));
+            }
+            kept
+        }
+        fn check<const N: usize>() {
+            let seen = rows::<N>(SEEN);
+            clear_stack();
+            let kept = deeper(by_value, seen, || {});
+            assert!(stack_holds(!SEEN), "rows of {N}: the control left nothing");
+            drop(kept);
+            // Elsewhere no register is cleared, or, in a 32-bit program of Windows, the call that
+            // saves them leaves the vector registers out.
+            #[cfg(any(
+                all(target_arch = "x86", unix),
+                target_arch = "x86_64",
+                target_arch = "aarch64"
+            ))]
+            {
+                let seen = rows::<N>(SEEN);
+                clear_stack();
+                let kept = deeper(in_a_register, seen, save_registers);
+                assert!(stack_holds(!SEEN), "rows of {N}: no register was saved");
+                drop(kept);
+            }
+            let ways: &[(fn(), &str)] = &[
+                (|| {}, "moved"),
+                #[cfg(any(
+                    all(target_arch = "x86", unix),
+                    target_arch = "x86_64",
+                    target_arch = "aarch64"
+                ))]
+                (save_registers, "and saved"),
+            ];
+            for &(after, then) in ways {
+                let moved = rows::<N>(MARK);
+                clear_stack();
+                let kept = deeper(crate::SecretVec::from_vec, moved, after);
+                let held = held_at(!MARK);
+                let first = &held[..held.len().min(16)];
+                assert!(
+                    held.is_empty(),
+                    "rows of {N}, {then}: {}, at {first:x?}",
+                    held.len()
+                );
+                assert!(kept.len() == 4 && all_of(&kept, MARK));
+            }
+        }
+        #[cfg(unix)]
+        extern "C" fn nothing(_: libc::c_int) {}
+        // Before the checks, as the call itself uses registers.
+        #[cfg(unix)]
+        // SAFETY: a handler that does nothing, for a signal that nothing else here uses.
+        let before = unsafe {
+            let nothing = nothing as extern "C" fn(libc::c_int);
+            libc::signal(libc::SIGWINCH, nothing as libc::sighandler_t)
+        };
+        check::<4>();
+        check::<32>();
+        check::<128>();
+        #[cfg(unix)]
+        // SAFETY: the action that the call above found.
+        unsafe {
+            libc::signal(libc::SIGWINCH, before)
+        };
     }
 
     /// Whether the cleared window below this frame holds the word whose complement is given:
@@ -1063,6 +1380,7 @@ mod clearing {
 #[cfg(target_os = "linux")]
 mod tests {
     use super::*;
+    use crate::panics::panic_of;
 
     /// A refused protected stack says which refusal it was.
     #[test]
@@ -1126,10 +1444,10 @@ mod tests {
         assert!(flags.contains("dd") && flags.contains("wf"), "{flags}");
         assert_eq!(flags.contains("lo"), run.properties.locked, "{flags}");
         assert!(below.starts_with("---") && above.starts_with("---"));
-        let panicked = std::panic::catch_unwind(|| {
-            let _ = run_on_protected_stack(64 << 10, none, || panic!("work that fails"));
+        let said = panic_of(|| {
+            run_on_protected_stack(64 << 10, none, || panic!("the work's own")).is_ok()
         });
-        assert!(panicked.is_err());
+        assert_eq!(said.as_deref(), Some("the work's own"));
     }
 
     /// A size that cannot be rounded up to whole pages is refused, and the work does not run.
@@ -1196,12 +1514,15 @@ mod threads {
             asked.recv().unwrap() + 1
         })
         .unwrap();
-        assert_eq!(told.recv().unwrap(), thread.properties());
-        assert!(!thread.is_finished(), "it waits for the caller");
+        let (told, finished) = (told.recv(), thread.is_finished());
+        // Asked before anything is asserted: the handle, dropped by a failed check, waits for the
+        // work, which would wait for the question.
         ask.send(41).unwrap();
+        assert_eq!(told.unwrap(), thread.properties());
+        assert!(!finished, "it waits for the caller");
         let since = Instant::now();
         while !thread.is_finished() {
-            assert!(since.elapsed() < Duration::from_secs(60));
+            assert!(since.elapsed() < crate::patience::COMING);
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(thread.join().unwrap(), 42);
@@ -1240,10 +1561,10 @@ mod threads {
         }
     }
 
-    /// A stack that lacks what is asked for, or cannot be made, starts no thread, and what the
-    /// work captured is dropped.
+    /// If the stack cannot be made or lacks a required property, the work never runs and its
+    /// captures are dropped. Windows checks the properties on the new thread.
     #[test]
-    fn a_refused_stack_starts_no_thread() {
+    fn a_refused_stack_never_runs_the_work() {
         // The work says what it was told, so nothing comes from one that did not run, and the
         // channel ends once what it captured is gone.
         let (say, said) = mpsc::channel();

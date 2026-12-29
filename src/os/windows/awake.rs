@@ -76,9 +76,8 @@ impl Drop for Awake {
 mod tests {
     /// The request is listed among the system's power requests while it lives, under its reason,
     /// and gone after it. The number of this process, in brackets, tells it from another run's.
-    /// `powercfg /requests` needs an administrator, as CI's runners are.
+    /// `powercfg /requests` needs an administrator, as CI's runners are: there it must answer.
     #[test]
-    #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
     fn the_request_is_listed_while_it_lives() {
         let reason = format!("secret-protection-core test hold ({})", std::process::id());
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
@@ -87,21 +86,26 @@ mod tests {
             let output = std::process::Command::new(&powercfg)
                 .arg("/requests")
                 .output()
-                .ok()?;
+                .map_err(|error| error.to_string())?;
             let text = String::from_utf8_lossy(&output.stdout).into_owned();
-            output.status.success().then(|| text.contains(&reason))
+            if output.status.success() {
+                Ok(text.contains(&reason))
+            } else {
+                Err(format!("{}: {text}", output.status))
+            }
         };
-        let Some(before) = listed() else {
-            eprintln!(
-                "not checked here: the hold in the power requests: powercfg /requests, which \
-                 needs an administrator, could not be read"
-            );
-            return;
-        };
-        assert!(!before);
+        match listed() {
+            Ok(before) => assert!(!before),
+            Err(why) => {
+                assert!(std::env::var_os("CI").is_none(), "powercfg on CI: {why}");
+                return crate::os::not_checked(&format!(
+                    "the hold in the power requests, which powercfg tells an administrator: {why}"
+                ));
+            }
+        }
         let hold = crate::KeepAwake::new(&reason).unwrap();
-        assert_eq!(listed(), Some(true));
+        assert_eq!(listed(), Ok(true));
         drop(hold);
-        assert_eq!(listed(), Some(false));
+        assert_eq!(listed(), Ok(false));
     }
 }
