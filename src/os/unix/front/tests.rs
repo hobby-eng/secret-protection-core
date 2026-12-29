@@ -489,7 +489,7 @@ fn a_terminal_of_another_session_tells_nothing_in_a_process_of_its_own() {
     );
 }
 
-/// Neither by its own name nor by `/dev/tty`, as the other session opened it, and under a filter,
+/// Neither by its own name nor on Linux by `/dev/tty`, as the other session opened it, and under a filter,
 /// where the kernel's record alone answers, by what was noted before.
 #[test]
 #[ignore = "run in a process of its own by the check above"]
@@ -506,7 +506,14 @@ fn a_terminal_of_another_session_tells_nothing() {
         assert_eq!(place(own.as_raw_fd()), Place::Front);
         assert_eq!(place(others.as_raw_fd()), Place::Untold);
         let other = by_its_other_name.as_raw_fd();
-        assert_eq!(place(other), Place::Untold);
+        // On macOS that name leads to the terminal of whoever uses it.
+        let own_by_name = cfg!(target_vendor = "apple");
+        let by_name = if own_by_name {
+            Place::Front
+        } else {
+            Place::Untold
+        };
+        assert_eq!(place(other), by_name);
         #[cfg(target_os = "linux")]
         {
             let on_its_record =

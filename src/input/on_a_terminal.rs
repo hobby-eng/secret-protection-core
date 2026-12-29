@@ -22,7 +22,7 @@ fn a_line_not_taken_is_told_and_leaves_nothing_in_a_process_of_its_own() {
 }
 
 /// Ctrl+C, a line too long, a control key, a key not told for certain, and a terminal closed after
-/// a good line, before it was put back: each is the answer, and none of what was typed stays in the
+/// a good line, before it was put back, where the system says so: each is the answer, and none of what was typed stays in the
 /// line. The prompt shows, then the line break after it, and nothing else.
 #[test]
 #[ignore = "run in a process of its own by the check above"]
@@ -62,9 +62,14 @@ fn a_line_not_taken_is_told_and_leaves_nothing() {
     let closes = Arc::clone(&controller);
     before_the_restore(move || drop(closes.lock().unwrap().take()));
     let (answer, line) = read("word\r");
-    // The system's own refusal of the settings.
-    assert!(answer.unwrap_err().raw_os_error().is_some());
-    assert_eq!(line, "");
+    if cfg!(target_vendor = "apple") {
+        // Which takes settings for a closed terminal too: the line was typed whole.
+        assert_eq!((answer.unwrap(), &*line), (LineEnd::Entered, "word"));
+    } else {
+        // The system's own refusal of the settings.
+        assert!(answer.unwrap_err().raw_os_error().is_some());
+        assert_eq!(line, "");
+    }
 }
 
 #[test]

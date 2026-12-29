@@ -302,6 +302,13 @@ fn shell_role() {
     put_back_after_fg(&controller, &terminal, shell);
     hidden_again(&controller, &terminal, shell, isolated);
     for role in ["leaving-parent", "leaving-script"] {
+        if role == "leaving-script" && cfg!(target_os = "ios") {
+            crate::support::not_checked(
+                "a program left behind by the shell above its script: iOS tells no parent but the \
+                 program's own",
+            );
+            continue;
+        }
         for keys in [&b"\r"[..], b""] {
             abandoned_behind(role, keys, &controller, &terminal, shell);
         }

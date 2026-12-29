@@ -358,7 +358,7 @@ fn job_state() -> String {
 /// in one job. Both read back, and the memory limit holds: memory within it is given, a
 /// reservation past it refused.
 pub(super) fn limited_role() {
-    use crate::support::{is_given, refused_past_the_limit};
+    use crate::support::{given, refused_past_the_limit};
     use secret_protection_core::{Isolation, Options, Outcome, Protection};
     let refused_past_the_limit = refused_past_the_limit();
     let before = job_state();
@@ -368,10 +368,11 @@ pub(super) fn limited_role() {
         "{isolation:?}\nbefore: {before}\nafter: {}",
         job_state()
     );
-    assert!(is_given(64 << 20));
+    let within = given(64 << 20).expect("64 MiB are refused within the memory limit");
     refused_past_the_limit();
     // The memory free counts the job's limit, less what the process has committed.
     let available = secret_protection_core::available_memory();
+    drop(within);
     assert!(
         available.is_some_and(|bytes| bytes > 0 && bytes <= 192 << 20),
         "{available:?}"

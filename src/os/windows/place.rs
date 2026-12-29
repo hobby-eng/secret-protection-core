@@ -1129,8 +1129,8 @@ mod tests {
             UNTOLD.set(true);
             let removed = record.remove().map_err(|error| error.kind());
             UNTOLD.set(false);
-            assert!(!is_there(left.join(name)));
             if with_another {
+                assert!(!is_there(left.join(name)));
                 assert_eq!(removed, Err(io::ErrorKind::DirectoryNotEmpty));
                 let another = left.join("another");
                 assert_eq!(std::fs::read(&another).unwrap(), b"theirs");
@@ -1139,6 +1139,7 @@ mod tests {
             } else {
                 removed.unwrap();
             }
+            // Until its handle closes, Windows refuses every look into a folder that goes.
             drop(record);
             assert!(!is_there(&left));
         }

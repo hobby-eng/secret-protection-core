@@ -1275,7 +1275,12 @@ mod tests {
         std::fs::create_dir(&other).unwrap();
         let held = File::open(&path).unwrap();
         let said = crate::panics::panic_of(kept).expect("an open file left to be removed");
-        let refused = io::Error::from_raw_os_error(libc::EISDIR).to_string();
+        let refused = if cfg!(target_vendor = "apple") {
+            libc::EPERM
+        } else {
+            libc::EISDIR
+        };
+        let refused = io::Error::from_raw_os_error(refused).to_string();
         assert!(said.contains(&refused), "{said}");
         drop(held);
         std::fs::remove_dir_all(&folder).unwrap();
@@ -2136,6 +2141,7 @@ mod tests {
 
     /// Through a folder that this user may not list no drive can be asked: what is removed there is
     /// gone where the drive never refused anything, and named where it did, whatever it refused.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn what_goes_from_an_unlisted_folder_is_gone_only_from_a_drive_that_never_refused() {
         use std::os::unix::fs::PermissionsExt;
@@ -2185,6 +2191,42 @@ mod tests {
             std::fs::remove_dir(&folder).unwrap();
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// macOS opens no folder that this user may not list: nothing is saved there, and a folder made
+    /// there before stays, which its removal says.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_folder_that_this_user_may_not_list_takes_no_save() {
+        use std::os::unix::fs::PermissionsExt;
+        if !crate::os::modes_refuse("a save into a folder that this user may not list") {
+            return;
+        }
+        let folder = std::fs::canonicalize(scratch("unlisted")).unwrap();
+        let options = crate::SaveOptions::new();
+        let mode = |mode| {
+            let bits = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&folder, bits).unwrap();
+        };
+        let reserved = options.reserve_file(&folder.join("reserved")).unwrap();
+        let granted = crate::WritableFolder::create(folder.join("granted")).unwrap();
+        mode(0o300);
+        let failed = options.publish_file(&folder.join("saved"), |_| panic!("a writer called"));
+        let tried = options.try_folder(&folder);
+        let (reserved, granted) = (reserved.remove(), granted.remove());
+        mode(0o700);
+        let refused = io::ErrorKind::PermissionDenied;
+        for (what, answer) in [("a save", failed.map(drop)), ("a trial", tried.map(drop))] {
+            let kind = match &answer {
+                Err(crate::PublishError::Io(error)) => Some(error.kind()),
+                _ => None,
+            };
+            assert_eq!(kind, Some(refused), "{what}: {answer:?}");
+        }
+        assert!(reserved.is_ok(), "{reserved:?}");
+        assert_eq!(granted.map_err(|error| error.kind()), Err(refused));
+        assert_eq!(names_in(&folder), ["granted"]);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     /// A refusal counts for the whole volume, whichever folder it was told of: a program that

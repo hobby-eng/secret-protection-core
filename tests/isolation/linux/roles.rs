@@ -71,7 +71,7 @@ pub(crate) fn data_limits_under(hard: u64) -> (u64, u64) {
 /// the limit holds, memory within it given and a reservation past it refused, and a stricter limit
 /// the process had, soft or hard, stays as it was.
 pub(crate) fn limited_role() {
-    use crate::support::{is_given, refused_past_the_limit};
+    use crate::support::{given, refused_past_the_limit};
     use secret_protection_core::{Options, Outcome, Protection};
     let data = || {
         let mut data = libc::rlimit {
@@ -105,7 +105,7 @@ pub(crate) fn limited_role() {
         Outcome::Confirmed
     );
     if soft >= 128 << 20 {
-        assert!(is_given(64 << 20));
+        assert!(given(64 << 20).is_some());
     } else {
         crate::support::not_checked(
             "64 MiB within the memory limit: the hard limit it started with is under 128 MiB",

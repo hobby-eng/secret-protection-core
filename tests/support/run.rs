@@ -113,13 +113,13 @@ pub(crate) const ENDING: &str = "the process is ending: the terminal stays as it
 pub(crate) const STOPPED: &str = "Interrupted: a signal handler asked for the terminal back: the \
                                   private screen takes no more";
 
-/// Whether the process is given `bytes` of memory now. What it is given is looked at: a compiler
-/// leaves out an allocation that nothing looks at, and takes it for given.
-pub(crate) fn is_given(bytes: usize) -> bool {
-    let mut memory: Vec<u8> = Vec::new();
-    let given = memory.try_reserve_exact(bytes).is_ok();
+/// `bytes` of memory, where the process is given them now, its own until they are dropped. They are
+/// looked at: a compiler leaves out an allocation that nothing looks at, and takes it for given.
+pub(crate) fn given(bytes: usize) -> Option<Vec<u8>> {
+    let mut memory = Vec::new();
+    memory.try_reserve_exact(bytes).ok()?;
     std::hint::black_box(&mut memory);
-    given
+    Some(memory)
 }
 
 /// Asks for 512 MiB, past the memory limit that a role sets next, and gives the check to make once
@@ -127,9 +127,12 @@ pub(crate) fn is_given(bytes: usize) -> bool {
 /// launcher's or for want of memory, that shows nothing of the limit set here, and is told.
 pub(crate) fn refused_past_the_limit() -> impl FnOnce() {
     const PAST: usize = 512 << 20;
-    let given_before = is_given(PAST);
+    let given_before = given(PAST).is_some();
     move || {
-        assert!(!is_given(PAST), "512 MiB are given past the memory limit");
+        assert!(
+            given(PAST).is_none(),
+            "512 MiB are given past the memory limit"
+        );
         if !given_before {
             not_checked_off_ci(
                 "a reservation refused past the memory limit: one like it is refused before the \

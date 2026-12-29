@@ -53,6 +53,20 @@ fn while_mounted<T>(mount: Mount, work: impl FnOnce() -> T) -> T {
     done
 }
 
+/// Whether a file takes a second name here, which Android refuses a program. Where none does, a save
+/// renames what it staged, and no copy is left to be told.
+fn takes_a_second_name() -> bool {
+    let place = scratch("second-name");
+    fs::write(place.join("one"), b"").unwrap();
+    let given = fs::hard_link(place.join("one"), place.join("two"));
+    fs::remove_dir_all(&place).unwrap();
+    if let Err(error) = &given {
+        assert!(crate::os::no_hard_links(error), "{error}");
+        crate::os::not_checked(&format!("a second name: {error}"));
+    }
+    given.is_ok()
+}
+
 /// The path that `failed` says something may stay at.
 fn stays_at<T: std::fmt::Debug>(failed: Result<T, PublishError>) -> PathBuf {
     match failed {
@@ -174,6 +188,7 @@ fn a_copy_kept_for_who_has_it_open_is_named_until_it_is_closed() {
 #[test]
 fn a_copy_kept_after_the_save_is_told() {
     let options = [SaveOptions::new(), SaveOptions::new().stage_beside()];
+    let linked = takes_a_second_name();
     for (options, (keeps_open, name)) in each_on_each(options, KEEPS_OPEN) {
         for open in [false, true] {
             let place = scratch("saved");
@@ -186,7 +201,7 @@ fn a_copy_kept_after_the_save_is_told() {
                 })
             });
             let staging = match saved {
-                Ok(_) if !open => {
+                Ok(_) if !open || !linked => {
                     assert_eq!(names_in(&place), ["saved"]);
                     fs::remove_dir_all(&place).unwrap();
                     continue;
@@ -333,11 +348,15 @@ fn what_someone_else_keeps_in_the_place_is_not_asked() {
 #[test]
 fn a_copy_that_someone_else_named_is_told_until_it_is_gone() {
     let options = SaveOptions::new().stage_beside();
+    let linked = takes_a_second_name();
     for (way, of_folder, renamed) in [
         ("a file renamed", false, true),
         ("a file linked", false, false),
         ("a folder renamed", true, true),
     ] {
+        if !renamed && !linked {
+            continue;
+        }
         let place = scratch("named");
         let (path, theirs) = (place.join("saved"), place.join("theirs"));
         let mut staged = PathBuf::new();
@@ -382,6 +401,9 @@ fn a_copy_that_someone_else_named_is_told_until_it_is_gone() {
 /// A saved file is no copy, also once someone renames it while the copy staged for it is kept.
 #[test]
 fn a_saved_file_that_someone_renames_is_no_copy() {
+    if !takes_a_second_name() {
+        return;
+    }
     for (keeps_open, name) in KEEPS_OPEN {
         let (place, mut open) = (scratch("renamed"), None);
         let saved = while_mounted(keeps_open, || {

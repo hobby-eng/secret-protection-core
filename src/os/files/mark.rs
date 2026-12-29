@@ -931,7 +931,11 @@ mod tests {
         });
         let found = shown_at(dir.as_raw_fd(), c"made").unwrap();
         let going = Going::of(dir.as_raw_fd(), c"made", &found);
-        std::fs::hard_link(folder.join("made"), folder.join("copy")).unwrap();
+        if let Err(error) = std::fs::hard_link(folder.join("made"), folder.join("copy")) {
+            MOUNT.set(Mount::default());
+            crate::os::not_checked(&format!("a second name: {error}"));
+            return std::fs::remove_dir_all(folder).unwrap();
+        }
         std::fs::write(folder.join("copy"), b"public words, and more").unwrap();
         std::fs::remove_file(folder.join("made")).unwrap();
         let mark = going.removed(&found);

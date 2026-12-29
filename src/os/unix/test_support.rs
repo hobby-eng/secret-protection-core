@@ -619,7 +619,8 @@ pub(crate) fn alone(path: &str, name: &str) {
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && said.contains("1 passed"),
-        "{said}{errors}"
+        "{}\n{said}{errors}",
+        output.status
     );
     pass_on_what_was_left_out(&said);
     pass_on_what_was_left_out(&errors);

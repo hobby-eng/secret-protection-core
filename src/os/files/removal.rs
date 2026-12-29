@@ -391,7 +391,7 @@ pub(super) fn was_removed(dir: libc::c_int) -> bool {
 /// macOS does not find a removed folder itself, on a volume that is there.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub(super) fn was_removed(dir: libc::c_int) -> bool {
-    open_at(dir, c".", LOOK).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    opened_to_ask(dir, c".").is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
         && volume_is_there(dir)
 }
 
@@ -946,7 +946,8 @@ mod tests {
             (libc::ENFILE, false),
             (libc::EIO, false),
             (libc::ENOENT, true),
-            (libc::ESTALE, true),
+            // macOS tells a removed folder by the answer before alone.
+            (libc::ESTALE, cfg!(not(target_vendor = "apple"))),
             (libc::EACCES, true),
         ] {
             MOUNT.set(super::super::Mount {
