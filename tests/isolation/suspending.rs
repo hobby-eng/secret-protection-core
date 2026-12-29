@@ -30,6 +30,8 @@ const ONE_KEY: &str = "suspend-one-key";
 const SCRIPTED: &str = "suspend-scripted";
 /// The command of [`ONE_KEY`] that Ctrl+Z as Ctrl+C is to reach.
 const UNTIL_CTRL_C: &str = "suspend-until-ctrl-c";
+/// Asks it to start no program: a process that is just starting one shows no stop of its own.
+const ALONE: &str = "alone";
 /// The roles of this file: every way to switch the terminal and back and to stop, on the main
 /// thread, on a second one, on a second one while the main thread blocks SIGTSTP, and on a
 /// protected stack; then [`RACE`], [`ONE_KEY`], [`SCRIPTED`] and [`UNTIL_CTRL_C`].
@@ -580,10 +582,11 @@ fn requests_around_commands() {
     assert!(!suspend_requested());
 }
 
-/// Says when it is ready and runs one short program after another, as a script does, until Ctrl+C
-/// reaches it, however late that is: it ends with 7 only where none comes. No shell plays this
-/// part: bash, the `sh` of macOS, loses a SIGINT that comes once the program it waited for has
-/// ended and before it starts the next, so that its `trap` never runs.
+/// Says when it is ready and goes on until Ctrl+C reaches it, however late that is: it ends with 7
+/// only where none comes. Meanwhile it runs one short program after another, as a script does, or,
+/// asked for [`ALONE`], none. No shell plays this part: bash, the `sh` of macOS, loses a SIGINT that
+/// comes once the program it waited for has ended and before it starts the next, so that its `trap`
+/// never runs.
 fn goes_on_until_ctrl_c() {
     let handler = child_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
     // SAFETY: signal takes a number and a handler that only counts.
@@ -591,10 +594,15 @@ fn goes_on_until_ctrl_c() {
     let mut said = std::io::stdout();
     said.write_all(b"\n").unwrap();
     said.flush().unwrap();
+    let alone = std::env::args().any(|asked| asked == ALONE);
     let start = Instant::now();
     while CHILD_SIGNALS.load(Ordering::SeqCst) == 0 {
         if start.elapsed() > COMING {
             std::process::exit(7);
+        }
+        if alone {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
         }
         let mut short = Command::new("/bin/sleep");
         let end = short.arg("0.01").stdin(Stdio::null()).status().unwrap();
@@ -726,12 +734,13 @@ fn stopped_again_and_again() {
     forget_cancel();
 }
 
-/// The command's stop can be seen before this program's own handler told of the key: no stop of the
-/// job either.
+/// The command's stop can be seen well before this program's own handler told of the key, as where
+/// the thread that takes it is held up: no stop of the job either.
 fn key_seen_late() {
     for key in 0..KEYS {
         let (mut said, output) = std::io::pipe().unwrap();
         let mut command = until_ctrl_c(output);
+        command.arg(ALONE);
         // For the thread that waits too, which takes the mask over, so that the key waits here.
         block(true);
         let end = std::thread::scope(|scope| {
@@ -739,7 +748,7 @@ fn key_seen_late() {
             said.read_exact(&mut [0]).unwrap();
             // SAFETY: sends a signal to this role's own process group.
             assert_eq!(unsafe { libc::kill(0, libc::SIGTSTP) }, 0);
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(200));
             block(false);
             waits.join().unwrap()
         });

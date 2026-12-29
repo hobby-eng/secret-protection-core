@@ -48,8 +48,11 @@ static SUSPEND_MODE: AtomicU8 = AtomicU8::new(0);
 /// answer to the key later.
 static KEY_AS_INTERRUPT: AtomicBool = AtomicBool::new(false);
 /// How long a stop of a command waits for the handler here of the key that may have caused it, in
-/// steps of 10 ms: the terminal tells both programs at once.
-const KEY_STEPS: u32 = 5;
+/// steps of 10 ms: one second. The system tells both of the key within a millisecond, but a thread
+/// here can be held up for longer: on Macs of CI a sleep of 20 ms took up to 179 ms. Taken for a stop
+/// of the command's own, the key would be lost and would stop this job, which it must not. A stop
+/// without a key only comes to the shell that much later.
+const KEY_STEPS: u32 = 100;
 /// The waits before each SIGCONT to the job after such a key, in steps of 10 ms: 150 ms together,
 /// for which the thread that took the key is held in the handler.
 const CONTINUED_AFTER: [u32; 4] = [1, 2, 4, 8];
@@ -812,9 +815,10 @@ pub(crate) fn wait_unreaped(command: u32) -> io::Result<()> {
 }
 
 /// Whether the command `id`, just seen stopped, stays so without this process's doing. One key
-/// reaches both at once: where it stopped this process too, `fg` has continued both, or is about
-/// to, and where it counts as Ctrl+C, its handler here may still be on its way. A stop that stays is
-/// taken, so that the next wait does not see it again; an end is not.
+/// reaches both: where it stopped this process too, `fg` has continued both, or is about to, and
+/// where it counts as Ctrl+C, its handler here may still be on its way. A command that somebody
+/// continues or ends meanwhile is waited for no longer. A stop that stays is taken, so that the next
+/// wait does not see it again; an end is not.
 fn stays_stopped(id: libc::id_t) -> bool {
     let steps = if SUSPEND_MODE.load(Ordering::SeqCst) == 0 {
         1
@@ -826,13 +830,22 @@ fn stays_stopped(id: libc::id_t) -> bool {
             break;
         }
         pause();
+        if !is_stopped(id, libc::WNOWAIT) {
+            return false;
+        }
     }
+    is_stopped(id, 0)
+}
+
+/// Whether the command `id` has a stop that no wait took yet; with `WNOWAIT` as `flag` it is left
+/// for the next one, with 0 it is taken.
+fn is_stopped(id: libc::id_t, flag: libc::c_int) -> bool {
     // SAFETY: a zeroed siginfo_t is valid to write into; waitid takes integers and writes it for the
     // call, and leaves its process 0 where no stop is there.
     unsafe {
-        let mut taken: libc::siginfo_t = std::mem::zeroed();
-        let options = libc::WSTOPPED | libc::WNOHANG;
-        libc::waitid(libc::P_PID, id, &raw mut taken, options) == 0 && taken.si_pid() != 0
+        let mut stop: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WSTOPPED | libc::WNOHANG | flag;
+        libc::waitid(libc::P_PID, id, &raw mut stop, options) == 0 && stop.si_pid() != 0
     }
 }
 

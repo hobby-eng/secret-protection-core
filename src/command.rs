@@ -100,7 +100,8 @@ pub fn own_program() -> io::Result<PathBuf> {
 /// program had by then, as [`crate::suspend_now`] would; one that comes after it stays, and so does
 /// every request where the command does not stop: look at [`crate::suspend_requested`] after the
 /// call. After a Ctrl+Z that counts as Ctrl+C ([`crate::Suspend::AsInterrupt`]) no stop of the
-/// command stops this job: the command is continued instead. On Windows the console's events reach
+/// command stops this job: the command is continued instead; in that mode a stop counts as the
+/// command's own only once no such key came for a second. On Windows the console's events reach
 /// the command by themselves as they come, where it shares the program's console, and nothing
 /// recorded before is sent again: one started with `CREATE_NEW_CONSOLE` or `DETACHED_PROCESS` gets
 /// none of them; one with
