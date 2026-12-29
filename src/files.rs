@@ -172,7 +172,56 @@ impl From<io::Error> for PublishError {
 
 /// Staged files and folders not yet removed, for [`remove_left`], each with what it was made as
 /// and, on Unix, the folder it lies in, held open.
-static STAGED: Mutex<Vec<Arc<Left>>> = Mutex::new(Vec::new());
+static STAGED: Mutex<Vec<Arc<Listed>>> = Mutex::new(Vec::new());
+
+/// What a save staged, on the list of a cleanup, which may come from another thread at any moment.
+/// Once the writer is done, one at a time works on it, holding `state`: the save, from the name it
+/// gives to the end of what it staged, or a cleanup. So none empties what was named, nor tells of
+/// what the other is about to remove.
+struct Listed {
+    left: Left,
+    state: Mutex<State>,
+}
+
+/// What became of what a save staged.
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    /// The save goes on with it, or left it.
+    Kept,
+    /// A cleanup tried to remove it: it may lack anything, and is given no name.
+    Taken,
+    /// Nothing of it is left.
+    Gone,
+}
+
+impl Listed {
+    /// Has `remove` take away what is left of it: whether nothing is.
+    fn removed(&self, remove: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        let mut state = locked(&self.state);
+        if *state != State::Gone {
+            *state = State::Taken;
+            remove()?;
+            *state = State::Gone;
+        }
+        Ok(())
+    }
+
+    /// Has `give` give it its name, unless a cleanup took it: nothing else is done to it until the
+    /// save lets go of the state.
+    fn named<T>(&self, give: impl FnOnce() -> io::Result<T>) -> io::Result<Named<'_, T>> {
+        let state = locked(&self.state);
+        if *state != State::Kept {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "remove_left took what the save had staged",
+            ));
+        }
+        give().map(|given| (given, state))
+    }
+}
+
+/// What the step that gave a name answered, with what keeps a cleanup away until the save's end.
+type Named<'a, T> = (T, MutexGuard<'a, State>);
 
 /// The empty files and folders that could not be removed, for [`remove_left`]: the files of a
 /// trial, those of [`SaveOptions::try_folder`] and those that show what a volume keeps, and what a
@@ -216,18 +265,29 @@ pub(crate) fn note_empty(path: PathBuf, folder: bool, made_in: Parent) -> PathBu
 
 /// Records what was staged for [`remove_left`], before the save goes on with it, or where a step
 /// that failed could not take it away.
+#[cfg(any(unix, windows))]
 pub(crate) fn note(left: Left) {
+    listed(left);
+}
+
+/// [`note`], and the record.
+fn listed(left: Left) -> Arc<Listed> {
     #[cfg(unix)]
     let left = {
         let noted = locked(&STAGED);
         let places: Vec<_> = (noted.iter())
-            .filter_map(|noted| noted.place_with(&left))
+            .filter_map(|noted| noted.left.place_with(&left))
             .collect();
         // Free again before a drive is asked.
         drop(noted);
         left.sharing(&places)
     };
-    locked(&STAGED).push(Arc::new(left));
+    let listed = Arc::new(Listed {
+        left,
+        state: Mutex::new(State::Kept),
+    });
+    locked(&STAGED).push(Arc::clone(&listed));
+    listed
 }
 
 /// What `lock` holds. That of a list is held for a moment alone: every save records what it stages
@@ -241,8 +301,10 @@ fn locked<T>(list: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) fn noted(path: &Path) -> Option<Left> {
     let _alone = locked(&CLEANING);
     let mut staged = locked(&STAGED);
-    let at = staged.iter().position(|left| left.path() == path)?;
-    Arc::into_inner(staged.remove(at))
+    let at = staged
+        .iter()
+        .position(|listed| listed.left.path() == path)?;
+    Arc::into_inner(staged.remove(at)).map(|listed| listed.left)
 }
 
 /// Takes the records of what was staged in `folder` out, for a test: each holds descriptors of the
@@ -251,9 +313,10 @@ pub(crate) fn noted(path: &Path) -> Option<Left> {
 pub(crate) fn noted_in(folder: &Path) -> Vec<Left> {
     let _alone = locked(&CLEANING);
     let mut staged = locked(&STAGED);
-    let lies_there = |left: &mut Arc<Left>| left.path().parent() == Some(folder);
+    let lies_there = |listed: &mut Arc<Listed>| listed.left.path().parent() == Some(folder);
     let there = staged.extract_if(.., lies_there);
-    there.filter_map(Arc::into_inner).collect()
+    let there = there.filter_map(Arc::into_inner);
+    there.map(|listed| listed.left).collect()
 }
 
 /// Has a cleanup try all that stayed in `folder` again, as [`remove_left`] does for every folder,
@@ -277,8 +340,8 @@ fn with_empty<T>(work: impl FnOnce(&mut Vec<Empty>) -> T) -> T {
     work(&mut locked(&EMPTY))
 }
 
-fn forget(path: &Path) {
-    locked(&STAGED).retain(|noted| noted.path() != path);
+fn forget(gone: &Arc<Listed>) {
+    locked(&STAGED).retain(|listed| !Arc::ptr_eq(listed, gone));
 }
 
 /// The folder passed to a writer by [`publish_new_folder`], [`crate::SaveOptions::publish_folder`]
@@ -481,29 +544,29 @@ fn save_file_in(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> Result<Saved, PublishError> {
-    let (file, staged) = staged_file(&place, &name)?;
+    let (file, staged, listed) = staged_file(&place, &name)?;
     // A panic of `write` closes the file and then unwinds past the cleanup below: the guard
     // removes the copy then.
-    let guard = Unwinding(&place, &staged);
+    let guard = Unwinding(&place, &staged, &listed);
     let (file, written) = filled(&place.drive(), file, write);
     std::mem::forget(guard);
     let published = written.and_then(|()| stopped()).and_then(|()| {
-        place
-            .give_file(&staged, &file, &name)
+        listed
+            .named(|| place.give_file(&staged, &file, &name))
             .map_err(|error| taken_or(error, path))
     });
     match published {
         Err(failure) => {
             // Closed before what failed is removed.
             close(file);
-            Err(after_failure(&place, &staged, failure))
+            Err(after_failure(&place, &staged, &listed, failure))
         }
-        Ok(given) => {
+        Ok(named) => {
             // On Windows no one else may open the file until its private folder is marked for
             // removal. Elsewhere it is closed first: NFS and many FUSE file systems keep a file
             // that is still open in its folder, under another name, and the folder could not go.
             let held = cfg!(windows).then_some(file);
-            let done = finished(&place, &staged, given, path);
+            let done = finished(&place, &staged, &listed, named, path);
             if let Some(file) = held {
                 close(file);
             }
@@ -587,8 +650,8 @@ fn save_folder<T>(
 ) -> Result<(T, Saved), PublishError> {
     free_name(target)?;
     let (place, name) = Place::of(target, allowed)?;
-    let staged = staged_folder(&place, &name)?;
-    let guard = Unwinding(&place, &staged);
+    let (staged, listed) = staged_folder(&place, &name)?;
+    let guard = Unwinding(&place, &staged, &listed);
     // The writer fills the folder held, which it lets go of before the folder is named.
     let written = place.within(&staged).and_then(|within| {
         write(&StagedFolder {
@@ -597,19 +660,20 @@ fn save_folder<T>(
         })
     });
     std::mem::forget(guard);
-    let given = written
+    let named = written
         .map_err(PublishError::Io)
         .and_then(|value| stopped().map(|()| value))
         .and_then(|value| {
-            place
-                .give_folder(&staged, &name)
-                .map(|given| (value, given))
+            listed
+                .named(|| place.give_folder(&staged, &name))
+                .map(|named| (value, named))
                 .map_err(|error| taken_or(error, target))
         });
-    match given {
-        Err(failure) => Err(after_failure(&place, &staged, failure)),
-        Ok((value, given)) => {
-            finished(&place, &staged, given, target).map(|()| (value, Saved::in_place(&place)))
+    match named {
+        Err(failure) => Err(after_failure(&place, &staged, &listed, failure)),
+        Ok((value, named)) => {
+            let done = finished(&place, &staged, &listed, named, target);
+            done.map(|()| (value, Saved::in_place(&place)))
         }
     }
 }
@@ -620,13 +684,16 @@ fn save_folder<T>(
 fn finished(
     place: &Place,
     staged: &Staged,
-    given: Given,
+    listed: &Arc<Listed>,
+    (given, mut state): Named<'_, Given>,
     saved: &Path,
 ) -> Result<(), PublishError> {
     let removed = place.finish(staged);
     if removed.is_ok() {
-        forget(&place.path_of(staged));
+        *state = State::Gone;
+        forget(listed);
     }
+    drop(state);
     match (given, removed) {
         (Given::Replaced, _) => Err(PublishError::Replaced(saved.to_owned())),
         (_, Ok(())) => Ok(()),
@@ -677,18 +744,22 @@ fn finished(
 /// What the server of a network file system made though it answered with a failure is not known
 /// here. Until it is gone, each private folder that stays keeps a descriptor open, or a handle on
 /// Windows; on Unix each file or folder staged beside a name, whose removal is refused, keeps one
-/// too, and each folder saved to one more, however much stays in it. It takes the records of saves
-/// still running on other threads too: call it once no save is under way. Calls at the same time
-/// wait for each other.
+/// too, and each folder saved to one more, however much stays in it. It takes what saves still
+/// running on other threads staged too: call it once no save is under way. Such a save fails (`Io`),
+/// or had given its name before, and what it saved is whole then. Calls at the same time wait for
+/// each other.
 pub fn remove_left() -> Vec<PathBuf> {
     let _alone = locked(&CLEANING);
     // Each list is free meanwhile, for the saves on other threads, and keeps what is tried until
     // that is gone.
     let tried = locked(&STAGED).clone();
-    let (mut left, stay) = remove_listed(tried.clone());
-    let among =
-        |list: &[Arc<Left>], one: &Arc<Left>| list.iter().any(|other| Arc::ptr_eq(other, one));
-    locked(&STAGED).retain(|one| !among(&tried, one) || among(&stay, one));
+    let mut left = Vec::new();
+    for listed in &tried {
+        match listed.removed(|| listed.left.remove()) {
+            Ok(()) => forget(listed),
+            Err(_) => left.push(listed.left.path().to_owned()),
+        }
+    }
     let tried = locked(&EMPTY).clone();
     let count = tried.len();
     let (paths, stay) = remove_noted(tried);
@@ -769,14 +840,13 @@ fn remove_noted(noted: Vec<Empty>) -> (Vec<PathBuf>, Vec<Empty>) {
     (left, again)
 }
 
-/// Removes each of `staged`: the paths that stay, with their records. A record ends only once what
-/// it tells of is gone.
-fn remove_listed<L: std::borrow::Borrow<Left>>(mut staged: Vec<L>) -> (Vec<PathBuf>, Vec<L>) {
-    staged.retain(|record| record.borrow().remove().is_err());
-    let left = staged
-        .iter()
-        .map(|record| record.borrow().path().to_owned());
-    (left.collect(), staged)
+/// Removes each of `staged` for a test, as [`remove_left`] does: the paths that stay, with their
+/// records.
+#[cfg(all(test, any(unix, windows)))]
+fn remove_listed(mut staged: Vec<Left>) -> (Vec<PathBuf>, Vec<Left>) {
+    staged.retain(|left| left.remove().is_err());
+    let paths = staged.iter().map(|left| left.path().to_owned());
+    (paths.collect(), staged)
 }
 
 /// What `write` makes of `file`, taken by the `drive` it lies on, and the file, still open.
@@ -823,17 +893,22 @@ fn taken_or(error: io::Error, path: &Path) -> PublishError {
 }
 
 /// Removes a staged copy when the caller's writing unwinds; forgotten once it returned.
-struct Unwinding<'a>(&'a Place, &'a Staged);
+struct Unwinding<'a>(&'a Place, &'a Staged, &'a Arc<Listed>);
 
 impl Drop for Unwinding<'_> {
     fn drop(&mut self) {
-        let _ = remove_staged(self.0, self.1);
+        let _ = remove_staged(self.0, self.1, self.2);
     }
 }
 
 /// Removes what was staged after `failure`; where it stays, the failure says so.
-fn after_failure(place: &Place, staged: &Staged, failure: PublishError) -> PublishError {
-    match remove_staged(place, staged) {
+fn after_failure(
+    place: &Place,
+    staged: &Staged,
+    listed: &Arc<Listed>,
+    failure: PublishError,
+) -> PublishError {
+    match remove_staged(place, staged, listed) {
         Ok(()) => failure,
         Err(_) => PublishError::LeftCopy {
             staging: place.path_of(staged),
@@ -843,9 +918,9 @@ fn after_failure(place: &Place, staged: &Staged, failure: PublishError) -> Publi
 }
 
 /// Removes what was staged, and its record with it; where it may stay, the record does too.
-fn remove_staged(place: &Place, staged: &Staged) -> io::Result<()> {
-    place.remove(staged)?;
-    forget(&place.path_of(staged));
+fn remove_staged(place: &Place, staged: &Staged, listed: &Arc<Listed>) -> io::Result<()> {
+    listed.removed(|| place.remove(staged))?;
+    forget(listed);
     Ok(())
 }
 
@@ -876,12 +951,12 @@ pub(crate) fn name_taken(error: &io::Error) -> bool {
 
 /// Makes a new private file named `name`, staged for the save in `place`, and records it for
 /// cleanup, whether it has its own staging folder or a temporary name in the destination folder.
-fn staged_file(place: &Place, name: &OsStr) -> Result<(File, Staged), PublishError> {
+fn staged_file(place: &Place, name: &OsStr) -> Result<(File, Staged, Arc<Listed>), PublishError> {
     loop {
         match place.new_file(&staged_name(), name) {
             Ok((file, staged)) => {
-                note(place.left(&staged));
-                return Ok((file, staged));
+                let listed = listed(place.left(&staged));
+                return Ok((file, staged, listed));
             }
             Err(error) if name_taken(&error) => {}
             Err(error) => return Err(error.into()),
@@ -891,12 +966,12 @@ fn staged_file(place: &Place, name: &OsStr) -> Result<(File, Staged), PublishErr
 
 /// Makes a new private folder named `name`, staged for the save in `place`, and records it as
 /// [`staged_file`] records a file.
-fn staged_folder(place: &Place, name: &OsStr) -> Result<Staged, PublishError> {
+fn staged_folder(place: &Place, name: &OsStr) -> Result<(Staged, Arc<Listed>), PublishError> {
     loop {
         match place.new_folder(&staged_name(), name) {
             Ok(staged) => {
-                note(place.left(&staged));
-                return Ok(staged);
+                let listed = listed(place.left(&staged));
+                return Ok((staged, listed));
             }
             Err(error) if name_taken(&error) => {}
             Err(error) => return Err(error.into()),

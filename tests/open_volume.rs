@@ -14,6 +14,7 @@
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use secret_protection_core::{
     PathPlace, PublishError, SaveOptions, Saved, StagedFolder, WritableFolder, path_place,
@@ -26,16 +27,38 @@ use saves::{failed_by_its_writer, refuses_no_taken_name, writer_fails};
 
 const WORDS: &[u8] = b"public words";
 
+/// The turn of a test: `remove_left` takes what any save of the process staged, so that the test
+/// which calls it runs alone.
+#[expect(dead_code, reason = "held until the test ends")]
+enum Turn {
+    Among(RwLockReadGuard<'static, ()>),
+    Alone(RwLockWriteGuard<'static, ()>),
+}
+
+static TURNS: RwLock<()> = RwLock::new(());
+
 /// A new folder on the volume, removed with what it holds when dropped.
-struct Scratch(PathBuf);
+struct Scratch(PathBuf, #[expect(dead_code, reason = "held")] Turn);
 
 impl Scratch {
     fn new(name: &str) -> Self {
+        let turn = TURNS.read().unwrap_or_else(PoisonError::into_inner);
+        Self::made(name, Turn::Among(turn))
+    }
+
+    /// For a test that calls `remove_left`.
+    #[cfg(unix)]
+    fn alone(name: &str) -> Self {
+        let turn = TURNS.write().unwrap_or_else(PoisonError::into_inner);
+        Self::made(name, Turn::Alone(turn))
+    }
+
+    fn made(name: &str, turn: Turn) -> Self {
         let volume = std::env::var_os("SECRET_PROTECTION_CORE_OPEN_VOLUME")
             .expect("SECRET_PROTECTION_CORE_OPEN_VOLUME names a folder on the volume");
         let folder = Path::new(&volume).join(format!("{name}-{}", std::process::id()));
         fs::create_dir(&folder).unwrap();
-        let scratch = Self(folder);
+        let scratch = Self(folder, turn);
         #[cfg(target_os = "linux")]
         scratch.shows_what_it_is();
         scratch
@@ -303,7 +326,7 @@ fn what_a_failed_writer_renamed_is_told() {
 #[test]
 #[ignore = "needs a volume without access rights"]
 fn what_was_staged_beside_and_renamed_is_named_until_it_is_gone() {
-    let scratch = Scratch::new("beside");
+    let scratch = Scratch::alone("beside");
     let save = SaveOptions::new().allow_open_volume().stage_beside();
     let left = || {
         let left = secret_protection_core::remove_left().into_iter();
