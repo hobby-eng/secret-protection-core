@@ -145,13 +145,17 @@ pub(super) fn retried(mut lock: impl FnMut() -> bool, clear: impl FnOnce() -> bo
 /// In tests, the lock of a protected stack, refused here as a test asks, with every answer it
 /// got: a test sees the retry on the very code that locks a stack.
 #[cfg(test)]
-pub(super) mod stack_locks {
+pub(crate) mod stack_locks {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Mutex, PoisonError};
 
     static WATCHED: AtomicBool = AtomicBool::new(false);
     static REFUSALS: AtomicUsize = AtomicUsize::new(0);
     static ANSWERS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
+    /// The size of a protected stack whose lock is always refused here, whole pages everywhere, for a
+    /// test that has to be refused one while other tests get theirs.
+    pub(crate) const NEVER_LOCKED: usize = 37 << 16;
 
     /// Watches the next locks of protected stacks, the first `refusals` of them refused here.
     pub(in crate::os) fn watch(refusals: usize) {
@@ -169,8 +173,12 @@ pub(super) mod stack_locks {
         std::mem::take(&mut *ANSWERS.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// A protected stack's lock: what `system` answers, unless a watch has a refusal left.
-    pub(in crate::os) fn lock(system: impl FnOnce() -> bool) -> bool {
+    /// The lock of a protected stack asked for with `bytes`: what `system` answers, unless it is of
+    /// the size that gets none, or a watch has a refusal left.
+    pub(in crate::os) fn lock(bytes: usize, system: impl FnOnce() -> bool) -> bool {
+        if bytes == NEVER_LOCKED {
+            return false;
+        }
         if !WATCHED.load(Ordering::SeqCst) {
             return system();
         }
@@ -211,9 +219,10 @@ mod tests {
         drop(kept_here);
         let panicked = std::panic::catch_unwind(|| {
             let _kept_here = taken();
-            std::panic::resume_unwind(Box::new(()));
+            std::panic::resume_unwind(Box::new("the holder's own"));
         });
-        assert!(panicked.is_err());
+        let own = panicked.unwrap_err();
+        assert_eq!(own.downcast_ref::<&str>(), Some(&"the holder's own"));
         drop(taken());
     }
 
@@ -270,6 +279,31 @@ mod tests {
     /// The line by which it tells how many pages the cache held as a stack's lock was refused, and
     /// how often that lock was tried.
     const STACK_SEEN: &str = "stack lock refused: ";
+
+    /// The line by which it tells that the system has no figure of what it holds locked.
+    const NO_FIGURE: &str = "no figure of the memory held locked";
+
+    /// Whether the process holds as much locked as before the check, or less on macOS, whose figure
+    /// also counts what the system wired for the process itself; `None` where a figure is missing,
+    /// since two missing ones are equal and compare nothing.
+    fn went_back(before: Option<usize>, after: Option<usize>) -> Option<bool> {
+        let (before, after) = (before?, after?);
+        Some(before == after || cfg!(target_os = "macos") && after < before)
+    }
+
+    #[test]
+    fn a_missing_figure_of_locked_memory_is_no_comparison() {
+        for (before, after, back) in [
+            (Some(8), Some(8), Some(true)),
+            (Some(8), Some(12), Some(false)),
+            (Some(8), Some(4), Some(cfg!(target_os = "macos"))),
+            (Some(8), None, None),
+            (None, Some(8), None),
+            (None, None, None),
+        ] {
+            assert_eq!(went_back(before, after), back, "{before:?} {after:?}");
+        }
+    }
 
     /// Whether a process that wrote `said` saw all there is to see: 16 pages kept as a lock is
     /// refused, a stack's lock refused with 16 kept, tried twice, and one with none, tried once.
@@ -356,15 +390,26 @@ mod tests {
                 what.join("; ")
             );
         }
+        if said.contains(NO_FIGURE) {
+            crate::os::not_checked(
+                "the kept pages back with the system: it gives no figure of what a process holds \
+                 locked",
+            );
+        }
     }
 
-    /// Whether the lock limit leaves room for a full cache and a stack: a mebibyte at least, or
-    /// no limit on the systems where a lock of this process's is all it takes. iOS cannot tell.
+    /// Whether the lock limit leaves room for a full cache and a stack: the system locks a mebibyte
+    /// of this process, or is Windows, which does once the process asks for a larger working set.
+    /// Asked of the system, as the library's own figure would else decide what is checked.
     fn room_for_all() -> bool {
-        match crate::lockable_bytes() {
-            Some(room) => room >= 1 << 20,
-            None => cfg!(any(target_os = "linux", target_os = "macos", windows)),
+        // The library's first lock raises the soft limit to the hard one.
+        drop(super::Pages::new(8));
+        let bytes = vec![0_u8; 1 << 20];
+        let locks = system_lock(&bytes);
+        if locks {
+            system_unlock(&bytes);
         }
+        locks || cfg!(windows)
     }
 
     /// With the cache full, a first refusal, made here, gives the kept pages back, and the
@@ -412,7 +457,21 @@ mod tests {
         stack_refused_once(held);
         clear();
         stack_refused_once(0);
-        assert_eq!(held_locked(), before);
+        let after = held_locked();
+        match went_back(before, after) {
+            Some(back) => assert!(back, "locked before: {before:?}, after: {after:?}"),
+            // `held_locked` reads a figure here, so that one missing is one it could not read.
+            None if cfg!(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "macos",
+                windows
+            )) =>
+            {
+                panic!("what the process holds locked: before {before:?}, after {after:?}")
+            }
+            None => println!("{NO_FIGURE}"),
+        }
     }
 
     /// Fills the cache from empty with the pages of 16 secrets let go: it then holds exactly
@@ -461,7 +520,8 @@ mod tests {
     }
 
     /// What the process holds locked, as far as the system tells: `VmLck` on Linux and Android,
-    /// the working set's least size on Windows, which each locked buffer raises by its pages.
+    /// the memory wired for it on macOS, which its locks are part of, and the working set's least
+    /// size on Windows, which each locked buffer raises by its pages. iOS tells none.
     fn held_locked() -> Option<usize> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
@@ -483,7 +543,16 @@ mod tests {
                 unsafe { GetProcessWorkingSetSize(GetCurrentProcess(), &mut least, &mut most) };
             (read != 0).then_some(least)
         }
-        #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+        #[cfg(target_os = "macos")]
+        {
+            usize::try_from(crate::os::wired_bytes()?).ok()
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            windows
+        )))]
         None
     }
 

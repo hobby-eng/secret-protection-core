@@ -1,14 +1,13 @@
 //! An abort that is no panic, in a program that takes the stop signals, while a private screen is
 //! up: the handler of SIGABRT leaves the screen before the process ends. And an exit from one
 //! thread while others use the terminal, which `restore_terminal_before_exit` puts back.
-#![allow(
-    unsafe_code,
-    reason = "tcflow, fork, waitpid and _exit are foreign functions"
-)]
+#![allow(unsafe_code, reason = "tcflow, fork and waitpid are foreign functions")]
 
 use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use secret_protection_core::{
@@ -16,14 +15,44 @@ use secret_protection_core::{
     restore_terminal_before_exit,
 };
 
-use crate::terminal::{pseudo_terminal, settings, shown};
+use crate::pty::{as_set, gives_keys, pseudo_terminal, settings, shown};
+use crate::screens::one_screen;
+use crate::support::refusal;
 
 /// What the name of each role starts with; a case follows.
 pub(crate) const ROLES: &str = "screen-abort-";
 pub(crate) const EXITS: &str = "screen-exit-";
 
-/// How a screen is left, whole.
-const LEAVE: &str = "\x1b[2J\x1b[H\x1b[?1049l";
+/// Set as a role's exit or abort begins.
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+/// What a hidden reading or a hidden echo is refused with while another of the process is open.
+const HELD: &str = "of this process has the terminal";
+
+/// How a role ends whose other thread stopped before the exit or the abort began.
+const NOTHING_AT_WORK: i32 = 8;
+
+/// What refuses `step`, taken again and again until then.
+fn until_refused<T, E>(mut step: impl FnMut() -> Result<T, E>) -> E {
+    loop {
+        if let Err(refused) = step() {
+            return refused;
+        }
+    }
+}
+
+/// For the thread that an exit or an abort is to meet at work, once its work `ended`. Where it did
+/// so earlier, for any other reason, the role ends as failed, as it would check nothing.
+#[allow(
+    clippy::print_stderr,
+    reason = "the reason goes to the check on the role's terminal"
+)]
+fn the_end_stopped_it(ended: &dyn std::fmt::Debug) {
+    if !ENDING.load(Ordering::SeqCst) {
+        eprintln!("the other thread stopped before the end began: {ended:?}");
+        std::process::exit(NOTHING_AT_WORK);
+    }
+}
 
 /// The process ends by SIGABRT with the terminal's modes back and the screen left once, nothing
 /// written after it: with nothing else at work, while another thread writes, beside another
@@ -42,29 +71,27 @@ pub(crate) fn an_abort_leaves_the_private_screen() {
     for case in cases {
         #[cfg(target_os = "linux")]
         if case == "stopped" && !crate::screen::waits_are_told() {
-            crate::support::not_checked(
+            crate::support::not_checked_off_ci(
                 "an abort beside a write that waits: the kernel tells none",
             );
             continue;
         }
         let Some((status, seen)) = ended_on_a_terminal(&format!("{ROLES}{case}")) else {
-            return crate::support::skip("no pseudo-terminal");
+            return crate::support::skip_off_ci("no pseudo-terminal");
         };
         assert_eq!(status.signal(), Some(libc::SIGABRT), "{case} {seen:?}");
         assert!(seen.contains("abort words"), "{case} {seen:?}");
-        let left = seen.matches("\x1b[?1049l").count();
         if case == "stopped" {
-            assert_eq!(left, 0, "{seen:?}");
+            assert!(!seen.contains("\x1b[?1049l"), "{seen:?}");
             assert!(!seen.contains("waiting words"), "{seen:?}");
         } else {
-            assert_eq!(left, 1, "{case} {seen:?}");
-            assert!(seen.ends_with(LEAVE), "{case} {seen:?}");
+            one_screen(&seen);
         }
         assert_eq!(seen.contains("parent words"), case == "forked", "{seen:?}");
     }
 }
 
-/// Runs `role` on a terminal of its own until it ends, checks that the terminal's modes are back
+/// Runs `role` on a terminal of its own until it ends, checks that the terminal's settings are back
 /// as they were, and gives how it ended and what the terminal was sent; `None` without a terminal.
 fn ended_on_a_terminal(role: &str) -> Option<(ExitStatus, String)> {
     let (controller, terminal) = pseudo_terminal()?;
@@ -85,7 +112,7 @@ fn ended_on_a_terminal(role: &str) -> Option<(ExitStatus, String)> {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if start.elapsed() > Duration::from_secs(20) {
+        if start.elapsed() > crate::support::for_an_abort(Duration::from_secs(20)) {
             child.kill().unwrap();
             break child.wait().unwrap();
         }
@@ -95,20 +122,13 @@ fn ended_on_a_terminal(role: &str) -> Option<(ExitStatus, String)> {
     // SAFETY: tcflow takes integers; output goes on for the controller to read.
     unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOON) };
     seen.push_str(&shown(&controller));
-    // PENDIN and FLUSHO are the terminal's own state: macOS sets PENDIN when line editing comes
-    // back on.
-    let settings_only = !(libc::PENDIN | libc::FLUSHO);
-    assert_eq!(
-        (after.c_lflag & settings_only, after.c_iflag),
-        (original.c_lflag & settings_only, original.c_iflag),
-        "{role} {seen:?}"
-    );
+    assert_eq!(as_set(&after), as_set(&original), "{role} {seen:?}");
     Some((status, seen))
 }
 
 /// A thread ends the process with `std::process::exit` after `restore_terminal_before_exit`, while
 /// others are at a reading, a private screen or a hidden echo, whose drops never run: the
-/// terminal's modes are back, a screen that was up is left once, with nothing written after, and
+/// terminal's settings are back, a screen that was up is left once, with nothing written after, and
 /// nothing switches the terminal again in between.
 pub(crate) fn an_exit_puts_the_terminal_back() {
     let mut cases = vec!["reading", "echo", "left"];
@@ -120,16 +140,14 @@ pub(crate) fn an_exit_puts_the_terminal_back() {
     );
     for case in cases {
         let Some((status, seen)) = ended_on_a_terminal(&format!("{EXITS}{case}")) else {
-            return crate::support::skip("no pseudo-terminal");
+            return crate::support::skip_off_ci("no pseudo-terminal");
         };
         assert_eq!(status.code(), Some(7), "{case} {seen:?}");
-        let screens = usize::from(!matches!(case, "echo" | "opening"));
-        assert_eq!(
-            seen.matches("\x1b[?1049l").count(),
-            screens,
-            "{case} {seen:?}"
-        );
-        assert_eq!(seen.ends_with(LEAVE), screens == 1, "{case} {seen:?}");
+        if matches!(case, "echo" | "opening") {
+            assert!(!seen.contains("\x1b[?1049"), "{case} {seen:?}");
+        } else {
+            one_screen(&seen);
+        }
     }
 }
 
@@ -140,8 +158,10 @@ pub(crate) fn screen_exit_role(role: &str) {
         screen.write("exit words").unwrap();
         screen
     };
-    let (ready, started) = std::sync::mpsc::channel();
+    let (ready, started) = channel();
     let case = role.strip_prefix(EXITS).unwrap().to_owned();
+    let reads = case == "reading";
+    let held = matches!(case.as_str(), "reading" | "echo" | "opening");
     std::thread::spawn(move || match case.as_str() {
         "echo" => {
             let _echo = HiddenEcho::hide().unwrap();
@@ -152,12 +172,12 @@ pub(crate) fn screen_exit_role(role: &str) {
             drop(HiddenInput::open(CtrlC::Key).unwrap());
             ready.send(()).unwrap();
             // Until the exit refuses the next one.
-            while HiddenInput::open(CtrlC::Key).is_ok() {}
+            the_end_stopped_it(&until_refused(|| HiddenInput::open(CtrlC::Key)));
         }
         "writing" => {
             let screen = up();
             ready.send(()).unwrap();
-            while screen.write("waiting words ").is_ok() {}
+            the_end_stopped_it(&until_refused(|| screen.write("waiting words ")));
         }
         "left" | "leaving" => {
             let screen = up();
@@ -169,12 +189,10 @@ pub(crate) fn screen_exit_role(role: &str) {
         }
         _ => {
             let _screen = up();
-            // The reading waits by the time the exit begins: it has switched the terminal. One that
-            // is refused never does, and the check fails.
-            let before = settings(0).c_lflag;
+            // The reading waits for a key by the time the exit begins.
             std::thread::spawn(move || {
                 let late = Instant::now() + Duration::from_secs(10);
-                while settings(0).c_lflag == before {
+                while !gives_keys(&settings(0)) {
                     assert!(
                         Instant::now() < late,
                         "no hidden reading within ten seconds"
@@ -184,18 +202,28 @@ pub(crate) fn screen_exit_role(role: &str) {
                 ready.send(()).unwrap();
             });
             let mut line = SecretLine::with_capacity(16);
-            // No one types: the reading waits, or the exit's restore ends it.
-            let _ = read_hidden_line("", &mut line);
+            // No one types: only the exit's restore ends the reading.
+            let ended = read_hidden_line("", &mut line);
+            the_end_stopped_it(&ended);
             std::thread::park();
         }
     });
     started.recv().unwrap();
     std::thread::sleep(Duration::from_millis(5));
+    assert!(!reads || gives_keys(&settings(0)), "the reading is over");
+    ENDING.store(true, Ordering::SeqCst);
     restore_terminal_before_exit().unwrap();
     // Closed from here on: nothing switches the terminal for a drop that never comes.
-    assert!(HiddenInput::open(CtrlC::Key).is_err());
-    assert!(HiddenEcho::hide().is_err());
-    assert!(PrivateScreen::enter().is_err());
+    let ending = Some(crate::support::ENDING);
+    for refused in [
+        refusal(HiddenInput::open(CtrlC::Key)),
+        refusal(HiddenEcho::hide()),
+    ] {
+        // Another thread's reading or echo has the terminal itself until the process ends.
+        let busy = held && refused.as_deref().is_some_and(|said| said.contains(HELD));
+        assert!(busy || refused.as_deref() == ending, "{refused:?}");
+    }
+    assert_eq!(refusal(PrivateScreen::enter()).as_deref(), ending);
     std::process::exit(7);
 }
 
@@ -214,7 +242,12 @@ pub(crate) fn screen_abort_role(role: &str) {
     match case {
         "left" => screen.leave().unwrap(),
         "leaving" => {
-            std::thread::spawn(move || screen.leave());
+            let (say, begins) = channel();
+            std::thread::spawn(move || {
+                say.send(()).unwrap();
+                screen.leave()
+            });
+            begins.recv().unwrap();
         }
         "forked" => {
             a_child_aborts();
@@ -222,8 +255,14 @@ pub(crate) fn screen_abort_role(role: &str) {
             std::mem::forget(screen);
         }
         "writing" => {
-            std::thread::spawn(move || while screen.write("waiting words ").is_ok() {});
-            std::thread::sleep(Duration::from_millis(20));
+            let (say, writes) = channel();
+            std::thread::spawn(move || {
+                screen.write("waiting words ").unwrap();
+                say.send(()).unwrap();
+                the_end_stopped_it(&until_refused(|| screen.write("waiting words ")));
+            });
+            writes.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
         }
         #[cfg(target_os = "linux")]
         "stopped" => {
@@ -238,6 +277,7 @@ pub(crate) fn screen_abort_role(role: &str) {
         // Up until the abort.
         _ => std::mem::forget(screen),
     }
+    ENDING.store(true, Ordering::SeqCst);
     std::process::abort();
 }
 
@@ -248,6 +288,7 @@ fn a_child_aborts() {
     if child == 0 {
         std::process::abort();
     }
+    assert!(child > 0, "fork: {}", std::io::Error::last_os_error());
     let mut status = 0;
     // SAFETY: waits for the child just made, writing its status.
     assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);

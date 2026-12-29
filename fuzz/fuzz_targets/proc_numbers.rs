@@ -1,7 +1,7 @@
 //! The numbers the crate reads from the kernel's text: the room a memory control group leaves, from
 //! its files of cgroup v2 or v1, the mount's ID in fdinfo, a value in kB of meminfo or a status
 //! file, and a status file's count of threads and effective capabilities. The first byte picks the
-//! form. Raw: the rest is the text of every file, a group's three apart at each 0xFF byte, which
+//! form. Raw: the rest is the text of every file, a group's four apart at each 0xFF byte, which
 //! must not panic a reader. Built: seven eight-byte numbers, little-endian, and then the name of
 //! the thread, which the program chooses, are written as the kernel writes them, and each answer is
 //! worked out from the numbers, not from the text.
@@ -11,12 +11,14 @@ use libfuzzer_sys::fuzz_target;
 use secret_protection_core::fuzzing;
 
 /// Bits of the first byte: a built text, cgroup v1, a group without a limit, one whose use is not
-/// there to read, and one without `memory.stat`'s line of the file cache.
+/// there to read, one without `memory.stat`'s line of the file cache, and one whose limit, of
+/// cgroup v2, is the one from which the kernel swaps.
 const BUILT: u8 = 1;
 const V1: u8 = 2;
 const NO_LIMIT: u8 = 4;
 const NO_USE: u8 = 8;
 const NO_CACHE: u8 = 16;
+const HIGH: u8 = 32;
 
 fuzz_target!(|bytes: &[u8]| {
     let Some((&form, rest)) = bytes.split_first() else {
@@ -82,7 +84,15 @@ fn group(form: u8, [limit, used, cache]: [u64; 3]) {
             "anon 1\ntotal_inactive_file 2\ninactive_file_x 3\n{}",
             line("inactive_file")
         );
-        let files = vec![Some(max.into_bytes()), usage, Some(stat.into_bytes())];
+        let mut files = vec![
+            Some(max.into_bytes()),
+            usage,
+            Some(stat.into_bytes()),
+            Some(b"max\n".to_vec()),
+        ];
+        if !has(HIGH) {
+            files.swap(0, 3);
+        }
         (files, has(NO_LIMIT))
     };
     let dropped = if has(NO_CACHE) { i128::from(cache) } else { 0 };

@@ -43,6 +43,16 @@ static REFUSED: AtomicBool = AtomicBool::new(false);
 static STARTING: AtomicUsize = AtomicUsize::new(0);
 /// What SIGTSTP does, as `Suspend`'s index: 0 a request, 1 as SIGINT.
 static SUSPEND_MODE: AtomicU8 = AtomicU8::new(0);
+/// Whether a Ctrl+Z that counts as Ctrl+C came since the start of the command of now: no stop of
+/// that command stops this job then, neither the one the terminal gave it with the key nor its own
+/// answer to the key later.
+static KEY_AS_INTERRUPT: AtomicBool = AtomicBool::new(false);
+/// How long a stop of a command waits for the handler here of the key that may have caused it, in
+/// steps of 10 ms: the terminal tells both programs at once.
+const KEY_STEPS: u32 = 5;
+/// The waits before each SIGCONT to the job after such a key, in steps of 10 ms: 150 ms together,
+/// for which the thread that took the key is held in the handler.
+const CONTINUED_AFTER: [u32; 4] = [1, 2, 4, 8];
 /// The work of `on_stop_signal`, set once.
 static WORK: OnceLock<Box<dyn Fn(StopSignal) + Send + Sync>> = OnceLock::new();
 /// How long a SIGABRT waits for the command it hung up, in steps of 10 ms.
@@ -218,11 +228,52 @@ extern "C" fn on_signal(number: libc::c_int) {
         } else {
             return;
         };
+        let key = number == libc::SIGTSTP;
+        if key {
+            KEY_AS_INTERRUPT.store(true, Ordering::SeqCst);
+        }
         let target = taken_then(|sent_on| crate::signals::record(signal, sent_on));
         crate::restore_terminal_on_signal();
         pass_to(target, number_of(signal));
         wake(signal);
+        if key {
+            continue_job();
+        }
     });
+}
+
+/// Continues this process's whole job after a Ctrl+Z that counts as Ctrl+C: the terminal stopped
+/// every other program of it, such as what a command started or the next one of a pipeline, and
+/// nobody else would continue them, as the shell sees no stop of this one. Where the shell sees one
+/// ([`stops_with_its_parent`]), it continues them all by `fg`, and has the terminal until then: a
+/// job continued here would go on behind its back. Safe in a handler.
+fn continue_job() {
+    if stops_with_its_parent() {
+        return;
+    }
+    // The terminal tells one program after another, XNU tells of a stop some steps before it
+    // suspends the process, and a program can answer the key by a stop of its own a moment later:
+    // a SIGCONT that comes earlier continues nothing.
+    for steps in CONTINUED_AFTER {
+        for _ in 0..steps {
+            pause();
+        }
+        // SAFETY: kill takes integers, 0 for this process's own group.
+        unsafe { libc::kill(0, libc::SIGCONT) };
+    }
+}
+
+/// Whether this process's parent lies in the same job, as a script or `make` does: the
+/// key stopped that too, and the shell, which waits for it, takes the job for stopped. One that
+/// takes the key otherwise is not told apart. Safe in a handler: getpgid is a system call alone.
+fn stops_with_its_parent() -> bool {
+    // SAFETY: each takes nothing, or an integer, and answers.
+    unsafe {
+        let parent = libc::getppid();
+        // 0 where the parent lies outside the container of this process: getpgid would take that
+        // for this process itself.
+        parent != 0 && libc::getpgid(parent) == libc::getpgrp()
+    }
 }
 
 /// SIGABRT, which an abort raises: no drop runs after it. The terminal goes back, the private
@@ -319,6 +370,7 @@ fn wait_for_command_briefly(steps: u32) {
 /// go to it or its start failed: an abort on another thread meanwhile waits for it.
 pub(crate) fn command_starting() -> Starting {
     own(&COMMAND_OWNER);
+    KEY_AS_INTERRUPT.store(false, Ordering::SeqCst);
     STARTING.store(this_thread(), Ordering::SeqCst);
     Starting
 }
@@ -701,8 +753,9 @@ pub(crate) fn pass_stop_signals_to(command: Option<u32>) -> io::Result<()> {
 }
 
 /// Waits until `command`, a child of this process, ends, and leaves it to be reaped; a stop of it
-/// stops this job too, as an isolated command can stop only itself. Its number stays its own the
-/// whole time, so the handlers reach no other process.
+/// stops this job too, as an isolated command can stop only itself, but not after a Ctrl+Z that
+/// counts as Ctrl+C here: it is continued instead. Its number stays its own the whole time, so the
+/// handlers reach no other process.
 pub(crate) fn wait_unreaped(command: u32) -> io::Result<()> {
     let id = libc::id_t::from(command);
     loop {
@@ -727,32 +780,53 @@ pub(crate) fn wait_unreaped(command: u32) -> io::Result<()> {
         if info.si_code != libc::CLD_STOPPED {
             return Ok(());
         }
-        // The stop is taken, so that the next wait does not see it again; the end is not.
-        // SAFETY: as above, for the stop alone.
-        unsafe {
-            let mut taken: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(
-                libc::P_PID,
-                id,
-                &raw mut taken,
-                libc::WSTOPPED | libc::WNOHANG,
-            );
+        if !stays_stopped(id) {
+            continue;
         }
-        stop_job();
+        if !KEY_AS_INTERRUPT.load(Ordering::SeqCst) {
+            stop_job();
+        }
+        // Where this job did not stop, as after a Ctrl+Z that counts as Ctrl+C, or in a group
+        // without a shell, only this gives the time for two things. A command that stops again at
+        // once, as one does that reads a terminal it is behind, would take a processor for good
+        // together with this loop. And XNU tells of a stop some steps before it suspends the
+        // process (`stop` in bsd/kern/kern_sig.c): a SIGCONT in between resumes nothing.
+        std::thread::sleep(std::time::Duration::from_millis(10));
         // Continued with this job: the command, which may lie in a group of its own, too.
         #[cfg(any(target_os = "linux", target_os = "android"))]
         super::relay::continue_command();
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
-            // XNU tells of a stop some steps before it suspends the process (`stop` in
-            // bsd/kern/kern_sig.c), and a SIGCONT in between resumes nothing. Where this job did
-            // not stop, as the system has it in a group without a shell, only this gives the time.
-            std::thread::sleep(std::time::Duration::from_millis(10));
             let command = COMMAND.load(Ordering::SeqCst);
             if command > 0 {
                 send(command, libc::SIGCONT);
             }
         }
+    }
+}
+
+/// Whether the command `id`, just seen stopped, stays so without this process's doing. One key
+/// reaches both at once: where it stopped this process too, `fg` has continued both, or is about
+/// to, and where it counts as Ctrl+C, its handler here may still be on its way. A stop that stays is
+/// taken, so that the next wait does not see it again; an end is not.
+fn stays_stopped(id: libc::id_t) -> bool {
+    let steps = if SUSPEND_MODE.load(Ordering::SeqCst) == 0 {
+        1
+    } else {
+        KEY_STEPS
+    };
+    for _ in 0..steps {
+        if KEY_AS_INTERRUPT.load(Ordering::SeqCst) {
+            break;
+        }
+        pause();
+    }
+    // SAFETY: a zeroed siginfo_t is valid to write into; waitid takes integers and writes it for the
+    // call, and leaves its process 0 where no stop is there.
+    unsafe {
+        let mut taken: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WSTOPPED | libc::WNOHANG;
+        libc::waitid(libc::P_PID, id, &raw mut taken, options) == 0 && taken.si_pid() != 0
     }
 }
 
@@ -1099,6 +1173,8 @@ pub(super) mod tests {
             // SAFETY: ends the child at once with the answer.
             unsafe { libc::_exit(i32::from(!quick)) };
         }
+        // A wait for -1, where `fork` made none, would be one for any child.
+        assert!(child > 0, "fork: {}", io::Error::last_os_error());
         let mut status = 0;
         // SAFETY: waits for the child just made, writing its status.
         assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);

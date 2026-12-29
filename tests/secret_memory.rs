@@ -20,14 +20,26 @@
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "secret_memory/heap.rs"]
 mod heap;
+#[cfg(windows)]
+#[path = "support/panics.rs"]
+mod panics;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 #[path = "secret_memory/refused.rs"]
 mod refused;
+#[cfg(target_os = "linux")]
+#[path = "support/secret_pages.rs"]
+mod secret_pages;
 #[path = "support/run.rs"]
 mod support;
+#[cfg(target_os = "linux")]
+#[path = "support/systemd.rs"]
+mod systemd;
+#[cfg(target_os = "linux")]
+#[path = "support/there.rs"]
+mod there;
 use support::run;
 
 use secret_protection_core::Secret;
@@ -60,8 +72,12 @@ fn main() {
     // WebAssembly has no pages of its own to give a secret: it is a heap buffer there.
     #[cfg(any(target_os = "linux", windows))]
     run(
-        "a secret lies on pages kept out of swap and core dumps",
-        a_secret_lies_on_pages_kept_out_of_swap_and_core_dumps,
+        if cfg!(windows) {
+            "Windows shows a secret's pages locked where the secret says so, and not once closed"
+        } else {
+            "Linux shows a secret's pages kept out of core dumps, and locked where it says so"
+        },
+        the_system_shows_a_secrets_pages_as_it_says,
     );
     #[cfg(target_os = "linux")]
     run(
@@ -90,11 +106,16 @@ fn main() {
         "no forked child inherits a descriptor of secret memory",
         linux::no_forked_child_inherits_secret_memory,
     );
+    #[cfg(target_os = "linux")]
+    run(
+        "a descriptor that cannot be read leaves a child without an answer",
+        linux::a_descriptor_that_cannot_be_read_leaves_a_child_without_an_answer,
+    );
     #[cfg(all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    refused_secret_memory();
+    secret_memory_given_and_refused();
     #[cfg(target_os = "linux")]
     run(
         "a process that had threads before its first secret takes no secret memory",
@@ -119,6 +140,11 @@ fn main() {
     run(
         "six hundred secrets in secret memory stay out of the channel check",
         linux::many_secrets_stay_out_of_the_channel_check,
+    );
+    #[cfg(windows)]
+    run(
+        "a query for a locked page that fails is no answer",
+        windows::a_failed_query_is_no_answer_about_a_page,
     );
     #[cfg(windows)]
     run(
@@ -201,6 +227,8 @@ fn linux_role(role: &str) -> bool {
             linux::tells_available_memory_under_a_data_limit();
         }
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        "given" => refused::secrets_lie_in_the_secret_memory_there_is(),
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         "refused" => refused::a_refusal_takes_nothing_from_another_thread(),
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         "past-the-limit" => refused::secrets_past_the_limit_leave_other_threads_memory(),
@@ -237,13 +265,17 @@ fn missing_memory() {
     );
 }
 
-/// The checks of what other threads keep where the kernel refuses secret memory, on the systems
-/// where the crate asks for it.
+/// The checks that the crate takes the secret memory the kernel gives, and of what other threads
+/// keep where it is refused, on the systems where the crate asks for it.
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-fn refused_secret_memory() {
+fn secret_memory_given_and_refused() {
+    run(
+        "secrets lie in secret memory wherever the kernel gives any",
+        || linux::role_ends_well("given"),
+    );
     run(
         "a refusal of secret memory takes nothing that another thread was given meanwhile",
         || linux::role_ends_well("refused"),
@@ -264,6 +296,10 @@ fn swap_and_memory_figures() {
     run(
         "a failed measure of memory is not taken for a system without scopes",
         linux::a_failed_measure_is_not_taken_for_a_missing_scope,
+    );
+    run(
+        "a limit above a scope that cannot be read counts as one",
+        linux::a_limit_above_a_scope_that_cannot_be_read_counts,
     );
     run(
         "a limit of the process that is spent leaves nothing, and is told from other limits",
@@ -297,6 +333,9 @@ fn a_secret_beyond_the_system_ends_the_program() {
         .output()
         .unwrap();
     assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{output:?}");
+    // For the memory it did not get, and for nothing else that aborts.
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("memory allocation of "), "{output:?}");
 }
 
 /// A child of `fork` that goes on holds owners of its parent's buffers, whose pages are gone or
@@ -370,11 +409,73 @@ fn a_locked_page_let_go_serves_the_next_small_secret_wiped() {
     cache_filled(small_secrets_take_kept_pages());
 }
 
-/// Says when the cache took fewer than its 16 pages, which a lock limit that holds fewer causes.
+/// Says when the cache took fewer than its 16 pages, which a lock limit that holds fewer causes,
+/// and on Linux secret memory that other processes of this user hold.
 #[cfg(any(unix, windows))]
-fn cache_filled(counts: Option<(usize, usize)>) {
-    if counts.is_some_and(|(_, taken)| taken < 16) {
-        support::not_checked("a cache filled to its 16 pages, under this lock limit");
+fn cache_filled(counts: Option<Counts>) {
+    if let Some(counts) = counts.filter(|counts| counts.taken < 16) {
+        assert!(
+            !(counts.room && room_for(SMALL, counts.given)),
+            "the system has {SMALL} such pages for this process: {counts:?}"
+        );
+        support::not_checked(
+            "a cache filled to its 16 pages: the system had no room for them here",
+        );
+    }
+}
+
+/// How many small secrets fill the cache: more than its 16 pages.
+#[cfg(any(unix, windows))]
+const SMALL: usize = 20;
+
+/// Of [`SMALL`] small secrets: how many were locked, how many of those the cache took when they
+/// were let go, whether the process had a secret in secret memory by then, and whether the system
+/// had [`room_for`] all of them before, on pages of the kind that the cache took by then.
+#[cfg(any(unix, windows))]
+#[derive(Debug)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "only a check on Linux looks at `locked`")
+)]
+struct Counts {
+    locked: usize,
+    taken: usize,
+    given: bool,
+    room: bool,
+}
+
+/// Whether the system now has `pages` pages for this process of the kind that the cache takes:
+/// secret memory where the process has `had` some or the kernel gives any, else pages it locks,
+/// which Windows does once the process asks for a larger working set. Asked apart from the crate,
+/// which would else decide by itself what is checked.
+#[cfg(any(unix, windows))]
+fn room_for(pages: usize, had: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    if had || secret_pages::gives(1) {
+        return secret_pages::gives(pages);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = had;
+    #[cfg(unix)]
+    let locks = kernel_locks(pages * page_size());
+    #[cfg(windows)]
+    let locks = pages > 0;
+    locks
+}
+
+/// Whether the kernel locks `bytes` bytes more of this process now, asked without the crate.
+#[cfg(unix)]
+fn kernel_locks(bytes: usize) -> bool {
+    // SAFETY: maps new memory where the kernel chooses, locks it and gives it back, which unlocks
+    // it.
+    unsafe {
+        let access = libc::PROT_READ | libc::PROT_WRITE;
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+        let mapped = libc::mmap(std::ptr::null_mut(), bytes, access, flags, -1, 0);
+        assert_ne!(mapped, libc::MAP_FAILED);
+        let locked = libc::mlock(mapped, bytes) == 0;
+        assert_eq!(libc::munmap(mapped, bytes), 0);
+        locked
     }
 }
 
@@ -385,10 +486,9 @@ fn cache_filled(counts: Option<(usize, usize)>) {
 /// `fork` takes none of its parent's. Where the system tells whether pages are still there, Linux
 /// by their mappings and Windows by their lock, the check counts them, as a new mapping may take a
 /// freed address. On Linux it runs in a process of its own, whose own secrets tell whether it has
-/// had secret memory. Returns how many of 20 small secrets were locked, and how many of those the
-/// cache took.
+/// had secret memory. `None` where the system has no page that the cache takes.
 #[cfg(any(unix, windows))]
-fn small_secrets_take_kept_pages() -> Option<(usize, usize)> {
+fn small_secrets_take_kept_pages() -> Option<Counts> {
     use secret_protection_core::{ClosedSecret, SecretVec, lockable_bytes};
     use std::collections::HashSet;
     let at = |secret: &Secret| secret.as_bytes().as_ptr().addr();
@@ -424,11 +524,16 @@ fn small_secrets_take_kept_pages() -> Option<(usize, usize)> {
         addresses.iter().filter(|address| locked(address)).count()
     };
     let _given_back = lockable_bytes();
+    let room = room_for(1, false);
     let mut first = Secret::with_capacity(100);
     first.push(&[7; 100]).unwrap();
     let mut given = in_secret_memory(at(&first));
     if !taken(&first, given) {
-        support::not_checked("a page kept: the cache takes no page of this process's first secret");
+        assert!(
+            !(room && room_for(1, given)),
+            "the system has a page that the cache takes, and the first secret got none"
+        );
+        support::not_checked("a page kept: the system has none here that the cache takes");
         return None;
     }
     let page = at(&first);
@@ -468,7 +573,9 @@ fn small_secrets_take_kept_pages() -> Option<(usize, usize)> {
         });
         assert_eq!(ending, Ending::Exit(0));
     }
-    let many: Vec<Secret> = (0..20)
+    let had = given;
+    let room = room_for(SMALL, had);
+    let many: Vec<Secret> = (0..SMALL)
         .map(|_| {
             let mut secret = Secret::with_capacity(8);
             secret.push(b"public").unwrap();
@@ -504,11 +611,11 @@ fn small_secrets_take_kept_pages() -> Option<(usize, usize)> {
     drop(many);
     #[cfg(any(target_os = "linux", windows))]
     {
-        let counts = format!("{} of 20 locked, {} taken", locked.len(), takes.len());
+        let counts = format!("{} of {SMALL} locked, {} taken", locked.len(), takes.len());
         assert_eq!(left(&kept), expected, "{counts}");
         assert_eq!(left(&passed_over), 0, "{counts}");
     }
-    let next: Vec<Secret> = (0..20).map(|_| Secret::zeroed(8)).collect();
+    let next: Vec<Secret> = (0..SMALL).map(|_| Secret::zeroed(8)).collect();
     let reused = next.iter().filter(|secret| addresses.contains(&at(secret)));
     assert!(reused.count() >= expected);
     assert!(next.iter().all(|secret| secret.as_bytes() == [0; 8]));
@@ -516,7 +623,12 @@ fn small_secrets_take_kept_pages() -> Option<(usize, usize)> {
     let _given_back = lockable_bytes();
     #[cfg(any(target_os = "linux", windows))]
     assert_eq!(left(&kept), 0);
-    Some((locked.len(), takes.len()))
+    Some(Counts {
+        locked: locked.len(),
+        taken: takes.len(),
+        given,
+        room: room && had == given,
+    })
 }
 
 /// How a child ended.
@@ -550,9 +662,12 @@ fn in_child(check: impl FnOnce() -> bool) -> Ending {
     }
 }
 
-/// What the system reports of the pages; the unit tests check what `Secret` reports itself.
+/// What the system reports of the pages; the unit tests check what `Secret` reports itself. Linux
+/// marks each mapping kept out of core dumps, and one that is locked: a secret without room under
+/// the lock limit is not, and says so. Windows shows the lock alone, not what a crash report leaves
+/// out. Neither shows a page that was swapped out or dumped.
 #[cfg(any(target_os = "linux", windows))]
-fn a_secret_lies_on_pages_kept_out_of_swap_and_core_dumps() {
+fn the_system_shows_a_secrets_pages_as_it_says() {
     let mut secret = Secret::with_capacity(16);
     secret.push(b"public").unwrap();
     #[cfg(target_os = "linux")]
@@ -590,9 +705,27 @@ fn a_secret_lies_on_pages_kept_out_of_swap_and_core_dumps() {
 fn the_room_to_lock_falls_by_a_locked_work_area() {
     const SIZE: u64 = 256 << 10;
     let Some(before) = secret_protection_core::lockable_bytes() else {
+        // Read apart from the crate, which would else decide by itself whether this is checked.
+        let held = has_a_lock_limit();
+        #[cfg(target_os = "linux")]
+        let held = held && no_lock_limit() != Some(true);
+        assert!(
+            !held,
+            "a limit holds locking, and the room it leaves is not told"
+        );
         return support::skip("nothing limits locking here");
     };
     if before < 4 * SIZE {
+        // The kernel is asked for such a lock, as the crate would else decide this by itself. On
+        // macOS the room told leaves out all that is wired for the process, not its locks alone: a
+        // lock larger by as much leaves no doubt.
+        #[cfg(target_os = "macos")]
+        let beside = wired();
+        #[cfg(not(target_os = "macos"))]
+        let beside = 0;
+        let locks = kernel_locks((4 * SIZE + beside).try_into().unwrap());
+        let limit = lock_limit();
+        assert!(!locks, "{before} bytes of room under a limit of {limit}");
         return support::skip("less than a mebibyte may be locked");
     }
     let area = secret_protection_core::WorkArea::locked(256 << 10).unwrap();
@@ -671,15 +804,15 @@ fn work_on_a_protected_stack_runs_on_locked_pages() {
     .unwrap();
     assert_eq!(run.properties, every);
     assert_eq!(run.value, (true, true));
-    let panicked = std::panic::catch_unwind(|| {
-        let none = StackProperties::default();
-        #[allow(
-            clippy::panic,
-            reason = "the work fails on purpose, so that its panic comes back"
-        )]
-        let _ = run_on_protected_stack(64 << 10, none, || panic!("work that fails"));
+    let none = StackProperties::default();
+    #[allow(
+        clippy::panic,
+        reason = "the work fails on purpose, so that its panic comes back"
+    )]
+    let said = panics::panic_of(|| {
+        run_on_protected_stack(64 << 10, none, || panic!("the work's own")).is_ok()
     });
-    assert!(panicked.is_err());
+    assert_eq!(said.as_deref(), Some("the work's own"));
 }
 
 /// Whether the lowest page of a frame that takes most of the 512 KiB asked is locked.
@@ -737,6 +870,33 @@ fn lock_limit() -> u64 {
     lock_limits().0
 }
 
+/// The bytes that macOS keeps wired for this process, read without the crate.
+#[cfg(target_os = "macos")]
+fn wired() -> u64 {
+    // SAFETY: rusage_info_v4 holds integers alone, for which zero bytes are a value.
+    let mut usage: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    // SAFETY: writes the struct of the flavor named, which lives for the call.
+    let read = unsafe {
+        libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V4,
+            (&raw mut usage).cast(),
+        )
+    };
+    assert_eq!(read, 0, "{}", std::io::Error::last_os_error());
+    usage.ri_wired_size
+}
+
+/// Whether the soft limit is a figure at all.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[allow(
+    clippy::useless_conversion,
+    reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ARM"
+)]
+fn has_a_lock_limit() -> bool {
+    lock_limit() != u64::from(libc::RLIM_INFINITY)
+}
+
 /// Whether a thread with this /proc status locks memory without limit, as the kernel decides
 /// it: `CAP_IPC_LOCK`, bit 14 of its `CapEff`, lifts the limit in the first user namespace
 /// alone. `None` where what was read does not tell.
@@ -770,6 +930,7 @@ mod linux {
         self as protect, ClosedSecret, Secret, SecretError, SecretVec, WorkArea,
     };
 
+    use super::secret_pages::{SecretPages, gives};
     use super::{locks_without_limit, no_lock_limit};
 
     /// The variable that starts this program as the child of the lock-limit test.
@@ -788,8 +949,11 @@ mod linux {
     /// How much the peak of resident memory grew while `work` ran.
     fn peak_growth_kib(work: impl FnOnce()) -> u64 {
         // 5 resets the peak to what the process holds now (proc(5), clear_refs).
-        if std::fs::write("/proc/self/clear_refs", "5").is_err() {
-            crate::support::skip_role("/proc/self/clear_refs cannot be written here");
+        if let Err(error) = std::fs::write("/proc/self/clear_refs", "5") {
+            use std::io::ErrorKind::{NotFound, PermissionDenied, ReadOnlyFilesystem};
+            let none_here = [NotFound, PermissionDenied, ReadOnlyFilesystem];
+            assert!(none_here.contains(&error.kind()), "clear_refs: {error}");
+            crate::support::skip_role(&format!("/proc/self/clear_refs, written: {error}"));
         }
         let before = peak_kib();
         work();
@@ -952,6 +1116,9 @@ mod linux {
     /// More secrets in secret memory than the 256 this crate once kept track of: none of them is
     /// named a shared mapping, which would make `OpenChannels::only` refuse.
     pub(super) fn many_secrets_stay_out_of_the_channel_check() {
+        // Asked apart from the crate, which would else decide by itself whether this is checked,
+        // and again below: other processes of this user may hold the room for a while.
+        let room = gives(600);
         let secrets: Vec<Secret> = (0..600)
             .map(|_| {
                 let mut secret = Secret::with_capacity(1);
@@ -964,6 +1131,11 @@ mod linux {
             .filter(|mapping| mapping.name.starts_with("/secretmem"))
             .count();
         if in_secret_memory <= 256 {
+            drop(secrets);
+            assert!(
+                !(room && gives(600)),
+                "the kernel gives 600 pages, and {in_secret_memory} were taken"
+            );
             crate::support::skip(&format!(
                 "only {in_secret_memory} of the 600 secrets lie in secret memory"
             ));
@@ -1305,20 +1477,24 @@ mod linux {
             command
         };
         const FREE: [&str; 2] = ["MemoryMax=infinity", "MemorySwapMax=infinity"];
-        let unchanged = |literal| {
-            scope(literal, FREE)
-                .args(["/bin/echo", "$$"])
-                .stderr(std::process::Stdio::null())
-                .output()
-                .is_ok_and(|output| output.status.success() && output.stdout == b"$$\n")
-        };
-        let Some(literal) = [true, false]
-            .into_iter()
-            .find(|&literal| unchanged(literal))
-        else {
-            crate::support::not_checked("no scope of the user's: the start without swap");
+        let echo = |literal| scope(literal, FREE).args(["/bin/echo", "$$"]).output();
+        let mut tried = echo(true);
+        // systemd before 254, which leaves the arguments of a scope alone.
+        let literal = !tried.as_ref().is_ok_and(|output| {
+            let said = String::from_utf8_lossy(&output.stderr);
+            crate::systemd::knows_not(output.status, &said, "--expand-environment")
+        });
+        if !literal {
+            tried = echo(false);
+        }
+        let echoed = tried
+            .as_ref()
+            .map_or(Vec::new(), |output| output.stdout.clone());
+        if let Some(reason) = no_scope(tried).unwrap() {
+            crate::support::not_checked(&format!("the start without swap: {reason}"));
             return;
-        };
+        }
+        assert_eq!(echoed, b"$$\n", "with the option: {literal}");
         let output = scope(literal, FREE)
             .args(["/bin/cat", "/proc/self/cgroup"])
             .output()
@@ -1399,32 +1575,119 @@ exec "$0" "$@""#;
         without_swap: bool,
     }
 
+    /// What a file that limits a group says.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Limit {
+        /// The group has no such file, as the root of the groups.
+        Missing,
+        /// "max": none.
+        Unlimited,
+        Bytes(u64),
+        /// It is there and cannot be read, or says neither: it may limit the group.
+        Unread,
+    }
+
+    impl Limit {
+        /// What the reading `read` of such a file tells.
+        fn of(read: std::io::Result<Vec<u8>>) -> Self {
+            match read {
+                Ok(text) => match text.trim_ascii() {
+                    b"max" => Self::Unlimited,
+                    number => std::str::from_utf8(number)
+                        .ok()
+                        .and_then(|number| number.parse().ok())
+                        .map_or(Self::Unread, Self::Bytes),
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::Missing,
+                Err(_) => Self::Unread,
+            }
+        }
+    }
+
     impl Above {
         /// `group` is the scope's, from the root of cgroup v2 down.
         fn the_scope(group: &std::path::Path) -> Option<Self> {
             let root = std::path::Path::new("/sys/fs/cgroup");
-            if !root.join("cgroup.controllers").exists() {
+            if !crate::there::is_there(root.join("cgroup.controllers")) {
                 return None;
             }
             // The number the kernel gives the first namespace of groups.
-            let namespace = std::fs::read_link("/proc/self/ns/cgroup").ok()?;
+            let first = crate::support::if_there(std::fs::read_link("/proc/self/ns/cgroup"))
+                .is_some_and(|name| name == std::path::Path::new("cgroup:[4026531835]"));
+            Some(Self::read(group, !first, |file| {
+                std::fs::read(root.join(file))
+            }))
+        }
+
+        /// [`Above::the_scope`] with `read` reading the files of the groups, whose paths start at
+        /// the root of cgroup v2; `hidden` where a namespace may hide a group that limits it.
+        fn read(
+            group: &std::path::Path,
+            hidden: bool,
+            read: impl Fn(&std::path::Path) -> std::io::Result<Vec<u8>>,
+        ) -> Self {
             let mut above = Self {
-                limited: namespace != std::path::Path::new("cgroup:[4026531835]"),
+                limited: hidden,
                 without_swap: false,
             };
             for group in group.ancestors().skip(1) {
-                let limit = |name: &str| {
-                    let limit = std::fs::read_to_string(root.join(group).join(name));
-                    limit.ok().map(|limit| limit.trim().to_owned())
-                };
+                let limit = |name: &str| Limit::of(read(&group.join(name)));
                 above.limited |= ["memory.max", "memory.high"]
                     .into_iter()
-                    .filter_map(limit)
-                    .any(|limit| limit != "max");
-                above.without_swap |= limit("memory.swap.max").is_some_and(|limit| limit == "0");
+                    .any(|name| !matches!(limit(name), Limit::Missing | Limit::Unlimited));
+                above.without_swap |= limit("memory.swap.max") == Limit::Bytes(0);
             }
-            Some(above)
+            above
         }
+    }
+
+    /// The limits that the test itself reads above a scope, from made-up files: `memory.max` and
+    /// `memory.high` of every group above count, and one of them that is there and cannot be read
+    /// counts too, as the library has to take it for a limit; one that is missing, or says "max",
+    /// is none. Swap is forbidden by a `0` that was read, and by nothing else.
+    pub(super) fn a_limit_above_a_scope_that_cannot_be_read_counts() {
+        use std::io::{Error, ErrorKind};
+        let scope = std::path::Path::new("user.slice/user-1000.slice/run.scope");
+        let above = |file: &str, answer: Result<&str, ErrorKind>| {
+            Above::read(scope, false, |path| {
+                if path != std::path::Path::new(file) {
+                    return Err(ErrorKind::NotFound.into());
+                }
+                answer
+                    .map(|text| text.as_bytes().to_vec())
+                    .map_err(Error::from)
+            })
+        };
+        for group in ["", "user.slice/", "user.slice/user-1000.slice/"] {
+            for (answer, limited) in [
+                (Err(ErrorKind::NotFound), false),
+                (Ok("max\n"), false),
+                (Ok("0\n"), true),
+                (Ok("1073741824\n"), true),
+                (Err(ErrorKind::PermissionDenied), true),
+                (Err(ErrorKind::Other), true),
+                (Ok("\n"), true),
+            ] {
+                for name in ["memory.max", "memory.high"] {
+                    let found = above(&format!("{group}{name}"), answer);
+                    assert_eq!(found.limited, limited, "{group}{name} {answer:?}");
+                    assert!(!found.without_swap, "{group}{name} {answer:?}");
+                }
+                let found = above(&format!("{group}memory.swap.max"), answer);
+                assert!(!found.limited, "{group} {answer:?}");
+                assert_eq!(
+                    found.without_swap,
+                    answer == Ok("0\n"),
+                    "{group} {answer:?}"
+                );
+            }
+        }
+        // The scope's own limits are what the check sets, and no part of what lies above it.
+        let own = above(
+            "user.slice/user-1000.slice/run.scope/memory.max",
+            Ok("4096\n"),
+        );
+        assert!(!own.limited);
     }
 
     /// The value of the field `name` in `text` of /proc, "Name:   1234 kB", in bytes.
@@ -1435,11 +1698,12 @@ exec "$0" "$@""#;
     }
 
     /// The limit that leaves the process's groups the least, of its own and those above it, as
-    /// cgroup v2 shows them, and how much is used of it without the file cache that is told, which
+    /// cgroup v2 shows them, whether the kernel ends a program past it or swaps the group's memory
+    /// out, and how much is used of it without the file cache that is told, which
     /// goes before the memory runs out; `None` where no group shows a limit, and for a use that
     /// cannot be read.
     fn group_limit() -> Option<(u64, Option<u64>)> {
-        let membership = std::fs::read("/proc/self/cgroup").ok()?;
+        let membership = crate::support::if_there(std::fs::read("/proc/self/cgroup"))?;
         limit_beneath(std::path::Path::new("/sys/fs/cgroup"), &membership)
     }
 
@@ -1456,7 +1720,8 @@ exec "$0" "$@""#;
                 lines.find_map(|line| line.strip_prefix("inactive_file ")?.parse::<u64>().ok())
             });
             let used = number("memory.current").map(|used| used.saturating_sub(cache.unwrap_or(0)));
-            Some((number("memory.max")?, used))
+            let limits = ["memory.max", "memory.high"].into_iter();
+            Some((limits.filter_map(number).min()?, used))
         });
         limits.min_by_key(|&(limit, used)| used.map_or(0, |used| limit.saturating_sub(used)))
     }
@@ -1482,7 +1747,8 @@ exec "$0" "$@""#;
     /// As [`least_left`], of this process now. A sandbox may hide the system's figure, as systemd's
     /// `ProcSubset=pid` does, and then the library knows none either; the process's own are read.
     fn left_now(counted: &[(&str, &str)]) -> Option<u64> {
-        let meminfo = crate::support::proc_text("/proc/meminfo").unwrap_or_default();
+        let meminfo = crate::support::if_there(crate::support::proc_text("/proc/meminfo"));
+        let meminfo = meminfo.unwrap_or_default();
         let files = ["/proc/self/limits", "/proc/self/status"];
         let [limits, status] = files.map(|file| crate::support::proc_text(file).unwrap());
         least_left([&meminfo, &limits, &status], counted)
@@ -1508,7 +1774,8 @@ exec "$0" "$@""#;
         // SAFETY: PR_SET_NAME reads the NUL-terminated name, of 16 bytes at most.
         let named = unsafe { libc::prctl(libc::PR_SET_NAME, c"public words, \xC3".as_ptr()) };
         assert_eq!(named, 0);
-        assert!(std::fs::read_to_string("/proc/self/status").is_err());
+        let read = std::fs::read_to_string("/proc/self/status");
+        assert_eq!(read.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
     }
 
     /// Says how much memory `available_memory` finds under a soft `RLIMIT_DATA` of [`DATA_LIMIT`],
@@ -1534,7 +1801,8 @@ exec "$0" "$@""#;
         let under = secret_protection_core::available_memory();
         let status = crate::support::proc_text("/proc/self/status").unwrap();
         let data = kib_in(&status, "VmData:");
-        let membership = std::fs::read("/proc/self/cgroup").unwrap_or_default();
+        let membership = crate::support::if_there(std::fs::read("/proc/self/cgroup"));
+        let membership = membership.unwrap_or_default();
         let group = match group_in(&membership) {
             Some(_) => {
                 group_limit().map(|(limit, used)| limit.saturating_sub(used.unwrap_or(limit)))
@@ -1608,21 +1876,37 @@ exec "$0" "$@""#;
 
     /// Why this system makes no scope of the user's, from how a try at one ended with a program
     /// that only succeeds; `None` where it makes one, so that a role that then fails in a scope
-    /// fails the check. A try that did not start for another reason than no systemd-run fails it
-    /// too.
-    fn no_scope(tried: std::io::Result<Output>) -> Option<String> {
+    /// fails the check. It makes none where it has no systemd-run, or that says of its own request
+    /// that it reaches no systemd of the user's or is denied the scope, in the words that systemd
+    /// has for it, or the session bus that cannot start one. A try that ended in another way, as by
+    /// a signal, or did not start, is an error.
+    fn no_scope(tried: std::io::Result<Output>) -> Result<Option<String>, String> {
+        let refusal = |line: &str| {
+            let failed = "Failed to start transient scope unit: ";
+            crate::systemd::is_unavailable(line, failed, "org.freedesktop.systemd1")
+        };
         match tried {
-            Ok(output) if output.status.success() => None,
-            Ok(output) => Some(format!(
-                "no scope of the user's: {} {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            )),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Some("no systemd-run on this system".to_owned())
+            Ok(output) if output.status.success() => Ok(None),
+            Ok(output) => {
+                let said = String::from_utf8_lossy(&output.stderr);
+                let told = format!("no scope of the user's: {} {}", output.status, said.trim());
+                match output.status.code() {
+                    Some(_) if said.lines().any(refusal) => Ok(Some(told)),
+                    _ => Err(told),
+                }
             }
-            Err(error) => panic!("systemd-run did not start: {error}"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Some("no systemd-run on this system".to_owned()))
+            }
+            Err(error) => Err(format!("systemd-run did not start: {error}")),
         }
+    }
+
+    /// Whether the groups of cgroup v2 count memory, from the list of what they can control: not on
+    /// a system started without that controller. An error where the list was not read.
+    fn counts_memory(controllers: std::io::Result<String>) -> Result<bool, String> {
+        let all = controllers.map_err(|error| format!("cgroup.controllers: {error}"))?;
+        Ok(all.split_whitespace().any(|one| one == "memory"))
     }
 
     /// Only a scope the system does not make leaves the measure out: a role that fails, or tells
@@ -1635,11 +1919,57 @@ exec "$0" "$@""#;
             stdout: Vec::new(),
             stderr: said.as_bytes().to_vec(),
         };
-        assert_eq!(no_scope(Ok(ended(0, ""))), None);
-        let denied = no_scope(Ok(ended(1, "Failed to connect to bus\n"))).unwrap();
-        assert!(denied.ends_with("Failed to connect to bus"), "{denied}");
-        let missing = no_scope(Err(std::io::ErrorKind::NotFound.into())).unwrap();
+        assert_eq!(no_scope(Ok(ended(0, ""))), Ok(None));
+        for said in [
+            "Failed to connect to bus: No medium found",
+            "Failed to connect to user scope bus via local transport: Connection refused",
+            "Failed to start transient scope unit: Access denied",
+            "Failed to start transient scope unit: Interactive authentication required.",
+            "Failed to start transient scope unit: Process org.freedesktop.systemd1 exited with \
+             status 1",
+            "Failed to start transient scope unit: The name org.freedesktop.systemd1 was not \
+             provided by any .service files",
+            "Failed to start transient scope unit: Could not activate remote peer \
+             'org.freedesktop.systemd1': startup job failed",
+        ] {
+            let denied = no_scope(Ok(ended(1, &format!("{said}\n"))))
+                .unwrap()
+                .unwrap();
+            assert!(denied.ends_with(said), "{denied}");
+        }
+        let missing = no_scope(Err(std::io::ErrorKind::NotFound.into()));
+        let missing = missing.unwrap().unwrap();
         assert!(missing.contains("systemd-run"), "{missing}");
+        let signalled = |said: &str| Output {
+            status: std::process::ExitStatus::from_raw(libc::SIGTERM),
+            ..ended(0, said)
+        };
+        for tried in [
+            Ok(signalled("")),
+            Ok(signalled("Failed to connect to bus: No medium found\n")),
+            Ok(ended(1, "")),
+            Ok(ended(
+                1,
+                "Failed to start transient scope unit: Unknown property\n",
+            )),
+            Ok(ended(
+                1,
+                "Failed to start transient scope unit: Unknown property \
+                 org.freedesktop.systemd1.Scope.X\n",
+            )),
+            Ok(ended(1, "Failed to parse memory limit\n")),
+            Err(std::io::ErrorKind::PermissionDenied.into()),
+        ] {
+            let shown = format!("{tried:?}");
+            assert!(no_scope(tried).is_err(), "{shown}");
+        }
+        assert_eq!(
+            counts_memory(Ok("cpu io memory pids\n".to_owned())),
+            Ok(true)
+        );
+        assert_eq!(counts_memory(Ok("cpu memory.x\n".to_owned())), Ok(false));
+        let unread = std::io::Error::from_raw_os_error(libc::EIO);
+        assert!(counts_memory(Err(unread)).is_err());
         // What is left of anything else, the figure, the limit and its use, in MiB; `x` for one
         // not told.
         let role = |figures: &str| {
@@ -1799,9 +2129,15 @@ exec "$0" "$@""#;
         }
     }
 
-    /// In a scope of the user's limited to 256 MiB the figure is no more than that leaves, and more
-    /// than nothing where the groups show room.
+    /// In a scope of the user's limited to 256 MiB, by either of a group's two limits, the figure is
+    /// no more than that leaves, and more than nothing where the groups show room.
     pub(super) fn available_memory_counts_the_group() {
+        for limit in ["MemoryMax", "MemoryHigh"] {
+            available_memory_counts(limit);
+        }
+    }
+
+    fn available_memory_counts(limit: &str) {
         const LIMIT: u64 = 256 << 20;
         /// How far the kernel's own counts of a group may be apart at two looks: each processor
         /// takes memory for it in batches, and the counts of its kinds follow late.
@@ -1809,27 +2145,26 @@ exec "$0" "$@""#;
         let in_scope = |command: &[&std::ffi::OsStr]| {
             Command::new("/usr/bin/systemd-run")
                 .args(["--user", "--scope", "--quiet", "--collect", "-p"])
-                .arg(format!("MemoryMax={LIMIT}"))
+                .arg(format!("{limit}={LIMIT}"))
                 .args(["-p", "MemorySwapMax=0", "--"])
                 .args(command)
                 .env(ROLE, "memory")
                 .output()
         };
-        if let Some(reason) = no_scope(in_scope(&["/bin/true".as_ref()])) {
+        if let Some(reason) = no_scope(in_scope(&["/bin/true".as_ref()])).unwrap() {
             return crate::support::skip(&reason);
         }
         let output = in_scope(&["/bin/cat".as_ref(), "/proc/self/cgroup".as_ref()]).unwrap();
         let group = unified_group(&output).unwrap();
-        let readable = group.as_deref().and_then(Above::the_scope).is_some();
-        // A system may have groups that count no memory, as one started without that controller.
+        let left_out = |why: &str| {
+            crate::support::not_checked(&format!("the room a group leaves: {why}"));
+        };
+        if group.as_deref().and_then(Above::the_scope).is_none() {
+            return left_out("no groups of cgroup v2 alone");
+        }
         let controllers = std::fs::read_to_string("/sys/fs/cgroup/cgroup.controllers");
-        let counted =
-            controllers.is_ok_and(|all| all.split_whitespace().any(|one| one == "memory"));
-        if !(readable && counted) {
-            crate::support::not_checked(
-                "no groups of cgroup v2 that count memory: the room a group leaves",
-            );
-            return;
+        if !counts_memory(controllers).unwrap() {
+            return left_out("the groups count no memory");
         }
         let program = std::env::current_exe().unwrap();
         let output = in_scope(&[program.as_os_str()]).unwrap();
@@ -1894,15 +2229,43 @@ exec "$0" "$@""#;
     /// the cache keeps the pages of secret memory and gives the ordinary locked ones back.
     pub(super) fn the_cache_keeps_no_lesser_page() {
         need_a_lock_limit();
-        lower_lock_limit(u64::try_from(4 * super::page_size()).unwrap());
+        let limit = lower_lock_limit(u64::try_from(4 * super::page_size()).unwrap());
+        // Asked apart from the crate, which would else decide by itself whether this is checked: a
+        // kernel that charges both to one limit does not lock so much beside secret memory.
+        let apart =
+            SecretPages::new(1).is_some_and(|_held| super::kernel_locks(limit.try_into().unwrap()));
         let counts = super::small_secrets_take_kept_pages();
-        if counts.is_some_and(|(locked, taken)| locked == taken) {
+        if let Some(counts) = counts.filter(|counts| counts.locked == counts.taken) {
+            // That the crate takes the secret memory there is, the `given` role checks.
+            assert!(
+                !(apart && counts.given),
+                "the kernel locks {limit} bytes beside secret memory, and of the secrets none lies \
+                 on such a page: {counts:?}"
+            );
             eprintln!(
                 "{}a locked page the cache gives back: this kernel gives no secret memory, charges \
                  it and locked pages to one limit, or other processes of this user hold it",
                 crate::support::NOT_CHECKED
             );
         }
+    }
+
+    /// The first secret of this process, which lies in secret memory. The role ends where it got
+    /// none, as `what` is then not checked: the kernel must give none either, asked apart from the
+    /// crate, which would else decide that by itself.
+    pub(super) fn first_in_secret_memory(what: &str) -> Secret {
+        let room = gives(1);
+        let first = Secret::with_capacity(16);
+        if !in_secret_memory(first.as_bytes().as_ptr().addr()) {
+            assert!(
+                !(room && gives(1)),
+                "the kernel gives secret memory, and the first secret got none"
+            );
+            crate::support::skip_role(&format!(
+                "the kernel gives this process no secret memory: {what} is not checked"
+            ));
+        }
+        first
     }
 
     /// The `kept-ordinary` role: a process whose first secret comes after a thread gets no secret
@@ -2065,7 +2428,9 @@ exec "$0" "$@""#;
 
     /// Whether this kernel joins small pages into huge ones at all.
     fn has_huge_pages() -> bool {
-        std::path::Path::new("/sys/kernel/mm/transparent_hugepage/enabled").exists()
+        crate::there::is_there(std::path::Path::new(
+            "/sys/kernel/mm/transparent_hugepage/enabled",
+        ))
     }
 
     /// Tests the kernel operation on an independent anonymous page.
@@ -2139,15 +2504,9 @@ exec "$0" "$@""#;
         // The first secret, made alone: from now on a fork takes the gate, and takes it before
         // it runs the handler above, which was registered earlier.
         // Kept to the end: a page let go would serve the next secret without the gate.
-        let sample = Secret::with_capacity(16);
-        let secret_memory = mapping_of(&sample).name.starts_with("/secretmem");
-        if !secret_memory {
-            crate::support::skip_role(
-                "the first buffer of this attempt got no secret memory: the gate is not checked",
-            );
-        }
-        // The sample and the last secret lie in secret memory, which the lock limit holds; the
-        // sample's first secret raised the soft limit to the hard one.
+        let _first = first_in_secret_memory("the gate");
+        // The first and the last secret lie in secret memory, which the lock limit holds; the first
+        // raised the soft limit to the hard one.
         if super::lock_limit() < u64::try_from(2 * super::page_size()).unwrap() {
             crate::support::skip_role(
                 "the lock limit holds fewer than two pages: the gate is not checked",
@@ -2185,9 +2544,9 @@ exec "$0" "$@""#;
         let held = Duration::from_millis(300);
         let patience = protect::raise_fork_patience(Duration::from_secs(30));
         assert_eq!(patience, Duration::from_secs(30));
-        // Secret memory is charged to the user, so another process of theirs may hold the room
-        // of the second page: whether it was there is asked before the secret and after it.
-        let room_before = room_for_secret_memory();
+        // Newer kernels charge secret memory to the user, so another process of theirs may hold the
+        // room of the second page: whether it was there is asked before the secret and after it.
+        let room = gives(1);
         let forking = fork();
         let start = Instant::now();
         let unlocking = std::thread::spawn(move || {
@@ -2201,24 +2560,14 @@ exec "$0" "$@""#;
         assert!(waited >= held, "{waited:?}");
         if !mapping_of(&secret).name.starts_with("/secretmem") {
             assert!(
-                !(room_before && room_for_secret_memory()),
+                !(room && gives(1)),
                 "a secret that waited for the fork took no secret memory, which had room"
             );
             crate::support::not_checked(
-                "a second page of secret memory after the wait: this attempt got none, and a \
-                 probe before it or after it found no room either",
+                "a second page of secret memory after the wait: the kernel had none left, before \
+                 it or after it",
             );
         }
-    }
-
-    /// Whether a new secret now gets a page of secret memory. Its page goes back to the system,
-    /// not to the cache, so that the next secret has to make its own.
-    fn room_for_secret_memory() -> bool {
-        let probe = Secret::with_capacity(16);
-        let room = mapping_of(&probe).name.starts_with("/secretmem");
-        drop(probe);
-        let _given_back = protect::lockable_bytes();
-        room
     }
 
     /// The `forks` role: one thread makes and drops secrets, each of which holds a descriptor of
@@ -2227,18 +2576,7 @@ exec "$0" "$@""#;
     pub(super) fn secrets_made_during_forks() {
         use std::sync::atomic::{AtomicBool, Ordering};
         static DONE: AtomicBool = AtomicBool::new(false);
-        let sample = Secret::with_capacity(1);
-        let address = sample.as_bytes().as_ptr() as usize;
-        let secret_memory = mappings().iter().any(|mapping| {
-            mapping.range.contains(&address) && mapping.name.starts_with("/secretmem")
-        });
-        drop(sample);
-        if !secret_memory {
-            crate::support::skip_role(
-                "the first buffer of this attempt got no secret memory: the race with fork is not \
-                 checked",
-            );
-        }
+        drop(first_in_secret_memory("the race with fork"));
         let maker = std::thread::spawn(|| {
             let mut made = 0_u64;
             // Two pages, so that each is new secret memory: a single page let go is kept.
@@ -2261,7 +2599,7 @@ exec "$0" "$@""#;
             let child = unsafe { libc::fork() };
             assert!(child >= 0, "fork failed");
             if child == 0 {
-                let found = holds_secret_memory(known);
+                let found = holds_secret_memory(known, link_of);
                 // SAFETY: ends the child at once.
                 unsafe { libc::_exit(found) };
             }
@@ -2286,10 +2624,13 @@ exec "$0" "$@""#;
     }
 
     /// What a child of `fork` finds among its descriptors, listed from /proc/self/fd with
-    /// getdents64 and read with readlink, without any allocation: 0 nothing of secret memory, 1 a
-    /// descriptor of it, 2 a listing that did not show `known`, which links to /dev/null, or that
-    /// failed: an answer the child cannot vouch for.
-    fn holds_secret_memory(known: libc::c_int) -> i32 {
+    /// getdents64 and read with `link`, as [`link_of`] does, without any allocation: 1 a
+    /// descriptor of secret memory; else 0 none, or 2 no answer, where the listing failed or did
+    /// not show `known`, which links to /dev/null, or a descriptor in it could not be read.
+    fn holds_secret_memory(
+        known: libc::c_int,
+        link: impl Fn(libc::c_int, &mut [u8; 64]) -> Option<&[u8]>,
+    ) -> i32 {
         // SAFETY: opens the folder of the process's descriptors by a NUL-terminated name.
         let listing = unsafe {
             libc::open(
@@ -2300,7 +2641,7 @@ exec "$0" "$@""#;
         if listing < 0 {
             return 2;
         }
-        let (mut found, mut seen) = (false, false);
+        let (mut found, mut seen, mut unread) = (false, false, false);
         let mut entries = [0_u8; 4096];
         loop {
             // SAFETY: getdents64 writes at most the buffer's length of entries into it.
@@ -2334,23 +2675,66 @@ exec "$0" "$@""#;
                         .flatten()
                 });
                 if let Some(number) = number.filter(|&number| number > 2 && number != listing) {
-                    let target = link_of(number);
-                    found |= target.starts_with(b"/secretmem");
-                    seen |= number == known && target.starts_with(b"/dev/null");
+                    match link(number, &mut [0; 64]) {
+                        Some(target) => {
+                            found |= target.starts_with(b"/secretmem");
+                            seen |= number == known && target == b"/dev/null";
+                        }
+                        None => unread = true,
+                    }
                 }
                 at += length.max(1);
             }
         }
         // SAFETY: closes the listing opened above.
         unsafe { libc::close(listing) };
-        match (seen, found) {
-            (false, _) => 2,
-            (true, found) => i32::from(found),
+        match (found, seen && !unread) {
+            (true, _) => 1,
+            (false, true) => 0,
+            (false, false) => 2,
         }
     }
 
-    /// Where /proc/self/fd/`number` links to, its first 64 bytes, without any allocation.
-    fn link_of(number: libc::c_int) -> [u8; 64] {
+    /// A child that could not read where one of its descriptors links to has no answer, also once
+    /// it found the one it must find: that descriptor may be secret memory's. Of the others it
+    /// tells what it read, and one of secret memory whatever else it could not read.
+    pub(super) fn a_descriptor_that_cannot_be_read_leaves_a_child_without_an_answer() {
+        let open = |path: &str| std::fs::File::open(path).unwrap();
+        let (first, second) = (open("/dev/null"), open("/dev/zero"));
+        let [first, second] = [&first, &second].map(std::os::fd::AsRawFd::as_raw_fd);
+        let null: &[u8] = b"/dev/null";
+        let secret: &[u8] = b"/secretmem (deleted)";
+        // What the two answer in place of the system, where a case says so.
+        let found = |known: libc::c_int, answers: [Option<Option<&'static [u8]>>; 2]| {
+            holds_secret_memory(known, |number, target| {
+                let put = [first, second].iter().position(|&one| one == number);
+                match put.and_then(|at| answers[at]) {
+                    None => link_of(number, target),
+                    Some(None) => None,
+                    Some(Some(text)) => {
+                        target[..text.len()].copy_from_slice(text);
+                        Some(&target[..text.len()])
+                    }
+                }
+            })
+        };
+        assert_eq!(found(first, [None, None]), 0);
+        assert_eq!(found(first, [None, Some(None)]), 2, "the last one unread");
+        assert_eq!(
+            found(second, [Some(None), Some(Some(null))]),
+            2,
+            "the first"
+        );
+        assert_eq!(found(first, [Some(None), None]), 2, "the known one unread");
+        assert_eq!(found(second, [None, None]), 2, "the known one elsewhere");
+        assert_eq!(found(first, [None, Some(Some(secret))]), 1);
+        assert_eq!(found(first, [Some(None), Some(Some(secret))]), 1);
+        assert_eq!(found(second, [Some(Some(secret)), Some(None)]), 1);
+    }
+
+    /// Where /proc/self/fd/`number` links to: as many of its first 64 bytes as the system wrote
+    /// into `target`, or `None` where it could not say. Without any allocation.
+    fn link_of(number: libc::c_int, target: &mut [u8; 64]) -> Option<&[u8]> {
         let mut path = *b"/proc/self/fd/\0\0\0\0\0\0\0\0\0\0\0";
         let mut digits = [0_u8; 10];
         let mut count = 0;
@@ -2366,16 +2750,15 @@ exec "$0" "$@""#;
         for (slot, digit) in path[14..].iter_mut().zip(digits[..count].iter().rev()) {
             *slot = *digit;
         }
-        let mut target = [0_u8; 64];
         // SAFETY: readlink reads the NUL-terminated path and writes at most the buffer's length.
-        unsafe {
+        let written = unsafe {
             libc::readlink(
                 path.as_ptr().cast(),
                 target.as_mut_ptr().cast(),
                 target.len(),
             )
         };
-        target
+        target.get(..usize::try_from(written).ok()?)
     }
 
     /// In a child process: the limit stays its own, and so does a SIGBUS at a write to a page
@@ -2486,17 +2869,19 @@ exec "$0" "$@""#;
     }
 
     /// When the system gives no thread, the work does not run and the call says why, and no
-    /// stack counts as one that held work. Needs a process without CAP_SYS_RESOURCE, which the
-    /// limit does not hold back.
+    /// stack counts as one that held work. The limit is on the user's processes, and holds neither
+    /// root nor a thread with `CAP_SYS_RESOURCE` or `CAP_SYS_ADMIN` in the first user namespace: a
+    /// plain thread, asked for first, shows whether it holds this one.
     fn a_stack_without_a_thread_is_an_error() {
         use secret_protection_core::{
             StackError, StackProperties, run_on_protected_stack, unlocked_counts,
         };
-        // SAFETY: geteuid takes nothing and only asks.
-        if unsafe { libc::geteuid() } == 0 {
-            crate::support::not_checked("a stack without a thread: root may pass the limit");
-            return;
-        }
+        let mut ran = false;
+        let on_a_stack = |ran: &mut bool| {
+            run_on_protected_stack(64 << 10, StackProperties::default(), || *ran = true)
+        };
+        on_a_stack(&mut ran).unwrap();
+        assert!(ran);
         // One process or thread for this user, who has that many already.
         let limit = libc::rlimit {
             rlim_cur: 1,
@@ -2504,9 +2889,20 @@ exec "$0" "$@""#;
         };
         // SAFETY: setrlimit reads the struct, which lives for the call.
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &limit) }, 0);
-        let mut ran = false;
+        match std::thread::Builder::new().spawn(|| {}) {
+            Ok(thread) => {
+                thread.join().unwrap();
+                crate::support::not_checked(
+                    "a stack without a thread: the limit on the user's processes holds no thread \
+                     of this one",
+                );
+                return;
+            }
+            Err(error) => assert_eq!(error.raw_os_error(), Some(libc::EAGAIN), "{error}"),
+        }
+        ran = false;
         let before = unlocked_counts();
-        let refused = run_on_protected_stack(64 << 10, StackProperties::default(), || ran = true);
+        let refused = on_a_stack(&mut ran);
         assert!(
             matches!(&refused, Err(StackError::System(error)) if error.raw_os_error() == Some(libc::EAGAIN)),
             "{refused:?}"
@@ -2531,6 +2927,12 @@ fn quota_partly_used(page: usize) {
         "the test holds locked memory itself"
     );
     let Ok(held) = Secret::locked(3 * page) else {
+        // Asked apart from the crate, which would else decide by itself whether this is checked.
+        let locked = kernel_locks(3 * page);
+        assert!(
+            !locked,
+            "the kernel locks three pages, and a secret of them is refused"
+        );
         return crate::support::not_checked(
             "a lock limit partly used: this process holds nothing locked, and yet the kernel gave \
              it no three of the four pages its limit allows",
@@ -2567,20 +2969,46 @@ mod windows {
 
     /// Whether the page that holds `address` lies in the working set, locked there.
     pub(super) fn locked(address: *const u8) -> bool {
+        told(address, |page, bytes| {
+            // SAFETY: the query fills the attributes of the one page that `page` names, `bytes`
+            // long; the pseudo handle of this process needs no closing.
+            unsafe { K32QueryWorkingSetEx(GetCurrentProcess(), (&raw mut *page).cast(), bytes) }
+        })
+    }
+
+    /// [`locked`] with `query` asking, which answers as `K32QueryWorkingSetEx` does. One that
+    /// fails says nothing of the page, neither that it is locked nor that it is not.
+    fn told(
+        address: *const u8,
+        query: impl FnOnce(&mut PSAPI_WORKING_SET_EX_INFORMATION, u32) -> i32,
+    ) -> bool {
         let mut page = PSAPI_WORKING_SET_EX_INFORMATION {
             VirtualAddress: address.cast_mut().cast(),
             ..Default::default()
         };
-        // SAFETY: the query fills the attributes of the one page that `page` names; the pseudo
-        // handle of this process needs no closing.
-        let read = unsafe {
-            K32QueryWorkingSetEx(
-                GetCurrentProcess(),
-                (&raw mut page).cast(),
-                size_of::<PSAPI_WORKING_SET_EX_INFORMATION>() as u32,
-            )
-        } != 0;
+        let read = query(
+            &mut page,
+            size_of::<PSAPI_WORKING_SET_EX_INFORMATION>() as u32,
+        );
+        let error = std::io::Error::last_os_error();
+        assert_ne!(read, 0, "K32QueryWorkingSetEx: {error}");
         // SAFETY: the attributes are one word, which the query wrote.
-        read && unsafe { page.VirtualAttributes.Flags } & VALID_AND_LOCKED == VALID_AND_LOCKED
+        let flags = unsafe { page.VirtualAttributes.Flags };
+        flags & VALID_AND_LOCKED == VALID_AND_LOCKED
+    }
+
+    /// The query tells a locked page from one that is not, and one that fails ends the check that
+    /// asked, which may hope for either.
+    pub(super) fn a_failed_query_is_no_answer_about_a_page() {
+        let secret = secret_protection_core::Secret::locked(16).unwrap();
+        let locked_page = secret.as_bytes().as_ptr();
+        let plain = vec![1_u8; 2 * super::page_size()];
+        let plain_page = std::hint::black_box(&plain)[super::page_size()..].as_ptr();
+        assert!(locked(locked_page) && !locked(plain_page));
+        for page in [locked_page, plain_page] {
+            let failed = crate::panics::panic_of(|| told(page, |_, _| 0));
+            let its_own = |said: &str| said.contains("K32QueryWorkingSetEx: ");
+            assert!(failed.as_deref().is_some_and(its_own), "{failed:?}");
+        }
     }
 }

@@ -16,6 +16,7 @@ mod console;
 mod folder;
 mod input;
 mod memory;
+mod parent;
 mod place;
 mod registry;
 mod session;
@@ -101,10 +102,13 @@ pub(crate) use console::{
     screen_open, screen_prepare, screen_text, screen_write, sequences_back, terminal_size,
 };
 pub(crate) use folder::{Folder, path_place, private_file, private_folder, wide_path};
+#[cfg(test)]
+pub(crate) use folder::{let_trials_stay, refuse_what_is_made, tell_by_name, trial_stays};
 pub(crate) use input::{InputSource, on_a_disk};
 pub(crate) use memory::memory_figures;
+pub(crate) use parent::{Opened, Parent};
 pub(crate) use place::{
-    Left, MadeAs, Place, Staged, Within, plain, plain_path, remove_reserved, still_at,
+    Left, MadeAs, Noted, Place, Staged, Within, plain, plain_path, remove_reserved, still_at,
 };
 pub(crate) use signals::{handle_stop_signals, on_stop_signal, pass_stop_signals_to};
 pub(crate) use swap::{hibernation_possible, swap_state};
@@ -1491,16 +1495,24 @@ pub(crate) fn write_secret(error: bool, text: &str) -> io::Result<()> {
         let output = console::owned_copy(output)?;
         return io::Write::write_all(&mut &output, text.as_bytes());
     }
-    let mut wide = Secret::zeroed(2 * text.encode_utf16().count());
-    let (units, _) = wide.as_mut_bytes().as_chunks_mut::<2>();
-    for (bytes, unit) in units.iter_mut().zip(text.encode_utf16()) {
-        *bytes = unit.to_ne_bytes();
-    }
+    let wide = utf16(text)?;
     write_all(wide.as_bytes(), 2, |bytes, length, written| {
         // SAFETY: the pages of a secret begin on a page, so its bytes are aligned UTF-16 units;
         // WriteConsoleW reads `length` of them, which live for the call.
         unsafe { WriteConsoleW(output, bytes.as_ptr().cast(), length, written, ptr::null()) }
     })
+}
+
+/// `text` in UTF-16 for a console, which takes nothing else. An error where the memory, or strict
+/// work, gives it no buffer, as a caller that gets errors expects.
+fn utf16(text: &str) -> io::Result<Secret> {
+    let bytes = 2 * text.encode_utf16().count();
+    let mut wide = Secret::try_zeroed(bytes).map_err(crate::protect::io_error_of)?;
+    let (units, _) = wide.as_mut_bytes().as_chunks_mut::<2>();
+    for (bytes, unit) in units.iter_mut().zip(text.encode_utf16()) {
+        *bytes = unit.to_ne_bytes();
+    }
+    Ok(wide)
 }
 
 /// Hands `bytes`, in units of `unit` bytes, to `write` until it has taken them all; `write` takes
@@ -1609,20 +1621,17 @@ impl<F: FnOnce(crate::StackProperties) -> R, R> StackJob<F, R> {
             };
             // SAFETY: as above; these two are never written.
             let (bytes, required) = unsafe { ((*job).bytes, (*job).required) };
-            if let Some(work) = work.take() {
-                let work = |has| {
-                    if let Some(told) = told {
-                        // SAFETY: as above, and no other thread reads this field before the event.
-                        unsafe { (*job).has = has };
-                        // SAFETY: an event that the job holds open.
-                        unsafe { SetEvent(told.as_raw_handle()) };
-                    }
-                    work(has)
-                };
-                *result = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                    || on_held_stack(bytes, required, work),
-                )));
-            }
+            let held = |has| {
+                if let Some(told) = told {
+                    // SAFETY: as above, and no other thread reads this field before the event.
+                    unsafe { (*job).has = has };
+                    // SAFETY: an event that the job holds open.
+                    unsafe { SetEvent(told.as_raw_handle()) };
+                }
+            };
+            *result = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || on_held_stack(bytes, required, held, work),
+            )));
             ended.store(true, Ordering::Release);
             0
         }
@@ -1733,7 +1742,8 @@ pub(crate) fn spawn_on_stack<R: Send + 'static>(
         }
     };
     let either = [event, thread.as_raw_handle()];
-    // The thread ends without the event where the stack is refused: the work is dropped unrun.
+    // The thread ends without the event where the stack is refused: the work is dropped unrun, by
+    // this one.
     // SAFETY: two handles held open for the call, the event's by the job.
     let first = unsafe { WaitForMultipleObjects(2, either.as_ptr(), 0, INFINITE) };
     let mut started = StackThread {
@@ -1788,13 +1798,16 @@ impl<R> Drop for StackThread<R> {
     }
 }
 
-/// On a new thread: holds its stack, runs `work` if the stack has every property in `required`,
-/// below a cushion as `with_cleared_stack` does, and overwrites what the work left below this
-/// frame before it lets the stack go: a closure that would run in this frame runs below it.
+/// On a new thread: holds its stack, tells `told` once it has every property in `required`, takes
+/// the `work` and runs it, below a cushion as `with_cleared_stack` does, and overwrites what the
+/// work left below this frame before it lets the stack go: a closure that would run in this frame
+/// runs below it. Where the stack is refused the work stays for its owner to drop: here it would
+/// go outside the strict work that it may have come from.
 pub(crate) fn on_held_stack<R, F: FnOnce(crate::StackProperties) -> R>(
     bytes: usize,
     required: crate::StackProperties,
-    work: F,
+    told: impl FnOnce(crate::StackProperties),
+    work: &mut Option<F>,
 ) -> Result<(R, crate::StackProperties), crate::StackError> {
     // What the work leaves on the stack could not be overwritten: it does not run.
     if !crate::stack::floor_can_be_kept() {
@@ -1805,9 +1818,11 @@ pub(crate) fn on_held_stack<R, F: FnOnce(crate::StackProperties) -> R>(
     if !has.covers(required) {
         return Err(crate::StackError::NotProtected(has));
     }
+    let work = work.take().ok_or_else(unrun)?;
     if !has.locked {
         crate::memory::count_unlocked(crate::memory::Unlocked::Stack);
     }
+    told(has);
     let mut kept = crate::os::Slot::new();
     kept.fill(work);
     let mut slot = crate::os::Slot::new();
@@ -1881,11 +1896,15 @@ impl HeldStack {
         let lock = || unsafe { VirtualLock(address.cast(), held.bytes) } != 0;
         // A test may refuse the lock here, to see the retry on this very code.
         #[cfg(test)]
-        let lock = || super::kept::stack_locks::lock(lock);
+        let lock = || super::kept::stack_locks::lock(least, lock);
         // Kept pages hold part of the working set, given back for a lock it refused.
         held.locked = super::kept::retried(lock, super::kept::clear);
         if let Some(address) = NonNull::new(address) {
+            // They hold registrations too, given back where not all could be made.
             held.excluded = exclude_from_reports(address, held.bytes, 0);
+            if held.excluded < blocks(held.bytes) && super::kept::clear() {
+                held.excluded = exclude_from_reports(address, held.bytes, held.excluded);
+            }
         }
         held
     }
@@ -1894,7 +1913,7 @@ impl HeldStack {
     fn properties(&self) -> crate::StackProperties {
         crate::StackProperties {
             locked: self.locked,
-            out_of_dumps: self.bytes > 0 && self.excluded == self.bytes.div_ceil(REPORT_BLOCK),
+            out_of_dumps: self.bytes > 0 && self.excluded == blocks(self.bytes),
             out_of_children: true,
         }
     }
@@ -2068,6 +2087,27 @@ pub(crate) fn stack_end(here: usize, _step: usize) -> Option<super::StackEnd> {
 mod tests {
     use super::{administrator_outcome, folder_writes};
     use crate::Outcome;
+
+    /// The buffer of a text for the console is refused by an error, as every other error of the
+    /// writing is told, and does not end strict work.
+    #[test]
+    fn a_text_for_the_console_without_its_buffer_is_an_error() {
+        use crate::{Guarantee, SecretError};
+        let told = crate::protect::refusing(Guarantee::Locked, || super::utf16("public"));
+        let error = told.err().unwrap();
+        let inside = error.get_ref().and_then(|inner| inner.downcast_ref());
+        assert_eq!(
+            inside,
+            Some(&SecretError::NotGuaranteed(Guarantee::Locked)),
+            "{error:?}"
+        );
+        let wide = super::utf16("p\u{fc}\u{1f600}").unwrap();
+        let units: Vec<u8> = [0x70_u16, 0xfc, 0xd83d, 0xde00]
+            .into_iter()
+            .flat_map(u16::to_ne_bytes)
+            .collect();
+        assert_eq!(wide.as_bytes(), units);
+    }
 
     /// The folders are confirmed only where each is the one made and the process is low; one that
     /// is another folder or a process not low refuses, a volume without access lists is told

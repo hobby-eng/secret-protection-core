@@ -357,14 +357,17 @@ mod tests {
             let handle = sibling.as_raw_handle().cast();
             assert!(super::super::restrict_access(handle, waited_on_only));
         }
+        // Only "none" goes without a list: one that failed in another case would try that again.
         let census = |phase: Phase| -> Result<Option<Vec<u32>>, std::convert::Infallible> {
             Ok(match (phase, case.as_str()) {
-                (Phase::Access, _) => current_ids().ok(),
-                (Phase::Integrity, "missing") => own_ids_by_handles()
-                    .ok()
-                    .map(|ids| ids.into_iter().filter(|&other| other != id).collect()),
+                (Phase::Access, _) => {
+                    let ids = current_ids().unwrap();
+                    assert!(ids.contains(&id), "{ids:?}");
+                    Some(ids)
+                }
+                (Phase::Integrity, "missing") => Some(without(own_ids_by_handles(), id)),
                 (Phase::Integrity, "none") => None,
-                (Phase::Integrity, _) => own_ids_by_handles().ok(),
+                (Phase::Integrity, _) => Some(own_ids_by_handles().unwrap()),
             })
         };
         let Ok(report) =
@@ -382,6 +385,33 @@ mod tests {
         );
         finish.send(()).unwrap();
         sibling.join().unwrap();
+    }
+
+    /// The thread IDs `listed`, ascending, without `id`, which must be among them.
+    fn without(listed: io::Result<Vec<u32>>, id: u32) -> Vec<u32> {
+        let mut ids = listed.unwrap();
+        let at = ids
+            .binary_search(&id)
+            .expect("the thread is not in the list");
+        ids.remove(at);
+        ids
+    }
+
+    /// A census that misses a thread is made only of one that was had and listed it.
+    #[test]
+    fn a_thread_is_left_out_only_of_a_list_that_has_it() {
+        assert_eq!(without(Ok(vec![4, 8, 12]), 8), [4, 12]);
+        let refused = io::Error::other("no list");
+        for (listed, why) in [
+            (Err(refused), "no list"),
+            (Ok(vec![4, 12]), "the thread is not in the list"),
+        ] {
+            let said = crate::panics::panic_of(|| without(listed, 8));
+            assert!(
+                said.as_deref().is_some_and(|said| said.contains(why)),
+                "{said:?}"
+            );
+        }
     }
 
     /// Keep a genuine above-low impersonation token active across both snapshots.

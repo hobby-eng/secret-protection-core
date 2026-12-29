@@ -49,8 +49,9 @@ fuzz_target!(|bytes: &[u8]| {
         )
     };
     // The line never outgrows its capacity. Dropped control keys never reach it, and a refused
-    // one never reaches a line taken. The only errors are input that is no text, a line longer
-    // than allowed and, where they are refused, a control key at Enter.
+    // one never reaches a line taken. The only errors are input that is no text and, at Enter, a
+    // line longer than allowed, a key whose character was not told for certain and, where they are
+    // refused, a control key.
     assert!(line.len() <= capacity);
     let held = line.chars().any(char::is_control);
     match controls {

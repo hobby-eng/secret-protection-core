@@ -186,11 +186,14 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 /// How often a handler had asked for the terminal ([`front::asked`]) when the session began.
 static ASKED_BEFORE: AtomicUsize = AtomicUsize::new(0);
 
+/// Tells whether a write may still go out for its session, or why not.
+type Takes = dyn Fn() -> io::Result<()> + Send;
+
 /// A write for the session's thread, and where its outcome goes.
 struct Request {
     bytes: Bytes,
-    session: Box<dyn Fn() -> bool + Send>,
-    written: Box<dyn FnOnce() + Send>,
+    session: Box<Takes>,
+    cleared: Option<Box<dyn FnOnce() + Send>>,
     deadline: Option<Instant>,
     reply: mpsc::Sender<io::Result<()>>,
 }
@@ -427,7 +430,7 @@ fn serve(
                     &output,
                     request.bytes.as_slice(),
                     &*request.session,
-                    request.written,
+                    request.cleared,
                     request.deadline,
                 );
                 // A caller that gave up by its deadline has no ear for it.
@@ -577,16 +580,17 @@ fn as_opened(output: libc::c_int, node: Node) -> bool {
         && flags & libc::O_ACCMODE == libc::O_WRONLY
 }
 
-/// Writes `bytes` whole to `output` while `session` holds, by `deadline` where one is given, and
-/// runs `written` once the last byte is out. The session is looked at before each write, and the
-/// write follows at once, on this thread alone; waits for room, of 100 ms at most, look again.
-/// Each look, its write and `written` are one turn, which the handler of SIGABRT waits out before
-/// it leaves the screen, and after which it lets none begin.
+/// Writes `bytes` whole to `output` while `session` holds, by `deadline` where one is given. A
+/// clearing of what the session showed has `cleared`, which runs once the last byte is out, or
+/// where nothing was shown that a clearing would take back. The session is looked at before each
+/// write, and the write follows at once, on this thread alone; waits for room, of 100 ms at most,
+/// look again. Each look, its write and `cleared` are one turn, which the handler of SIGABRT waits
+/// out before it leaves the screen, and after which it lets none begin.
 fn write_whole(
     output: &OwnedFd,
     bytes: &[u8],
-    session: &dyn Fn() -> bool,
-    written: Box<dyn FnOnce() + Send>,
+    session: &Takes,
+    cleared: Option<Box<dyn FnOnce() + Send>>,
     deadline: Option<Instant>,
 ) -> io::Result<()> {
     let descriptor = output.as_raw_fd();
@@ -610,18 +614,21 @@ fn write_whole(
                     super::signals::pause();
                     continue;
                 }
-            } else if SHOWN.load(Ordering::SeqCst) || !session() {
+            } else if SHOWN.load(Ordering::SeqCst) || session().is_err() {
                 unstopped = SignalsBlocked::output_stop().ok();
-            } else {
+            } else if cleared.is_some() {
                 break;
+            } else {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "a signal handler asked for the terminal before anything was shown on it",
+                ));
             }
         }
         let Some(turn) = aborting::Turn::take() else {
             return Err(io::Error::other("the process is aborting"));
         };
-        if !session() {
-            return Err(io::Error::other("the private screen was left"));
-        }
+        session()?;
         if !room {
             drop(turn);
             room = wait_writable(descriptor, &blocked, deadline)?;
@@ -645,29 +652,30 @@ fn write_whole(
             Err(_) => return Err(error),
         }
         if rest.is_empty() {
-            written();
+            // Within the turn.
+            cleared.into_iter().for_each(|cleared| cleared());
             return Ok(());
         }
     }
-    written();
+    cleared.into_iter().for_each(|cleared| cleared());
     Ok(())
 }
 
 /// Asks the session's thread to write `bytes` whole while `session` holds, as [`write_whole`],
 /// and waits for its answer, by `deadline` where one is given: the deadline covers the queue's
-/// turn and the answer. `written` runs on that thread once the last byte is out, also after the
+/// turn and the answer. `cleared` runs on that thread once the last byte is out, also after the
 /// caller gave up.
 pub(crate) fn screen_write(
     bytes: &'static [u8],
-    session: impl Fn() -> bool + Send + 'static,
-    written: impl FnOnce() + Send + 'static,
+    session: impl Fn() -> io::Result<()> + Send + 'static,
+    cleared: Option<Box<dyn FnOnce() + Send>>,
     deadline: Option<Instant>,
 ) -> io::Result<()> {
     let (reply, answer) = mpsc::channel();
     ask(
         Bytes::Fixed(bytes),
         Box::new(session),
-        Box::new(written),
+        cleared,
         deadline,
         reply,
     )?;
@@ -685,11 +693,11 @@ pub(crate) fn screen_write(
 /// caller keeps it, without a deadline.
 pub(crate) fn screen_text(
     text: &str,
-    session: impl Fn() -> bool + Send + 'static,
+    session: impl Fn() -> io::Result<()> + Send + 'static,
 ) -> io::Result<()> {
     let (bytes, reply, lent) = Lent::new(text);
     // A request refused before the queue took it is dropped unread, its answer with it.
-    ask(bytes, Box::new(session), Box::new(|| {}), None, reply)?;
+    ask(bytes, Box::new(session), None, None, reply)?;
     lent.outcome()
 }
 
@@ -742,15 +750,13 @@ fn ended() -> io::Error {
 /// `reply`.
 fn ask(
     bytes: Bytes,
-    session: Box<dyn Fn() -> bool + Send>,
-    written: Box<dyn FnOnce() + Send>,
+    session: Box<Takes>,
+    cleared: Option<Box<dyn FnOnce() + Send>>,
     deadline: Option<Instant>,
     reply: mpsc::Sender<io::Result<()>>,
 ) -> io::Result<()> {
     // A look first: a session left, and a child of `fork`, stop here, before the queue.
-    if !session() {
-        return Err(io::Error::other("the private screen was left"));
-    }
+    session()?;
     let slot = lock_by(&LINK, deadline)?;
     let link = match slot.as_ref() {
         Some(session) if session.pid() != std::process::id() => {
@@ -762,7 +768,7 @@ fn ask(
             // While isolation is entered: the write goes out from this thread, in the turn the
             // lock gives, where its table names the descriptor as the session's thread held it.
             let outcome = if as_opened(held.output.as_raw_fd(), held.own) {
-                write_whole(&held.output, bytes.as_slice(), &*session, written, deadline)
+                write_whole(&held.output, bytes.as_slice(), &*session, cleared, deadline)
             } else {
                 Err(io::Error::other(
                     "the private screen's descriptor is not this thread's",
@@ -782,7 +788,7 @@ fn ask(
     let request = Request {
         bytes,
         session,
-        written,
+        cleared,
         deadline,
         reply,
     };
@@ -1192,6 +1198,7 @@ mod tests {
             left
         });
         assert_eq!(left, ABORTS);
+        assert!(aborting::Turn::take().is_none(), "a write after the abort");
     }
 
     /// A wait for room on a terminal that takes nothing ends by its deadline, not after a whole
@@ -1200,18 +1207,16 @@ mod tests {
     fn a_wait_for_room_ends_by_its_deadline() {
         // A pipe nobody reads, filled: unlike a terminal, which moves its output on by itself,
         // it never has room again.
-        let mut ends = [0; 2];
-        // SAFETY: pipe writes two new descriptors, owned once below; fcntl takes integers; write
-        // reads the buffer, which lives for the calls.
-        let (_reader, writer) = unsafe {
-            assert_eq!(libc::pipe(ends.as_mut_ptr()), 0);
-            let flags = libc::fcntl(ends[1], libc::F_GETFL);
-            libc::fcntl(ends[1], libc::F_SETFL, flags | libc::O_NONBLOCK);
-            let block = [b'x'; 4096];
-            while libc::write(ends[1], block.as_ptr().cast(), block.len()) > 0 {}
-            (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1]))
-        };
+        let (_reader, mut writer) = io::pipe().unwrap();
         let descriptor = writer.as_raw_fd();
+        super::super::set_waiting(descriptor, false);
+        let full = loop {
+            match io::Write::write(&mut writer, &[b'x'; 4096]).map_err(|error| error.kind()) {
+                Ok(_) | Err(io::ErrorKind::Interrupted) => {}
+                Err(refused) => break refused,
+            }
+        };
+        assert_eq!(full, io::ErrorKind::WouldBlock);
         let blocked = SignalsBlocked::for_output().unwrap();
         let start = Instant::now();
         let room = wait_writable(descriptor, &blocked, Some(start + Duration::from_millis(5)));
@@ -1228,23 +1233,26 @@ mod tests {
     #[test]
     #[allow(clippy::panic, reason = "the unwinding is what is tested")]
     fn a_lent_text_outlives_its_reader_through_a_panic() {
+        static READ: AtomicBool = AtomicBool::new(false);
         let (readers, reader) = mpsc::channel();
-        let start = Instant::now();
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let said = crate::panics::panic_of(|| {
             let text = String::from("lent words");
             let (bytes, reply, lent) = Lent::new(&text);
             let reading = std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(200));
                 let read = bytes.as_slice().to_vec();
+                READ.store(true, Ordering::SeqCst);
                 drop(reply);
                 read
             });
             readers.send(reading).unwrap();
             let _lent = lent;
             panic!("on purpose");
-        }));
-        assert!(unwound.is_err());
-        assert!(start.elapsed() >= Duration::from_millis(200));
+        });
+        // Asked at once: a panic alone can take as long as the reader does.
+        let waited = READ.load(Ordering::SeqCst);
+        assert_eq!(said.as_deref(), Some("on purpose"));
+        assert!(waited, "the unwinding went on before the text was read");
         assert_eq!(reader.recv().unwrap().join().unwrap(), b"lent words");
     }
 

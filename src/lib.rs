@@ -32,6 +32,19 @@ mod terminal_filter;
 mod window;
 mod worker;
 
+/// The examples of docs/API.md, which a run of the documentation's tests with every feature
+/// builds, so that none shows a call that the crate does not have. Built only: they read a
+/// terminal, start programs and write files. The one marked `ignore` calls what only a fuzz build
+/// has, and is built and run by such a one, which is asked for the ignored ones.
+#[cfg(all(
+    doctest,
+    target_os = "linux",
+    feature = "fault-injection",
+    feature = "nfkd"
+))]
+#[doc = include_str!("../docs/API.md")]
+mod guide {}
+
 pub use awake::KeepAwake;
 pub use channels::{
     Channel, ChannelKind, InheritedError, Keep, OpenChannels, SharedMapping, close_inherited,
@@ -98,6 +111,30 @@ use fixtures::fixture_in;
 #[cfg(test)]
 use fixtures::fixture_root;
 
+/// By what the tests know the panic they wait for, those of the test programs too.
+#[cfg(test)]
+#[path = "../tests/support/panics.rs"]
+mod panics;
+
+/// By what the tests know how a private screen was left, those of the test programs too.
+#[cfg(test)]
+#[cfg(unix)]
+#[path = "../tests/support/screens.rs"]
+mod screens;
+
+/// By what the tests know what a system without systemd's services says, those of the test programs
+/// too.
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+#[path = "../tests/support/systemd.rs"]
+mod systemd;
+
+/// By what the tests know that nothing lies at a path, those of the test programs too.
+#[cfg(test)]
+#[cfg(any(unix, windows))]
+#[path = "../tests/support/there.rs"]
+mod there;
+
 /// By what the tests of saves know an answer, those of the test programs too.
 #[cfg(test)]
 #[path = "../tests/support/saves.rs"]
@@ -105,7 +142,9 @@ mod saves;
 
 #[cfg(test)]
 mod fixtures {
-    /// Make a new fixture root. A collision never authorizes using or cleaning the old tree.
+    /// Make a new fixture root. A collision never authorizes using or cleaning the old tree. No
+    /// name is given twice in a process, so that a test which looks for what is open beneath its
+    /// own, removed by then, finds nothing of another test.
     pub(super) fn fixture_root(name: &str) -> std::path::PathBuf {
         fixture_in(&std::env::temp_dir(), name).unwrap()
     }
@@ -115,10 +154,10 @@ mod fixtures {
         folder: &std::path::Path,
         name: &str,
     ) -> std::io::Result<std::path::PathBuf> {
-        let mut attempts = 0..100;
-        loop {
-            let attempt = attempts.next().ok_or(std::io::ErrorKind::AlreadyExists)?;
-            let path = folder.join(format!("spc-{name}-{}-{attempt}", std::process::id()));
+        static GIVEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        for _ in 0..100 {
+            let number = GIVEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = folder.join(format!("spc-{name}-{}-{number}", std::process::id()));
             let builder = &mut std::fs::DirBuilder::new();
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
@@ -127,6 +166,7 @@ mod fixtures {
                 made => return made.map(|()| path),
             }
         }
+        Err(std::io::ErrorKind::AlreadyExists.into())
     }
 
     #[test]
@@ -140,5 +180,16 @@ mod fixtures {
         assert_eq!(std::fs::read(&sentinel).unwrap(), b"untouched");
         std::fs::remove_file(sentinel).unwrap();
         std::fs::remove_dir(first).unwrap();
+    }
+
+    /// A handle that another test opens beneath a root of the same label is not one beneath the
+    /// root that was removed before.
+    #[test]
+    fn a_fixture_root_removed_leaves_its_name_to_no_other() {
+        let first = fixture_root("given-once");
+        std::fs::remove_dir(&first).unwrap();
+        let second = fixture_root("given-once");
+        assert_ne!(first, second);
+        std::fs::remove_dir(second).unwrap();
     }
 }

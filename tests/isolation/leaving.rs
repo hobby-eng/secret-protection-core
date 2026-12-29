@@ -49,7 +49,7 @@ pub(crate) fn terminal_none_role() {
 pub(crate) fn terminal_leader_role() {
     use protect::{Isolation, Options, Outcome, Protection};
     use std::os::fd::AsRawFd;
-    let Some((_controller, terminal)) = crate::terminal::pseudo_terminal() else {
+    let Some((_controller, terminal)) = crate::pty::pseudo_terminal() else {
         crate::support::skip_role_off_ci("no pseudo-terminal");
     };
     // SAFETY: setsid, signal and ioctl take integers; the descriptor is this process's.

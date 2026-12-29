@@ -183,10 +183,12 @@ impl TerminalFilter {
         if self.one_screen { 0 } else { stream.slot() }
     }
 
-    /// Filters `bytes`, written to `stream`, and hands what passes to `hand_on`, in one or more
-    /// pieces, in order. Joined, the pieces of a call are whole characters and sequences, but one
-    /// piece may end inside a character or a sequence: a sink that reads each piece as text on its
-    /// own, as `str::from_utf8` does, must join them first.
+    /// Filters `bytes`, written to `stream`, and hands what passes to `hand_on`, in as many pieces
+    /// as it takes, in order: none where nothing passes, as of a sequence that is dropped or of the
+    /// first bytes of one, so that the calls of `hand_on` do not count the writes. Call
+    /// [`TerminalFilter::delivered`] after such a write too. Joined, the pieces of a call are whole
+    /// characters and sequences, but one piece may end inside a character or a sequence: a sink
+    /// that reads each piece as text on its own, as `str::from_utf8` does, must join them first.
     pub fn filter(&mut self, stream: TerminalStream, bytes: &[u8], mut hand_on: impl FnMut(&[u8])) {
         let slot = stream.slot();
         let mut out = Out {
@@ -690,19 +692,44 @@ mod tests {
     fn a_panicking_caller_gets_its_piece_once() {
         let calls = std::cell::Cell::new(0);
         let mut filter = TerminalFilter::new();
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let said = crate::panics::panic_of(|| {
             filter.filter(TerminalStream::Output, b"words", |_| {
                 calls.set(calls.get() + 1);
                 panic!("the caller's own");
             });
-        }));
-        assert!(caught.is_err());
+        });
+        assert_eq!(said.as_deref(), Some("the caller's own"));
         assert_eq!(calls.get(), 1);
         let mut after = Vec::new();
         filter.filter(TerminalStream::Output, b"more", |piece| {
             after.extend_from_slice(piece);
         });
         assert_eq!(after, b"more");
+    }
+
+    /// What passes of a write is handed on in as many pieces as it takes: none where nothing does,
+    /// as of a sequence that is dropped or the first byte of a character, and two where it is a
+    /// byte longer than the buffer.
+    #[test]
+    fn a_write_is_handed_on_in_as_many_pieces_as_it_takes() {
+        const NONE: [usize; 0] = [];
+        let mut filter = TerminalFilter::new();
+        let mut pieces = |bytes: &[u8]| {
+            let mut lengths = Vec::new();
+            filter.filter(TerminalStream::Output, bytes, |piece| {
+                lengths.push(piece.len());
+            });
+            lengths
+        };
+        assert_eq!(pieces(b"a"), [1]);
+        assert_eq!(pieces(b"\x1b(B"), NONE);
+        assert_eq!(pieces(b"b"), [1]);
+        let (first, second) = "é".as_bytes().split_at(1);
+        assert_eq!(pieces(first), NONE);
+        assert_eq!(pieces(second), [2]);
+        assert_eq!(pieces(b""), NONE);
+        assert_eq!(pieces(&[b'x'; CHUNK]), [CHUNK]);
+        assert_eq!(pieces(&[b'x'; CHUNK + 1]), [CHUNK, 1]);
     }
 
     /// A sequence split between writes is judged whole, and the two streams are apart.

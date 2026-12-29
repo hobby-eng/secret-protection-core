@@ -1988,10 +1988,11 @@ pub(super) mod tests {
         })
     }
 
-    /// A cancel ends the worker that the work waits on, within a look of the flag turning true,
-    /// and the work's result is the cancel, also before a deadline; work that ends before the flag
-    /// keeps its result and the worker. The flag turns true only once the work says that it runs.
-    /// A waiting process stands in for the worker, a new one for each cancel.
+    /// A cancel ends the worker that the work waits on, within a look of the flag turning true and
+    /// never before, and the work's result is the cancel, also before a deadline; work that ends
+    /// before the flag keeps its result and the worker. The flag turns true only some looks after
+    /// the work says that it runs. A waiting process stands in for the worker, a new one for each
+    /// cancel.
     #[test]
     fn a_cancel_ends_the_worker_and_its_work() -> std::io::Result<()> {
         use crate::worker::Until;
@@ -2008,11 +2009,12 @@ pub(super) mod tests {
                 "work that ended first ended the worker"
             );
             let (begun, begins) = std::sync::mpsc::channel();
-            let (cancelled, set) = std::thread::scope(|scope| {
+            let (cancelled, back, was_set, set) = std::thread::scope(|scope| {
                 let (flag, waited_on) = (&flag, &worker);
                 let set = scope.spawn(move || {
                     // An error where the work never ran, as its end of the channel is gone then.
                     begins.recv().ok()?;
+                    std::thread::sleep(crate::worker::CANCEL_LOOK * 8);
                     let now = Instant::now();
                     flag.store(true, Ordering::SeqCst);
                     Some(now)
@@ -2022,10 +2024,15 @@ pub(super) mod tests {
                     // A pipe read that the end of the worker breaks: here a wait for that end.
                     Ok(waited_on.state(10_000))
                 });
-                (cancelled, set.join())
+                // As the work's result comes: the join below waits for the flag, and for a thread
+                // that may be held up after it.
+                let back = Instant::now();
+                (cancelled, back, flag.load(Ordering::SeqCst), set.join())
             });
-            let took = set.unwrap().expect("the work never ran").elapsed();
+            let set = set.unwrap().expect("the work never ran");
+            let took = back.saturating_duration_since(set);
             let error = cancelled.unwrap_err();
+            assert!(was_set, "{far:?}: ended before the flag was set: {error}");
             assert_eq!(error.to_string(), "the call was cancelled", "{far:?}");
             assert!(took < Duration::from_secs(5), "{took:?}");
             assert_eq!(
@@ -2094,8 +2101,11 @@ pub(super) mod tests {
     fn a_launch_nonce_is_required_before_the_first_roster() {
         let nonce = 1234u128;
         assert!(verify_nonce(&mut nonce.to_le_bytes().as_slice(), nonce).is_ok());
-        assert!(verify_nonce(&mut (nonce + 1).to_le_bytes().as_slice(), nonce).is_err());
-        assert!(verify_nonce(&mut nonce.to_le_bytes()[..15].as_ref(), nonce).is_err());
+        let refused = |mut sent: &[u8]| verify_nonce(&mut sent, nonce).unwrap_err().kind();
+        let other = (nonce + 1).to_le_bytes();
+        assert_eq!(refused(&other), io::ErrorKind::PermissionDenied);
+        let cut = &nonce.to_le_bytes()[..15];
+        assert_eq!(refused(cut), io::ErrorKind::UnexpectedEof);
     }
 
     use std::io;

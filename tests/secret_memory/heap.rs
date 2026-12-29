@@ -12,6 +12,8 @@ use std::io::ErrorKind;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+#[cfg(feature = "nfkd")]
+use secret_protection_core::Nfkd;
 use secret_protection_core::{
     ClosedSecret, Guarantee, Secret, SecretError, SecretText, SecretVec, StackError,
     StackProperties, StrictError, WorkArea, run_on_protected_stack, spawn_on_protected_stack,
@@ -172,6 +174,20 @@ const CALLS: &[Call] = &[
         Secret::read_from(&b"public"[..], 64, &[])
             .is_err_and(|error| error.kind() != ErrorKind::OutOfMemory)
     }),
+    ("Secret::read_exact_from", || {
+        Secret::read_exact_from(&b"public"[..], 6, &[])
+            .is_err_and(|error| error.kind() != ErrorKind::OutOfMemory)
+    }),
+    // The marks of this text come out of order, which takes a second buffer.
+    #[cfg(feature = "nfkd")]
+    ("Nfkd::write", || {
+        other_reason(Nfkd::of("e\u{301}\u{323}").write())
+    }),
+    // It gives no reason.
+    ("WorkArea::new", || {
+        drop(WorkArea::new(64));
+        false
+    }),
     ("WorkArea::locked", || {
         WorkArea::locked(64)
             .is_err_and(|error| !matches!(error, SecretError::NoMemory | SecretError::NotLocked))
@@ -249,24 +265,30 @@ pub(super) fn call_asked() -> Option<i32> {
 }
 
 /// A process whose heap was full at its first secret has its later ones in the same kind of memory
-/// as any other: whether it may have secret memory is found out once, at the first. A system that
-/// gives neither process secret memory shows nothing of that, and the check says so.
+/// as any other: whether it may have secret memory is found out once, at the first. Where the
+/// kernel had none for one of the two processes, that shows nothing, and the check says so.
 #[cfg(target_os = "linux")]
 pub(super) fn a_full_heap_costs_no_later_secret_its_memory() {
+    // Asked apart from the crate, which would else decide by itself whether this is checked, and
+    // again below: other processes of this user may hold the room for a while.
+    let room = crate::secret_pages::gives(1);
     let program = std::env::current_exe().unwrap();
-    let [with, without] = [FULL_AT_FIRST, ROOM_AT_FIRST].map(|first| {
+    let lay_there = [FULL_AT_FIRST, ROOM_AT_FIRST].map(|first| {
         let ended = Command::new(&program).env(CALL, first).output().unwrap();
         let code = ended.status.code();
         assert!(
             matches!(code, Some(0 | ORDINARY_MEMORY)),
             "{first}: {ended:?}"
         );
-        code
+        code == Some(0)
     });
-    assert_eq!(with, without, "the second secret lies in other memory");
-    if without == Some(ORDINARY_MEMORY) {
+    if lay_there != [true; 2] {
+        assert!(
+            !(room && crate::secret_pages::gives(1)),
+            "the kernel gives secret memory; whether the second secret lay in it: {lay_there:?}"
+        );
         crate::support::not_checked(
-            "secret memory after a full heap: a process with room gets none here either",
+            "secret memory after a full heap: the kernel gives none, or not all the time",
         );
     }
 }

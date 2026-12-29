@@ -5,35 +5,54 @@
 
 use super::*;
 
-/// Only a policy denial counts as refusal. A collision belongs to another owner.
-fn try_new_file(path: &std::path::Path) -> bool {
-    match fs::File::create_new(path) {
-        Ok(file) => {
-            drop(file);
-            fs::remove_file(path).unwrap();
-            true
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => false,
-        Err(error) => panic!("creating {path:?}: {error}"),
+/// Whether this thread may still make a new file, tried at `path`, where nothing lies.
+fn makes_a_file(path: &std::path::Path) -> bool {
+    let made =
+        given(fs::File::create_new(path)).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+    if made {
+        fs::remove_file(path).unwrap();
     }
+    made
 }
 
-/// The `all-threads` role, and the `one-thread-only` role without the option.
+/// Whether this thread may still signal the program that started this one: only a layer that takes
+/// signals, from Landlock ABI 6, keeps it from that here, with `EPERM`.
+fn signals_its_parent() -> bool {
+    // SAFETY: getppid takes nothing, and kill with signal 0 only asks whether a signal could be
+    // sent.
+    let refused = unsafe { libc::kill(libc::getppid(), 0) } != 0;
+    let error = io::Error::last_os_error();
+    assert!(
+        !refused || error.raw_os_error() == Some(libc::EPERM),
+        "a signal to the parent: {error}"
+    );
+    !refused
+}
+
+/// The `all-threads` role, and the `one-thread-only` role without the option. A socket and a file
+/// are refused by the filter, a file by the layer too; a signal to the parent by the layer alone.
 pub(crate) fn threads_role(sync: bool) {
-    use secret_protection_core::{Options, Protection, Reach};
+    use secret_protection_core::{Options, Outcome, Protection, Reach};
     use std::sync::mpsc;
     // The other thread waits for a question, and answers whether it could open a socket and a
-    // new file for writing.
+    // new file for writing, and signal the parent.
     let (ask, asked) = mpsc::channel::<()>();
-    let (answer, answers) = mpsc::channel::<(bool, bool)>();
+    let (answer, answers) = mpsc::channel::<(bool, bool, bool)>();
     let sibling = std::thread::spawn(move || {
         while asked.recv().is_ok() {
-            let socket = std::net::UdpSocket::bind("127.0.0.1:0").is_ok();
             let path = std::env::temp_dir().join(format!("spc-threads-{}", std::process::id()));
-            let file = try_new_file(&path);
-            answer.send((socket, file)).unwrap();
+            answer
+                .send((makes_a_socket(), makes_a_file(&path), signals_its_parent()))
+                .unwrap();
         }
     });
+    ask.send(()).unwrap();
+    let before = (answers.recv(), signals_its_parent());
+    assert_eq!(
+        before,
+        (Ok((true, true, true)), true),
+        "before the isolation"
+    );
     let options = if sync {
         Options::new().all_threads()
     } else {
@@ -41,7 +60,7 @@ pub(crate) fn threads_role(sync: bool) {
     };
     let isolation = Isolation::enter_with(options);
     ask.send(()).unwrap();
-    let (socket, file) = answers.recv().unwrap();
+    let (socket, file, signal) = answers.recv().unwrap();
     let reach = |protection| {
         (isolation.measures().into_iter())
             .find(|measure| measure.protection == protection)
@@ -56,11 +75,29 @@ pub(crate) fn threads_role(sync: bool) {
         (!reaches, !reaches),
         "Landlock ABI {abi}: {isolation:?}"
     );
-    let process = if reaches {
-        Reach::Process
-    } else {
-        Reach::Thread
+    let layer_reaches = sync && abi >= 8;
+    assert_eq!(
+        (signal, signals_its_parent()),
+        (!layer_reaches, abi < 6),
+        "Landlock ABI {abi}: {isolation:?}"
+    );
+    assert_eq!(
+        isolation.outcome(Protection::SignalsWithinLayer) == Outcome::Confirmed,
+        abi >= 6,
+        "Landlock ABI {abi}: {isolation:?}"
+    );
+    let far = |reaches| {
+        if reaches {
+            Reach::Process
+        } else {
+            Reach::Thread
+        }
     };
+    if abi >= 6 {
+        let layer = reach(Protection::SignalsWithinLayer);
+        assert_eq!(layer, Some(far(layer_reaches)), "Landlock ABI {abi}");
+    }
+    let process = far(reaches);
     assert_eq!(reach(Protection::NoNewSockets), Some(process));
     assert_eq!(reach(Protection::NoFileChanges), Some(process));
     assert_eq!(
@@ -73,13 +110,25 @@ pub(crate) fn threads_role(sync: bool) {
     assert_eq!(reach(Protection::SpeculationLimited), Some(Reach::Thread));
     drop(ask);
     sibling.join().unwrap();
-    // Below ABI 8 the check above shows only that the call says so.
+    // Below ABI 8 the check above shows only that the call says so, and without Landlock the
+    // filter alone.
     if sync {
-        say_where_no_thread_is_reached("the layer reaching another thread");
+        say_where_no_layer_reaches("the layer reaching another thread");
+        say_where_no_thread_is_reached("the filter reaching another thread");
     }
 }
 
-/// Says that `part` was not checked where the kernel's Landlock puts nothing onto other threads.
+/// Says that `part` was not checked where the kernel has no Landlock, or one that puts nothing onto
+/// other threads.
+fn say_where_no_layer_reaches(part: &str) {
+    if landlock_abi() < 1 {
+        crate::support::not_checked(&format!("{part}: the kernel has no Landlock"));
+    }
+    say_where_no_thread_is_reached(part);
+}
+
+/// Says that `part`, for which a filter alone would do, was not checked where the kernel's Landlock
+/// puts nothing onto other threads, which then keeps the filter from them too.
 fn say_where_no_thread_is_reached(part: &str) {
     let abi = landlock_abi();
     if (1..8).contains(&abi) {
@@ -125,8 +174,7 @@ pub(crate) fn foreign_sibling_role() {
         ready.send(()).unwrap();
         while asked.recv().is_ok() {
             let path = std::env::temp_dir().join(format!("spc-foreign-{}", std::process::id()));
-            let made = try_new_file(&path);
-            answer.send(made).unwrap();
+            answer.send(makes_a_file(&path)).unwrap();
         }
     });
     filtered.recv().unwrap();
@@ -185,18 +233,20 @@ pub(crate) fn asked_again_role(
     if let Some((protection, outcome)) = lacking {
         assert_eq!(first.outcome(protection), outcome, "{first:?}");
     }
+    // Asked while the process has one thread: the kernel gives a user namespace to no other.
+    let no_network = (!first.empty_network).then(no_empty_network);
     let (park, parked) = std::sync::mpsc::channel::<()>();
     let sibling = std::thread::spawn(move || {
         let _ = parked.recv();
     });
     let again = Isolation::enter_with(Options::new());
     says_the_same(again, first);
-    if first.empty_network {
+    if let Some(why) = no_network {
+        crate::support::not_checked(&format!("the empty network asked again: {why}"));
+    } else {
         let mut required = vec![Protection::EmptyNetwork, Protection::NoNewSockets];
         required.retain(|&required| lacking.is_none_or(|(lacking, _)| lacking != required));
         assert!(again.require_process_wide(&required).is_ok());
-    } else {
-        crate::support::not_checked("the empty network asked again: the first report has none");
     }
     drop(park);
     sibling.join().unwrap();
@@ -243,12 +293,8 @@ pub(crate) fn forked_threads_role() {
         // SAFETY: ends the child without running its parent's exit handlers.
         unsafe { libc::_exit(code) };
     }
-    let mut status = 0;
-    // SAFETY: waits for the child made above, writing its status into a live slot.
-    assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
-    assert!(libc::WIFEXITED(status), "{status}");
     assert_eq!(
-        libc::WEXITSTATUS(status),
+        crate::support::code_of_child(child),
         0,
         "1: the calling thread's filter was taken for every thread's; 2: TSYNC did not reach \
          them; 4: the child could signal itself"

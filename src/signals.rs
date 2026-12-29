@@ -67,7 +67,14 @@ pub enum Suspend {
     Request,
     /// It counts as Ctrl+C: the terminal is put back, it is recorded as
     /// [`StopSignal::Interrupt`], and the program is not stopped. It goes on until it ends by
-    /// itself, as after any other signal recorded ([`stop_signal`], [`on_stop_signal`]).
+    /// itself, as after any other signal recorded ([`stop_signal`], [`on_stop_signal`]). The other
+    /// programs of its job, which the key stops, such as a command it waits for or the next one of a
+    /// pipeline, are continued with it, as far as the program may still signal them once isolated,
+    /// and for 150 ms after the key: one that stops itself later stays stopped until the next such
+    /// key, but the command of `run_passing_stop_signals` goes on whenever it stops. Where a program
+    /// of the same job started this one, as a script or `make` does, the key stopped
+    /// that too, and the shell shows the job as stopped: only that command goes on then, and `fg`
+    /// continues the rest.
     AsInterrupt,
     /// Left as it was: by default it stops the program with its terminal as it is.
     Unhandled,

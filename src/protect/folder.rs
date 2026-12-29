@@ -25,7 +25,7 @@ use std::path::Component;
 use std::path::{Path, PathBuf};
 
 use crate::files::{PublishError, StagedFolder};
-use crate::os::{Within, wide};
+use crate::os::{Drive, Within, wide};
 
 /// How a folder is held: on Linux a handle that reads nothing, which Landlock takes.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -41,6 +41,8 @@ pub struct WritableFolder {
     path: PathBuf,
     /// Device and inode, as made.
     identity: (u64, u64),
+    /// Its drive, as it stood before the folder was made.
+    drive: Drive,
     private: bool,
     filled: bool,
 }
@@ -58,6 +60,8 @@ impl WritableFolder {
         let path: PathBuf = path.as_ref().components().collect();
         let path = path.as_path();
         let (parent, name) = parent_of(path)?;
+        let (device, inode) = identity(&status(parent.as_raw_fd())?);
+        let drive = Drive::numbered(Some((device, inode.into())));
         // SAFETY: a NUL-terminated name, relative to the parent held. mkdirat refuses a name
         // that exists and follows no symbolic link at it.
         if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
@@ -66,7 +70,7 @@ impl WritableFolder {
         // The folder made, as the parent lists it now: the one `hold` must open, and the only
         // one a failure removes again.
         let made = identity(&entry(&parent, &name)?);
-        let held = Self::hold(&parent, &name, path, made);
+        let held = Self::hold(&parent, &name, path, made, drive);
         // SAFETY: geteuid takes nothing and only answers.
         let user = unsafe { libc::geteuid() };
         if held.is_err()
@@ -83,7 +87,13 @@ impl WritableFolder {
     /// itself, never a link or another folder put in its place; a file system without modes
     /// ignores it. A umask that took the owner's read bit makes it fail, and `create` removes
     /// the folder again.
-    fn hold(parent: &OwnedFd, name: &CStr, path: &Path, made: (u64, u64)) -> io::Result<Self> {
+    fn hold(
+        parent: &OwnedFd,
+        name: &CStr,
+        path: &Path,
+        made: (u64, u64),
+        drive: Drive,
+    ) -> io::Result<Self> {
         let opened = open_at(
             parent.as_raw_fd(),
             name.to_bytes(),
@@ -109,6 +119,7 @@ impl WritableFolder {
             descriptor,
             path: path.to_owned(),
             identity: made,
+            drive,
             private,
             filled: false,
         })
@@ -160,10 +171,18 @@ impl WritableFolder {
     /// what the writer made this way is removed again, the last first, each only while its name
     /// still leads to it, which on a volume without access rights the name alone tells; what anyone
     /// put into the folder otherwise stays, and the folder can be filled once more. `LeftCopy`
-    /// where something of it may stay: a removal failed or its drive did not confirm it, the drive
-    /// was taken out, something else lies at its name, or a folder it made holds what is not its
-    /// own. The path is looked at before and after: where it no longer leads to the folder,
-    /// `Replaced`, and nothing of what the writer made stays. Filled once, it is `Taken`.
+    /// where something of it may stay: a removal failed, also that of what was refused as it was
+    /// made, or its drive did not confirm it, the drive was taken out, something else lies at its
+    /// name, a folder it made holds what is not its own, or the folder holds it under another name:
+    /// after a rename by the writer, or as NFS and many FUSE file systems keep a removed file until
+    /// it is closed. A mount that numbers each name by itself, as sshfs does, does not tell the
+    /// last. Filled once, it is `Taken`.
+    ///
+    /// The path is looked at first: where it no longer leads to the folder, `Replaced`, and the
+    /// writer is not called. After the writer the first failure is the answer: its own error, a
+    /// stop signal, and only where neither came a second look at the path, `Replaced` too. So an
+    /// error of the writer and `Stopped` do not tell where the path leads by then.
+    ///
     /// [`crate::remove_left`] does not know of it, but for one file: before the writer runs, an
     /// empty file made in the folder and removed shows what the volume keeps, and where that one
     /// cannot be removed `LeftCopy` names it instead of the folder and `remove_left` tries again.
@@ -197,12 +216,12 @@ impl WritableFolder {
         }
         let (device, inode) = self.identity;
         let removed = parent_of(&self.path).and_then(|(parent, name)| {
-            crate::os::remove_folder(&parent, &name, (device, inode.into()))
+            crate::os::remove_folder(parent, &name, (device, inode.into()))
         });
         match removed {
             // Said only where its own drive tells so.
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                crate::os::gone_with_its_folder(&self.path, device).and(Err(error))
+                crate::os::gone_with_its_folder(&self.path, device, &self.drive).and(Err(error))
             }
             removed => removed,
         }

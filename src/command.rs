@@ -99,9 +99,11 @@ pub fn own_program() -> io::Result<PathBuf> {
 /// one in a group of its own needs, and waits again. That stop answers every Ctrl+Z request the
 /// program had by then, as [`crate::suspend_now`] would; one that comes after it stays, and so does
 /// every request where the command does not stop: look at [`crate::suspend_requested`] after the
-/// call. On Windows the console's events reach the command by themselves as they come, where it
-/// shares the program's console, and nothing recorded before is sent again: one started with
-/// `CREATE_NEW_CONSOLE` or `DETACHED_PROCESS` gets none of them; one with
+/// call. After a Ctrl+Z that counts as Ctrl+C ([`crate::Suspend::AsInterrupt`]) no stop of the
+/// command stops this job: the command is continued instead. On Windows the console's events reach
+/// the command by themselves as they come, where it shares the program's console, and nothing
+/// recorded before is sent again: one started with `CREATE_NEW_CONSOLE` or `DETACHED_PROCESS` gets
+/// none of them; one with
 /// `CREATE_NEW_PROCESS_GROUP` starts with Ctrl+C ignored, which it may take again
 /// (`SetConsoleCtrlHandler(NULL, FALSE)`), and gets Ctrl+Break and the console's closing either
 /// way; whether a process ignores Ctrl+C passes on to the processes it starts, so a program that
@@ -111,6 +113,11 @@ pub fn own_program() -> io::Result<PathBuf> {
 /// A piped standard input is closed at once, so the command finds its input ended. Its output
 /// is not drained: give it inherited, null or file output, as a command that fills a pipe never
 /// ends.
+///
+/// On Unix a Ctrl+Z in the instant in which the system starts the command, before the command's own
+/// program runs, can stop the start, as it can that of any [`Command::spawn`]: the call then waits
+/// until the new process gets SIGCONT, as from `kill -CONT` in another terminal, and with
+/// [`crate::StopHandling`] installed no key ends that wait.
 pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd> {
     // One command at a time takes the signals: a second is refused while the first runs.
     let _waiting = Waiting::take()?;

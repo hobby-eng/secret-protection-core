@@ -123,7 +123,7 @@ fn nothing_stays_without_a_descriptor(path: &Path, closed: &[i32]) {
         matches!(code, Err(Some(libc::EINVAL | libc::EMFILE))),
         "{code:?}"
     );
-    assert!(!path.exists());
+    assert!(!crate::there::is_there(path));
     still_closed(closed);
 }
 

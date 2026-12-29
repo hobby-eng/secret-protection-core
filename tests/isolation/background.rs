@@ -4,23 +4,22 @@
 //! `background` role plays the shell on a pseudo-terminal of its own.
 #![allow(
     unsafe_code,
-    reason = "setsid, ioctl, tcsetpgrp, tcsetattr, waitpid, kill and alarm are foreign functions"
+    reason = "setsid, ioctl, tcsetpgrp, waitpid, kill and alarm are foreign functions"
 )]
 
 use std::io::{self, Write};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use secret_protection_core::{
-    CtrlC, HiddenEcho, HiddenInput, LineEnd, PrivateScreen, SecretLine, StopHandling,
-    TerminalState, on_stop_signal, read_hidden_line, restore_terminal_before_exit, stop_signal,
-};
+mod programs;
 
+use crate::pty::{
+    as_set, gives_keys, pseudo_terminal, read_now, set, set_waiting, settings, shown,
+};
+use crate::screens::one_screen;
 use crate::suspending::ChildSignals;
-use crate::terminal::{pseudo_terminal, settings, shown};
 
 /// The role of the shell, and the beginning of the name of each of its programs.
 pub(crate) const ROLES: &str = "background";
@@ -30,9 +29,6 @@ const PROGRAMS: &str = "background-";
 const ROUNDS: usize = 5;
 /// How long the shell waits for a program to stop, to go on or to end.
 const WITHIN: Duration = Duration::from_secs(10);
-/// The time a program has to read back the settings it was just seen to make, before the shell
-/// makes others.
-const READS_BACK: Duration = Duration::from_millis(50);
 
 /// Starts the `background` role and expects it to end well.
 pub(crate) fn a_program_behind_another_is_ended_or_brought_to_the_front() {
@@ -58,6 +54,9 @@ enum Did {
 struct Program {
     child: Child,
     id: libc::pid_t,
+    /// Whether another one of its group is above the program itself.
+    #[cfg(target_os = "linux")]
+    beneath: bool,
     signals: ChildSignals,
     ended: bool,
 }
@@ -69,7 +68,7 @@ impl Program {
         command
             .env(crate::ROLE, format!("{PROGRAMS}{role}"))
             .stdin(terminal.try_clone().unwrap())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .process_group(0);
         // A private screen goes to the terminal on standard error.
         if role.starts_with("screen") || role.starts_with("shown") {
@@ -82,24 +81,49 @@ impl Program {
         Self {
             child,
             id,
+            #[cfg(target_os = "linux")]
+            beneath: role.starts_with(UNNUMBERED),
             signals,
             ended: false,
         }
     }
 
+    /// Waits until the program says that its switch of the terminal is through ([`say_switched`]):
+    /// until then it reads its settings back, and the shell makes no others.
+    fn switched(&self) {
+        let said = self.child.stdout.as_ref().unwrap().as_raw_fd();
+        until("the switch read back", || read_now(said).0 == b".");
+    }
+
     /// What it did, once it stopped or ended.
     fn did(&mut self) -> Did {
+        self.did_within(WITHIN)
+    }
+
+    /// Whether it stopped or ended by now.
+    fn now(&mut self) -> Did {
+        self.did_within(Duration::ZERO)
+    }
+
+    fn did_within(&mut self, within: Duration) -> Did {
         let start = Instant::now();
-        while start.elapsed() < WITHIN {
+        loop {
             let mut status = 0;
             // SAFETY: waits for the child, which is not reaped yet, and writes its status.
             let waited =
                 unsafe { libc::waitpid(self.id, &mut status, libc::WNOHANG | libc::WUNTRACED) };
             assert!(waited >= 0, "{}", io::Error::last_os_error());
             if waited == 0 {
+                if start.elapsed() >= within {
+                    return Did::Nothing;
+                }
                 std::thread::sleep(Duration::from_millis(1));
             } else if libc::WIFSTOPPED(status) {
                 assert!(self.signals.stop_is_whole(), "no SIGCHLD for a stop");
+                #[cfg(target_os = "linux")]
+                if self.beneath {
+                    until("the program beneath stopped", || last_is_stopped(self.id));
+                }
                 return Did::Stop(libc::WSTOPSIG(status));
             } else {
                 self.ended = true;
@@ -110,7 +134,6 @@ impl Program {
                 };
             }
         }
-        Did::Nothing
     }
 
     /// Sends `signals` to its group, as a shell does. Only the first is sure to find the program:
@@ -124,6 +147,24 @@ impl Program {
             assert!(sent || gone, "signal {signal}: {error:?}");
         }
     }
+}
+
+/// Whether the program of `group` that none of its others is above is stopped. The system stops
+/// all of a group for one that switches the terminal from behind, but that one stops itself, a
+/// moment after: a SIGCONT in between finds nothing to continue.
+#[cfg(target_os = "linux")]
+fn last_is_stopped(group: libc::pid_t) -> bool {
+    let listed = std::fs::read_dir("/proc").unwrap().flatten();
+    let stats = listed.filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok());
+    let programs = Vec::from_iter(stats.filter_map(|stat| {
+        let (before, after) = stat.rsplit_once(") ")?;
+        let process = before.split(' ').next()?.to_owned();
+        let after = Vec::from_iter(after.split(' ').take(3).map(str::to_owned));
+        (after.get(2)? == &group.to_string()).then_some((process, after))
+    }));
+    let is_above = |process: &str| programs.iter().any(|(_, after)| after[1] == process);
+    let last = programs.iter().find(|(process, _)| !is_above(process));
+    last.is_some_and(|(_, after)| after[0] == "T")
 }
 
 impl Drop for Program {
@@ -146,24 +187,16 @@ fn put_in_front(terminal: &OwnedFd, group: libc::pid_t) {
     assert_eq!(put, 0, "{error}");
 }
 
-/// The settings a reading changes, without the terminal's own state.
-fn kept(terminal: &OwnedFd) -> impl PartialEq + std::fmt::Debug {
-    let now = settings(terminal.as_raw_fd());
-    let modes = now.c_lflag & !(libc::PENDIN | libc::FLUSHO);
-    (now.c_iflag, modes, now.c_cc)
+/// What programs set on the terminal, as it is now.
+fn kept(terminal: &OwnedFd) -> impl Copy + PartialEq + std::fmt::Debug + use<> {
+    as_set(&settings(terminal.as_raw_fd()))
 }
 
 /// Changes a setting that no reading touches, as another program would leave its own.
 fn change(terminal: &OwnedFd) {
     let mut now = settings(terminal.as_raw_fd());
     now.c_lflag = (now.c_lflag | libc::ECHO | libc::ICANON | libc::ISIG) ^ libc::ECHOK;
-    set(terminal, &now);
-}
-
-fn set(terminal: &OwnedFd, settings: &libc::termios) {
-    // SAFETY: a termios that lives for the call.
-    let set = unsafe { libc::tcsetattr(terminal.as_raw_fd(), libc::TCSANOW, settings) };
-    assert_eq!(set, 0, "{}", io::Error::last_os_error());
+    set(terminal.as_raw_fd(), &now);
 }
 
 /// Waits until `look` is true.
@@ -178,7 +211,7 @@ fn until(what: &str, look: impl Fn() -> bool) {
 /// Plays the shell, or one of its programs.
 pub(crate) fn role(role: &str) {
     match role.strip_prefix(PROGRAMS) {
-        Some(program) => program_role(program),
+        Some(program) => programs::program_role(program),
         None => shell_role(),
     }
 }
@@ -229,7 +262,7 @@ fn shell_role() {
     let stops_writes = |on| {
         let mut now = settings(terminal.as_raw_fd());
         now.c_lflag = now.c_lflag & !libc::TOSTOP | if on { libc::TOSTOP } else { 0 };
-        set(&terminal, &now);
+        set(terminal.as_raw_fd(), &now);
     };
     stops_writes(true);
     end_each(
@@ -256,16 +289,26 @@ fn shell_role() {
         });
         stops_writes(true);
         program.send(&[signal]);
-        assert_eq!(program.did(), end, "shown");
+        let did = program.did_within(crate::support::for_an_abort(WITHIN));
+        assert_eq!(did, end, "shown");
         let last = shown(&controller);
-        let cleared = last.contains("\u{1b}[2J") && last.ends_with("\u{1b}[?1049l");
-        assert!(cleared, "{last:?}");
+        one_screen(&last);
     }
     stops_writes(false);
     io::stdout().write_all(b".").unwrap();
     io::stdout().flush().unwrap();
 
     in_front_again(&controller, &terminal, shell, isolated);
+    put_back_after_fg(&controller, &terminal, shell);
+    hidden_again(&controller, &terminal, shell, isolated);
+    for role in ["leaving-parent", "leaving-script"] {
+        for keys in [&b"\r"[..], b""] {
+            abandoned_behind(role, keys, &controller, &terminal, shell);
+        }
+    }
+    if isolated {
+        left_to_the_shell(&terminal, shell);
+    }
     behind_at_the_end(&terminal, shell, isolated);
 
     // A group whose shell is gone is never stopped: the reading is refused, as it always was.
@@ -300,26 +343,254 @@ fn end_each(terminal: &OwnedFd, ending: &[(&str, Did)]) {
     }
 }
 
+/// The role `role` as it is, and on Linux in a PID namespace of its own, whose first program it is
+/// or lies beneath: there it reads 0 for the group in front and for its own.
+fn also_without_numbers(role: &str) -> Vec<String> {
+    let mut roles = vec![role.to_owned()];
+    if cfg!(target_os = "linux") {
+        roles.extend([UNNUMBERED, FIRST_UNNUMBERED].map(|within| format!("{within}{role}")));
+    }
+    roles
+}
+
+/// The first parts of such roles.
+const UNNUMBERED: &str = "unnumbered-";
+const FIRST_UNNUMBERED: &str = "first-unnumbered-";
+
+/// Whether `did`, the first thing that the program `role` did, is that the system gave it no
+/// namespace.
+fn is_left_out(role: &str, did: Did) -> bool {
+    let left_out = did == Did::End(crate::support::SKIPPED) && role.contains(UNNUMBERED);
+    if left_out {
+        crate::support::not_checked(&format!("{role}: no PID namespace of its own"));
+    }
+    left_out
+}
+
 /// `fg`: the settings found are those that the terminal has by then.
 fn in_front_again(controller: &OwnedFd, terminal: &OwnedFd, shell: libc::pid_t, isolated: bool) {
-    for role in ["reading", "isolated-reading", "hiding"] {
-        if role == "isolated-reading" && !isolated {
+    let mut roles = also_without_numbers("reading");
+    roles.extend(also_without_numbers("hiding"));
+    if isolated {
+        roles.push("isolated-reading".to_owned());
+    }
+    for role in &roles {
+        let mut program = Program::start(role, terminal);
+        let did = program.did();
+        if is_left_out(role, did) {
             continue;
         }
-        let mut program = Program::start(role, terminal);
-        assert_eq!(program.did(), Did::Stop(libc::SIGTTOU), "{role}");
+        assert_eq!(did, Did::Stop(libc::SIGTTOU), "{role}");
         change(terminal);
         let before = kept(terminal);
         put_in_front(terminal, program.id);
         program.send(&[libc::SIGCONT]);
         until("the program in front", || {
-            is_hidden(terminal, role != "hiding")
+            is_hidden(terminal, !role.ends_with("hiding"))
         });
         type_keys(controller, b"typed\r");
         assert_eq!(program.did(), Did::End(0), "{role}");
         put_in_front(terminal, shell);
         assert_eq!(kept(terminal), before, "{role}");
     }
+}
+
+/// A program that puts its terminal back from behind waits for `fg`: until then the shell keeps the
+/// keys typed for it and its settings. Then the program puts back what it found. It sleeps
+/// meanwhile, also where nothing can stop it: the first program of a PID namespace.
+fn put_back_after_fg(controller: &OwnedFd, terminal: &OwnedFd, shell: libc::pid_t) {
+    for role in &also_without_numbers("told") {
+        let mut program = Program::start(role, terminal);
+        let did = program.did();
+        if is_left_out(role, did) {
+            continue;
+        }
+        assert_eq!(did, Did::Stop(libc::SIGTTOU), "{role}");
+        let (before, worked) = (kept(terminal), worked_beneath());
+        put_in_front(terminal, program.id);
+        program.send(&[libc::SIGCONT]);
+        program.switched();
+        put_in_front(terminal, shell);
+        change(terminal);
+        let shells = kept(terminal);
+        program.send(&[libc::SIGUSR1]);
+        assert_eq!(program.did(), Did::Stop(libc::SIGTTOU), "{role}, told");
+        type_keys(controller, b"shells\r");
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(taken_by_the_shell(terminal), b"shells\n", "{role}");
+        assert_eq!(kept(terminal), shells, "{role}");
+        put_in_front(terminal, program.id);
+        program.send(&[libc::SIGCONT]);
+        assert_eq!(program.did(), Did::End(0), "{role}");
+        put_in_front(terminal, shell);
+        assert_eq!(kept(terminal), before, "{role}");
+        let worked = worked_beneath() - worked;
+        assert!(worked < Duration::from_millis(250), "{role}: {worked:?}");
+    }
+}
+
+/// How long the programs that this one waited for have run on a processor, and those beneath them.
+fn worked_beneath() -> Duration {
+    // SAFETY: a zeroed rusage is valid; the call writes it, which lives for it.
+    let used = unsafe {
+        let mut used: libc::rusage = std::mem::zeroed();
+        assert_eq!(libc::getrusage(libc::RUSAGE_CHILDREN, &raw mut used), 0);
+        used
+    };
+    let time = |part: libc::timeval| {
+        Duration::from_secs(part.tv_sec.try_into().unwrap())
+            + Duration::from_micros(part.tv_usec.try_into().unwrap())
+    };
+    time(used.ru_utime) + time(used.ru_stime)
+}
+
+/// Stopped in the middle of a hidden line, by SIGSTOP and by SIGTSTP from outside, and `fg`: the
+/// shell set its own meanwhile, or as a plain one left what it found, and the reading hides the
+/// terminal again before it takes a key. What was typed until then, also the lines that the shell
+/// was to take, is no part of the line and does not end it, and what came before the stop still is.
+fn hidden_again(controller: &OwnedFd, terminal: &OwnedFd, shell: libc::pid_t, isolated: bool) {
+    // One that ignores the stop, which a change from behind brings, could change the terminal there.
+    let roles = [
+        "continued",
+        "looking-continued",
+        "ignoring-continued",
+        "isolated-continued",
+    ];
+    for role in roles {
+        if role == "isolated-continued" && !isolated {
+            continue;
+        }
+        for (stop, sets_its_own) in [
+            (libc::SIGSTOP, true),
+            (libc::SIGTSTP, true),
+            (libc::SIGSTOP, false),
+        ] {
+            let found = kept(terminal);
+            let mut program = Program::start(role, terminal);
+            put_in_front(terminal, program.id);
+            until("the terminal hidden", || is_hidden(terminal, true));
+            type_keys(controller, b"ty");
+            program.switched();
+            program.send(&[stop]);
+            assert_eq!(program.did(), Did::Stop(stop), "{role}");
+            put_in_front(terminal, shell);
+            if sets_its_own {
+                change(terminal);
+            }
+            type_keys(controller, b"shown\r");
+            // `bg` first: from behind it leaves the shell its settings and its keys, longer than
+            // one wait.
+            let shells = kept(terminal);
+            program.send(&[libc::SIGCONT]);
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(program.now(), Did::Nothing, "{role}");
+            assert_eq!(kept(terminal), shells, "{role}");
+            if !sets_its_own {
+                assert_eq!(taken_by_the_shell(terminal), b"shown\n", "{role}");
+            }
+            if !sets_its_own {
+                brought_as_a_key_comes(controller, terminal, shell, program.id);
+                assert_eq!(program.now(), Did::Nothing, "{role}, brought to the front");
+            }
+            put_in_front(terminal, program.id);
+            program.send(&[libc::SIGCONT]);
+            until("the terminal hidden again", || is_hidden(terminal, true));
+            shown(controller);
+            type_keys(controller, b"ped\r");
+            assert_eq!(program.did(), Did::End(0), "{role}");
+            assert!(!shown(controller).contains("ped"), "{role}");
+            put_in_front(terminal, shell);
+            assert_eq!(kept(terminal), found, "{role}");
+        }
+    }
+}
+
+/// A key that a program brought to the front as it is typed may find or not.
+const ANYONES: char = 'x';
+
+/// Brings `program` to the front again and again, each time just after a key came for the shell: the
+/// read that the key begins is refused, and the program may be in front by the time it asks why. The
+/// key is [`ANYONES`], as one that comes a little later is the program's.
+fn brought_as_a_key_comes(
+    controller: &OwnedFd,
+    terminal: &OwnedFd,
+    shell: libc::pid_t,
+    program: libc::pid_t,
+) {
+    for after in 0..4 {
+        put_in_front(terminal, shell);
+        // Past the wait in which a program behind looks for no key.
+        std::thread::sleep(Duration::from_millis(130));
+        type_keys(controller, ANYONES.encode_utf8(&mut [0]).as_bytes());
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_micros(10 * after) {
+            std::hint::spin_loop();
+        }
+        put_in_front(terminal, program);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A program behind another group whose shell is gone is brought to the front by nobody, also where
+/// its own parent, of the same group, is there still: its reading ends with the system's error, as
+/// any read does there, whether or not `keys` are typed, and a look for a key tells that there is
+/// something to read.
+fn abandoned_behind(
+    role: &str,
+    keys: &[u8],
+    controller: &OwnedFd,
+    terminal: &OwnedFd,
+    shell: libc::pid_t,
+) {
+    let mut parent = Command::new(std::env::current_exe().unwrap());
+    let mut parent = parent
+        .env(crate::ROLE, format!("{PROGRAMS}{role}"))
+        .stdin(terminal.try_clone().unwrap())
+        .stdout(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let said = std::os::fd::OwnedFd::from(parent.stdout.take().unwrap());
+    let id = libc::pid_t::try_from(parent.id()).unwrap();
+    put_in_front(terminal, id);
+    until("the switch read back", || {
+        read_now(said.as_raw_fd()).0 == b"."
+    });
+    set_waiting(said.as_raw_fd(), true);
+    // SAFETY: the child, which is not reaped yet, takes this signal.
+    assert_eq!(unsafe { libc::kill(id, libc::SIGUSR1) }, 0);
+    assert!(parent.wait().unwrap().success());
+    put_in_front(terminal, shell);
+    // With settings of the shell's own, and with the reading's.
+    if role == "leaving-script" {
+        change(terminal);
+    }
+    let shells = kept(terminal);
+    type_keys(controller, keys);
+    let mut told = String::new();
+    io::Read::read_to_string(&mut std::fs::File::from(said), &mut told).unwrap();
+    assert_eq!(told, format!("{:?}", Some(libc::EIO)), "{role}, {keys:?}");
+    // Its restore is refused from behind too.
+    assert_eq!(kept(terminal), shells);
+    taken_by_the_shell(terminal);
+    change(terminal);
+}
+
+/// A program that gave its terminal up at the isolation, stopped and continued while the shell has
+/// the terminal: nothing there tells it who is in front, so its reading ends and changes nothing.
+fn left_to_the_shell(terminal: &OwnedFd, shell: libc::pid_t) {
+    let mut program = Program::start("without-a-terminal", terminal);
+    put_in_front(terminal, program.id);
+    until("the terminal hidden", || is_hidden(terminal, true));
+    program.switched();
+    program.send(&[libc::SIGSTOP]);
+    assert_eq!(program.did(), Did::Stop(libc::SIGSTOP));
+    put_in_front(terminal, shell);
+    change(terminal);
+    let shells = kept(terminal);
+    program.send(&[libc::SIGCONT]);
+    assert_eq!(program.did(), Did::End(0));
+    assert_eq!(kept(terminal), shells);
 }
 
 /// A program that had the terminal in front, and lies behind when it is to put it back.
@@ -347,47 +618,40 @@ fn behind_at_the_end(terminal: &OwnedFd, shell: libc::pid_t, isolated: bool) {
 
     // One whose handler comes then, or came before it puts the terminal back itself: it stops
     // nowhere, and what another program set stays.
-    for role in [
-        "key",
-        "masking-key",
-        "late-echo",
-        "late-state",
-        "isolated-key",
-    ] {
-        if role == "isolated-key" && !isolated {
-            continue;
-        }
+    let mut roles = ["key", "masking-key", "late-echo", "late-state"]
+        .map(also_without_numbers)
+        .concat();
+    if isolated {
+        roles.extend(also_without_numbers("isolated-key"));
+    }
+    for role in &roles {
         let mut program = Program::start(role, terminal);
         put_in_front(terminal, program.id);
-        until("the terminal hidden", || {
-            is_hidden(terminal, role.ends_with("key"))
-        });
-        std::thread::sleep(READS_BACK);
+        let mut did = Did::Nothing;
+        while did == Did::Nothing && !is_hidden(terminal, role.ends_with("key")) {
+            did = program.did_within(Duration::from_millis(1));
+        }
+        if is_left_out(role, did) {
+            continue;
+        }
+        assert_eq!(did, Did::Nothing, "{role}");
+        program.switched();
         put_in_front(terminal, shell);
         change(terminal);
         let before = kept(terminal);
         program.send(&[libc::SIGTERM]);
         assert_eq!(program.did(), Did::End(143), "{role}");
-        // An isolated program is not told who is in front, and puts back what it found.
-        if role != "isolated-key" {
-            assert_eq!(kept(terminal), before, "{role}");
-        }
+        assert_eq!(kept(terminal), before, "{role}");
         assert!(echoes(terminal), "{role}");
     }
 
-    // One that ignores the stop turns the echo off from behind, and puts back what it found there.
-    let before = kept(terminal);
-    let mut program = Program::start("ignoring-echo", terminal);
-    until("the echo off", || !echoes(terminal));
-    program.send(&[libc::SIGTERM]);
-    assert_eq!(program.did(), Did::End(143), "ignoring-echo");
-    assert_eq!(kept(terminal), before, "ignoring-echo");
+    switched_from_behind(terminal, shell, isolated);
 
     // Once the process is ending, nothing stops it any more: what comes then is refused.
     let mut program = Program::start("ending", terminal);
     put_in_front(terminal, program.id);
     until("the echo off", || is_hidden(terminal, false));
-    std::thread::sleep(READS_BACK);
+    program.switched();
     put_in_front(terminal, shell);
     change(terminal);
     let before = kept(terminal);
@@ -395,12 +659,57 @@ fn behind_at_the_end(terminal: &OwnedFd, shell: libc::pid_t, isolated: bool) {
     assert_eq!(kept(terminal), before, "ending");
 }
 
+/// One that ignores the stop turns the echo off from behind, and puts back what it found there while
+/// the same group is in front. What another one there set since stays, and so does the terminal
+/// where no number tells whether it is another.
+fn switched_from_behind(terminal: &OwnedFd, shell: libc::pid_t, isolated: bool) {
+    let mut roles = also_without_numbers("ignoring-echo");
+    if isolated {
+        roles.extend(["isolated-ignoring-echo", "isolating-echo"].map(str::to_owned));
+    }
+    let another = Program::start("idle", terminal);
+    for role in &roles {
+        for others in [false, true] {
+            let before = kept(terminal);
+            let mut program = Program::start(role, terminal);
+            let mut did = Did::Nothing;
+            while did == Did::Nothing && echoes(terminal) {
+                did = program.did_within(Duration::from_millis(1));
+            }
+            if is_left_out(role, did) {
+                break;
+            }
+            assert_eq!(did, Did::Nothing, "{role}");
+            program.switched();
+            if others {
+                change(terminal);
+                put_in_front(terminal, another.id);
+            }
+            let now = kept(terminal);
+            program.send(&[libc::SIGTERM]);
+            assert_eq!(program.did(), Did::End(143), "{role}");
+            let stays = others || role.contains(UNNUMBERED);
+            let end = if stays { now } else { before };
+            assert_eq!(kept(terminal), end, "{role}, another in front: {others}");
+            put_in_front(terminal, shell);
+            change(terminal);
+        }
+    }
+}
+
+/// What the shell reads on its terminal now. The programs share the open terminal, on which a read
+/// then waits again.
+fn taken_by_the_shell(terminal: &OwnedFd) -> Vec<u8> {
+    let taken = read_now(terminal.as_raw_fd()).0;
+    set_waiting(terminal.as_raw_fd(), true);
+    taken
+}
+
 /// Whether the echo is off and, where the program reads single `keys`, all else that it switches
 /// too, to the last: an echo turned off for a command leaves the rest as it is.
-fn is_hidden(terminal: &OwnedFd, keys: bool) -> bool {
+fn is_hidden(terminal: &impl AsRawFd, keys: bool) -> bool {
     let now = settings(terminal.as_raw_fd());
-    let one_key = now.c_lflag & libc::ICANON == 0 && now.c_cc[libc::VMIN] == 1;
-    now.c_lflag & libc::ECHO == 0 && one_key == keys
+    now.c_lflag & libc::ECHO == 0 && gives_keys(&now) == keys
 }
 
 fn echoes(terminal: &OwnedFd) -> bool {
@@ -411,246 +720,4 @@ fn type_keys(controller: &OwnedFd, keys: &[u8]) {
     // SAFETY: write reads the keys, which live for the call.
     let wrote = unsafe { libc::write(controller.as_raw_fd(), keys.as_ptr().cast(), keys.len()) };
     assert_eq!(usize::try_from(wrote).unwrap(), keys.len());
-}
-
-/// Whether this program's group is in front on its standard input.
-fn in_front() -> bool {
-    // SAFETY: both only answer.
-    unsafe { libc::tcgetpgrp(0) == libc::getpgrp() }
-}
-
-/// Handles the stop signals and has their thread put the terminal back and end the program.
-fn handle(stops: StopHandling, isolated: bool) {
-    stops.install().unwrap();
-    if isolated {
-        let _isolation = secret_protection_core::Isolation::enter();
-    }
-    on_stop_signal(|signal| {
-        let _ = restore_terminal_before_exit();
-        std::process::exit(signal.exit_status().into());
-    })
-    .unwrap();
-}
-
-/// How long the `slow` program is about its signal: more than a machine under load has taken to
-/// give the thread that takes it a turn.
-const SLOW: Duration = Duration::from_millis(400);
-
-/// Reads on a second thread, and takes SIGTERM on this one only [`SLOW`] after the program was
-/// first continued, as on a machine that has no turn for the thread earlier. Where a `bg` came
-/// before the signal, that time is over by then and the signal is taken at once.
-fn read_and_take_the_signal_late(line: &mut SecretLine) {
-    static CONTINUED: AtomicBool = AtomicBool::new(false);
-    extern "C" fn continued(_: libc::c_int) {
-        CONTINUED.store(true, Ordering::SeqCst);
-    }
-    crate::support::set_mask(libc::SIG_BLOCK, &[libc::SIGTERM]);
-    handle_masking();
-    let note = continued as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    // SAFETY: signal takes a number and a handler that only stores a flag.
-    assert_ne!(unsafe { libc::signal(libc::SIGCONT, note) }, libc::SIG_ERR);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let read = read_hidden_line("", line).map_err(|error| error.kind());
-            assert_eq!(read.unwrap_err(), io::ErrorKind::Interrupted);
-        });
-        until("the program continued", || CONTINUED.load(Ordering::SeqCst));
-        std::thread::sleep(SLOW);
-        crate::support::set_mask(libc::SIG_UNBLOCK, &[libc::SIGTERM]);
-        std::thread::sleep(WITHIN);
-    });
-}
-
-/// Handles SIGTERM as a program may by itself: every signal waits while its handler runs.
-fn handle_masking() {
-    extern "C" fn put_back_and_end(_: libc::c_int) {
-        secret_protection_core::restore_terminal_on_signal();
-        // SAFETY: _exit takes an integer.
-        unsafe { libc::_exit(143) };
-    }
-    // SAFETY: a zeroed sigaction is valid; the calls fill its mask and read it, and it lives for
-    // them.
-    unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = put_back_and_end as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        libc::sigfillset(&raw mut action.sa_mask);
-        let set = libc::sigaction(libc::SIGTERM, &raw const action, std::ptr::null_mut());
-        assert_eq!(set, 0);
-    }
-}
-
-/// What the program `role` does about the stop signals, and its isolation.
-fn prepare(role: &str, restarting: bool, isolated: bool) {
-    match role {
-        "handled" | "key" | "ignoring-echo" | "screen-handled" | "shown-handled" => {
-            handle(StopHandling::new(), isolated)
-        }
-        "masking-key" => handle_masking(),
-        // Its own code looks for the signal and ends the program.
-        "late-echo" | "late-state" => StopHandling::new().install().unwrap(),
-        _ if restarting => handle(StopHandling::new().restart_calls(), isolated),
-        "on-another-thread" => {
-            handle(StopHandling::new(), isolated);
-            crate::support::set_mask(libc::SIG_BLOCK, &[libc::SIGTERM]);
-        }
-        _ if isolated => {
-            let _isolation = secret_protection_core::Isolation::enter();
-        }
-        _ => {}
-    }
-}
-
-/// A program of the shell.
-#[allow(clippy::print_stdout, reason = "the orphaned program answers there")]
-fn program_role(role: &str) {
-    // Whatever goes wrong, no program is left behind.
-    // SAFETY: alarm takes an integer.
-    unsafe { libc::alarm(120) };
-    let (isolated, role) = match role.strip_prefix("isolated-") {
-        Some(role) => (true, role),
-        None => (false, role),
-    };
-    // What the program does on a thread beside its main one, which waits for it.
-    let (second, role) = match role.strip_prefix("second-") {
-        Some(role) => (true, role),
-        None => (false, role),
-    };
-    let (restarting, role) = match role.strip_prefix("restarting-") {
-        Some(role) => (true, role),
-        None => (role == "restarting", role),
-    };
-    prepare(role, restarting, isolated);
-    let mut line = SecretLine::with_capacity(64);
-    match role {
-        _ if second => {
-            let reading = || read_hidden_line("", &mut line).map_err(|error| error.kind());
-            let read = std::thread::scope(|scope| scope.spawn(reading).join().unwrap());
-            assert_eq!(read.unwrap_err(), io::ErrorKind::Interrupted);
-            std::thread::sleep(WITHIN);
-        }
-        "slow" => read_and_take_the_signal_late(&mut line),
-        "screen-plain" | "screen-handled" => {
-            let _screen = PrivateScreen::enter();
-            std::thread::sleep(WITHIN);
-        }
-        "shown-handled" => {
-            let screen = PrivateScreen::enter().unwrap();
-            screen.write("shown").unwrap();
-            std::thread::sleep(WITHIN);
-        }
-        "parent" => {
-            let mut child = Command::new(std::env::current_exe().unwrap());
-            child.env(crate::ROLE, format!("{PROGRAMS}orphan"));
-            drop(child.spawn().unwrap());
-        }
-        "orphan" => {
-            // SAFETY: getppid only answers.
-            let parent = || unsafe { libc::getppid() };
-            let first = parent();
-            // The parent may be gone already.
-            let start = Instant::now();
-            while parent() == first && start.elapsed() < Duration::from_secs(1) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            let refused = read_hidden_line("", &mut line).map_err(|error| error.raw_os_error());
-            print!("{:?}", refused.unwrap_err());
-        }
-        "reading" => {
-            assert_eq!(read_hidden_line("", &mut line).unwrap(), LineEnd::Entered);
-            assert_eq!(line.as_str(), "typed");
-        }
-        "hiding" => {
-            let echo = match HiddenEcho::hide() {
-                Ok(echo) => echo,
-                // The thread of the stop signals ends the program.
-                Err(error) => {
-                    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
-                    return std::thread::sleep(WITHIN);
-                }
-            };
-            let mut typed = String::new();
-            io::stdin().read_line(&mut typed).unwrap();
-            assert_eq!(typed, "typed\n");
-            echo.restore().unwrap();
-        }
-        "echo" | "input" | "state" | "late-echo" | "late-state" => {
-            until("the front", in_front);
-            let state = TerminalState::save().unwrap();
-            let late = role.starts_with("late-");
-            let shell_in_front = || {
-                until("the shell in front", || !in_front());
-                if late {
-                    until("the signal", || stop_signal().is_some());
-                }
-            };
-            match role {
-                "echo" | "late-echo" => {
-                    let echo = HiddenEcho::hide().unwrap();
-                    shell_in_front();
-                    let _ = echo.restore();
-                }
-                "input" => {
-                    let input = HiddenInput::open(CtrlC::Signal).unwrap();
-                    shell_in_front();
-                    drop(input);
-                }
-                _ => {
-                    // As a command would that turned the echo off and ended.
-                    let own = io::stdin().as_fd().try_clone_to_owned().unwrap();
-                    let mut now = settings(0);
-                    now.c_lflag &= !libc::ECHO;
-                    set(&own, &now);
-                    shell_in_front();
-                    let _ = state.restore();
-                }
-            }
-            if late {
-                std::process::exit(143);
-            }
-            std::thread::sleep(WITHIN);
-        }
-        "ending" => {
-            until("the front", in_front);
-            let echo = HiddenEcho::hide().unwrap();
-            until("the shell in front", || !in_front());
-            // The shell sets its own meanwhile.
-            until("the shell's settings", || {
-                settings(0).c_lflag & libc::ECHO != 0
-            });
-            assert!(restore_terminal_before_exit().is_err());
-            assert!(echo.restore().is_err());
-            assert!(TerminalState::save().unwrap().restore().is_err());
-            let hidden = HiddenEcho::hide().map(drop);
-            let opened = HiddenInput::open(CtrlC::Signal).map(drop);
-            for refused in [hidden, opened] {
-                assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::Other);
-            }
-        }
-        "ignoring-echo" => {
-            // SAFETY: signal takes integers.
-            unsafe { libc::signal(libc::SIGTTOU, libc::SIG_IGN) };
-            // An error where the signal comes while it still reads its settings back.
-            let _echo = HiddenEcho::hide();
-            std::thread::sleep(WITHIN);
-        }
-        "key" | "masking-key" => {
-            if isolated {
-                // The system no longer says who is in front.
-                std::thread::sleep(Duration::from_millis(300));
-            } else {
-                until("the front", in_front);
-            }
-            let mut input = HiddenInput::open(CtrlC::Signal).unwrap();
-            let waited = input.next_char().map_err(|error| error.kind());
-            assert_eq!(waited, Err(io::ErrorKind::Interrupted));
-            drop(input);
-            std::thread::sleep(WITHIN);
-        }
-        _ => {
-            let read = read_hidden_line("", &mut line).map_err(|error| error.kind());
-            assert_eq!(read.unwrap_err(), io::ErrorKind::Interrupted);
-            // The thread of the stop signals ends the program.
-            std::thread::sleep(WITHIN);
-        }
-    }
 }

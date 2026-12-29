@@ -84,7 +84,7 @@ pub(crate) fn inherited_role() {
     assert!(READING.iter().all(|d| kept.contains(d)), "{kept:?}");
     // Those told are still open, and only read.
     for &descriptor in &kept {
-        let flags = crate::terminal::open_flags(descriptor);
+        let flags = crate::pty::open_flags(descriptor);
         assert_eq!(flags & libc::O_ACCMODE, libc::O_RDONLY, "{descriptor}");
     }
     assert!(OTHERS.iter().all(|&d| !open(d) && !kept.contains(&d)));

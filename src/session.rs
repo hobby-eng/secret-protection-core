@@ -33,12 +33,14 @@ impl std::fmt::Display for TerminalKept {
 
 impl std::error::Error for TerminalKept {}
 
-/// Whether the process leads its session, so that it keeps the controlling terminal it has
-/// ([`crate::Options::leave_terminal`] then reads `Refused`): the first program of a terminal
-/// window or a container does, one started from a shell's prompt does not. A leader without a
-/// terminal, as after `setsid`, has none to give up: [`give_up_terminal`] is `Ok` there, and the
-/// isolation reads `Confirmed`. `None` where the system does not tell, as on Windows, which has no
-/// sessions of this kind, and on Linux in a PID namespace that the session's leader is not in.
+/// Whether the process leads its session, so that it keeps the controlling terminal it has: the
+/// first program of a terminal window or a container does, one started from a shell's prompt does
+/// not. On Linux and macOS [`crate::Options::leave_terminal`] then reads `Refused`; a leader
+/// without a terminal, as after `setsid`, has none to give up, so [`give_up_terminal`] is `Ok`
+/// there, and the isolation reads `Confirmed`. Android and iOS tell who leads and give up no
+/// terminal, whoever it is: both answer `Unsupported`. A process in a PID namespace of Linux that
+/// the session's leader is not in does not lead it. `None` where the system does not tell, as on
+/// Windows, which has no sessions of this kind.
 pub fn leads_session() -> Option<bool> {
     #[cfg(unix)]
     return crate::os::leads_session();
@@ -51,7 +53,7 @@ pub fn leads_session() -> Option<bool> {
 /// [`crate::Options::leave_terminal`] does at the isolation, for a program that must know before
 /// its first question. The standard streams stay on the terminal and `read_hidden_line` still reads
 /// there; Ctrl+C and Ctrl+Z still reach the process while its group is in the foreground. `Ok` too
-/// where it had none.
+/// where it had none. On Linux and macOS; elsewhere always [`TerminalKept::Unsupported`].
 pub fn give_up_terminal() -> Result<(), TerminalKept> {
     #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
     return crate::os::give_up_terminal();
@@ -81,20 +83,25 @@ pub fn detach_from_terminal(command: &mut std::process::Command) -> &mut std::pr
 mod tests {
     use super::*;
 
-    /// Without a session to lead there is no answer, nor where the system names none, as in a PID
-    /// namespace made without a session of its own; elsewhere there is one.
+    /// Without a session to lead there is no answer; elsewhere there is one, also in a PID namespace
+    /// that the session's leader is not in, where the system names no session.
     #[test]
     #[cfg_attr(unix, expect(unsafe_code, reason = "getsid is a foreign function"))]
     fn who_leads_the_session_is_told_where_there_is_one() {
         #[cfg(unix)]
-        // SAFETY: getsid takes nothing but the number 0, which names this process.
-        let named = unsafe { libc::getsid(0) } > 0;
+        // SAFETY: both take nothing but the number 0, which names this process, and cannot fail.
+        let leads = Some(unsafe { libc::getsid(0) == libc::getpid() });
         #[cfg(not(unix))]
-        let named = false;
-        assert_eq!(leads_session().is_some(), named);
-        if cfg!(not(unix)) {
-            assert_eq!(give_up_terminal(), Err(TerminalKept::Unsupported));
-        }
+        let leads = None;
+        assert_eq!(leads_session(), leads);
+    }
+
+    /// Only Linux and macOS give a terminal up. Elsewhere the answer is that they cannot, whoever
+    /// leads the session: not `Ok`, though the process may have none.
+    #[test]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn a_system_that_gives_up_no_terminal_says_so() {
+        assert_eq!(give_up_terminal(), Err(TerminalKept::Unsupported));
     }
 
     #[cfg(all(unix, not(target_os = "ios")))]

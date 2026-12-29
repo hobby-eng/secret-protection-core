@@ -11,8 +11,12 @@ use std::time::{Duration, Instant};
 use libc::{c_int, c_void};
 use secret_protection_core::Secret;
 
-use super::linux::{Mapping, in_secret_memory, lower_lock_limit, mappings, need_a_lock_limit};
-use crate::support::{not_checked, skip_role};
+use super::linux::{
+    Mapping, first_in_secret_memory, in_secret_memory, lower_lock_limit, mappings,
+    need_a_lock_limit,
+};
+use crate::secret_pages::gives;
+use crate::support::{not_checked, skip_role, skip_role_off_ci};
 
 /// The call that the stand-ins refuse now: none, the mapping of a file, or a mapping's move.
 static REFUSED: AtomicU8 = AtomicU8::new(NOTHING);
@@ -140,11 +144,8 @@ unsafe extern "C" fn mremap(
 /// left beside the first secret: four pages of 4 KiB find it even under a limit of 64 KiB.
 pub(super) fn a_refusal_takes_nothing_from_another_thread() {
     let bytes = 4 * super::page_size();
-    // The first secret, made alone: from now on the process takes secret memory.
-    let sample = Secret::with_capacity(16);
-    if !in_secret_memory(sample.as_bytes().as_ptr().addr()) {
-        skip_role("the first buffer got no secret memory: its refusal is not checked");
-    }
+    // Made alone: from now on the process takes secret memory.
+    let _first = first_in_secret_memory("a refusal of secret memory");
     for call in [FILE_MAPPED, MAPPING_MOVED] {
         if call == MAPPING_MOVED && refuses_at_mmap(bytes) != Some(false) {
             not_checked("a refused move of secret memory: the lock limit leaves no room to map it");
@@ -257,6 +258,31 @@ pub(super) fn secrets_past_the_limit_leave_other_threads_memory() {
     }
     DONE.store(true, Ordering::Relaxed);
     assert!(maker.join().unwrap() > 0);
+}
+
+/// The `given` role: the first secret of a process of one thread, and those after it, lie in secret
+/// memory wherever the kernel gives the process any.
+pub(super) fn secrets_lie_in_the_secret_memory_there_is() {
+    let lies_there = |secret: &Secret| in_secret_memory(secret.as_bytes().as_ptr().addr());
+    if !gives(1) {
+        skip_role_off_ci("the kernel gives this process no secret memory");
+    }
+    let first = Secret::with_capacity(16);
+    assert!(lies_there(&first));
+    // The first keeps its page, so that each of these asks the kernel for its own.
+    for pages in [1, 2] {
+        let room = gives(pages);
+        let later = Secret::with_capacity(pages * super::page_size());
+        // Newer kernels charge it to the user, whose other processes may take the room meanwhile.
+        if !lies_there(&later) && !(room && gives(pages)) {
+            not_checked("a later secret in secret memory: the kernel had no room left for one");
+            continue;
+        }
+        assert!(
+            lies_there(&later),
+            "a secret of {pages} pages after the first"
+        );
+    }
 }
 
 /// Whether the kernel refuses secret memory of `bytes` bytes, past the lock limit, when it is

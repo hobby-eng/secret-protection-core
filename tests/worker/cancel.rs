@@ -1,16 +1,16 @@
 //! Calls that a cancel can end: by a flag the program sets, by a Ctrl+C a reading recorded, and on
 //! Unix by a real SIGINT that the program's handlers take.
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use secret_protection_core::{CallEnd, Options, Worker};
 
 #[cfg(unix)]
 use super::ROLE;
-use super::support::unpaused;
+use super::support::{counted_in, unpaused};
 #[cfg(windows)]
-use super::windows;
+use super::{snapshot::threads_of, windows};
 
 /// How long a call may go on after its cancel at most: the look for the cancel, 20 ms, the end
 /// grace of one second, a termination and as long again, and room for a loaded runner; under the
@@ -25,7 +25,7 @@ struct Slow {
     pipe: std::path::PathBuf,
     /// The worker, which starts [`windows::MARKS`] threads then, and how many it had before.
     #[cfg(windows)]
-    threads: (u32, u32),
+    threads: (u32, usize),
 }
 
 impl Slow {
@@ -40,7 +40,7 @@ impl Slow {
         {
             let id = worker.call(b"pid", 10).unwrap();
             let id = id.as_str().unwrap().parse().unwrap();
-            let threads = (id, windows::threads_of(id));
+            let threads = (id, threads_of(id).len());
             Self { threads }
         }
         // Where no worker starts these checks are compiled and never run.
@@ -74,7 +74,7 @@ impl Slow {
         .is_ok();
         // Windows ends some threads of its own meanwhile, far fewer than the marks.
         #[cfg(windows)]
-        return windows::threads_of(self.threads.0) >= self.threads.1 + windows::MARKS / 2;
+        return threads_of(self.threads.0).len() >= self.threads.1 + windows::MARKS / 2;
         #[cfg(not(any(unix, windows)))]
         return false;
     }
@@ -105,7 +105,7 @@ impl Drop for Slow {
 struct Watched {
     /// How it ended.
     end: io::Result<CallEnd>,
-    /// How long after `then` began, as [`unpaused`] counts.
+    /// How long after `then` began it ended, as [`unpaused`] counts: `then` itself may go on.
     took: Duration,
     /// How long after its start at most the worker was seen at work on the request; `None` where
     /// the call ended without that.
@@ -121,22 +121,24 @@ fn at_work(
 ) -> Watched {
     let slow = Slow::of(worker);
     let ended = AtomicBool::new(false);
-    let ((end, begun), took) = unpaused(|counted| {
-        std::thread::scope(|scope| {
-            let asked = Instant::now();
-            let watch = scope.spawn(|| {
-                let begun = slow.begun(&ended);
-                counted.store(0, Ordering::Relaxed);
-                then();
-                begun
-            });
+    let counted = AtomicU32::new(0);
+    std::thread::scope(|scope| {
+        let asked = Instant::now();
+        let watch = scope.spawn(|| {
+            let begun = slow.begun(&ended);
+            counted.store(0, Ordering::Relaxed);
+            then();
+            begun
+        });
+        let (end, took) = counted_in(&counted, || {
             let end = call(worker, &slow.request());
             ended.store(true, Ordering::SeqCst);
-            let begun = watch.join().unwrap();
-            (end, begun.map(|begun| begun.duration_since(asked)))
-        })
-    });
-    Watched { end, took, begun }
+            end
+        });
+        let begun = watch.join().unwrap();
+        let begun = begun.map(|begun| begun.duration_since(asked));
+        Watched { end, took, begun }
+    })
 }
 
 /// As [`at_work`], for a `cancel` that must come while the worker works on the request.
@@ -198,7 +200,8 @@ pub(super) fn a_deadline_comes_before_a_cancel() {
     let answered = at_work(
         &mut worker,
         |worker, _| worker.call_cancellable(b"abc", 10, &flag, None),
-        || {},
+        // Its watcher goes on for a while, which is no part of the call.
+        || std::thread::sleep(Duration::from_secs(1)),
     );
     assert!(
         matches!(answered.end, Ok(CallEnd::Answered(_))),
@@ -206,6 +209,11 @@ pub(super) fn a_deadline_comes_before_a_cancel() {
         answered.end
     );
     assert_eq!(answered.begun, None);
+    assert!(
+        answered.took < Duration::from_secs(1),
+        "{:?}",
+        answered.took
+    );
     let timed = at_work(
         &mut worker,
         |worker, slow| worker.call_cancellable(slow, 10, &flag, Some(DEADLINE)),

@@ -508,6 +508,7 @@ fn clear_steps<S: Step>(steps: usize) -> usize {
 )]
 mod clearing {
     use super::*;
+    use crate::panics::panic_of;
     use std::hint::black_box;
 
     /// After the clearing the stack below the caller holds none of the work. Work left uncleared
@@ -608,6 +609,19 @@ mod clearing {
         static WORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
+    /// Runs `work` on this thread's stack, held as that of a thread for protected work.
+    #[cfg(windows)]
+    fn held<R>(
+        work: impl FnOnce(StackProperties) -> R,
+    ) -> Result<(R, StackProperties), super::StackError> {
+        crate::os::on_held_stack(
+            256 << 10,
+            StackProperties::default(),
+            |_| {},
+            &mut Some(work),
+        )
+    }
+
     /// On Windows a protected stack is the thread's own, which Windows gives back when the thread
     /// ends: the work's bytes are gone from it when the work ends, before the thread does.
     #[cfg(windows)]
@@ -623,8 +637,7 @@ mod clearing {
                 clear_stack();
                 assert_eq!(work(SEEN), returned(SEEN));
                 assert!(stack_holds(!SEEN));
-                let none = StackProperties::default();
-                let (value, _) = crate::os::on_held_stack(256 << 10, none, |_| work(MARK)).unwrap();
+                let (value, _) = held(|_| work(MARK)).unwrap();
                 assert_eq!(value, returned(MARK));
                 assert!(!stack_holds(!MARK));
             })
@@ -645,8 +658,7 @@ mod clearing {
             .stack_size(512 << 10)
             .spawn(|| {
                 clear_stack();
-                let none = StackProperties::default();
-                let (value, _) = crate::os::on_held_stack(256 << 10, none, |_| {
+                let (value, _) = held(|_| {
                     let mut words = [black_box(inside(MARK)); 1024];
                     black_box(&mut words);
                     !words[5]
@@ -655,7 +667,7 @@ mod clearing {
                 assert_eq!(value, returned(MARK));
                 assert!(!stack_holds(!MARK));
                 let caught = std::panic::catch_unwind(|| {
-                    crate::os::on_held_stack(256 << 10, none, |_| {
+                    held(|_| {
                         let mut words = [black_box(inside(PANIC)); 1024];
                         black_box(&mut words);
                         std::panic::panic_any(!words[3]);
@@ -1040,8 +1052,8 @@ mod clearing {
             assert!(!other.join().unwrap(), "another thread was not cleared");
         });
         assert!(!stack_holds(!INNER));
-        let caught = std::panic::catch_unwind(|| with_cleared_stack_once(|| panic!("the work's")));
-        assert!(caught.is_err());
+        let said = panic_of(|| with_cleared_stack_once(|| panic!("the work's own")));
+        assert_eq!(said.as_deref(), Some("the work's own"));
         assert_eq!(with_cleared_stack_once(|| work(AFTER)), returned(AFTER));
         assert!(!stack_holds(!AFTER));
     }
@@ -1368,6 +1380,7 @@ mod clearing {
 #[cfg(target_os = "linux")]
 mod tests {
     use super::*;
+    use crate::panics::panic_of;
 
     /// A refused protected stack says which refusal it was.
     #[test]
@@ -1431,10 +1444,10 @@ mod tests {
         assert!(flags.contains("dd") && flags.contains("wf"), "{flags}");
         assert_eq!(flags.contains("lo"), run.properties.locked, "{flags}");
         assert!(below.starts_with("---") && above.starts_with("---"));
-        let panicked = std::panic::catch_unwind(|| {
-            let _ = run_on_protected_stack(64 << 10, none, || panic!("work that fails"));
+        let said = panic_of(|| {
+            run_on_protected_stack(64 << 10, none, || panic!("the work's own")).is_ok()
         });
-        assert!(panicked.is_err());
+        assert_eq!(said.as_deref(), Some("the work's own"));
     }
 
     /// A size that cannot be rounded up to whole pages is refused, and the work does not run.

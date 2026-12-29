@@ -192,8 +192,9 @@ pub fn cgroup_memory_place(
 }
 
 /// The room that one memory control group leaves, as `available_memory` reads its files, each
-/// `None` where the group lacks it: `memory.max`, `memory.current` and `memory.stat`, or where `v1`
-/// `memory.stat` and `memory.usage_in_bytes`; `None` for a group without a limit.
+/// `None` where the group lacks it: `memory.max`, `memory.current`, `memory.stat` and
+/// `memory.high`, or where `v1` `memory.stat` and `memory.usage_in_bytes`; `None` for a group
+/// without a limit.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn cgroup_room(v1: bool, files: &[Option<Vec<u8>>]) -> Option<u64> {
     use crate::swap::cgroup::Version;
@@ -240,8 +241,8 @@ pub fn shared_mappings(bytes: &[u8]) -> Option<Vec<crate::SharedMapping>> {
     crate::os::mappings_in(bytes)
 }
 
-/// The ID that `id` maps to through `map`, the text of a `/proc/self/uid_map`, as `NotAdministrator`
-/// reads the IDs of a process that started in a user namespace of its own.
+/// The ID that `id` maps to through `map`, the text of a `/proc/self/uid_map`, by which
+/// `NotAdministrator` tells whether a user has that number in a user namespace of its own.
 #[cfg(target_os = "linux")]
 pub fn uid_map(map: &str, id: u32) -> Option<u32> {
     crate::os::map_id(map, id)

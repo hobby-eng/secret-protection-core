@@ -110,7 +110,9 @@ struct Refusal;
 /// never handed out: a constructor that answers an error answers
 /// `SecretError::NotGuaranteed`, `WorkArea::new` `None`, and one that cannot, such as
 /// `Secret::with_capacity`, ends the work by an unwind, or the process in a build that aborts on a
-/// panic. The first refusal is the answer, whatever the work made of it. Strict work inside strict
+/// panic. The first refusal is the answer, whatever the work made of it. A `Drop` that may run in
+/// strict work makes its buffers by a constructor that answers an error: beside an unwind under
+/// way a second one ends the process, as any panic of a `Drop` then does. Strict work inside strict
 /// work requires both: it runs where it is when the outer work's stack was checked for all it
 /// asks, else on a protected stack of its own that has every guarantee of both, refused before the
 /// work where none has. Its [`StrictError::NotGuaranteed`] is the outer work's answer too, whatever
@@ -203,13 +205,17 @@ fn within<R>(bits: u8, work: impl FnOnce() -> R) -> Result<R, StrictError> {
         return Err(StrictError::Stack(none));
     };
     let done = catch_unwind(AssertUnwindSafe(work));
-    let refused = Now::get().refused;
+    let answer = match Now::get().refused {
+        // What the refusal keeps from the caller goes while the scope still holds its buffers to
+        // the guarantees: its `Drop` may make one too. A refusal met there unwinds by itself.
+        Some(guarantee) => {
+            drop(catch_unwind(AssertUnwindSafe(|| drop(done))));
+            Err(StrictError::NotGuaranteed(guarantee))
+        }
+        None => Ok(done),
+    };
     drop(scope);
-    match (done, refused) {
-        (_, Some(guarantee)) => Err(StrictError::NotGuaranteed(guarantee)),
-        (Ok(value), None) => Ok(value),
-        (Err(panic), None) => resume_unwind(panic),
-    }
+    answer?.map_or_else(|panic| resume_unwind(panic), Ok)
 }
 
 /// Strict with `bits` while it lives, with no refusal yet; it puts back what was there, with a
@@ -299,6 +305,7 @@ pub(crate) fn admit_or_end(locked: bool, out_of_dumps: bool, out_of_children: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::panics::panic_of;
 
     /// The first guarantee lacking is the lock, then the keeping out of dumps, then out of
     /// children, whatever is required and whatever is there. The answers are written out here, not
@@ -377,8 +384,9 @@ mod tests {
         });
         assert!(inside.unwrap());
         assert!(!strict_active());
-        let panicked = catch_unwind(|| within::<()>(0, || panic!("the work's own")));
-        assert!(panicked.is_err() && !strict_active());
+        let said = panic_of(|| within::<()>(0, || panic!("the work's own")));
+        assert_eq!(said.as_deref(), Some("the work's own"));
+        assert!(!strict_active());
     }
 
     /// The first guarantee a buffer lacks is the answer, from an error or an unwind alike; a
@@ -418,9 +426,129 @@ mod tests {
             ended,
             Err(StrictError::NotGuaranteed(Guarantee::Locked))
         ));
-        let own = catch_unwind(|| within::<()>(locked, || panic!("the work's own")));
-        assert!(own.is_err());
+        let own = panic_of(|| within::<()>(locked, || panic!("the work's own")));
+        assert_eq!(own.as_deref(), Some("the work's own"));
         assert!(matches!(within(locked, || 7), Ok(7)));
+    }
+
+    /// What the work gave is dropped where a refusal keeps it from the caller: inside the work still,
+    /// so that a buffer its `Drop` makes is held to the guarantees too. So is a panic's payload.
+    #[test]
+    fn what_a_refusal_keeps_is_dropped_inside_the_work() {
+        use std::sync::Mutex;
+        static MADE: Mutex<Vec<(bool, Option<SecretError>)>> = Mutex::new(Vec::new());
+        struct Last;
+        impl Drop for Last {
+            fn drop(&mut self) {
+                let made = crate::Secret::try_with_capacity(8).err();
+                MADE.lock().unwrap().push((strict_active(), made));
+            }
+        }
+        let locked = bit(Guarantee::Locked);
+        LACKING.with(|lack| lack.set(locked));
+        let value = within(locked, || {
+            assert!(admit(false, true, true).is_err());
+            Last
+        });
+        let panic = within::<()>(locked, || {
+            assert!(admit(false, true, true).is_err());
+            std::panic::resume_unwind(Box::new(Last));
+        });
+        // One whose own buffer is refused by an unwind, the only one, changes nothing in the answer.
+        let ends = within(locked, || {
+            assert!(admit(false, true, true).is_err());
+            Ends
+        });
+        LACKING.with(|lack| lack.set(0));
+        let refused = SecretError::NotGuaranteed(Guarantee::Locked);
+        assert_eq!(*MADE.lock().unwrap(), [(true, Some(refused)); 2]);
+        for told in [value.err(), panic.err(), ends.err()] {
+            assert!(
+                matches!(told, Some(StrictError::NotGuaranteed(Guarantee::Locked))),
+                "{told:?}"
+            );
+        }
+        assert!(!strict_active());
+    }
+
+    /// Makes a buffer when it is dropped, by a constructor that answers no error.
+    struct Ends;
+
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            drop(crate::Secret::with_capacity(8));
+        }
+    }
+
+    /// A `Drop` whose own buffer is refused by an unwind beside the unwind of a refusal ends the
+    /// process, as the documentation of [`strict`] says: nothing goes on without its guarantee.
+    #[cfg(unix)]
+    #[test]
+    fn a_refusal_in_a_drop_beside_another_ends_the_process() {
+        use std::os::unix::process::ExitStatusExt;
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let ended = std::process::Command::new(crate::own_program().unwrap())
+            .arg(format!("{module}::a_drop_refused_beside_a_refusal"))
+            .args(["--exact", "--ignored", "--nocapture"])
+            .output()
+            .unwrap();
+        assert_eq!(ended.status.signal(), Some(libc::SIGABRT), "{ended:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "ends the process; run in one of its own by the check above"]
+    fn a_drop_refused_beside_a_refusal() {
+        let locked = bit(Guarantee::Locked);
+        LACKING.with(|lack| lack.set(locked));
+        let _refused = within(locked, || {
+            let _ends = Ends;
+            drop(crate::Secret::with_capacity(8));
+        });
+    }
+
+    /// Work whose stack is refused is dropped unrun by the thread it came from, inside the strict
+    /// work around it, so that a buffer its `Drop` makes is held to that one's guarantees; also work
+    /// for a thread of its own, which its starter drops.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn work_that_gets_no_stack_is_dropped_where_it_came_from() {
+        use crate::os::NEVER_LOCKED;
+        use std::sync::{Arc, Mutex};
+        use std::thread::{ThreadId, current};
+        type Dropped = Arc<Mutex<Vec<(ThreadId, bool)>>>;
+        struct Captured(Dropped);
+        impl Drop for Captured {
+            fn drop(&mut self) {
+                let seen = (current().id(), strict_active());
+                self.0.lock().unwrap().push(seen);
+            }
+        }
+        let dropped = Dropped::default();
+        let captured = || Captured(Arc::clone(&dropped));
+        let (first, second) = (captured(), captured());
+        let refused = within(bit(Guarantee::OutOfChildren), || {
+            strict(&[Guarantee::Locked], NEVER_LOCKED, move || drop(first))
+        });
+        assert!(
+            matches!(refused, Err(StrictError::NotGuaranteed(Guarantee::Locked))),
+            "{refused:?}"
+        );
+        let locked = StackProperties {
+            locked: true,
+            ..StackProperties::default()
+        };
+        let refused = within(0, || {
+            let started =
+                crate::spawn_on_protected_stack(NEVER_LOCKED, locked, move |_| drop(second));
+            started.err().map(|error| error.to_string())
+        });
+        assert!(
+            refused
+                .unwrap()
+                .is_some_and(|said| said.contains("not protected"))
+        );
+        assert_eq!(*dropped.lock().unwrap(), [(current().id(), true); 2]);
     }
 
     thread_local! {
@@ -534,23 +662,34 @@ mod tests {
     #[test]
     fn inner_strict_work_moves_only_for_a_new_guarantee() {
         let here = std::thread::current().id();
-        let moved = within(bit(Guarantee::Locked), || {
-            let same = strict(&[Guarantee::Locked], 1 << 20, || {
-                std::thread::current().id()
+        // Each inner work notes its thread itself: a refusal of the second is the outer work's
+        // answer too, and takes the first one's with it.
+        let (mut nothing_new, mut new) = (None, None);
+        let outer = within(bit(Guarantee::Locked), || {
+            let first = strict(&[Guarantee::Locked], 1 << 20, || {
+                nothing_new = Some(std::thread::current().id());
             });
-            let other = strict(&[Guarantee::OutOfChildren], 1 << 20, || {
-                std::thread::current().id()
+            let second = strict(&[Guarantee::OutOfChildren], 1 << 20, || {
+                new = Some(std::thread::current().id());
             });
-            (same.ok(), other.ok())
+            (first, second)
         });
-        match moved {
-            Ok((same, Some(other))) => {
-                assert_eq!(same, Some(here));
-                assert_ne!(other, here);
+        assert_eq!(nothing_new, Some(here), "{outer:?} {new:?}");
+        match outer {
+            Ok((first, Ok(()))) => {
+                assert!(first.is_ok(), "{first:?}");
+                assert!(new.is_some_and(|other| other != here), "{new:?}");
             }
             // A system that gives no such stack refuses before the work, never runs it here.
-            Ok((same, None)) => assert_eq!(same, Some(here)),
-            Err(error) => assert!(matches!(error, StrictError::NotGuaranteed(_)), "{error}"),
+            Ok((first, Err(error))) => {
+                assert!(first.is_ok(), "{first:?}");
+                assert!(matches!(error, StrictError::Stack(_)), "{error}");
+                assert_eq!(new, None);
+            }
+            Err(error) => {
+                assert!(matches!(error, StrictError::NotGuaranteed(_)), "{error}");
+                assert_eq!(new, None);
+            }
         }
     }
 

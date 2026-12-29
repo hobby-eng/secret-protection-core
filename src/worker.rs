@@ -904,8 +904,11 @@ mod tests {
         }
         assert_eq!(parse(&[0]).unwrap(), None);
         assert_eq!(parse(&[2, 1, u32::MAX]).unwrap(), Some(vec![1, u32::MAX]));
-        for bad in [&[2, 1][..], &[1, 0], &[2, 1, 1], &[2, 9, 8], &[65_537]] {
-            assert!(parse(bad).is_err(), "{bad:?}");
+        let refused = |words: &[u32]| parse(words).unwrap_err().kind();
+        assert_eq!(refused(&[2, 1]), io::ErrorKind::UnexpectedEof);
+        // The last is refused for its count, before what it lacks is read.
+        for bad in [&[1, 0][..], &[2, 1, 1], &[2, 9, 8], &[65_537]] {
+            assert_eq!(refused(bad), io::ErrorKind::InvalidData, "{bad:?}");
         }
     }
 

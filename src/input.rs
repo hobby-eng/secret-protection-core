@@ -15,6 +15,11 @@ use crate::protect::{Secret, SecretError};
 #[cfg(any(unix, windows))]
 mod hidden;
 #[cfg(any(unix, windows))]
+mod keys;
+#[cfg(test)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod on_a_terminal;
+#[cfg(any(unix, windows))]
 mod piped;
 #[cfg(any(unix, windows))]
 mod state;
@@ -28,6 +33,8 @@ mod typed_line;
 
 #[cfg(any(unix, windows))]
 pub use hidden::{CtrlC, HiddenInput};
+#[cfg(any(unix, windows))]
+use keys::{Sequence, Typed};
 #[cfg(all(fuzzing, any(unix, windows)))]
 pub(crate) use piped::{DROPPED_BYTES, line_of};
 #[cfg(any(unix, windows))]
@@ -345,7 +352,8 @@ impl std::fmt::Debug for SecretLine {
 pub enum LineEnd {
     /// Enter took the line.
     Entered,
-    /// The input ended: Ctrl+D or Ctrl+Z on an empty line, or the terminal closed.
+    /// The input ended: Ctrl+D or Ctrl+Z on an empty line. A terminal that was closed is an error
+    /// on Unix instead, as its settings cannot go back.
     EndOfInput,
     /// Ctrl+C cancelled the line.
     Cancelled,
@@ -408,84 +416,11 @@ pub fn read_hidden_line_with(
     ended
 }
 
-/// How far an escape sequence, as an arrow, function or mouse key sends it, has come.
-#[cfg(any(unix, windows))]
-#[derive(Clone, Copy)]
-enum Sequence {
-    Outside,
-    /// After ESC.
-    Escape,
-    /// After ESC [, until a final byte.
-    Control(Parameters),
-    /// After ESC [ [, as the Linux console sends F1 to F5: one key more.
-    Console,
-    /// After ESC O, through its parameters to a final byte.
-    Shift,
-    /// The bytes still to come of a mouse report, after ESC [ M.
-    Mouse(u8),
-}
-
-/// What came between ESC [ and the final byte.
-#[cfg(any(unix, windows))]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Parameters {
-    Nothing,
-    /// One number, digits alone.
-    Number,
-    More,
-}
-
-#[cfg(any(unix, windows))]
-impl Sequence {
-    /// The state after `key`, and the key to act on: `None` when it belongs to a sequence. A
-    /// control key ends any sequence and counts, so that Enter is never swallowed; DEL and the C1
-    /// controls are part of a mouse report, whose bytes are all 0x20 and above.
-    fn step(self, key: char) -> (Self, Option<char>) {
-        use {Parameters as P, Sequence as S};
-        let parameter = |low| (low..='\u{3f}').contains(&key);
-        match self {
-            S::Outside => (S::Outside, Some(key)),
-            // A mouse report's bytes are 0x20 and above, DEL (column or row 95) among them; a key
-            // below ends it and counts.
-            S::Mouse(left) if key >= ' ' => (
-                if left > 1 {
-                    S::Mouse(left - 1)
-                } else {
-                    S::Outside
-                },
-                None,
-            ),
-            _ if key.is_control() => (S::Outside, Some(key)),
-            S::Escape => match key {
-                '[' => (S::Control(P::Nothing), None),
-                'O' => (S::Shift, None),
-                // After an Escape alone, as the Escape key sends it, a key counts as itself.
-                _ => (S::Outside, Some(key)),
-            },
-            S::Control(P::Nothing) if key == '[' => (S::Console, None),
-            S::Control(P::Nothing) if key == 'M' => (S::Mouse(3), None),
-            // rxvt ends Shift+Home, Shift+Delete and others in `$` after their number. A
-            // terminal's report of a mode, which holds that byte too, has more before it.
-            S::Control(P::Number) if key == '$' => (S::Outside, None),
-            S::Control(P::Nothing | P::Number) if key.is_ascii_digit() => {
-                (S::Control(P::Number), None)
-            }
-            S::Control(_) if parameter('\u{20}') => (S::Control(P::More), None),
-            S::Control(_) if ('\u{40}'..='\u{7e}').contains(&key) => (S::Outside, None),
-            S::Control(_) => (S::Outside, Some(key)),
-            // Enter on the keypad, in the terminal's application mode.
-            S::Shift if key == 'M' => (S::Outside, Some('\r')),
-            S::Shift if parameter('\u{30}') => (S::Shift, None),
-            S::Console | S::Shift => (S::Outside, None),
-            S::Mouse(_) => (S::Outside, Some(key)),
-        }
-    }
-}
-
 /// Edits `line` with the keys that `next` reads, until Enter, Ctrl+C or the end of the input.
-/// Escape sequences are dropped, and the control keys it has no use for go as `controls` says.
-/// Keys typed once the line is full are counted: Backspace takes them back first, and a line is
-/// taken only when it fits whole.
+/// Escape sequences give the character their key carries, if any ([`keys`]), and the control keys
+/// it has no use for go as `controls` says. Keys typed once the line is full, or once one was not
+/// told for certain, are counted: Backspace takes them back first, and a line is taken only when it
+/// fits whole and every key of it was read.
 #[cfg(any(unix, windows))]
 pub(crate) fn edit(
     line: &mut SecretLine,
@@ -494,11 +429,21 @@ pub(crate) fn edit(
 ) -> io::Result<LineEnd> {
     let mut sequence = Sequence::Outside;
     let mut over = 0_usize;
+    // Whether the first of the keys kept out is one that was not told for certain.
+    let mut unread = false;
     while let Some(typed) = next()? {
         let (after, key) = sequence.step(typed);
         sequence = after;
+        let key = match key {
+            Typed::Nothing => continue,
+            Typed::Key(key) => Some(key),
+            Typed::Unread => None,
+        };
         match key {
-            None => {}
+            None => {
+                unread |= over == 0;
+                over = one_more(over)?;
+            }
             // Read at Enter, so that Backspace and Ctrl+U take a control key out as any other.
             Some('\r' | '\n')
                 if over == 0
@@ -511,12 +456,22 @@ pub(crate) fn edit(
                 ));
             }
             Some('\r' | '\n') if over == 0 => return Ok(LineEnd::Entered),
+            Some('\r' | '\n') if unread => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the terminal sent a key in a form that does not tell its character for \
+                     certain, as another program may have left it to: `reset` ends that",
+                ));
+            }
             Some('\r' | '\n') => return Err(too_long()),
-            Some('\u{7f}' | '\u{8}') if over > 0 => over -= 1,
+            Some('\u{7f}' | '\u{8}') if over > 0 => {
+                over -= 1;
+                unread &= over > 0;
+            }
             Some('\u{7f}' | '\u{8}') => line.remove_last(),
             Some('\u{15}') => {
                 line.clear();
-                over = 0;
+                (over, unread) = (0, false);
             }
             Some('\u{3}') => return Ok(LineEnd::Cancelled),
             Some('\u{4}' | '\u{1a}') if line.characters() == 0 && over == 0 => {
@@ -730,6 +685,167 @@ mod tests {
             }
         }
         assert_eq!(sequences.len(), KEYS.len().pow(4));
+    }
+
+    /// The same for the keys that a terminal encodes, as another program may leave it to: every
+    /// form of them, with numbers of each kind in every place.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn every_encoded_key_is_read_as_the_model_reads_it() {
+        const NUMBERS: [&str; 34] = [
+            "",
+            "0",
+            "1",
+            "2",
+            "3",
+            "5",
+            "6",
+            "9",
+            "18",
+            "27",
+            "32",
+            "49",
+            "65",
+            "69",
+            "97",
+            "99",
+            "127",
+            "129",
+            "55296",
+            "57344",
+            "57401",
+            "57414",
+            "57417",
+            "4294967296",
+            "97:65",
+            "97::99",
+            "97:65:99",
+            "1:1",
+            "2:2",
+            "2:3",
+            "5:3",
+            "1:4",
+            "1:3:1",
+            "65:66",
+        ];
+        for first in NUMBERS {
+            for second in NUMBERS {
+                for third in NUMBERS {
+                    let numbers = format!("{first};{second};{third}");
+                    let two = numbers.rsplit_once(';').map_or("", |two| two.0);
+                    for form in [
+                        format!("{first}u"),
+                        format!("{two}u"),
+                        format!("{numbers}u"),
+                        format!("?{two}u"),
+                        format!("{two}~"),
+                        format!("{numbers}~"),
+                        format!("{numbers}_"),
+                        format!("{numbers};1_"),
+                        format!("{numbers};0;8;1_"),
+                        format!("65;30;{third};{first};{second};1_"),
+                        format!("65;30;{third};1;0;{second}_"),
+                        format!("65;30;{third};1;0;1;{second}_"),
+                    ] {
+                        for keys in [format!("a\x1b[{form}b\r"), format!("a\x1b[{form}\x7fb\r")] {
+                            let _ = typed_with(&keys, 64, ControlKeys::Refuse);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A key that carries a character counts as it, however the terminal sends it: digits and
+    /// signs of a keypad in application mode, and the keys that xterm, kitty and the Windows
+    /// console encode where another program left them to. One whose character is not certain
+    /// refuses the line at Enter, unless Backspace or Ctrl+U takes it out.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn no_key_with_a_character_is_dropped_unsaid() {
+        let taken = |line: &str| (Ok(LineEnd::Entered), line.to_owned());
+        let unread = |line: &str| (Err(std::io::ErrorKind::InvalidData), line.to_owned());
+        // The keypad in application mode.
+        let digits: String = ('p'..='y').map(|key| format!("\x1bO{key}")).collect();
+        assert_eq!(typed(&format!("{digits}\x1bOM"), 64), taken("0123456789"));
+        let signs = "\x1bOm\x1bOj\x1bOk\x1bOo\x1bOX\x1bO ";
+        assert_eq!(typed(&format!("{signs}\r"), 64), taken("-*+/= "));
+        // A comma from xterm, a plus from the Linux console; a dot from xterm, and a comma too from
+        // the Linux console.
+        assert_eq!(typed("a\x1bOlb\r", 64), unread("a"));
+        assert_eq!(typed("a\x1bOnb\r", 64), unread("a"));
+        assert_eq!(typed("a\x1bOlb\x7f\x7fc\r", 64), taken("ac"));
+        assert_eq!(typed("a\x1bOl\x15c\r", 64), taken("c"));
+        // xterm's modifyOtherKeys: Ctrl+Shift+A, Shift+B, Alt+C, Ctrl+U, Ctrl+C.
+        assert_eq!(typed("x\x1b[27;6;65~\r", 64).0, unread("").0);
+        assert_eq!(typed("x\x1b[27;2;66~\x1b[27;3;67~\r", 64), taken("xBC"));
+        assert_eq!(typed("x\x1b[27;5;117~y\r", 64), taken("y"));
+        assert_eq!(typed("x\x1b[27;5;99~", 64).0, Ok(LineEnd::Cancelled));
+        // kitty's: a letter, its Shift, Enter, Backspace, Ctrl+C, Escape, Enter on the keypad.
+        assert_eq!(typed("\x1b[97ub\x1b[13u", 64), taken("ab"));
+        assert_eq!(typed("\x1b[97;2ub\r", 64), unread(""));
+        assert_eq!(typed("ab\x1b[127uc\x1b[13;2u", 64), taken("ac"));
+        assert_eq!(typed("x\x1b[99;5u", 64).0, Ok(LineEnd::Cancelled));
+        assert_eq!(typed("a\x1b[27u[b\x1b[57414u", 64), taken("a[b"));
+        // An arrow of its keypad gives nothing, a digit of it is not told for certain; what the
+        // terminal answers about the mode is no key.
+        assert_eq!(typed("a\x1b[57417ub\x1b[?1ub\r", 64), taken("abb"));
+        assert_eq!(typed("a\x1b[57400ub\r", 64), unread("a"));
+        // The Windows console's: a down, a up, Shift alone, Ctrl+C.
+        assert_eq!(
+            typed(
+                "\x1b[65;30;97;1;0;1_\x1b[65;30;97;0;0;1_\x1b[16;42;0;1;16;1_\r",
+                64
+            ),
+            taken("a")
+        );
+        assert_eq!(typed("\x1b[67;46;3;1;8;1_", 64).0, Ok(LineEnd::Cancelled));
+        // A key not told for certain after a line that is full: that is said first.
+        let full = Err(std::io::ErrorKind::InvalidInput);
+        assert_eq!(typed("abc\x1bOl\r", 2).0, full);
+        assert_eq!(typed("ab\x1bOlc\r", 2), unread("ab"));
+        assert_eq!(typed("ab\x1bOl\x7fcd\r", 2).0, full);
+    }
+
+    /// What kitty says more of a key where a program asked it to: that it repeats or was let go, the
+    /// character it makes with Shift, and what it typed.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_key_let_go_is_none_and_one_told_with_shift_counts_so() {
+        let taken = |line: &str| (Ok(LineEnd::Entered), line.to_owned());
+        let unread = |line: &str| (Err(std::io::ErrorKind::InvalidData), line.to_owned());
+        // Down, repeated and let go: a letter, Backspace, an arrow; then Enter let go and down.
+        assert_eq!(
+            typed("\x1b[97;1:1u\x1b[97;1:2u\x1b[97;1:3ub\x1b[98;1:3u\r", 64),
+            taken("aab")
+        );
+        assert_eq!(typed("ab\x1b[127u\x1b[127;1:3u\r", 64), taken("a"));
+        assert_eq!(typed("a\x1b[1;1:3D\x1b[3;1:3~b\r", 64), taken("ab"));
+        assert_eq!(typed("\x1b[13;1:3ua\x1b[13;1:1u", 64), taken("a"));
+        assert_eq!(
+            typed("a\x1b[99;5:3ub\x1b[99;5:1u", 64).0,
+            Ok(LineEnd::Cancelled)
+        );
+        assert_eq!(typed("a\x1b[97;1:4ub\r", 64), unread("a"), "no event known");
+        // The character with Shift counts with Shift alone, and the key of another layout never.
+        assert_eq!(typed("\x1b[97:65;2u\x1b[49:33;130u\r", 64), taken("A!"));
+        assert_eq!(typed("\x1b[97:65u\x1b[1092::97u\r", 64), taken("aф"));
+        assert_eq!(
+            typed("a\x1b[97:65;66ub\r", 64),
+            unread("a"),
+            "Caps Lock too"
+        );
+        assert_eq!(typed("a\x1b[97:65;4ub\r", 64), unread("a"), "Alt too");
+        // What it typed is told, whatever the key: with Shift, on the keypad, with no key at all.
+        assert_eq!(
+            typed("\x1b[97;2;65u\x1b[57400;129;49u\x1b[0;;229u\r", 64),
+            taken("A1å")
+        );
+        assert_eq!(
+            typed("a\x1b[97;;101:769ub\r", 64),
+            unread("a"),
+            "two of them"
+        );
     }
 
     /// Enter takes the line; Backspace and Ctrl+U edit it; the keys that send escape sequences

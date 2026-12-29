@@ -9,6 +9,13 @@ use std::io;
 
 use super::PublishError;
 
+/// What a removal says that a volume, gone or no longer read, tells nothing of.
+pub(crate) const UNTOLD: &str =
+    "the volume no longer tells what lies on it, as once its drive was taken out";
+
+/// What a removal says of what someone moved from its name.
+pub(crate) const MOVED: &str = "a name of the save no longer leads to what the save made";
+
 /// The names of an empty folder.
 pub(crate) const NO_NAMES: [&str; 0] = [];
 
@@ -74,6 +81,26 @@ pub(crate) fn moves_no_name_between_folders(error: &PublishError) -> bool {
     matches!(error, PublishError::Io(error)
         if error.kind() == io::ErrorKind::Unsupported
             && error.get_ref().is_some_and(|words| words.to_string().contains("stage_beside")))
+}
+
+/// Whether Windows refused to move or remove something because it is held open, or holds what is.
+/// A name that is not there, as one that a check got wrong, is another refusal.
+#[cfg(windows)]
+pub(crate) fn refused_as_held(answer: io::Result<()>) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+    let code = answer.err().and_then(|error| error.raw_os_error());
+    [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION]
+        .map(|held| Some(held.cast_signed()))
+        .contains(&code)
+}
+
+/// Whether Windows refuses so to move `from` to `to`, where nothing is: a file system without POSIX
+/// renames answers the same to a move to a folder that is there, as one that an earlier run left.
+#[cfg(windows)]
+pub(crate) fn move_refused_as_held(from: &std::path::Path, to: &std::path::Path) -> bool {
+    let there = to.symlink_metadata().map_err(|error| error.kind());
+    assert_eq!(there.err(), Some(io::ErrorKind::NotFound), "{to:?}");
+    refused_as_held(std::fs::rename(from, to))
 }
 
 /// Only the writer's own failure is taken for it: none of a step before it, or of its own writing,

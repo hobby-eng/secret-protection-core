@@ -14,14 +14,13 @@ use windows_sys::Win32::Security::{
     SE_PRIVILEGE_REMOVED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
 };
 use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, OpenThread,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, THREAD_GET_CONTEXT,
     THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_CONTEXT, THREAD_SUSPEND_RESUME,
 };
+
+use crate::snapshot::threads_of;
 
 mod census;
 mod folders;
@@ -50,25 +49,11 @@ pub(super) fn cannot_be_opened(pid: u32) {
         ],
         |access| unsafe { OpenProcess(access, 0, pid) },
     );
-    // SAFETY: takes a snapshot of the threads of the system, closed below.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    assert_ne!(snapshot, INVALID_HANDLE_VALUE);
-    let mut entry = THREADENTRY32 {
-        dwSize: size_of::<THREADENTRY32>() as u32,
-        ..THREADENTRY32::default()
-    };
-    let mut threads = 0;
-    // SAFETY: fills `entry`, whose size it names, from the snapshot.
-    let mut more = unsafe { Thread32First(snapshot, &mut entry) } != 0;
-    while more {
-        if entry.th32OwnerProcessID == pid && thread_cannot_be_opened(entry.th32ThreadID) {
-            threads += 1;
-        }
-        // SAFETY: as above.
-        more = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
-    }
-    // SAFETY: closes the snapshot taken above, once.
-    unsafe { CloseHandle(snapshot) };
+    // Every thread the system lists of it, the list read to its end.
+    let threads = threads_of(pid)
+        .into_iter()
+        .filter(|&thread| thread_cannot_be_opened(thread))
+        .count();
     // The main thread and the two it started; Windows may have started more.
     assert!(threads >= 3, "{threads} threads");
 }
@@ -373,7 +358,9 @@ fn job_state() -> String {
 /// in one job. Both read back, and the memory limit holds: memory within it is given, a
 /// reservation past it refused.
 pub(super) fn limited_role() {
+    use crate::support::{is_given, refused_past_the_limit};
     use secret_protection_core::{Isolation, Options, Outcome, Protection};
+    let refused_past_the_limit = refused_past_the_limit();
     let before = job_state();
     let isolation = Isolation::enter_with(Options::new().limit_memory(256));
     assert!(
@@ -381,10 +368,8 @@ pub(super) fn limited_role() {
         "{isolation:?}\nbefore: {before}\nafter: {}",
         job_state()
     );
-    let mut within: Vec<u8> = Vec::new();
-    assert!(within.try_reserve_exact(64 << 20).is_ok());
-    let mut past: Vec<u8> = Vec::new();
-    assert!(past.try_reserve_exact(512 << 20).is_err());
+    assert!(is_given(64 << 20));
+    refused_past_the_limit();
     // The memory free counts the job's limit, less what the process has committed.
     let available = secret_protection_core::available_memory();
     assert!(
@@ -447,14 +432,14 @@ pub(super) fn limited_later_role() {
     use secret_protection_core::{Isolation, Options};
     let first = Isolation::enter();
     assert!(first.desktop_restricted, "{first:?}\n{}", job_state());
+    let refused_past_the_limit = crate::support::refused_past_the_limit();
     let later = Isolation::enter_with(Options::new().limit_memory(256));
     assert!(
         later.memory_limited && later.desktop_restricted,
         "{later:?}\nafter: {}",
         job_state()
     );
-    let mut past: Vec<u8> = Vec::new();
-    assert!(past.try_reserve_exact(512 << 20).is_err());
+    refused_past_the_limit();
 }
 
 /// The variable that names the two inherited pipe ends to the `inherited-windows` role.

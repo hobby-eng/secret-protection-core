@@ -11,7 +11,8 @@ use crate::os::StackEnd;
 /// The pages one mincore call asks about, a byte each in a buffer on the stack.
 const PIECE: usize = 512;
 
-/// The first thread's stack, read as isolation begins on that thread ([`note_main_stack`]).
+/// The first thread's stack, read as isolation begins on that thread ([`note_main_stack`]) or, on
+/// Android, at its own first clearing ([`known::keep`]).
 static MAIN: OnceLock<Stack> = OnceLock::new();
 
 /// A stack the system names, and how far down a clearing on it may write.

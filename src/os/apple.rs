@@ -35,7 +35,11 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
         super::unix::forbid_core_dumps(),
         true,
     );
-    found.set(Protection::NotAdministrator, super::unix::not_root(), true);
+    found.set(
+        Protection::NotAdministrator,
+        super::unix::root::not_root(),
+        true,
+    );
     #[cfg(target_os = "macos")]
     {
         // Before the sandbox, which may not allow the calls.
@@ -76,7 +80,11 @@ pub(crate) fn enter_for_window() -> Isolation {
         macos::memory_reading_for_window(),
         true,
     );
-    found.set(Protection::NotAdministrator, super::unix::not_root(), true);
+    found.set(
+        Protection::NotAdministrator,
+        super::unix::root::not_root(),
+        true,
+    );
     found.set(Protection::ProtectedReturns, Outcome::Unsupported, true);
     found.check(Protection::WholeProcess, true, true);
     found.finish()
@@ -862,11 +870,9 @@ pub(crate) fn wired_bytes() -> Option<u64> {
     read.then_some(usage.ri_wired_size)
 }
 
-/// The bytes in the free and inactive pages of the Mach statistics, which the kernel gives a new
-/// allocation without swap ([`crate::available_memory`]). The pages count in the kernel's size: an
+/// The bytes in the [`free_pages`] of the Mach statistics. The pages count in the kernel's size: an
 /// Intel program under Rosetta 2 has pages of 4 KiB, a quarter of the kernel's, so `sysconf` would
-/// tell a quarter. Speculative pages are among the free ones already, and purgeable ones may be
-/// inactive ones again, so neither is added.
+/// tell a quarter.
 pub(crate) fn free_memory() -> Option<u64> {
     unsafe extern "C" {
         /// Gives a send right back; mach/mach_port.h, which libc does not declare.
@@ -912,8 +918,17 @@ pub(crate) fn free_memory() -> Option<u64> {
     }
     // SAFETY: the system library sets this constant before any code of the program runs.
     let page = u64::try_from(unsafe { vm_kernel_page_size }).ok()?;
-    let pages = u64::from(statistics.free_count) + u64::from(statistics.inactive_count);
-    pages.checked_mul(page)
+    free_pages(&statistics).checked_mul(page)
+}
+
+/// The pages that the kernel gives a new allocation without swap ([`crate::available_memory`]), as
+/// it counts them itself where it ends programs for want of memory: the free ones, and those of
+/// files, which it drops or writes back there. The inactive ones are no such count: those of the
+/// programs' own memory are among them, which it has to compress first, and then to swap out.
+/// Pages read ahead of a file are in both figures, as speculative ones are among the free.
+fn free_pages(statistics: &libc::vm_statistics64) -> u64 {
+    let free = (statistics.free_count).saturating_sub(statistics.speculative_count);
+    u64::from(free) + u64::from(statistics.external_page_count)
 }
 
 /// The shared mappings the process can write, region by region from the kernel: memory whose
@@ -937,7 +952,7 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         (P::NoCoreDumps, O::Confirmed) => "RLIMIT_CORE reads back 0",
         (P::NoCoreDumps, O::Refused) => "RLIMIT_CORE did not read back 0",
         (P::NotAdministrator, O::Confirmed | O::Refused) => {
-            return super::unix::root_evidence(outcome);
+            return super::unix::root::root_evidence(outcome);
         }
         (P::NotAdministrator, O::Unknown) => "the user IDs could not be read",
         (P::NoMemoryReading, O::Confirmed) => {
@@ -1022,4 +1037,19 @@ pub(crate) fn stack_end(here: usize, _step: usize) -> Option<super::StackEnd> {
     } else {
         here
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    /// Memory that other programs wrote and do not use at the moment is not free, and a page read
+    /// ahead of a file counts once.
+    #[test]
+    fn pages_that_go_to_swap_first_are_not_free() {
+        // SAFETY: vm_statistics64 holds integers alone, for which zero bytes are a value.
+        let mut told: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+        (told.free_count, told.speculative_count) = (100, 30);
+        (told.external_page_count, told.internal_page_count) = (500, 4000);
+        (told.active_count, told.inactive_count) = (2300, 2200);
+        assert_eq!(super::free_pages(&told), 570);
+    }
 }

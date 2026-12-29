@@ -2,26 +2,10 @@
 //! its own and ends well when the answer is as it should be.
 
 use super::*;
+use crate::support::code_of_child;
 
-/// Only the designated child's normal exit is evidence from the role.
-fn child_code(child: libc::pid_t) -> i32 {
-    assert!(child > 0);
-    let mut status = 0;
-    loop {
-        // SAFETY: wait for one positive child PID and write into a live status slot.
-        let waited = unsafe { libc::waitpid(child, &mut status, 0) };
-        if waited == child {
-            break;
-        }
-        let error = io::Error::last_os_error();
-        assert!(
-            waited == -1 && error.kind() == io::ErrorKind::Interrupted,
-            "waitpid: {error}"
-        );
-    }
-    assert!(libc::WIFEXITED(status), "abnormal child status {status}");
-    libc::WEXITSTATUS(status)
-}
+/// What the crate asks `mlockall` for: the pages of now and of later, each once it is touched.
+const ALL_MEMORY: libc::c_int = libc::MCL_CURRENT | libc::MCL_FUTURE | libc::MCL_ONFAULT;
 
 /// The `locked` role. A lock that took is still reported by a later call that does not ask
 /// for it, and never by words about a call that was not made; a child made by `fork`, which
@@ -60,7 +44,7 @@ pub(crate) fn locked_role() {
             // SAFETY: ends the child at once, without the parent's exit handlers.
             unsafe { libc::_exit(i32::from(inherited)) };
         }
-        let status = child_code(child);
+        let status = code_of_child(child);
         assert_eq!(status, 0, "the child reported its parent's lock");
     } else {
         assert_eq!(of(isolation).outcome, Outcome::Refused);
@@ -68,9 +52,9 @@ pub(crate) fn locked_role() {
         assert_eq!(of(again).outcome, Outcome::NotRequested);
         assert_eq!(of(again).evidence, "the call did not ask for it");
         // The kernel is asked here too, for the same lock.
-        let flags = libc::MCL_CURRENT | libc::MCL_FUTURE | libc::MCL_ONFAULT;
         // SAFETY: mlockall takes flags and touches no memory of this process.
-        assert_eq!(unsafe { libc::mlockall(flags) }, -1, "the kernel locks it");
+        let answer = unsafe { libc::mlockall(ALL_MEMORY) };
+        assert_eq!(answer, -1, "the kernel locks it");
         let refused = io::Error::last_os_error();
         crate::support::not_checked(&format!("a lock of all memory that took: {refused}"));
     }
@@ -87,6 +71,7 @@ pub(crate) fn data_limits_under(hard: u64) -> (u64, u64) {
 /// the limit holds, memory within it given and a reservation past it refused, and a stricter limit
 /// the process had, soft or hard, stays as it was.
 pub(crate) fn limited_role() {
+    use crate::support::{is_given, refused_past_the_limit};
     use secret_protection_core::{Options, Outcome, Protection};
     let data = || {
         let mut data = libc::rlimit {
@@ -101,7 +86,9 @@ pub(crate) fn limited_role() {
         clippy::useless_conversion,
         reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ones"
     )]
-    let (soft, hard) = data_limits_under(u64::from(data().rlim_max));
+    let most = u64::from(data().rlim_max);
+    let refused_past_the_limit = refused_past_the_limit();
+    let (soft, hard) = data_limits_under(most);
     let limit = |bytes: u64| libc::rlim_t::try_from(bytes).unwrap();
     let stricter = libc::rlimit {
         rlim_cur: limit(soft),
@@ -118,15 +105,13 @@ pub(crate) fn limited_role() {
         Outcome::Confirmed
     );
     if soft >= 128 << 20 {
-        let mut within: Vec<u8> = Vec::new();
-        assert!(within.try_reserve_exact(64 << 20).is_ok());
+        assert!(is_given(64 << 20));
     } else {
         crate::support::not_checked(
             "64 MiB within the memory limit: the hard limit it started with is under 128 MiB",
         );
     }
-    let mut past: Vec<u8> = Vec::new();
-    assert!(past.try_reserve_exact(512 << 20).is_err());
+    refused_past_the_limit();
     // Not asked, neither is reported as asked.
     let again = Isolation::enter();
     assert_eq!(
@@ -135,26 +120,51 @@ pub(crate) fn limited_role() {
     );
 }
 
-/// The `mapped-root` role: in a user namespace of its own, its user mapped to 0, the process reads
-/// root's IDs, which are its user's outside: `NotAdministrator` maps them through `uid_map` and
-/// reads confirmed, not refused for the 0 inside.
+/// The `mapped-root` role: started in a user namespace of its own that maps its user to 0, the
+/// process reads 0 for its IDs, which are its user's outside, and so none of root's. Nor are they in
+/// a namespace inside that one, as Flatpak and bubblewrap make two, where they map to the 0 above,
+/// not 0 again, 0 there too, or the number that the system's root shows there for want of one.
 pub(crate) fn mapped_root_role() {
+    let left_out = |reason: &str| {
+        crate::support::not_checked(&format!("an ID that maps to 0 above it: {}", reason.trim()));
+    };
+    let of_none = super::of_none();
+    for (role, inside) in [
+        ("mapped-to-0", 1000),
+        ("0-mapped-to-0", 0),
+        ("none-mapped-to-0", of_none),
+    ] {
+        match super::in_a_user_namespace(role, Some((inside, inside))) {
+            Err(reason) => left_out(&reason),
+            Ok(output) => {
+                let said = String::from_utf8_lossy(&output.stderr);
+                if output.status.code() == Some(crate::support::SKIPPED) {
+                    left_out(&said);
+                } else {
+                    assert!(output.status.success(), "{role}: {said}");
+                }
+            }
+        }
+    }
+    is_no_administrator_as(0);
+}
+
+/// The `mapped-to-0` role, `0-mapped-to-0` and `none-mapped-to-0`: a namespace inside that of the
+/// `mapped-root` role, where the user is `inside`.
+pub(crate) fn mapped_to_0_role(inside: libc::uid_t) {
+    let map = fs::read_to_string("/proc/self/uid_map").unwrap();
+    let expected = [&inside.to_string(), "0", "1"];
+    assert_eq!(Vec::from_iter(map.split_whitespace()), expected);
+    is_no_administrator_as(inside);
+}
+
+/// Checks that the program, which reads `id` for its user's here, runs as no administrator.
+fn is_no_administrator_as(id: libc::uid_t) {
     use secret_protection_core::{Outcome, Protection};
-    // SAFETY: getuid only reads.
-    let uid = unsafe { libc::getuid() };
-    if uid == 0 {
-        crate::support::skip_role("the process runs as root outside the namespace too");
-    }
-    enter_a_user_namespace();
-    let mapped = std::fs::write("/proc/self/setgroups", "deny")
-        .and_then(|()| std::fs::write("/proc/self/uid_map", format!("0 {uid} 1")));
-    if mapped.is_err() {
-        crate::support::skip_role("its user could not be mapped in the namespace");
-    }
     let (mut real, mut effective, mut saved) = (1, 1, 1);
     // SAFETY: getresuid writes the three IDs, which live for the call.
     let read = unsafe { libc::getresuid(&mut real, &mut effective, &mut saved) };
-    assert_eq!((read, real, effective, saved), (0, 0, 0, 0));
+    assert_eq!((read, real, effective, saved), (0, id, id, id));
     let isolation = Isolation::enter();
     assert_eq!(
         isolation.outcome(Protection::NotAdministrator),
@@ -167,6 +177,10 @@ pub(crate) fn mapped_root_role() {
 /// takes, which a terminal sends to every program of the job.
 pub(crate) fn awake_role() {
     use secret_protection_core::{KeepAwake, StopHandling, StopSignal, stop_signal};
+    let program = super::inhibit::PROGRAM;
+    if !super::inhibit::is_installed() {
+        crate::support::skip_role(&format!("no {program}, as on a system without systemd"));
+    }
     // SAFETY: setpgid takes numbers, 0 for this process: a group of its own, so that the signals
     // sent below reach no other program of the tests.
     assert_eq!(unsafe { libc::setpgid(0, 0) }, 0);
@@ -203,15 +217,29 @@ pub(crate) fn awake_role() {
         assert_eq!(holds(&listing.unwrap()), said, "{what} {mode} {code}");
     }
     let listed = || {
-        let listing = std::process::Command::new("/usr/bin/systemd-inhibit")
+        let listing = std::process::Command::new(program)
             .args(["--list", "--no-pager", "--no-legend"])
             .output()
             .unwrap();
         holds(&listing)
     };
     let hold = match KeepAwake::new(&reason) {
+        // An answer that came late may come in time now.
+        Err(late) if late.kind() == std::io::ErrorKind::TimedOut => KeepAwake::new(&reason),
+        answer => answer,
+    };
+    let hold = match hold {
         Ok(hold) => hold,
-        Err(refused) => crate::support::skip_role(&format!("no hold: {refused}")),
+        Err(refused) => {
+            // Refused to this user, that is, and not for a wrong request of the crate's: the
+            // system's own program does not get the same hold either, or not in the time that the
+            // crate waits.
+            assert!(
+                super::inhibit::is_loginds(&refused),
+                "logind does not refuse the hold that the crate has not got: {refused}"
+            );
+            crate::support::skip_role(&format!("no hold: {refused}"))
+        }
     };
     assert!(listed());
     for signal in [libc::SIGINT, libc::SIGQUIT] {
@@ -286,13 +314,15 @@ pub(crate) fn forked_role() {
     if child == 0 {
         let silent = Isolation::enter().outcome(Protection::SignalsToSelfOnly);
         let asked = Isolation::enter_with(options).outcome(Protection::SignalsToSelfOnly);
+        // By its own filter, that is: another error says nothing of the parent.
         // SAFETY: signal 0 only asks whether a signal could be sent; getppid takes nothing.
-        let reaches_parent = unsafe { libc::kill(libc::getppid(), 0) } == 0;
-        let wrong = silent == Outcome::Confirmed || asked != Outcome::Confirmed || reaches_parent;
+        let refused = unsafe { libc::kill(libc::getppid(), 0) } == -1
+            && io::Error::last_os_error().raw_os_error() == Some(libc::EACCES);
+        let wrong = silent == Outcome::Confirmed || asked != Outcome::Confirmed || !refused;
         // SAFETY: ends the child at once, without the parent's exit handlers.
         unsafe { libc::_exit(i32::from(wrong)) };
     }
-    let status = child_code(child);
+    let status = code_of_child(child);
     assert_eq!(status, 0, "the child took its parent's rule for its own");
     // A second thread of a child gets a rule of the child's own. The first thread still holds
     // the parent's alone, and says nothing of the second thread's.
@@ -310,7 +340,7 @@ pub(crate) fn forked_role() {
         // SAFETY: as above.
         unsafe { libc::_exit(i32::from(wrong)) };
     }
-    let status = child_code(child);
+    let status = code_of_child(child);
     assert_eq!(status, 0, "a thread took another thread's rule for its own");
     // Nor after an update of the filter that failed: from here on no further filter goes in.
     install_a_filter_refusing_filters();
@@ -323,7 +353,7 @@ pub(crate) fn forked_role() {
         // SAFETY: as above.
         unsafe { libc::_exit(i32::from(asked == Outcome::Confirmed)) };
     }
-    let status = child_code(child);
+    let status = code_of_child(child);
     assert_eq!(
         status, 0,
         "a refused filter left the parent's rule read as the child's"
@@ -350,18 +380,9 @@ pub(crate) fn unmasked_role() {
     target_endian = "little"
 ))]
 pub(crate) fn window_secrets_role() {
-    // Whether the kernel gives any: asked in a child, as a process decides once whether it may.
-    // SAFETY: the process has one thread, so the child may go on as any process.
-    let child = unsafe { libc::fork() };
-    if child == 0 {
-        let given = is_secret_memory(&Secret::with_capacity(1));
-        // SAFETY: ends the child at once, without the parent's exit handlers.
-        unsafe { libc::_exit(if given { 0 } else { 3 }) };
-    }
-    match child_code(child) {
-        0 => {}
-        3 => crate::support::skip_role("the kernel gives this process no secret memory"),
-        code => panic!("the child that asks for secret memory ended with {code}"),
+    // Asked apart from the crate, which would else decide by itself whether this is checked.
+    if !crate::secret_pages::gives(1) {
+        crate::support::skip_role("the kernel gives this process no secret memory");
     }
     let _ = Isolation::enter_for_window();
     let other = std::thread::spawn(std::thread::park);
@@ -459,10 +480,13 @@ pub(crate) fn own_pids_role() {
             std::process::exit(1);
         }
         let locked = Isolation::enter_with(Options::new().lock_all_memory()).memory_locked;
-        // SAFETY: unshare takes flags only; the grandchild ends at once, and this child
+        // SAFETY: mlockall and unshare take flags only; the grandchild ends at once, and this child
         // waits for it and reads its status.
         unsafe {
-            let code = if !locked {
+            // Where the crate holds no lock, the kernel is asked for the same one.
+            let code = if !locked && libc::mlockall(ALL_MEMORY) == 0 {
+                4
+            } else if !locked {
                 2
             } else if libc::unshare(libc::CLONE_NEWPID) != 0 {
                 3
@@ -471,14 +495,14 @@ pub(crate) fn own_pids_role() {
                 if grandchild == 0 {
                     libc::_exit(i32::from(Isolation::enter().memory_locked));
                 }
-                child_code(grandchild)
+                code_of_child(grandchild)
             };
             // Ends the child at once, without the parent's exit handlers.
             libc::_exit(code);
         }
     }
     assert!(child > 0, "{}", io::Error::last_os_error());
-    let status = child_code(child);
+    let status = code_of_child(child);
     match status {
         2 => eprintln!(
             "{}mlockall was refused; nested lock ownership was not exercised",
@@ -488,6 +512,7 @@ pub(crate) fn own_pids_role() {
             "{}the second PID namespace was refused; nested lock ownership was not exercised",
             crate::support::NOT_CHECKED
         ),
+        4 => panic!("the kernel locks all memory, and the crate holds no such lock"),
         code => assert_eq!(code, 0, "namespace child failed"),
     }
 }

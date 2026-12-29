@@ -163,27 +163,21 @@ mod tests {
     /// The hold is listed among the system's power assertions while it lives, under its reason,
     /// and gone after it. The number of this process, in brackets, tells it from another run's.
     #[test]
-    #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
     fn the_hold_is_listed_while_it_lives() {
         let reason = format!("secret-protection-core test hold ({})", std::process::id());
         let listed = || {
             let output = std::process::Command::new("/usr/bin/pmset")
                 .args(["-g", "assertions"])
-                .output();
-            output.map(|output| {
-                // A listing that failed says nothing about the hold.
-                assert!(output.status.success(), "{output:?}");
-                String::from_utf8_lossy(&output.stdout).contains(&reason)
-            })
+                .output()
+                .unwrap();
+            // A listing that failed says nothing about the hold.
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8_lossy(&output.stdout).contains(&reason)
         };
-        let Ok(before) = listed() else {
-            eprintln!("not checked here: the hold in the power assertions: pmset could not be run");
-            return;
-        };
-        assert!(!before);
+        assert!(!listed());
         let hold = crate::KeepAwake::new(&reason).unwrap();
-        assert!(listed().unwrap());
+        assert!(listed());
         drop(hold);
-        assert!(!listed().unwrap());
+        assert!(!listed());
     }
 }

@@ -84,8 +84,10 @@ impl OpenChannels {
     /// check while none of them lives and before that call, or take them before the inventory that
     /// [`OpenChannels::only_since`] starts from. Nor does anything tell those of a save that left
     /// something, its private folder and on Unix the folder it saved into and a file staged beside
-    /// the name: they stay open until [`crate::remove_left`] has removed what was left, on Unix to
-    /// the end of the program where that lies on a drive taken out.
+    /// the name, nor on Unix that of the folder in which an empty file or folder of a save's
+    /// stayed: they stay open until [`crate::remove_left`] has removed what was left, on Unix to
+    /// the end of the program where that lies on a drive taken out, but for such an empty one that
+    /// a call finds and removes once its drive is back.
     ///
     /// Windows opens some handles in each process and shares some memory with it by itself, which
     /// this refuses: [`OpenChannels::only_since`] leaves them out.

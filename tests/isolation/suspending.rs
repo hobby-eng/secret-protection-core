@@ -3,10 +3,10 @@
 //! default a stop at once, which never finds the terminal hidden.
 #![allow(
     unsafe_code,
-    reason = "raise, signal, sigaction, waitpid, kill and fcntl are foreign functions"
+    reason = "raise, signal, sigaction, waitpid and kill are foreign functions"
 )]
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -14,36 +14,45 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use secret_protection_core::{
-    CtrlC, HiddenEcho, HiddenInput, LineEnd, SecretLine, StackProperties, StopHandling, Suspend,
-    read_hidden_line, restore_terminal_on_signal, run_on_protected_stack, run_passing_stop_signals,
-    stop_signal, suspend_now, suspend_requested,
+    CtrlC, HiddenEcho, HiddenInput, LineEnd, SecretLine, StackProperties, StopHandling, StopSignal,
+    Suspend, forget_cancel, read_hidden_line, restore_terminal_on_signal, run_on_protected_stack,
+    run_passing_stop_signals, stop_signal, suspend_now, suspend_requested,
 };
 
-use crate::terminal::{pseudo_terminal, settings};
+use crate::pty::{as_set, pseudo_terminal, set_waiting, settings};
 
 /// The role that goes on switching the terminal while signals come at any moment.
 const RACE: &str = "suspend-race";
+/// The role that gets Ctrl+Z as a shell's job does: with its command, and continued with it.
+const ONE_KEY: &str = "suspend-one-key";
+/// The role that a script runs, which gets Ctrl+Z with it.
+const SCRIPTED: &str = "suspend-scripted";
 /// The roles of this file: every way to switch the terminal and back and to stop, on the main
 /// thread, on a second one, on a second one while the main thread blocks SIGTSTP, and on a
-/// protected stack; then [`RACE`].
-pub(crate) const ROLES: [&str; 5] = [
+/// protected stack; then [`RACE`], [`ONE_KEY`] and [`SCRIPTED`].
+pub(crate) const ROLES: [&str; 7] = [
     "suspend-steps",
     "suspend-steps-thread",
     "suspend-steps-main-blocked",
     "suspend-steps-stack",
     RACE,
+    ONE_KEY,
+    SCRIPTED,
 ];
 /// How often each of the first four stops: counted by its parent, which continues it.
 const STOPS: usize = 13 + 2 * STOPS_WHILE_TAKEN + 3 + 4;
 /// How often [`stops_while_taken`] stops in one mode, every second time on a thread that blocks the
 /// signal.
 const STOPS_WHILE_TAKEN: usize = 8;
+/// How often [`ONE_KEY`] gets Ctrl+Z in one mode.
+const KEYS: usize = 8;
 
 /// The steps, each stop found with the terminal as it was, whichever thread takes them.
 pub(crate) fn ctrl_z_is_taken_only_while_the_terminal_is_switched() {
-    for role in ROLES.into_iter().filter(|role| *role != RACE) {
+    let steps = |role: &&str| ![RACE, ONE_KEY, SCRIPTED].contains(role);
+    for role in ROLES.into_iter().filter(steps) {
         let Some((status, stops, said)) = continued(role) else {
-            return crate::support::skip("no pseudo-terminal");
+            return crate::support::skip_off_ci("no pseudo-terminal");
         };
         crate::support::role_ended(role, status, said.as_bytes());
         assert_eq!(stops, STOPS, "{role}");
@@ -53,10 +62,67 @@ pub(crate) fn ctrl_z_is_taken_only_while_the_terminal_is_switched() {
 /// The same with SIGTSTP sent again and again, whatever the role is at.
 pub(crate) fn no_stop_finds_the_terminal_hidden() {
     let Some((status, stops, said)) = continued(RACE) else {
-        return crate::support::skip("no pseudo-terminal");
+        return crate::support::skip_off_ci("no pseudo-terminal");
     };
     crate::support::role_ended(RACE, status, said.as_bytes());
     assert!(stops > 0, "no signal came between two readings");
+}
+
+/// One Ctrl+Z, which reaches the program and its command at once, stops the job once, so that one
+/// `fg` goes on, and never where it counts as Ctrl+C.
+pub(crate) fn one_ctrl_z_during_a_command_stops_the_job_once_at_most() {
+    let Some((status, stops, said)) = continued(ONE_KEY) else {
+        return crate::support::skip_off_ci("no pseudo-terminal");
+    };
+    crate::support::role_ended(ONE_KEY, status, said.as_bytes());
+    // Once more for a command that stopped itself, with no key of its own.
+    assert_eq!(stops, 3 * KEYS + 1);
+}
+
+/// Ctrl+Z that counts as Ctrl+C in a program that a script runs stops the script, as the shell that
+/// waits for the script sees, and it stays stopped until the shell continues it: else it would go on
+/// behind the shell's back, which has the terminal by then.
+pub(crate) fn a_script_stopped_with_its_program_is_left_to_the_shell() {
+    let mut signals = ChildSignals::counted();
+    let program = std::env::current_exe().unwrap();
+    let mut script = Command::new("/bin/sh")
+        .args(["-c", "\"$0\"; exit $?"])
+        .arg(program)
+        .env(crate::ROLE, SCRIPTED)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let id = libc::pid_t::try_from(script.id()).unwrap();
+    let told = |options| {
+        let mut status = 0;
+        // SAFETY: waits for the child just made, writing its status.
+        let waited = unsafe { libc::waitpid(id, &raw mut status, options) };
+        (waited == id).then_some(status)
+    };
+    let status = told(libc::WUNTRACED).unwrap();
+    let stopped = libc::WIFSTOPPED(status) && signals.stop_is_whole();
+    // Longer than the program goes on continuing its own job.
+    std::thread::sleep(Duration::from_millis(400));
+    let went_on = told(libc::WNOHANG | libc::WCONTINUED | libc::WUNTRACED);
+    // SAFETY: continues the group that the child, which is not reaped yet, leads, as `fg` does.
+    unsafe { libc::kill(-id, libc::SIGCONT) };
+    if !stopped || went_on.is_some() {
+        end_group(id);
+    }
+    let end = script.wait().unwrap();
+    assert!(stopped, "{status:#x}");
+    assert_eq!(went_on, None, "the script went on by itself");
+    assert_eq!(end.code(), Some(0), "{end}");
+}
+
+/// What [`a_script_stopped_with_its_program_is_left_to_the_shell`] runs in a script.
+fn in_a_script() {
+    install(Suspend::AsInterrupt);
+    // SAFETY: sends a signal to this role's own process group, as the terminal does.
+    assert_eq!(unsafe { libc::kill(0, libc::SIGTSTP) }, 0);
+    assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
 }
 
 /// How many SIGCHLD came while [`ChildSignals`] counts them.
@@ -134,25 +200,11 @@ fn end_group(id: libc::pid_t) {
 )]
 fn continued(role: &str) -> Option<(ExitStatus, usize, String)> {
     let (controller, terminal) = pseudo_terminal()?;
-    // PENDIN and FLUSHO are the terminal's own state, as in the check of an exit.
-    let kept = || {
-        let now = settings(terminal.as_raw_fd());
-        let modes = now.c_lflag & !(libc::PENDIN | libc::FLUSHO);
-        (now.c_iflag, modes, now.c_cc)
-    };
+    let kept = || as_set(&settings(terminal.as_raw_fd()));
     let before = kept();
     // A role that no longer reads leaves the terminal's input full, and the Enter below would
     // wait there past the time given to the role.
-    // SAFETY: reads and sets the flags of a descriptor owned here.
-    unsafe {
-        let flags = libc::fcntl(controller.as_raw_fd(), libc::F_GETFL);
-        let waits_not = flags | libc::O_NONBLOCK;
-        assert!(
-            flags >= 0 && libc::fcntl(controller.as_raw_fd(), libc::F_SETFL, waits_not) == 0,
-            "{}",
-            std::io::Error::last_os_error()
-        );
-    }
+    set_waiting(controller.as_raw_fd(), false);
     let mut signals = ChildSignals::counted();
     let start = Instant::now();
     let mut child = Command::new(std::env::current_exe().unwrap())
@@ -193,8 +245,10 @@ fn continued(role: &str) -> Option<(ExitStatus, usize, String)> {
         }
         let found = (libc::WSTOPSIG(status), kept());
         let whole = signals.stop_is_whole();
-        // SAFETY: continues the child, which is not reaped yet.
-        unsafe { libc::kill(id, libc::SIGCONT) };
+        // As a shell's `fg`, but where the steps continue their programs by themselves.
+        let to = if role == ONE_KEY { -id } else { id };
+        // SAFETY: continues the child, which is not reaped yet, or the group that it leads.
+        unsafe { libc::kill(to, libc::SIGCONT) };
         if !whole || found != (libc::SIGTSTP, before) {
             end_group(id);
             child.wait().unwrap();
@@ -230,6 +284,8 @@ pub(crate) fn role(role: &str) {
             }
         }
         RACE => race(),
+        ONE_KEY => one_key_during_a_command(),
+        SCRIPTED => in_a_script(),
         _ => {
             let (sender, ready) = std::sync::mpsc::channel::<()>();
             let second = std::thread::spawn(move || {
@@ -332,8 +388,12 @@ fn steps() {
     let mut input = HiddenInput::open(CtrlC::Key).unwrap();
     end_waits(&mut input);
     asks();
-    assert!(HiddenInput::open(CtrlC::Key).is_err());
-    assert!(HiddenEcho::hide().is_err());
+    for refused in [
+        HiddenInput::open(CtrlC::Key).map(drop),
+        HiddenEcho::hide().map(drop),
+    ] {
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::ResourceBusy);
+    }
     assert_ne!(action(), libc::SIG_DFL);
     drop(input);
     stops_as_asked();
@@ -515,6 +575,145 @@ fn requests_around_commands() {
     assert!(!suspend_requested());
 }
 
+/// A shell that says when it is ready and goes on until Ctrl+C reaches it, however late that is: it
+/// ends by itself, with another code, only after ten seconds.
+const UNTIL_CTRL_C: &str = "trap 'exit 8' INT; echo; n=0; \
+     while [ $n -lt 1000 ]; do n=$((n + 1)); /bin/sleep 0.01; done; exit 7";
+
+/// Ctrl+Z as the terminal sends it, to every program of the job: this one, its command and what that
+/// started. Where it counts as Ctrl+C they all go on and the command gets that; else the job stops
+/// and the command goes on to its end once continued.
+fn one_key_during_a_command() {
+    for mode in [
+        Suspend::RequestWhileHidden,
+        Suspend::Unhandled,
+        Suspend::Request,
+        Suspend::AsInterrupt,
+    ] {
+        install(mode);
+        let interrupts = mode == Suspend::AsInterrupt;
+        // The key comes while the shell waits for the program it started, or, where nothing is to
+        // stop, also as it starts that: a shell that does so by `vfork` shows no stop then, as it
+        // waits for the other one, stopped, to become that program.
+        let script = if interrupts {
+            UNTIL_CTRL_C
+        } else {
+            "trap 'exit 8' INT; /bin/sh -c 'echo; exec cat'; exit 7"
+        };
+        for key in 0..KEYS {
+            let (input, gate) = std::io::pipe().unwrap();
+            let (mut said, output) = std::io::pipe().unwrap();
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]).stdin(input).stdout(output);
+            let end = std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    said.read_exact(&mut [0]).unwrap();
+                    // SAFETY: sends a signal to this role's own process group.
+                    assert_eq!(unsafe { libc::kill(0, libc::SIGTSTP) }, 0);
+                    std::thread::sleep(Duration::from_millis(20));
+                    drop(gate);
+                });
+                run_passing_stop_signals(&mut command).unwrap()
+            });
+            let expected = (if interrupts { 8 } else { 7 }, false);
+            assert_eq!((end.code(), end.killed()), expected, "{mode:?}, {key}");
+            let signal = interrupts.then_some(StopSignal::Interrupt);
+            assert_eq!(stop_signal(), signal, "{mode:?}, {key}");
+            forget_cancel();
+        }
+    }
+    // Counted as Ctrl+C, it leaves no other program of the job stopped, nor does a command that
+    // answers it by a stop of its own, as an editor does, stop the job, also once the job is no
+    // longer continued for the key.
+    let mut other = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // SAFETY: sends a signal to this role's own process group.
+    assert_eq!(unsafe { libc::kill(0, libc::SIGTSTP) }, 0);
+    drop(other.stdin.take());
+    assert!(other.wait().unwrap().success());
+    forget_cancel();
+    let answering = "trap '' INT; trap 'sleep 0.4; kill -STOP $$' TSTP; kill -TSTP 0; exit 7";
+    let mut command = Command::new("/bin/sh");
+    let end = run_passing_stop_signals(command.args(["-c", answering])).unwrap();
+    assert_eq!(
+        (end.code(), stop_signal()),
+        (7, Some(StopSignal::Interrupt))
+    );
+    forget_cancel();
+    // A program can stop itself just after it was continued, so that is done more than once.
+    let handler = child_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: signal takes a number and a handler that only counts, then the default again.
+    let before = unsafe { libc::signal(libc::SIGCONT, handler) };
+    CHILD_SIGNALS.store(0, Ordering::SeqCst);
+    raise();
+    // SAFETY: as above.
+    unsafe { libc::signal(libc::SIGCONT, before) };
+    assert!(CHILD_SIGNALS.load(Ordering::SeqCst) > 1);
+    forget_cancel();
+    key_seen_late();
+    stopped_again_and_again();
+    // The next command that stops itself, with no key, stops the job as ever.
+    let mut command = Command::new("/bin/sh");
+    let end = run_passing_stop_signals(command.args(["-c", "kill -STOP $$; exit 7"])).unwrap();
+    assert_eq!((end.code(), stop_signal()), (7, None));
+}
+
+/// A command that stops again as soon as it is continued, as one does that ignores Ctrl+C and reads
+/// a terminal it is behind, is given a pause each time: the two would take a processor for good.
+fn stopped_again_and_again() {
+    const STOPS: u32 = 40;
+    let (input, gate) = std::io::pipe().unwrap();
+    let (mut said, output) = std::io::pipe().unwrap();
+    let script = format!(
+        "trap '' INT; echo; read line; n=0; \
+         while [ $n -lt {STOPS} ]; do n=$((n + 1)); kill -STOP $$; done; exit 7"
+    );
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", &script]).stdin(input).stdout(output);
+    // Out of reach of the key, and of what continues this job for it.
+    command.process_group(0);
+    let (end, took) = std::thread::scope(|scope| {
+        let key = scope.spawn(move || {
+            said.read_exact(&mut [0]).unwrap();
+            raise();
+            assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
+            drop(gate);
+            Instant::now()
+        });
+        let end = run_passing_stop_signals(&mut command).unwrap();
+        (end, key.join().unwrap().elapsed())
+    });
+    assert_eq!((end.code(), end.killed()), (7, false), "{end:?}");
+    assert!(took >= STOPS * Duration::from_millis(10), "{took:?}");
+    forget_cancel();
+}
+
+/// The command's stop can be seen before this program's own handler told of the key: no stop of the
+/// job either.
+fn key_seen_late() {
+    for key in 0..KEYS {
+        let (mut said, output) = std::io::pipe().unwrap();
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", UNTIL_CTRL_C]).stdout(output);
+        // For the thread that waits too, which takes the mask over, so that the key waits here.
+        block(true);
+        let end = std::thread::scope(|scope| {
+            let waits = scope.spawn(|| run_passing_stop_signals(&mut command).unwrap());
+            said.read_exact(&mut [0]).unwrap();
+            // SAFETY: sends a signal to this role's own process group.
+            assert_eq!(unsafe { libc::kill(0, libc::SIGTSTP) }, 0);
+            std::thread::sleep(Duration::from_millis(20));
+            block(false);
+            waits.join().unwrap()
+        });
+        assert_eq!((end.code(), end.killed()), (8, false), "{key}");
+        assert_eq!(stop_signal(), Some(StopSignal::Interrupt), "{key}");
+        forget_cancel();
+    }
+}
+
 /// Each request ends one wait for a key, and the next reads one that this role's parent types: a
 /// request that came before the wait, one that another thread took and one that the waiting thread
 /// took.
@@ -532,20 +731,25 @@ fn end_waits(input: &mut HiddenInput) {
     // SAFETY: names the calling thread.
     let waiting = unsafe { libc::pthread_self() };
     for on_the_waiting_thread in [false, true] {
+        let known = crate::waiting::Waiter::this();
         let start = Instant::now();
         std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(50));
+            let asking = scope.spawn(|| {
+                let waits = known.waits();
                 if on_the_waiting_thread {
                     // SAFETY: the thread waits for this one, so it is there.
                     assert_eq!(unsafe { libc::pthread_kill(waiting, libc::SIGTSTP) }, 0);
                 } else {
                     raise();
                 }
+                waits
             });
-            while input.next_char().map_err(|error| error.kind()) != Err(interrupted) {
-                assert!(start.elapsed() < long, "{on_the_waiting_thread}");
-            }
+            known.through(|| {
+                while input.next_char().map_err(|error| error.kind()) != Err(interrupted) {
+                    assert!(start.elapsed() < long, "{on_the_waiting_thread}");
+                }
+            });
+            assert!(asking.join().unwrap(), "no wait for a key was seen");
         });
         assert!(input.next_char().unwrap().is_some());
     }

@@ -469,9 +469,8 @@ mod tests {
         secret.write(|bytes| bytes[0] = b'P');
         assert_eq!(secret.read(<[u8]>::to_vec), b"Public");
         // A use that panics still closes the pages.
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            secret.write(|_| panic!("a use that fails"));
-        }));
-        assert!(panicked.is_err() && secret.is_closed());
+        let said = crate::panics::panic_of(|| secret.write(|_| panic!("a use that fails")));
+        assert_eq!(said.as_deref(), Some("a use that fails"));
+        assert!(secret.is_closed());
     }
 }

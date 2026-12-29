@@ -4,6 +4,8 @@
 mod allocator;
 #[cfg(target_vendor = "apple")]
 mod apple;
+#[cfg(any(unix, windows))]
+mod claim;
 mod files;
 #[cfg(any(unix, windows))]
 mod kept;
@@ -29,7 +31,7 @@ pub(crate) use linux::threads_in;
 
 /// The reading of a `uid_map`, for its fuzz target.
 #[cfg(all(fuzzing, target_os = "linux"))]
-pub(crate) use unix::map_id;
+pub(crate) use unix::root::map_id;
 
 /// Where a clearing of the calling thread's stack in steps of `step` bytes stops, where the system
 /// names that stack. Each takes `here`, an address in the caller's frame.
@@ -39,26 +41,38 @@ pub(crate) use apple::stack_end;
 pub(crate) use linux::stack_end;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use wasm::stack_end;
-#[cfg(all(test, windows))]
-pub(crate) use windows::on_held_stack;
 #[cfg(windows)]
 pub(crate) use windows::stack_end;
 #[cfg(windows)]
 pub(crate) use windows::{hibernation_possible, memory_figures, plain, swap_state};
+#[cfg(all(test, windows))]
+pub(crate) use windows::{
+    let_trials_stay, on_held_stack, refuse_what_is_made, tell_by_name, trial_stays,
+};
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use files::REMOVED;
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 pub(crate) use files::is_empty;
 pub(crate) use files::{
-    Allowed, Given, Left, Leftover, MadeAs, Place, ReservationLeft, Staged, Within, flushed,
-    gone_from_drive, private_file, private_folder, remove_reserved, rename_new, still_at,
-    written_out,
+    Allowed, Drive, Given, Left, LeftAtName, Leftover, MadeAs, Noted, Opened, Parent, Place,
+    Staged, Within, private_file, private_folder, remove_reserved, rename_new, still_at,
 };
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use files::{BEFORE_FLUSH, LOOKS, as_a_drive, flushed_from, no_drives};
 #[cfg(all(unix, test))]
-pub(crate) use files::{MOUNT, Mount, Put, Unanswered};
+pub(crate) use files::{
+    Empties, MOUNT, Mount, Put, REFUSES_AFTER, REMOVALS, Unanswered, let_trials_stay,
+    refuse_what_is_made, stays_as, the_volumes_stayed, trial_stays,
+};
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) use files::{before_a_look, in_each_way, no_hard_links, while_looking};
 #[cfg(unix)]
 pub(crate) use files::{gone_with_its_folder, remove_folder};
 #[cfg(any(unix, windows))]
 pub(crate) use kept::clear as give_back_kept;
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) use kept::stack_locks::NEVER_LOCKED;
 pub(crate) use registers::clear_registers;
 #[cfg(unix)]
 use unix::page_size;
@@ -135,8 +149,8 @@ pub(crate) use apple::{listed_access, owners_ignored};
 pub(crate) use heap::Pages;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::Awake;
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use linux::landlock_abi;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) use linux::new_pages_are_locked;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{attaching_restricted, in_first_user_namespace, one_thread};
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -145,20 +159,20 @@ pub(crate) use linux::{enter_for_window, enter_granting, evidence, shared_mappin
 pub(crate) use typed::Typed;
 #[cfg(unix)]
 pub(crate) use unix::above_streams;
-#[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) use unix::data_and_address_limits;
 #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 pub(crate) use unix::give_up_terminal;
 #[cfg(target_os = "linux")]
 pub(crate) use unix::keeping_sigpipe;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub(crate) use unix::lock_limit;
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use unix::{Drive, screen_pause, stop_output_for_test};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) use unix::soft_limits;
 #[cfg(all(test, unix))]
 pub(crate) use unix::{
-    ErrorTo, PAUSE, WAIT_GATE, alone, is_alone, modes_refuse, pipe_at, pseudo_terminal, relay_turn,
-    set_nonblocking_for_test, under_umask, waiting_command,
+    ErrorTo, PAUSE, WAIT_GATE, Waiter, alone, is_alone, listed_descriptors, modes_refuse, pipe_at,
+    pseudo_terminal, relay_turn, renames_to_new_names, shown, stop_writes_from_behind, under_umask,
+    waiting_command, waiting_thread, with_descriptors_left, with_no_descriptor_left,
+    with_one_descriptor_left,
 };
 #[cfg(unix)]
 pub(crate) use unix::{
@@ -169,6 +183,12 @@ pub(crate) use unix::{
     screen_channel, screen_close, screen_mode_back, screen_open, screen_prepare, screen_text,
     screen_write, spawn_on_stack, starts_clean, terminal_size, worker_streams, write_secret,
 };
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use unix::{
+    SecondDrive, landlock_abi, screen_pause, stop_output_for_test, threads_named,
+};
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) use unix::{StreamTo, before_the_restore, for_reading, gives_keys, sized_terminal};
 #[cfg(unix)]
 pub(crate) use unix::{
     children_kept, command_starting, handle_stop_signals, on_stop_signal, pass_stop_signals_to,
@@ -826,6 +846,14 @@ pub(crate) const NOT_CHECKED: &str = "not checked here:";
 pub(crate) fn not_checked(what: &str) {
     use std::io::Write;
     let _ = writeln!(std::io::stderr(), "{NOT_CHECKED} {what}");
+}
+
+/// Says again what a test in a process of its own `said` that it left out.
+#[cfg(all(test, unix))]
+pub(crate) fn pass_on_what_was_left_out(said: &str) {
+    for (_, what) in said.lines().filter_map(|line| line.split_once(NOT_CHECKED)) {
+        not_checked(what.trim_start());
+    }
 }
 
 /// Whether this process may lock so little memory, under 1 MiB as the 64 KiB of some Linux

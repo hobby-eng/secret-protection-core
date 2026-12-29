@@ -18,11 +18,36 @@
               check panics, as in a test harness"
 )]
 
+#[cfg(unix)]
+#[path = "../support/pty.rs"]
+mod pty;
 #[cfg(any(unix, windows))]
 #[path = "../support/saves.rs"]
 mod saves;
+#[cfg(unix)]
+#[path = "../support/screens.rs"]
+mod screens;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_endian = "little"
+))]
+#[path = "../support/secret_pages.rs"]
+mod secret_pages;
+#[cfg(any(windows, target_os = "linux"))]
+#[path = "../support/snapshot.rs"]
+mod snapshot;
 #[path = "../support/run.rs"]
 mod support;
+#[cfg(target_os = "linux")]
+#[path = "../support/systemd.rs"]
+mod systemd;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[path = "../support/there.rs"]
+mod there;
+#[cfg(unix)]
+#[path = "../support/waiting.rs"]
+mod waiting;
 use support::run;
 
 use std::io::{BufRead, BufReader, Read};
@@ -94,6 +119,8 @@ fn main() {
         Ok("capture") => capture::capture_role(),
         #[cfg(any(unix, windows))]
         Ok(role) if whole_input::ROLES.contains(&role) => whole_input::role(role),
+        #[cfg(any(unix, windows))]
+        Ok("first-failure") => saving::first_failure_role(),
         #[cfg(unix)]
         Ok(role @ ("stop-signals" | "stop-waiter" | "stop-blocked")) => stopping::role(role),
         #[cfg(unix)]
@@ -112,6 +139,12 @@ fn main() {
         Ok("awake") => linux::awake_role(),
         #[cfg(target_os = "linux")]
         Ok("mapped-root") => linux::mapped_root_role(),
+        #[cfg(target_os = "linux")]
+        Ok("mapped-to-0") => linux::mapped_to_0_role(1000),
+        #[cfg(target_os = "linux")]
+        Ok("0-mapped-to-0") => linux::mapped_to_0_role(0),
+        #[cfg(target_os = "linux")]
+        Ok("none-mapped-to-0") => linux::mapped_to_0_role(linux::of_none()),
         #[cfg(target_os = "linux")]
         Ok("in-user-namespace") => linux::in_user_namespace_role(),
         #[cfg(target_os = "linux")]
@@ -142,6 +175,8 @@ fn main() {
         Ok("fork-guards") => terminal::fork_guards_role(),
         #[cfg(unix)]
         Ok("screen-session") => screen::screen_session_role(),
+        #[cfg(unix)]
+        Ok("screen-dumb") => screen::screen_dumb_role(),
         #[cfg(target_os = "linux")]
         Ok("screen-isolated") => screen::screen_isolated_role(),
         #[cfg(target_os = "linux")]
@@ -204,7 +239,8 @@ fn run_windows_role(role: &str) -> bool {
         "wide-limited-windows" => windows::wide_limited_role(),
         "session-end" => windows::session_end_role(),
         "console-keys" => console::console_keys_role(),
-        "console-modes" => console::console_modes_role(),
+        "console-modes" => console::modes::console_modes_role(),
+        "console-orders" => console::modes::console_orders_role(),
         "console-whole" => console::console_whole_role(),
         "console-stop" => console::console_stop_role(),
         "console-closing" => console::console_closing_role(),
@@ -375,8 +411,31 @@ fn filter_checks() {
     );
 }
 
-/// The roles of what 0.4.0 took into the crate: the stop signals, and the Windows census.
+/// The checks of how the checks of Windows count threads and keys, on Linux too, where they are
+/// run most.
+#[cfg(any(windows, target_os = "linux"))]
+fn the_counts_of_the_windows_checks() {
+    run(
+        "a list of the system's threads is read whole or fails",
+        snapshot::a_list_is_whole_or_an_error,
+    );
+    run(
+        "records are seen to come during a look only where it takes some before and after",
+        coming::only_a_put_within_the_look_shows_that_records_came,
+    );
+}
+
+/// The roles of what 0.4.0 took into the crate: a save, with the ways to make one that came later,
+/// the stop signals, and the Windows census.
 fn roles_of_0_4_0() {
+    #[cfg(any(unix, windows))]
+    run(
+        "a save tells the first of what goes wrong, and leaves nothing of what was written",
+        || {
+            let output = child("first-failure").wait_with_output().unwrap();
+            support::role_ended("first-failure", output.status, &output.stderr);
+        },
+    );
     #[cfg(windows)]
     run(
         "the handles a process inherited are closed, those to read kept where asked",
@@ -407,6 +466,16 @@ fn roles_of_0_4_0() {
     run(
         "no Ctrl+Z between two readings finds the terminal hidden",
         suspending::no_stop_finds_the_terminal_hidden,
+    );
+    #[cfg(unix)]
+    run(
+        "one Ctrl+Z during a command stops the job once at most",
+        suspending::one_ctrl_z_during_a_command_stops_the_job_once_at_most,
+    );
+    #[cfg(unix)]
+    run(
+        "a script stopped with its program is left to the shell",
+        suspending::a_script_stopped_with_its_program_is_left_to_the_shell,
     );
     #[cfg(windows)]
     run("the census of a process of one thread is whole", || {
@@ -444,10 +513,7 @@ fn roles_of_0_5_0() {
     #[cfg(target_os = "linux")]
     run(
         "IDs that map to root's only inside a user namespace are no root's",
-        || {
-            let output = child("mapped-root").wait_with_output().unwrap();
-            support::role_ended("mapped-root", output.status, &output.stderr);
-        },
+        linux::ids_mapped_to_roots_are_no_roots,
     );
     #[cfg(any(target_os = "linux", windows))]
     run(
@@ -467,7 +533,12 @@ fn roles_of_0_5_0() {
     #[cfg(windows)]
     run(
         "the console's modes come back after control sequences, a hidden echo and an exit",
-        console::the_modes_of_a_console_come_back,
+        console::modes::the_modes_of_a_console_come_back,
+    );
+    #[cfg(windows)]
+    run(
+        "every order of what this crate switches on a console leaves the mode it had",
+        console::modes::no_order_leaves_a_console_changed,
     );
     #[cfg(any(unix, windows))]
     run(
@@ -538,6 +609,11 @@ fn a_role_tells_its_parent() {
             support::a_role_tells_what_it_left_out(start, "idle");
         },
     );
+    #[cfg(target_os = "linux")]
+    run(
+        "a /proc of another PID namespace is told by the numbers it gives this process",
+        support::numbers_of_another_namespace_are_told,
+    );
     run(
         "a role that stalls is ended, and its check names the step",
         || {
@@ -554,6 +630,8 @@ fn a_role_tells_its_parent() {
 fn checks() {
     #[cfg(any(unix, windows))]
     a_role_tells_its_parent();
+    #[cfg(any(windows, target_os = "linux"))]
+    the_counts_of_the_windows_checks();
     roles_of_0_4_0();
     roles_of_0_5_0();
     #[cfg(windows)]
@@ -611,6 +689,11 @@ fn checks() {
     );
     #[cfg(target_os = "linux")]
     run(
+        "only a refusal of the isolation's is taken for one, no other error",
+        linux::only_a_refusal_of_the_isolation_is_one,
+    );
+    #[cfg(target_os = "linux")]
+    run(
         "locking all memory is reported as the kernel answered",
         linux::locking_all_memory_is_reported,
     );
@@ -631,7 +714,7 @@ fn checks() {
     );
     #[cfg(target_os = "linux")]
     run(
-        "a report made again in a user namespace that maps the user differs in the user alone",
+        "a report made again in a user namespace that maps the user says the same",
         linux::a_report_in_a_mapped_namespace_is_read_once,
     );
     #[cfg(all(
@@ -725,6 +808,11 @@ fn started_and_terminal_checks() {
     run(
         "a child of fork leaves its parent's terminal and private screen alone",
         terminal::a_child_of_fork_leaves_its_parents_terminal_alone,
+    );
+    #[cfg(unix)]
+    run(
+        "a dumb terminal shows no private screen",
+        screen::a_dumb_terminal_shows_no_private_screen,
     );
     #[cfg(unix)]
     run(
@@ -916,6 +1004,13 @@ fn isolated() {
     waiting_thread();
     #[cfg(target_os = "macos")]
     let (_controller, other) = another_terminal();
+    // The start refused further on goes through before the isolation.
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let mut started = this_program_again().unwrap();
+        started.kill().unwrap();
+        started.wait().unwrap();
+    }
     let isolation = Isolation::enter();
     expect_whole_process(isolation);
     #[cfg(target_os = "macos")]
@@ -1154,6 +1249,14 @@ fn waiting_thread() {
     });
 }
 
+/// Starts this program again, as a role that only waits.
+#[cfg(any(windows, target_os = "macos"))]
+fn this_program_again() -> std::io::Result<Child> {
+    Command::new(std::env::current_exe().unwrap())
+        .env(ROLE, "idle")
+        .spawn()
+}
+
 /// The `idle` role: waits until its standard input closes.
 fn idle() {
     std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
@@ -1234,8 +1337,9 @@ fn threads_and_a_work_area_still_work() {
     assert!(area.as_slice().iter().all(|&byte| byte == 7));
 }
 
-/// Whether a user ID of this process is root's: real, effective and saved, on Linux the ID each
-/// maps to outside a user namespace whose parent is the first, through its `uid_map`.
+/// Whether a user ID of this process is root's: real, effective and saved, on Linux in a user
+/// namespace of its own the ID each maps to above it, through its `uid_map`, where the system's root,
+/// whose /proc/sys is, has a number in it at all.
 #[cfg(unix)]
 fn root() -> bool {
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -1244,6 +1348,14 @@ fn root() -> bool {
         // SAFETY: getresuid writes the three IDs, which live for the call.
         let read = unsafe { libc::getresuid(&mut real, &mut effective, &mut saved) };
         assert_eq!(read, 0);
+        #[cfg(target_os = "linux")]
+        if !support::first_user_namespace() {
+            use std::os::unix::fs::MetadataExt;
+            let roots = std::fs::metadata("/proc/sys").unwrap().uid();
+            if roots == linux::of_none() && ![real, effective, saved].contains(&roots) {
+                return false;
+            }
+        }
         // A namespace that maps its IDs: the first, or one whose map names the ID outside.
         let map = std::fs::read_to_string("/proc/self/uid_map").unwrap_or_default();
         let outside = |id: libc::uid_t| {
@@ -1438,10 +1550,7 @@ fn expect_whole_process(isolation: Isolation) {
             Outcome::Confirmed,
             "{isolation:?}"
         );
-        let started = Command::new(std::env::current_exe().unwrap())
-            .env(ROLE, "idle")
-            .spawn();
-        assert!(started.is_err(), "a program started after the isolation");
+        starts_no_program();
     }
     // The sandbox answers that it allows no new program, and none starts.
     #[cfg(target_os = "macos")]
@@ -1452,11 +1561,36 @@ fn expect_whole_process(isolation: Isolation) {
             "{}",
             sandbox_answers()
         );
-        let started = Command::new(std::env::current_exe().unwrap())
-            .env(ROLE, "idle")
-            .spawn();
-        assert!(started.is_err(), "a program started after the isolation");
+        starts_no_program();
     }
+}
+
+/// No program starts after the isolation, and the system refuses it for what the isolation set: on
+/// macOS by the sandbox, on Windows by the policy on child processes or the job's limit of one
+/// process. A start that fails for another reason does not show it.
+#[cfg(any(windows, target_os = "macos"))]
+fn starts_no_program() {
+    #[cfg(target_os = "macos")]
+    let refusals = [libc::EPERM];
+    #[cfg(windows)]
+    let refusals = {
+        use windows_sys::Win32::Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_CHILD_PROCESS_BLOCKED, ERROR_NOT_ENOUGH_QUOTA,
+        };
+        [
+            ERROR_CHILD_PROCESS_BLOCKED,
+            ERROR_ACCESS_DENIED,
+            ERROR_NOT_ENOUGH_QUOTA,
+        ]
+        .map(u32::cast_signed)
+    };
+    let refused = this_program_again().map(|mut started| {
+        let _ = started.kill();
+        let _ = started.wait();
+    });
+    let refused = refused.expect_err("a program started after the isolation");
+    let number = refused.raw_os_error();
+    assert!(number.is_some_and(|it| refusals.contains(&it)), "{refused}");
 }
 
 /// What the sandbox answers to each check behind `NoNewPrograms`, with the error of a check that
@@ -1510,12 +1644,18 @@ fn sandbox_answers() -> String {
 /// Another program of the same user cannot read the memory of the isolated process.
 fn cannot_be_read_from_outside(pid: u32) {
     #[cfg(target_os = "linux")]
-    assert_eq!(
-        std::fs::File::open(format!("/proc/{pid}/mem"))
-            .err()
-            .map(|error| error.kind()),
-        Some(std::io::ErrorKind::PermissionDenied)
-    );
+    match support::proc_of(pid) {
+        Some(process) => assert_eq!(
+            std::fs::File::open(process.join("mem"))
+                .err()
+                .map(|error| error.kind()),
+            Some(std::io::ErrorKind::PermissionDenied)
+        ),
+        None => support::not_checked(
+            "the memory of an isolated process, read from outside: /proc shows the numbers of \
+             another PID namespace",
+        ),
+    }
     #[cfg(windows)]
     windows::cannot_be_opened(pid);
     #[cfg(not(any(target_os = "linux", windows)))]
@@ -1528,6 +1668,8 @@ mod aborting;
 mod background;
 #[cfg(any(windows, target_os = "macos"))]
 mod capture;
+#[cfg(any(windows, target_os = "linux"))]
+mod coming;
 #[cfg(windows)]
 mod console;
 #[cfg(any(
@@ -1547,6 +1689,8 @@ mod inherited;
 mod leaving;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(unix, windows))]
+mod saving;
 #[cfg(unix)]
 mod screen;
 #[cfg(unix)]

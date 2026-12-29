@@ -10,8 +10,9 @@ use super::user32::{User32, user32};
 use crate::CaptureExclusion;
 
 /// Sets `window`'s display affinity to `WDA_EXCLUDEFROMCAPTURE`, which before Windows 10 version
-/// 2004 shows it black in captures, or where Windows refuses that, to `WDA_MONITOR`, which does
-/// so everywhere, and reads each back; refused where user32.dll does not load.
+/// 2004 shows it black in captures, or where that is refused or does not read back as set, to
+/// `WDA_MONITOR`, which does so everywhere, and reads each back; refused where user32.dll does not
+/// load.
 ///
 /// # Safety
 ///
@@ -83,7 +84,12 @@ mod tests {
             );
             assert_eq!(found, answer, "{taken:?} {readable:?}");
         }
-        let other = first_confirmed(|_| true, || Some(0));
-        assert_eq!(other, CaptureExclusion::Refused);
+        // The first was taken and reads as another, and the second reads as set or not.
+        for (reads, answer) in [
+            (WDA_MONITOR, CaptureExclusion::Blackened),
+            (0, CaptureExclusion::Refused),
+        ] {
+            assert_eq!(first_confirmed(|_| true, || Some(reads)), answer, "{reads}");
+        }
     }
 }

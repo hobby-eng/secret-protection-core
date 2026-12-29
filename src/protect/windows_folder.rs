@@ -17,12 +17,12 @@ pub struct WritableFolder {
 
 impl WritableFolder {
     /// Makes the folder at `path`, which must not exist yet, on a local drive and outside the
-    /// Startup folders: its access list allows this user alone and its label is low integrity
-    /// with no writing up, both inherited by what is made in it, the label read back. A drive
-    /// that keeps no access lists (FAT32, exFAT) takes neither: [`WritableFolder::is_private`]
-    /// says so. Refused, and removed again, unless the path Windows gives the folder's handle
-    /// lies on a local drive and outside the Startup folders, where Windows keeps them and where
-    /// the registry puts them; refused too where the registry names one it cannot give. A path that
+    /// Startup folders: its access list allows this user alone and its label is low integrity with
+    /// no writing up, both inherited by what is made in it, the label read back. A drive that keeps
+    /// no access lists (FAT32, exFAT) takes neither: [`WritableFolder::is_private`] says so.
+    /// Refused, and removed again where it can be, unless the path Windows gives its handle lies on
+    /// a local drive and outside the Startup folders, where Windows keeps them and where the
+    /// registry puts them; refused too where the registry names one it cannot give. A path that
     /// holds a device's name or a `:` below its drive, and a name that ends with a dot or a space,
     /// which Windows drops but for a `\\?\` path, are `InvalidInput`.
     pub fn create(path: impl AsRef<Path>) -> io::Result<Self> {
@@ -69,12 +69,14 @@ impl WritableFolder {
     /// After a failure, a stop signal that came meanwhile (`Stopped`) and a panic of `write` too,
     /// what the writer made this way is removed again, the last first, each only while its name
     /// still leads to it; what anyone put into the folder otherwise stays, and the folder can be
-    /// filled once more. `LeftCopy` where something of it may stay: a removal failed, the drive was
-    /// taken out, something else lies at its name, or a folder it made holds what is not its own.
-    /// The folder is held
-    /// meanwhile so that no one can move or remove it; where its path does not lead to it at the
-    /// start, `Replaced`. Filled once, it is `Taken`. [`crate::remove_left`] does not know of it.
-    /// A panic goes on to the caller, which hears nothing of what stayed.
+    /// filled once more. `LeftCopy` where something of it may stay: a removal failed, also that of
+    /// what was refused as it was made, the drive was taken out, something else lies at its name, a
+    /// folder it made holds what is not its own, or the writer gave it another name in the folder.
+    /// Where its path does not lead to it at the start, `Replaced`, and the writer is not called;
+    /// from then on the folder is held, so that no one can move or remove it. After the writer its
+    /// own error is the answer, else a stop signal that came by then. Filled once, it is `Taken`.
+    /// [`crate::remove_left`] does not know of it. A panic goes on to the caller, which hears
+    /// nothing of what stayed.
     pub fn fill<T>(
         &mut self,
         write: impl FnOnce(&StagedFolder) -> io::Result<T>,

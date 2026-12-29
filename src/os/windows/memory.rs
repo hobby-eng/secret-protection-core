@@ -1,6 +1,6 @@
 //! The memory a new allocation can have on Windows ([`crate::available_memory`]): the physical
-//! memory free, the process's free address space, and the room the job the process is in leaves
-//! under its limits.
+//! memory free, what Windows still promises the process, its free address space, and the room the
+//! job the process is in leaves under its limits.
 #![allow(
     unsafe_code,
     reason = "the memory status, process counters and job queries of Windows are foreign functions"
@@ -21,11 +21,12 @@ use windows_sys::Win32::System::ProcessStatus::{
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-/// The physical memory free, standby list included; the process's free address space, which
+/// The physical memory free, standby list included; the memory the process can still commit, which
+/// Windows refuses past what it has with its page files; the process's free address space, which
 /// bounds a 32-bit process; the room under the process limit of the job the process is in, and
 /// under that job's own limit. A query reads only that job: the limits of jobs above it are not
 /// counted.
-pub(crate) fn memory_figures() -> [Option<u64>; 4] {
+pub(crate) fn memory_figures() -> [Option<u64>; 5] {
     let mut status = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
         ..MEMORYSTATUSEX::default()
@@ -36,6 +37,7 @@ pub(crate) fn memory_figures() -> [Option<u64>; 4] {
     let [process, job] = job_rooms();
     [
         status.map(|status| status.ullAvailPhys),
+        status.map(|status| status.ullAvailPageFile),
         status.map(|status| status.ullAvailVirtual),
         process,
         job,

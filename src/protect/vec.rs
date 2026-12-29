@@ -289,6 +289,10 @@ mod heap {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::panics::panic_of;
+
+        /// What a value says whose wipe panics.
+        const WIPE_PANICS: &str = "a value's wipe panics";
 
         /// A value that counts its wipes and drops, and whose wipe panics where told to.
         struct Stubborn<'a> {
@@ -300,7 +304,7 @@ mod heap {
             fn zeroize(&mut self) {
                 let (wipes, drops) = self.counts.get();
                 self.counts.set((wipes + 1, drops));
-                assert!(!self.wipe_panics, "a value's wipe panics");
+                assert!(!self.wipe_panics, "{WIPE_PANICS}");
             }
         }
 
@@ -324,8 +328,7 @@ mod heap {
                 };
                 assert!(values.push(value).is_ok());
             }
-            let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(values)));
-            assert!(dropped.is_err());
+            assert_eq!(panic_of(|| drop(values)).as_deref(), Some(WIPE_PANICS));
             assert_eq!(counts.get(), (3, 3));
         }
 
@@ -343,11 +346,10 @@ mod heap {
             }
             values.truncate(2);
             assert_eq!((values.len(), counts.get()), (2, (1, 1)));
-            let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| values.truncate(0)));
-            assert!(cut.is_err());
+            let cut = panic_of(|| values.truncate(0));
+            assert_eq!(cut.as_deref(), Some(WIPE_PANICS));
             assert_eq!(values.len(), 2);
-            let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(values)));
-            assert!(dropped.is_err());
+            assert_eq!(panic_of(|| drop(values)).as_deref(), Some(WIPE_PANICS));
         }
     }
 }

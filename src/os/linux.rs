@@ -6,7 +6,7 @@
 //! this module skips secret memory, Landlock, `unshare` and io_uring.
 #![allow(
     unsafe_code,
-    reason = "memfd_secret, ftruncate, mmap, madvise, getrandom, munmap, sysconf, prctl, unshare, \
+    reason = "memfd_secret, ftruncate, mmap, madvise, getrandom, munmap, prctl, unshare, \
               socket, open, close, mlockall, pthread_atfork and the io_uring and Landlock calls \
               are foreign functions, and a new mapping is written through a raw pointer"
 )]
@@ -365,7 +365,11 @@ pub(crate) fn enter_for_window() -> Isolation {
     give_up_dumpable();
     let mut found = Findings::none_requested();
     record_dumps_and_reading(&mut found, core_limit, dumpable());
-    found.set(Protection::NotAdministrator, super::unix::not_root(), true);
+    found.set(
+        Protection::NotAdministrator,
+        super::unix::root::not_root(),
+        true,
+    );
     found.set(Protection::ProtectedReturns, protected_returns(), false);
     found.check(Protection::WholeProcess, true, true);
     found.finish()
@@ -397,7 +401,7 @@ pub(crate) fn enter_granting(options: Options, folders: &[&crate::WritableFolder
     // there, which passes Yama, and only a cleared dumpable flag still keeps it out.
     let core_limit = super::unix::forbid_core_dumps();
     // Read before the filter, which leaves the call alone, as a matter of order only.
-    let not_root = super::unix::not_root();
+    let not_root = super::unix::root::not_root();
     // Once the filter holds, it refuses this call, and the flag stays 0.
     give_up_dumpable();
     // A host policy can refuse that call: without the flag read back as cleared, no namespace.
@@ -605,6 +609,27 @@ fn lock_memory(asked: bool) -> Outcome {
     }
     let marked = mark.map(|mark| mark.load(Ordering::Relaxed) == 1);
     lock_outcome(asked, locked, marked, UNMARKED.load(Ordering::Relaxed))
+}
+
+/// Whether every new mapping of the process is locked as it is made, as after [`lock_memory`] or
+/// any other `mlockall` with `MCL_FUTURE`, so that all of it counts against the lock limit: asked
+/// of one new page, as nothing in /proc tells it. `MADV_DONTNEED` refuses a locked page with
+/// `EINVAL`, and the limit a page that it has no room for with `EAGAIN`.
+pub(crate) fn new_pages_are_locked() -> bool {
+    let page = super::unix::page_size();
+    let kind = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+    let told = |code| std::io::Error::last_os_error().raw_os_error() == Some(code);
+    // SAFETY: a new mapping of one page, at an address the kernel picks, that nothing reads or
+    // writes; madvise and munmap act on that page alone, which no other code knows of.
+    unsafe {
+        let new = libc::mmap(std::ptr::null_mut(), page, libc::PROT_NONE, kind, -1, 0);
+        if new == libc::MAP_FAILED {
+            return told(libc::EAGAIN);
+        }
+        let locked = libc::madvise(new, page, libc::MADV_DONTNEED) != 0 && told(libc::EINVAL);
+        libc::munmap(new, page);
+        locked
+    }
 }
 
 /// What a call says of the lock of all memory. `locked` is this call's own lock; `marked` is
@@ -817,6 +842,7 @@ fn restrict(
     let (held, filter_synced) = if !needed && (everywhere || !sync) {
         (held, everywhere)
     } else {
+        super::unix::note_anothers_terminal();
         let (installed, synced) = seccomp::install(rules, sync, needed);
         if installed == Some(rules) && (synced || whole_process) {
             record(rules);
@@ -1250,8 +1276,6 @@ mod seccomp {
 
 #[cfg(target_os = "linux")]
 mod landlock_layer;
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use landlock_layer::abi as landlock_abi;
 
 /// Whether the kernel keeps a shadow stack for the calling thread, on x86-64: the first line of
 /// `x86_Thread_features` in its status lists `shstk` where the C library turned it on, on Linux
@@ -1309,10 +1333,11 @@ pub(crate) fn evidence(protection: Protection, outcome: Outcome) -> Option<&'sta
         }
         (P::NoCoreDumps, O::Refused) => "RLIMIT_CORE or the dumpable flag did not read back",
         (P::NotAdministrator, O::Confirmed | O::Refused) => {
-            return super::unix::root_evidence(outcome);
+            return super::unix::root::root_evidence(outcome);
         }
         (P::NotAdministrator, O::Unknown) => {
-            "the user IDs could not be read, or only in a user namespace other than the first"
+            "the user IDs could not be read, or nothing tells which one is root's in a user \
+             namespace other than the first"
         }
         (P::NoMemoryReading, O::Confirmed) => "not dumpable, and no thread has a tracer",
         (P::NoMemoryReading, O::Refused) => "the process is dumpable, or a thread has a tracer",

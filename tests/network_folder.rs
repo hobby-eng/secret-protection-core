@@ -263,11 +263,14 @@ fn a_folder_is_saved_in_every_way() {
         }
         saved.unwrap();
         is_filled(&path);
-        let again = options.publish_folder(&path, fill);
+        let again = options.publish_folder(&path, |folder| {
+            folder.new_file("words")?.write_all(b"other words")
+        });
         assert!(
             matches!(again, Err(PublishError::Taken(_))),
             "{way}: {again:?}"
         );
+        is_filled(&path);
         assert_eq!(scratch.names(), ["export"], "{way}");
         fs::remove_dir_all(&path).unwrap();
     }

@@ -203,6 +203,10 @@ use wiped::WIPED;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::panics::panic_of;
+
+    /// What a value says whose drop panics.
+    const DROP_PANICS: &str = "a value's own drop panics";
 
     /// A value whose own drop panics, as a program's type may.
     struct Panicking(u64);
@@ -215,7 +219,7 @@ mod tests {
 
     impl Drop for Panicking {
         fn drop(&mut self) {
-            panic!("a value's own drop panics");
+            panic!("{DROP_PANICS}");
         }
     }
 
@@ -232,7 +236,7 @@ mod tests {
     impl Drop for Counted<'_> {
         fn drop(&mut self) {
             self.drops.set(self.drops.get() + 1);
-            assert!(!self.panics, "a value's own drop panics");
+            assert!(!self.panics, "{DROP_PANICS}");
         }
     }
 
@@ -258,8 +262,7 @@ mod tests {
         let mut values = Typed::try_new(4).unwrap();
         assert!(values.push(Panicking(7)).is_ok());
         assert!(values.push(Panicking(8)).is_ok());
-        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(values)));
-        assert!(dropped.is_err());
+        assert_eq!(panic_of(|| drop(values)).as_deref(), Some(DROP_PANICS));
         assert_eq!(WIPED.with(std::cell::Cell::get), before + 1);
         // The last value is dropped first: the two before it are dropped after its panic.
         let drops = std::cell::Cell::new(0);
@@ -271,8 +274,7 @@ mod tests {
             };
             assert!(counted.push(value).is_ok());
         }
-        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(counted)));
-        assert!(dropped.is_err());
+        assert_eq!(panic_of(|| drop(counted)).as_deref(), Some(DROP_PANICS));
         assert_eq!(drops.get(), 3);
         assert_eq!(WIPED.with(std::cell::Cell::get), before + 2);
     }
@@ -333,8 +335,8 @@ mod tests {
             };
             assert!(values.push(value).is_ok());
         }
-        let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| values.truncate(0)));
-        assert!(cut.is_err());
+        let cut = panic_of(|| values.truncate(0));
+        assert_eq!(cut.as_deref(), Some("a value's wipe panics"));
         assert_eq!((values.len(), drops.get()), (2, 0));
         values.truncate(0);
         assert_eq!((values.len(), drops.get()), (0, 2));

@@ -1,17 +1,20 @@
 //! A secret line read from a script's standard input, the way out of a signal handler and the
 //! hidden reading's reach: the roles run in a process of one thread, the signal's on a
 //! pseudo-terminal of its own that it makes its controlling terminal, so that Ctrl+C typed there
-//! is a real SIGINT. Also the pseudo-terminal helpers the screen's roles share.
+//! is a real SIGINT.
 
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 #[cfg(target_os = "linux")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use secret_protection_core::{self as protect, CtrlC, HiddenInput, PrivateScreen};
+
+use crate::pty::{as_set, pseudo_terminal, settings, shown};
+use crate::screens::one_screen;
+use crate::support::{STOPPED, refusal_in_full};
 
 /// Starts the `secret-line` role with two lines, two too long, one of them past the least bound on
 /// what a reading drops, and a last one without its break on its standard input, and expects it
@@ -170,20 +173,25 @@ pub(crate) fn terminal_signal_role() {
     // read-back of NOFLSH is the check.
     // Ctrl+C from another thread, which blocks SIGINT so that this one, waiting, takes it.
     let typist = controller.try_clone().unwrap();
+    let reader = crate::waiting::Waiter::this();
+    let known = reader.clone();
     let typing = std::thread::spawn(move || {
         crate::support::set_mask(libc::SIG_BLOCK, &[libc::SIGINT]);
-        std::thread::sleep(Duration::from_millis(200));
+        let waits = known.waits();
         // SAFETY: write reads one byte, which lives for the call.
         unsafe { libc::write(typist.as_raw_fd(), b"\x03".as_ptr().cast(), 1) };
+        waits
     });
     let mut input = input.unwrap();
-    let waited = input.next_char().map_err(|error| error.kind());
-    typing.join().unwrap();
+    let waited = reader.through(|| input.next_char());
+    let waited = waited.map_err(|error| error.kind());
+    let during_the_wait = typing.join().unwrap();
     let after = settings(0);
     let up = PrivateScreen::is_up();
-    let refused = screen
-        .as_ref()
-        .is_ok_and(|screen| screen.write("after the signal").is_err());
+    let after_the_handler = match &screen {
+        Ok(screen) => refusal_in_full(screen.write("after the signal")),
+        Err(error) => Some(error.to_string()),
+    };
     let restored = input.restore().map_err(|error| error.to_string());
     drop(screen);
     // SAFETY: dup2 takes integers; standard error comes back for the checks below.
@@ -191,17 +199,15 @@ pub(crate) fn terminal_signal_role() {
     let left = shown(&controller);
     assert_eq!(switched.c_lflag & (libc::ECHO | libc::ICANON), 0);
     assert_ne!(switched.c_lflag & libc::ISIG, 0);
+    assert!(during_the_wait, "no wait for a key was seen");
     assert_eq!(waited, Err(io::ErrorKind::Interrupted));
     assert!(SIGNALLED.load(Ordering::SeqCst));
     assert!(up, "the handler leaves the clearing to the program");
-    assert!(refused, "the screen took a write after the handler");
-    assert_eq!(
-        (after.c_lflag & libc::ECHO, after.c_iflag, after.c_cc),
-        (before.c_lflag & libc::ECHO, before.c_iflag, before.c_cc)
-    );
+    assert_eq!(after_the_handler.as_deref(), Some(STOPPED));
+    assert_eq!(as_set(&after), as_set(&before));
     assert_eq!(restored, Ok(()));
     assert!(left.starts_with("\x1b[?1049h"), "{left:?}");
-    assert!(left.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{left:?}");
+    one_screen(&left);
 }
 
 /// Starts the `fork-guards` role and expects it to end well.
@@ -276,10 +282,7 @@ pub(crate) fn fork_guards_role() {
         "{shown_after_child:?}"
     );
     assert_eq!((restored, left), (Ok(()), Ok(())));
-    assert!(
-        left_shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"),
-        "{left_shown:?}"
-    );
+    one_screen(&left_shown);
 }
 
 /// Starts the `screen-ctrl-c` role and expects it to end well.
@@ -311,9 +314,8 @@ pub(crate) fn screen_ctrl_c_role() {
     // SAFETY: setsid and ioctl take integers; sigemptyset, sigaddset and pthread_sigmask write and
     // read a set that lives for the calls; dup and dup2 take this process's descriptors.
     let saved_error = unsafe {
-        if libc::setsid() < 0 || libc::ioctl(terminal.as_raw_fd(), libc::TIOCSCTTY, 0) != 0 {
-            crate::support::skip_role("no controlling terminal for the role");
-        }
+        assert!(libc::setsid() >= 0);
+        assert_eq!(libc::ioctl(terminal.as_raw_fd(), libc::TIOCSCTTY, 0), 0);
         // The controller closes as the role ends, which hangs its own terminal up.
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
         // SIGINT goes to the stop thread alone: blocked here before any thread starts.
@@ -331,9 +333,10 @@ pub(crate) fn screen_ctrl_c_role() {
         assert_eq!(libc::dup2(terminal.as_raw_fd(), 0), 0);
         OwnedFd::from_raw_fd(saved)
     };
-    let original = local_modes(&terminal);
+    let now = || as_set(&settings(terminal.as_raw_fd()));
+    let original = now();
     let input = HiddenInput::open(CtrlC::Signal).map_err(|error| error.to_string());
-    let hidden = local_modes(&terminal);
+    let hidden = now();
     let screen = Mutex::new(PrivateScreen::enter().ok());
     let shown_first = screen
         .lock()
@@ -359,7 +362,7 @@ pub(crate) fn screen_ctrl_c_role() {
             };
             protect::restore_terminal_on_signal();
             refused.store(true, Ordering::SeqCst);
-            let put_back = local_modes(&terminal);
+            let put_back = now();
             let left = screen
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -398,7 +401,7 @@ pub(crate) fn screen_ctrl_c_role() {
             .lock()
             .unwrap()
             .as_ref()
-            .map(|screen| screen.write(&"waiting words ".repeat(2000)).is_err());
+            .and_then(|screen| refusal_in_full(screen.write(&"waiting words ".repeat(2000))));
         let waits = user.join().unwrap();
         let (signal, left, put_back) = stop.join().unwrap();
         ((signal, left), waits, waited, put_back)
@@ -415,13 +418,11 @@ pub(crate) fn screen_ctrl_c_role() {
     assert_ne!(hidden, original);
     assert_eq!(shown_first, Some(true), "{shown:?}");
     assert_eq!(stopped_by, (libc::SIGINT, Some(true)), "{shown:?}");
-    assert_eq!(waited, Some(true), "{shown:?}");
+    assert_eq!(waited.as_deref(), Some(STOPPED), "{shown:?}");
     assert_eq!(put_back, original);
     assert!(!up_after);
-    assert!(shown.contains("first words"), "{shown:?}");
     // The clearing comes last, once.
-    assert_eq!(shown.matches("\x1b[?1049l").count(), 1, "{shown:?}");
-    assert!(shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{shown:?}");
+    assert!(one_screen(&shown).contains("first words"));
 }
 
 /// Starts the `hidden-reach` role and expects it to end well.
@@ -494,37 +495,6 @@ pub(crate) fn hidden_reach_role() {
     assert_eq!(opened, Ok(()));
 }
 
-/// A new pseudo-terminal: its controller, and the terminal end; `None` where the system has
-/// none to give.
-pub(crate) fn pseudo_terminal() -> Option<(OwnedFd, OwnedFd)> {
-    // SAFETY: posix_openpt opens a new controller, owned once here; grantpt and unlockpt take its
-    // descriptor; ptsname gives a NUL-terminated name that open reads at once.
-    unsafe {
-        let controller = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
-        if controller < 0 {
-            return None;
-        }
-        let controller = OwnedFd::from_raw_fd(controller);
-        assert_eq!(libc::grantpt(controller.as_raw_fd()), 0);
-        assert_eq!(libc::unlockpt(controller.as_raw_fd()), 0);
-        let name = libc::ptsname(controller.as_raw_fd());
-        assert!(!name.is_null());
-        let terminal = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
-        assert!(terminal >= 0);
-        Some((controller, OwnedFd::from_raw_fd(terminal)))
-    }
-}
-
-/// The settings of the terminal on `descriptor`.
-pub(crate) fn settings(descriptor: libc::c_int) -> libc::termios {
-    // SAFETY: an all-zero termios is valid, and tcgetattr fills it.
-    unsafe {
-        let mut settings: libc::termios = std::mem::zeroed();
-        assert_eq!(libc::tcgetattr(descriptor, &mut settings), 0);
-        settings
-    }
-}
-
 /// Handles SIGINT with [`on_interrupt`], without SA_RESTART, so that a read it cuts short ends.
 fn handle_interrupt() {
     // SAFETY: a zeroed sigaction is a valid empty one; sigaction reads it during the call only.
@@ -539,52 +509,10 @@ fn handle_interrupt() {
     }
 }
 
-/// The flags `descriptor` is open with. A call that fails answers -1, which has every flag set.
-pub(crate) fn open_flags(descriptor: libc::c_int) -> libc::c_int {
-    // SAFETY: fcntl with F_GETFL takes integers and only asks.
-    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
-    assert!(flags >= 0, "F_GETFL: {}", io::Error::last_os_error());
-    flags
-}
-
-/// Sets whether what is read or written through `descriptor` `waits`.
-pub(crate) fn set_waiting(descriptor: libc::c_int, waits: bool) {
-    let flags = match waits {
-        true => open_flags(descriptor) & !libc::O_NONBLOCK,
-        false => open_flags(descriptor) | libc::O_NONBLOCK,
-    };
-    // SAFETY: fcntl with F_SETFL takes integers.
-    let set = unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags) };
-    assert_eq!(set, 0, "F_SETFL: {}", io::Error::last_os_error());
-}
-
-/// What the terminal showed: all the controller can read now.
-pub(crate) fn shown(controller: &OwnedFd) -> String {
-    let descriptor = controller.as_raw_fd();
-    set_waiting(descriptor, false);
-    let mut shown = Vec::new();
-    let mut buffer = [0_u8; 256];
-    loop {
-        // SAFETY: read writes at most the buffer's length into it.
-        let read = unsafe { libc::read(descriptor, buffer.as_mut_ptr().cast(), buffer.len()) };
-        match usize::try_from(read) {
-            Ok(read) if read > 0 => shown.extend_from_slice(&buffer[..read]),
-            _ => break,
-        }
-    }
-    String::from_utf8_lossy(&shown).into_owned()
-}
-
 /// Set by the handler of SIGINT once it has put the terminal back.
 static SIGNALLED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_interrupt(_: libc::c_int) {
     protect::restore_terminal_on_signal();
     SIGNALLED.store(true, Ordering::SeqCst);
-}
-
-/// The local modes of the terminal on `descriptor`.
-#[cfg(target_os = "linux")]
-pub(crate) fn local_modes(descriptor: &OwnedFd) -> libc::tcflag_t {
-    settings(descriptor.as_raw_fd()).c_lflag
 }

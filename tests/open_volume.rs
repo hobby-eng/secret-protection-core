@@ -117,8 +117,14 @@ fn a_plain_save_is_refused_and_leaves_nothing() {
         matches!(&refused, Err(PublishError::Io(error)) if error.kind() == ErrorKind::PermissionDenied),
         "{refused:?}"
     );
-    assert!(SaveOptions::new().try_folder(&scratch.0).is_err());
-    assert!(SaveOptions::new().reserve_file(&path).is_err());
+    let tried = SaveOptions::new().try_folder(&scratch.0);
+    assert!(
+        matches!(&tried, Err(PublishError::Io(error))
+            if error.kind() == ErrorKind::PermissionDenied),
+        "{tried:?}"
+    );
+    let reserved = SaveOptions::new().reserve_file(&path);
+    assert_eq!(reserved.unwrap_err().kind(), ErrorKind::PermissionDenied);
     assert_eq!(scratch.names(), [""; 0]);
 }
 
@@ -135,23 +141,24 @@ fn a_save_that_allows_the_volume_is_whole_and_replaces_nothing() {
         assert!(matches!(again, Err(PublishError::Taken(_))), "{again:?}");
         assert_eq!(fs::read(&path).unwrap(), WORDS);
         let folder = scratch.0.join(format!("{name}.d"));
-        let fill = |options: SaveOptions| {
+        let fill = |options: SaveOptions, words: &[u8]| {
             options.publish_folder(&folder, |staged| {
-                staged.new_file("inner.txt")?.write_all(WORDS)
+                staged.new_file("inner.txt")?.write_all(words)
             })
         };
         let mut options = options;
-        let mut made = fill(options);
+        let mut made = fill(options, WORDS);
         // A hard link refuses a taken name for a file alone: a folder may need it reserved there.
         if made.as_ref().is_err_and(refuses_no_taken_name) && has_hard_links(&path) {
             println!("a folder needs a name reserved");
             options = options.reserve_name();
-            made = fill(options);
+            made = fill(options, WORDS);
         }
         assert!(!made.unwrap().1.is_private());
         assert_eq!(fs::read(folder.join("inner.txt")).unwrap(), WORDS);
-        let again = fill(options);
+        let again = fill(options, b"other words");
         assert!(matches!(again, Err(PublishError::Taken(_))), "{again:?}");
+        assert_eq!(fs::read(folder.join("inner.txt")).unwrap(), WORDS);
         let failed = options.publish_file(&scratch.0.join("failed.txt"), |file| {
             file.write_all(WORDS)?;
             Err(writer_fails())
@@ -169,7 +176,8 @@ fn a_reserved_file_is_filled_or_removed() {
     let path = scratch.0.join("words.txt");
     let mut reserved = open.reserve_file(&path).unwrap();
     assert!(!reserved.is_private());
-    assert!(open.reserve_file(&path).is_err());
+    let again = open.reserve_file(&path);
+    assert_eq!(again.unwrap_err().kind(), ErrorKind::AlreadyExists);
     reserved.fill(|file| file.write_all(WORDS)).unwrap();
     drop(reserved);
     assert_eq!(fs::read(&path).unwrap(), WORDS);
@@ -252,6 +260,34 @@ fn a_folder_removed_meanwhile_leaves_nothing() {
         "{filled:?}"
     );
     assert_eq!(scratch.names(), [""; 0]);
+}
+
+/// A file that the writer of a granted folder gave another name before it failed is told, though the
+/// volume may tell it by another number by then: Windows takes that from the place of its entry in
+/// the folder, which a longer name moves.
+#[test]
+#[ignore = "needs a volume without access rights"]
+fn what_a_failed_writer_renamed_is_told() {
+    let scratch = Scratch::new("renamed");
+    for (index, longer) in ["b", "a name that takes more of the folder's entries.txt"]
+        .into_iter()
+        .enumerate()
+    {
+        let path = scratch.0.join(format!("granted-{index}"));
+        let mut granted = WritableFolder::create(&path).unwrap();
+        let failed = granted.fill(|folder| {
+            folder.new_file("a")?.write_all(WORDS)?;
+            fs::rename(path.join("a"), path.join(longer))?;
+            Err::<(), _>(writer_fails())
+        });
+        assert!(
+            matches!(failed, Err(PublishError::LeftCopy { .. })),
+            "{longer}: {failed:?}"
+        );
+        assert_eq!(fs::read(path.join(longer)).unwrap(), WORDS);
+        drop(granted);
+        fs::remove_dir_all(&path).unwrap();
+    }
 }
 
 /// The volume is a local drive with a letter on Windows, and a folder granted for writing there

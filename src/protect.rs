@@ -560,14 +560,14 @@ pub struct Isolation {
     /// the whole memory.
     pub no_heap_in_reports: bool,
     /// The process does not run as root or as an administrator, a refusal that a program makes by
-    /// requiring it: on Unix no user ID of its is 0, the real, the effective, and on Linux,
-    /// Android and macOS the saved one; on Linux the IDs of the first user namespace, to which a
-    /// namespace of its own, as Flatpak's, maps them through `/proc/self/uid_map`, the namespace
-    /// above taken for the first where it is another, which the kernel does not show; unknown where
-    /// they do not map, but for a reading made in the first namespace before, as at a first
-    /// isolation, which stands. On Windows the token is not elevated, and the group of
-    /// administrators is not enabled in the token the calling thread acts with, whose reach is
-    /// that thread. Capabilities of a Linux process are no user ID.
+    /// requiring it: on Unix no user ID of its is root's, the real, the effective, and on Linux,
+    /// Android and macOS the saved one. Root's is 0, but on Linux in a user namespace of its own, as
+    /// Flatpak's, whatever number the system's root has there, if any, as the owner of the kernel's
+    /// files in `/proc/sys` tells, and the kernel, asked whether such a file is the process's own.
+    /// Where that tells nothing, as in a namespace without a map, an earlier reading stands, as a
+    /// first isolation makes, and it is unknown where there was none. On Windows the token is not
+    /// elevated, and the group of administrators is not enabled in the token the calling thread
+    /// acts with, whose reach is that thread. Capabilities of a Linux process are no user ID.
     pub not_administrator: bool,
     /// The processor guards return addresses, so that a write past a buffer cannot turn a return
     /// into a jump of the attacker's choosing. On Windows on x86-64 the process's shadow stacks
@@ -1191,10 +1191,8 @@ mod tests {
         secret.write(|bytes| bytes[0] = b'P');
         secret.truncate(6);
         assert_eq!(secret.read(<[u8]>::to_vec), b"Public");
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            secret.read(|_| panic!("a use that fails"));
-        }));
-        assert!(panicked.is_err());
+        let said = crate::panics::panic_of(|| secret.read(|_| panic!("a use that fails")));
+        assert_eq!(said.as_deref(), Some("a use that fails"));
         assert!(secret.is_closed() && permissions(address).starts_with("---"));
         assert_eq!(
             secret.push(&[0; 27]),

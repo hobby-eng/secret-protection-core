@@ -17,7 +17,10 @@ pub(crate) const DROPPED_BYTES: usize = 64;
 /// break, a byte at a time straight from the system, so nothing after it is read ahead or copied.
 /// `Ok(None)` when the input had ended. A line that does not fit, its break counted, is
 /// `InvalidInput`, its rest dropped up to its break: at most `capacity` +
-/// [`crate::Reading::LEAST_DROPPED_BYTES`] + 2 bytes are read.
+/// [`crate::Reading::LEAST_DROPPED_BYTES`] + 2 bytes are read. A read that fails in the middle of a
+/// line gives the system's error, such as `WouldBlock` where the input is set not to wait, also
+/// while the rest of a line that does not fit is dropped: what was read of the line is gone, and
+/// the next call would take what follows for a line of its own.
 /// A terminal is refused, as it would show the line, which [`crate::read_hidden_line`] hides; a
 /// line the system gives no pages for is `OutOfMemory`. The short form of
 /// [`read_secret_line_with`] with the least sizes.
@@ -209,6 +212,35 @@ mod tests {
             .unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
             assert_eq!(bytes.next(), Some(b'b'));
+        }
+    }
+
+    /// A read that fails ends the line it fails in: the answer is that error, also in the rest of a
+    /// line too long, whose refusal it takes the place of, and what was read of the line is gone.
+    /// The next call takes what follows for a line of its own.
+    #[test]
+    fn a_read_that_fails_ends_its_line() {
+        // Before the first byte of a line, in the middle of one, and in the rest of one too long.
+        for (capacity, before, after) in [(8, "", "c\n"), (8, "ab", "c\n"), (2, "abc", "c\n")] {
+            let failing = std::iter::once(None);
+            let mut input = (before.bytes().map(Some))
+                .chain(failing)
+                .chain(after.bytes().map(Some));
+            let mut line = || {
+                line_of(capacity, DROPPED_BYTES, |byte| match input.next() {
+                    Some(Some(given)) => {
+                        *byte = given;
+                        Ok(true)
+                    }
+                    Some(None) => Err(io::ErrorKind::WouldBlock.into()),
+                    None => Ok(false),
+                })
+                .map(|line| line.map(|line| line.as_bytes().to_vec()))
+                .map_err(|error| error.kind())
+            };
+            assert_eq!(line(), Err(io::ErrorKind::WouldBlock), "{before}");
+            assert_eq!(line(), Ok(Some(b"c".to_vec())), "{before}");
+            assert_eq!(line(), Ok(None), "{before}");
         }
     }
 

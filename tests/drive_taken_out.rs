@@ -18,6 +18,8 @@ use secret_protection_core::{
 
 #[path = "support/saves.rs"]
 mod saves;
+#[path = "support/there.rs"]
+mod there;
 use saves::{is_the_writers, writer_fails};
 
 const WORDS: &[u8] = b"public words";
@@ -148,10 +150,16 @@ fn saves_whose_drive_is_taken_out_say_that_their_copies_stay() {
     }
     if cfg!(windows) {
         assert_eq!(left(), Vec::<PathBuf>::new());
-        assert!(copies.iter().all(|copy| !copy.exists()), "{copies:?}");
+        assert!(
+            copies.iter().all(|copy| !crate::there::is_there(copy)),
+            "{copies:?}"
+        );
     } else {
         assert_eq!(left(), copies);
-        assert!(copies.iter().all(|copy| copy.exists()), "{copies:?}");
+        assert!(
+            copies.iter().all(|copy| crate::there::is_there(copy)),
+            "{copies:?}"
+        );
         fs::remove_file(&topmost).unwrap();
     }
     fs::remove_dir_all(&folder).unwrap();

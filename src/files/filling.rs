@@ -8,13 +8,21 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{PublishError, StagedFolder, stopped};
-use crate::os::{MadeAs, Within};
+use crate::os::{Noted, Within};
 
 /// A file or folder the writer made: its path from the folder filled, and what it was made as.
 struct Made {
     name: PathBuf,
-    made: MadeAs,
+    made: As,
     folder: bool,
+}
+
+/// What a file or folder of the writer was made as, or what its refusal left.
+pub(super) enum As {
+    Made(Noted),
+    /// Refused as it was made, and not removed then: its writer, or someone else, may have removed
+    /// it since.
+    Refused,
 }
 
 /// What the writer has made so far, in the order it made it, as each folder of it records that.
@@ -26,7 +34,7 @@ pub(super) struct Record {
 }
 
 impl Record {
-    pub(super) fn add(&self, name: &OsStr, made: MadeAs, folder: bool) {
+    pub(super) fn add(&self, name: &OsStr, made: As, folder: bool) {
         self.all
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -93,12 +101,21 @@ fn take_away(folder: &StagedFolder, all: &Mutex<Vec<Made>>) -> io::Result<()> {
     if all.is_empty() {
         return Ok(());
     }
-    let mut outcome = Ok(());
-    for made in all.iter().rev() {
-        let removed = folder.within.take_away(&made.name, made.made, made.folder);
-        outcome = outcome.and(removed);
-    }
-    outcome.and_then(|()| folder.within.settled())
+    folder.within.taking_away(|| {
+        let (mut outcome, mut all_found) = (Ok(()), true);
+        for made in all.iter().rev() {
+            let found = match made.made {
+                As::Made(noted) => folder.within.take_away(&made.name, noted, made.folder),
+                As::Refused if folder.within.nothing_at(&made.name) => Ok(false),
+                As::Refused => Err(io::ErrorKind::PermissionDenied.into()),
+            };
+            match found {
+                Ok(found) => all_found &= found,
+                Err(error) => outcome = outcome.and(Err(error)),
+            }
+        }
+        outcome.map(|()| all_found)
+    })
 }
 
 /// Removes what the writer made where it unwinds; forgotten once it returned.
@@ -115,9 +132,11 @@ impl Drop for Unwinding<'_> {
 mod tests {
     use super::*;
     use crate::WritableFolder;
-    #[cfg(unix)]
-    use crate::saves::NO_NAMES;
-    use crate::saves::{failed_by_its_writer, is_the_writers, names_in, writer_fails};
+    use crate::panics::panic_of;
+    #[cfg(windows)]
+    use crate::saves::{MOVED, move_refused_as_held, refused_as_held};
+    use crate::saves::{NO_NAMES, failed_by_its_writer, is_the_writers, names_in, writer_fails};
+    use crate::there::is_there;
     use std::fs;
     use std::io::Write;
 
@@ -125,6 +144,11 @@ mod tests {
         let place = crate::fixture_root(&format!("filling-{name}"));
         let folder = WritableFolder::create(place.join("results")).unwrap();
         (place, folder)
+    }
+
+    /// The writer of a folder filled before, or no longer at its path, which no filling calls.
+    fn not_written(folder: &StagedFolder) -> io::Result<()> {
+        panic!("a folder is written that no filling is for: {folder:?}")
     }
 
     /// Two files, one of them two folders deep.
@@ -157,11 +181,110 @@ mod tests {
             let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
             assert_eq!((mode(&second), mode(&path.join("inner"))), (0o600, 0o700));
         }
-        let again = folder.fill(|_| Ok(()));
+        let again = folder.fill(not_written);
         assert!(matches!(again, Err(PublishError::Taken(_))), "{again:?}");
         folder.remove().unwrap();
         assert_eq!(names_in(&path), ["first", "inner", "open"]);
+        for (name, words) in [
+            (path.join("first"), &b"public words"[..]),
+            (second, b"more of them"),
+            (path.join("open"), b"written later"),
+        ] {
+            assert_eq!(fs::read(name).unwrap(), words);
+        }
         fs::remove_dir_all(&place).unwrap();
+    }
+
+    /// What a writer renamed in the folder before it failed, as one that puts a file whole at its
+    /// name, stays and is told, also in a folder renamed or out of one. What someone else put in is
+    /// none of it, nor is what the writer itself removed.
+    #[test]
+    fn what_a_failed_writer_renamed_is_told() {
+        tells_what_was_renamed();
+    }
+
+    /// Also on FAT32 and exFAT, where Windows tells a file by the place of its entry in the folder,
+    /// which may be another once it was renamed.
+    #[cfg(windows)]
+    #[test]
+    fn what_a_failed_writer_renamed_is_told_where_only_an_index_tells_a_file() {
+        crate::os::tell_by_name(true);
+        tells_what_was_renamed();
+        crate::os::tell_by_name(false);
+    }
+
+    fn tells_what_was_renamed() {
+        type Write = fn(&StagedFolder, &Path) -> io::Result<()>;
+        let writers: [(Write, &[&str], bool); 6] = [
+            (
+                |folder, path| {
+                    folder.new_file("new")?.write_all(b"public words")?;
+                    fs::rename(path.join("new"), path.join("words"))
+                },
+                &["words"],
+                true,
+            ),
+            // Another one gets its place in the folder.
+            (
+                |folder, path| {
+                    folder.new_file("new")?;
+                    fs::rename(path.join("new"), path.join("words"))?;
+                    folder.new_file("new").map(drop)
+                },
+                &["words"],
+                true,
+            ),
+            (
+                |folder, path| {
+                    two_files(folder)?;
+                    fs::rename(path.join("inner"), path.join("outer"))
+                },
+                &["outer"],
+                true,
+            ),
+            (
+                |folder, path| {
+                    two_files(folder)?;
+                    fs::rename(path.join("inner/deeper/second"), path.join("words"))
+                },
+                &["words"],
+                true,
+            ),
+            (
+                |folder, path| {
+                    two_files(folder)?;
+                    fs::write(path.join("theirs"), b"theirs")
+                },
+                &["theirs"],
+                false,
+            ),
+            (
+                |folder, path| {
+                    two_files(folder)?;
+                    fs::remove_file(path.join("first"))
+                },
+                &NO_NAMES,
+                false,
+            ),
+        ];
+        for (write, stay, told) in writers {
+            let (place, mut folder) = granted("renamed");
+            let path = place.join("results");
+            let failed = folder.fill(|folder| {
+                write(folder, &path)?;
+                Err::<(), _>(writer_fails())
+            });
+            assert_eq!(names_in(&path), stay);
+            match failed {
+                Err(PublishError::LeftCopy { staging, .. }) => {
+                    assert!(told && fs::canonicalize(staging).unwrap().ends_with("results"));
+                }
+                Err(PublishError::Io(_)) => assert!(!told, "{stay:?}"),
+                other => panic!("{other:?}"),
+            }
+            drop(folder);
+            fs::remove_dir_all(&place).unwrap();
+        }
     }
 
     /// A writer that fails or panics leaves nothing it made, whatever it holds open, and what
@@ -183,14 +306,14 @@ mod tests {
             "{failed:?}"
         );
         assert_eq!(names_in(&path), ["theirs"]);
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = folder.fill(|folder| -> io::Result<()> {
+        let said = panic_of(|| {
+            folder.fill(|folder| -> io::Result<()> {
                 let _open = folder.new_file("open")?;
                 two_files(folder)?;
                 panic!("the caller's own")
-            });
-        }));
-        assert!(panicked.is_err());
+            })
+        });
+        assert_eq!(said.as_deref(), Some("the caller's own"));
         assert_eq!(names_in(&path), ["theirs"]);
         assert_eq!(fs::read(path.join("theirs")).unwrap(), b"theirs");
         folder.fill(two_files).unwrap();
@@ -229,6 +352,83 @@ mod tests {
         fs::remove_dir_all(&place).unwrap();
     }
 
+    /// Has `folder` make the file or folder `refused`, refuse it and leave it there: its answer.
+    fn refused_in(folder: &StagedFolder, of_folder: bool) -> io::Result<()> {
+        crate::os::refuse_what_is_made(true);
+        let refused = if of_folder {
+            folder.new_folder("refused").map(drop)
+        } else {
+            folder.new_file("refused").map(drop)
+        };
+        crate::os::refuse_what_is_made(false);
+        refused
+    }
+
+    /// Removes the file or empty folder at `path`.
+    fn remove(path: &Path) -> io::Result<()> {
+        fs::remove_file(path).or_else(|_| fs::remove_dir(path))
+    }
+
+    /// What was made for the writer and refused, and that the writer removed itself, is not told as
+    /// something that stays.
+    #[test]
+    fn what_was_refused_and_the_writer_removed_is_not_told() {
+        let (place, mut folder) = granted("refused-removed");
+        let path = place.join("results");
+        for of_folder in [false, true] {
+            let failed = folder.fill(|folder| {
+                let refused = refused_in(folder, of_folder);
+                remove(&path.join("refused"))?;
+                refused
+            });
+            assert!(
+                matches!(&failed, Err(PublishError::Io(error))
+                    if error.kind() == io::ErrorKind::PermissionDenied),
+                "{failed:?}"
+            );
+            assert_eq!(names_in(&path), NO_NAMES);
+        }
+        // Held on Windows until then.
+        drop(folder);
+        fs::remove_dir_all(&place).unwrap();
+    }
+
+    /// What was made for the writer, refused and could not be removed again is told as something
+    /// that stays, whatever error the writer ends with; what else it made goes.
+    #[test]
+    fn what_was_refused_and_stays_is_told() {
+        let (place, mut folder) = granted("refused");
+        let path = place.join("results");
+        for of_folder in [false, true] {
+            for of_the_writer in [false, true] {
+                let failed = folder.fill(|folder| {
+                    two_files(folder)?;
+                    let refused = refused_in(folder, of_folder);
+                    if of_the_writer {
+                        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+                        return Err(writer_fails());
+                    }
+                    refused
+                });
+                match failed {
+                    Err(PublishError::LeftCopy { staging, cause }) => {
+                        assert_eq!(staging, path);
+                        let refused = matches!(&*cause, PublishError::Io(error)
+                            if error.kind() == io::ErrorKind::PermissionDenied);
+                        let own = is_the_writers(&cause);
+                        assert_eq!((refused, own), (!of_the_writer, of_the_writer), "{cause:?}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+                assert_eq!(names_in(&path), ["refused"]);
+                remove(&path.join("refused")).unwrap();
+            }
+        }
+        folder.fill(two_files).unwrap();
+        drop(folder);
+        fs::remove_dir_all(&place).unwrap();
+    }
+
     /// What the writer itself took away again is no failure of the removal.
     #[test]
     fn what_is_gone_already_counts_as_removed() {
@@ -242,7 +442,7 @@ mod tests {
         });
         assert!(failed_by_its_writer(&failed), "{failed:?}");
         folder.remove().unwrap();
-        assert!(!path.exists());
+        assert!(!is_there(&path));
         fs::remove_dir_all(&place).unwrap();
     }
 
@@ -350,7 +550,7 @@ mod tests {
     #[test]
     fn a_volume_in_the_place_of_the_drive_tells_of_no_folder() {
         for within in ["results", "above/results"] {
-            let Some(drive) = crate::os::Drive::new("folder") else {
+            let Some(drive) = crate::os::SecondDrive::new("folder") else {
                 return;
             };
             let path = drive.path().join(within);
@@ -380,6 +580,34 @@ mod tests {
         filled
     }
 
+    /// What the writer was refused, where a look finds it no more and the drive did not confirm
+    /// that, may stay, though the drive takes every flush after that one: in the folder filled, and
+    /// in one that the writer made there.
+    #[cfg(unix)]
+    #[test]
+    fn what_was_refused_and_not_confirmed_is_told_to_stay() {
+        use crate::os::{MOUNT, Mount, Put, REFUSES_AFTER};
+        for (refuses, within) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (place, mut folder) = granted("unconfirmed");
+            let filled = folder.fill(|folder| {
+                let inner = within.then(|| folder.new_folder("inner")).transpose()?;
+                let folder = inner.as_ref().unwrap_or(folder);
+                MOUNT.set(Mount {
+                    put: Some(Put::Nothing),
+                    ..Mount::default()
+                });
+                REFUSES_AFTER.set(refuses.then_some(0));
+                let refused = folder.new_folder("in").map(drop);
+                MOUNT.set(Mount::default());
+                assert_eq!(REFUSES_AFTER.take(), None);
+                refused
+            });
+            let stays = matches!(filled, Err(PublishError::LeftCopy { .. }));
+            assert_eq!(stays, refuses, "within: {within}, {filled:?}");
+            fs::remove_dir_all(&place).unwrap();
+        }
+    }
+
     /// Where another program removes the folder while it is filled, all the writer made in it is
     /// gone with it, and the answer does not say that something stays: also on a FAT volume, where
     /// Linux lists nothing in a removed folder, as it does in one it can no longer read, and on a
@@ -392,10 +620,12 @@ mod tests {
         let on_linux = cfg!(any(target_os = "linux", target_os = "android"));
         let lists_nothing = Mount {
             unread: on_linux,
+            removed_alone: true,
             ..Mount::default()
         };
         let finds_nothing = Mount {
             finds_nothing: on_linux,
+            removed_alone: true,
             ..Mount::default()
         };
         for mount in [Mount::default(), lists_nothing, finds_nothing] {
@@ -441,12 +671,13 @@ mod tests {
             "{during:?}"
         );
         assert_eq!(names_in(&moved), NO_NAMES);
-        let before = folder.fill(two_files);
+        let before = folder.fill(not_written);
         assert!(
             matches!(before, Err(PublishError::Replaced(_))),
             "{before:?}"
         );
-        folder.remove().unwrap_err();
+        let refused = folder.remove().unwrap_err().to_string();
+        assert_eq!(refused, "the path leads to another folder");
         assert_eq!(names_in(&path), ["first"]);
         assert_eq!(names_in(&moved), NO_NAMES);
         fs::remove_dir_all(&place).unwrap();
@@ -460,8 +691,8 @@ mod tests {
         let path = place.join("results");
         folder
             .fill(|folder| {
-                assert!(fs::rename(&path, place.join("moved")).is_err());
-                assert!(fs::remove_dir(&path).is_err());
+                assert!(move_refused_as_held(&path, &place.join("moved")));
+                assert!(refused_as_held(fs::remove_dir(&path)));
                 two_files(folder)
             })
             .unwrap();
@@ -471,13 +702,13 @@ mod tests {
         let mut folder = WritableFolder::create(&path).unwrap();
         fs::rename(&path, place.join("away")).unwrap();
         fs::create_dir(&path).unwrap();
-        let replaced = folder.fill(two_files);
+        let replaced = folder.fill(not_written);
         assert!(
             matches!(replaced, Err(PublishError::Replaced(_))),
             "{replaced:?}"
         );
-        folder.remove().unwrap_err();
-        assert!(path.exists());
+        assert_eq!(folder.remove().unwrap_err().to_string(), MOVED);
+        assert!(is_there(&path));
         fs::remove_dir_all(&place).unwrap();
     }
 }

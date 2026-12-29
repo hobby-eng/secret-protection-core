@@ -93,8 +93,10 @@ impl Options {
     }
 
     /// Requests Linux or Android `mlockall` for current and future mappings. Check
-    /// [`Isolation::memory_locked`]. The lock quota can prevent success. Unlocking memory later
-    /// can leave the crate's record of an earlier successful lock in place.
+    /// [`Isolation::memory_locked`]. The lock quota can prevent success. From then on every new
+    /// mapping counts whole against that quota, `RLIMIT_MEMLOCK`: an ordinary allocation past it
+    /// fails, which ends most programs. [`crate::available_memory`] tells the room left. Unlocking
+    /// memory later can leave the crate's record of an earlier successful lock in place.
     #[must_use]
     pub const fn lock_all_memory(mut self) -> Self {
         self.lock_all = true;

@@ -70,10 +70,15 @@ pub enum SwapState {
 /// Hibernation writes all memory to a disk, locked pages too: see [`hibernation_possible`]. Show a
 /// path through [`crate::displayable_os`].
 pub fn unencrypted_swap() -> Result<Vec<PathBuf>, SwapError> {
-    swap_state().map(|state| match state {
+    swap_state().map(unencrypted_of)
+}
+
+/// The areas of `state` that may write memory to a disk unencrypted.
+fn unencrypted_of(state: SwapState) -> Vec<PathBuf> {
+    match state {
         SwapState::Unencrypted(areas) => areas,
         SwapState::Off | SwapState::Safe => Vec::new(),
-    })
+    }
 }
 
 /// Whether the system has swap, and whether what it has may write the memory of the process to a
@@ -500,7 +505,7 @@ pub(crate) mod cgroup {
         Some(levels.into_iter().flatten().flatten().collect())
     }
 
-    /// [`memory_limited`]'s files of each group.
+    /// [`memory_limited`]'s files of each group; [`memory_room`] counts both too.
     #[cfg(target_os = "linux")]
     const LIMITS: [&str; 2] = ["memory.max", "memory.high"];
 
@@ -622,7 +627,9 @@ pub(crate) mod cgroup {
 
     /// The least room the process's groups leave for new memory, from its own up: a group's limit
     /// less what it uses, but for the file cache the kernel drops before it runs out; `None` where
-    /// no group has a limit or the groups cannot be read for sure.
+    /// no group has a limit or the groups cannot be read for sure. Past `memory.high` the kernel
+    /// ends nothing, but swaps the group's memory out and slows it down, so the lower of the two
+    /// counts.
     pub(crate) fn memory_room() -> Option<u64> {
         let membership = std::fs::read("/proc/self/cgroup").unwrap_or_default();
         let mounts = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
@@ -638,7 +645,7 @@ pub(crate) mod cgroup {
     ) -> Option<u64> {
         let (version, place) = memory_place(membership, mounts)?;
         let names: &[&str] = match version {
-            Version::V2 => &["memory.max", "memory.current", "memory.stat"],
+            Version::V2 => &["memory.max", "memory.current", "memory.stat", "memory.high"],
             Version::V1 => &["memory.stat", "memory.usage_in_bytes"],
         };
         let levels = files(&place, names)?;
@@ -650,7 +657,11 @@ pub(crate) mod cgroup {
     pub(crate) fn room(version: Version, files: &[Option<Vec<u8>>]) -> Option<u64> {
         let text = |at: usize| files.get(at).and_then(Option::as_deref);
         let (limit, used, stat, cache) = match version {
-            Version::V2 => (number(text(0)?)?, text(1), text(2), &b"inactive_file"[..]),
+            Version::V2 => {
+                let limits = [text(0), text(3)].into_iter().flatten();
+                let limit = limits.filter_map(number).min()?;
+                (limit, text(1), text(2), &b"inactive_file"[..])
+            }
             Version::V1 => {
                 let stat = text(0)?;
                 let limit = stat_value(stat, b"hierarchical_memory_limit")?;
@@ -1094,27 +1105,41 @@ pub(crate) mod cgroup {
             let run = b"0::/user.slice/run.scope\n";
             let room = |files| memory_room_with(run, MOUNTS, files);
             const CACHE: Option<&str> = Some("anon 1\ninactive_file 104857600\nactive_file 5\n");
+            const MAX: Option<&str> = Some("max\n");
             assert_eq!(
                 room(levels(&[
-                    &[Some("1073741824\n"), Some("629145600\n"), CACHE],
-                    &[Some("max\n"), Some("1\n"), None],
-                    &[None, None, None],
+                    &[Some("1073741824\n"), Some("629145600\n"), CACHE, MAX],
+                    &[MAX, Some("1\n"), None, MAX],
+                    &[None, None, None, None],
                 ])),
                 Some(1_073_741_824 - 524_288_000)
             );
             assert_eq!(
                 room(levels(&[
-                    &[Some("1073741824\n"), Some("104857600\n"), None],
-                    &[Some("2147483648\n"), Some("2040109465\n"), None],
+                    &[Some("1073741824\n"), Some("104857600\n"), None, None],
+                    &[Some("2147483648\n"), Some("2040109465\n"), None, MAX],
                 ])),
                 Some(2_147_483_648 - 2_040_109_465)
             );
-            assert_eq!(room(levels(&[&[Some("max\n"), Some("9\n"), None]])), None);
-            assert_eq!(room(levels(&[&[Some("4096\n"), None, None]])), Some(0));
+            assert_eq!(room(levels(&[&[MAX, Some("9\n"), None, MAX]])), None);
+            assert_eq!(room(levels(&[&[Some("4096\n"), None, None, MAX]])), Some(0));
             assert_eq!(
-                room(levels(&[&[Some("4096\n"), Some("8192\n"), None]])),
+                room(levels(&[&[Some("4096\n"), Some("8192\n"), None, None]])),
                 Some(0)
             );
+            // The bound from which the kernel swaps counts as the one from which it ends a program,
+            // whichever is lower, in the group itself and above it.
+            let high = Some("1073741824\n");
+            for (max, high) in [(MAX, high), (Some("2147483648\n"), high), (high, MAX)] {
+                assert_eq!(
+                    memory_room_with(run, MOUNTS, |_: &Place, _: &[&str]| {
+                        let of = |file: Option<&str>| file.map(|text| text.as_bytes().to_vec());
+                        let group = [max, Some("629145600\n"), CACHE, high].map(of);
+                        Some(vec![vec![of(MAX), None, None, of(MAX)], group.to_vec()])
+                    }),
+                    Some(1_073_741_824 - 524_288_000)
+                );
+            }
             assert_eq!(
                 memory_room_with(run, MOUNTS, |_: &Place, _: &[&str]| None),
                 None
@@ -1563,6 +1588,34 @@ mod linux {
             assert_eq!(state_under(&root.0), Ok(SwapState::Off));
         }
 
+        /// A table that opens and is not read to its end, or whose first line is cut short, is no
+        /// answer, as none at all is.
+        #[test]
+        fn a_table_not_read_whole_is_no_answer() {
+            let whole = "Filename\tType\tSize\tUsed\tPriority\n";
+            let root = Root::new("unread");
+            assert_eq!(state_under(&root.0), Err(SwapError::Unreadable));
+            for cut in [
+                "",
+                "\n",
+                "Filename\tType\tSize\tUsed\tPrio",
+                "Filename\tType\n",
+            ] {
+                root.write("proc/swaps", cut);
+                assert_eq!(state_under(&root.0), Err(SwapError::Unreadable), "{cut:?}");
+            }
+            root.write("proc/swaps", whole);
+            assert_eq!(state_under(&root.0), Ok(SwapState::Off));
+            let table = root.0.join("proc/swaps");
+            fs::remove_file(&table).unwrap();
+            fs::create_dir(&table).unwrap();
+            assert!(
+                fs::File::open(&table).is_ok(),
+                "a folder opens, and is not read"
+            );
+            assert_eq!(state_under(&root.0), Err(SwapError::Unreadable));
+        }
+
         /// The kernel names `disk` among its sleep states only where it would hibernate; no
         /// file, no answer.
         #[cfg(target_os = "linux")]
@@ -1574,6 +1627,14 @@ mod linux {
             assert_eq!(hibernation_under(&root.0), Ok(true));
             root.write("sys/power/state", "freeze mem\n");
             assert_eq!(hibernation_under(&root.0), Ok(false));
+            let states = root.0.join("sys/power/state");
+            fs::remove_file(&states).unwrap();
+            fs::create_dir(&states).unwrap();
+            assert!(
+                fs::File::open(&states).is_ok(),
+                "a folder opens, and is not read"
+            );
+            assert_eq!(hibernation_under(&root.0), Err(SwapError::Unreadable));
         }
     }
 }
@@ -1582,21 +1643,58 @@ mod linux {
 mod tests {
     use super::*;
 
+    /// The areas named are those of the state, and none where swap is off or safe.
+    #[test]
+    fn the_areas_named_are_those_of_the_state() {
+        let areas = || vec![PathBuf::from("/dev/sda2"), PathBuf::from("/swapfile")];
+        assert_eq!(unencrypted_of(SwapState::Unencrypted(areas())), areas());
+        assert_eq!(unencrypted_of(SwapState::Safe), Vec::<PathBuf>::new());
+        assert_eq!(unencrypted_of(SwapState::Off), Vec::<PathBuf>::new());
+    }
+
+    /// What `read` gives while `state` stays as it is, with that: a reading beside a change of the
+    /// swap, which the system may make at any moment, is taken again.
+    fn unchanged<S: PartialEq, T>(state: impl Fn() -> S, read: impl Fn() -> T) -> (S, T) {
+        for _ in 0..100 {
+            let (before, found) = (state(), read());
+            if state() == before {
+                return (before, found);
+            }
+        }
+        panic!("the swap changed at every look");
+    }
+
+    /// A reading beside a change is not the answer, and one between two equal states is.
+    #[test]
+    fn a_reading_beside_a_change_is_taken_again() {
+        let looks = std::cell::Cell::new(0);
+        let state = || {
+            looks.set(looks.get() + 1);
+            looks.get().min(4)
+        };
+        assert_eq!(unchanged(state, || looks.get()), (4, 5));
+    }
+
+    /// Whether the process reads the kernel's table of swap to its end, its first line whole: a
+    /// file that opens may still refuse to be read.
+    fn reads_the_table() -> bool {
+        std::fs::read_to_string("/proc/swaps").is_ok_and(|table| {
+            let columns = ["Filename", "Type", "Size", "Used", "Priority"];
+            let first = table.split_once('\n').map(|(first, _)| first);
+            first.is_some_and(|first| first.split_whitespace().eq(columns))
+        })
+    }
+
     /// Every Mac encrypts its swap, so macOS names no area; a Windows page file is one that
     /// Windows's own tool shows in the registry. Linux and Android read `/proc/swaps`, which
-    /// Android's SELinux refuses to apps and to the shell: where this process cannot open it, the
+    /// Android's SELinux refuses to apps and to the shell: where this process cannot read it, the
     /// answer is `Unreadable`.
     #[test]
     fn swap_is_read_where_the_system_says_what_it_is() {
-        let (found, state) = (unencrypted_swap(), swap_state());
-        match &state {
-            Ok(SwapState::Unencrypted(areas)) => assert_eq!(found.as_ref(), Ok(areas)),
-            Ok(_) => assert_eq!(found, Ok(Vec::new())),
-            Err(error) => assert_eq!(found, Err(*error)),
-        }
-        let proc_swaps_closed = cfg!(any(target_os = "linux", target_os = "android"))
-            && std::fs::File::open("/proc/swaps").is_err();
-        if proc_swaps_closed {
+        let (state, found) = unchanged(swap_state, unencrypted_swap);
+        assert_eq!(found, state.map(unencrypted_of));
+        let of_the_kernel = cfg!(any(target_os = "linux", target_os = "android"));
+        if of_the_kernel && !reads_the_table() {
             assert_eq!(found, Err(SwapError::Unreadable));
         } else if cfg!(any(
             target_os = "linux",
@@ -1612,13 +1710,16 @@ mod tests {
             assert_eq!(found, Ok(Vec::new()));
         }
         #[cfg(windows)]
-        for path in found.unwrap() {
-            let (name, shown) = (path.to_string_lossy(), shown_page_files());
-            // The tool writes in the console's code page, which may lack other letters.
-            if name.is_ascii() {
-                assert!(shows_whole(&shown, &name), "{name}: {shown}");
-            } else {
-                crate::os::not_checked("a page file with other letters than ASCII in its name");
+        if found != Ok(Vec::new()) {
+            let (found, shown) = unchanged(unencrypted_swap, shown_page_files);
+            for path in found.unwrap() {
+                let name = path.to_string_lossy();
+                // The tool writes in the console's code page, which may lack other letters.
+                if name.is_ascii() {
+                    assert!(shows_whole(&shown, &name), "{name}: {shown}");
+                } else {
+                    crate::os::not_checked("a page file with other letters than ASCII in its name");
+                }
             }
         }
     }
@@ -1813,23 +1914,48 @@ mod tests {
         );
     }
 
-    /// The mode `pmset` shows, where this Mac has one.
+    /// The mode in what `pmset -g` shows, `None` where it shows none, as on a Mac without the
+    /// setting: a line that names the setting and gives no mode is no such Mac.
+    fn hibernate_mode_in(shown: &str) -> Option<i64> {
+        let mut lines = shown.lines().map(str::split_whitespace);
+        let mut words =
+            lines.find_map(|mut words| (words.next()? == "hibernatemode").then_some(words))?;
+        let mode = words.next().and_then(|mode| mode.parse().ok());
+        assert!(mode.is_some(), "no mode after hibernatemode: {shown}");
+        mode
+    }
+
+    /// The mode is read from the line of its setting alone, and where that line has none, the
+    /// check fails instead of taking the Mac for one without the setting.
+    #[test]
+    fn the_mode_pmset_shows_is_read_or_told_as_absent() {
+        let around = |line: &str| format!("Currently in use:\n standby 1\n{line}\n sleep 1\n");
+        for (line, mode) in [
+            (" hibernatemode        3", Some(3)),
+            (" hibernatemode        0", Some(0)),
+            (" hibernatemode        25 (changed)", Some(25)),
+            (" hibernatefile        /var/vm/sleepimage", None),
+            ("", None),
+        ] {
+            assert_eq!(hibernate_mode_in(&around(line)), mode, "{line}");
+        }
+        for line in [" hibernatemode", " hibernatemode        on"] {
+            let shown = around(line);
+            let said = crate::panics::panic_of(|| hibernate_mode_in(&shown));
+            let expected = format!("no mode after hibernatemode: {shown}");
+            assert_eq!(said, Some(expected), "{line}");
+        }
+    }
+
+    /// The mode `pmset` shows, `None` where this Mac has none.
     #[cfg(target_os = "macos")]
     fn shown_by_pmset() -> Option<i64> {
-        let shown = std::process::Command::new("/usr/bin/pmset")
+        let output = std::process::Command::new("/usr/bin/pmset")
             .arg("-g")
             .output()
             .unwrap();
-        String::from_utf8(shown.stdout)
-            .unwrap()
-            .lines()
-            .find_map(|line| {
-                line.trim()
-                    .strip_prefix("hibernatemode")?
-                    .trim()
-                    .parse()
-                    .ok()
-            })
+        assert!(output.status.success(), "{output:?}");
+        hibernate_mode_in(&String::from_utf8(output.stdout).unwrap())
     }
 
     /// Hibernation is told on Linux, macOS and Windows; a Linux container may hide it.
@@ -1839,11 +1965,12 @@ mod tests {
         if cfg!(any(target_os = "macos", windows)) {
             assert!(found.is_ok(), "{found:?}");
             #[cfg(target_os = "macos")]
-            if let Some(shown) = shown_by_pmset() {
-                assert_eq!(found, Ok(shown != 0), "pmset shows {shown}");
+            match shown_by_pmset() {
+                Some(shown) => assert_eq!(found, Ok(shown != 0), "pmset shows {shown}"),
+                None => crate::os::not_checked("the hibernation mode: pmset shows none here"),
             }
         } else if cfg!(target_os = "linux") {
-            let told = std::fs::File::open("/sys/power/state").is_ok();
+            let told = std::fs::read("/sys/power/state").is_ok();
             assert_eq!(found.is_ok(), told, "{found:?}");
         } else {
             assert_eq!(found, Err(SwapError::Unsupported));

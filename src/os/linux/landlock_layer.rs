@@ -30,7 +30,7 @@ pub(super) fn syncs() -> bool {
 }
 
 /// The Landlock ABI of the running kernel; 0 or less without Landlock.
-pub(crate) fn abi() -> libc::c_long {
+fn abi() -> libc::c_long {
     // SAFETY: with a null attribute and the version flag the call only returns a number.
     unsafe {
         libc::syscall(

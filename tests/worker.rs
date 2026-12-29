@@ -20,8 +20,24 @@
 #[cfg(target_os = "linux")]
 #[path = "support/pidfd.rs"]
 mod pidfd;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "support/pty.rs"]
+mod pty;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_endian = "little"
+))]
+#[path = "support/secret_pages.rs"]
+mod secret_pages;
+#[cfg(windows)]
+#[path = "support/snapshot.rs"]
+mod snapshot;
 #[path = "support/run.rs"]
 mod support;
+#[cfg(target_os = "linux")]
+#[path = "support/threads.rs"]
+mod threads;
 use support::{run, unpaused};
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -429,6 +445,8 @@ fn main() {
         Ok("channels") => return channels_told(),
         #[cfg(windows)]
         Ok("window-turn") => return windows::window_turn_role(),
+        #[cfg(windows)]
+        Ok("turn-elsewhere") => return windows::turn_elsewhere_role(),
         #[cfg(unix)]
         Ok("pipes-control") => {
             let pipes = answer(b"pipes before main");
@@ -449,6 +467,8 @@ fn main() {
         Ok("streamless") => return unix::streamless(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("sigpipe-default") => return unix::sigpipe_default(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Ok("suspended-starts") => return unix::suspended_starts(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("on-a-terminal") => return unix::on_a_terminal(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -643,40 +663,47 @@ fn main() {
     run(
         "a start waits for a turn another holds, and goes on without one it cannot have",
         || {
-            use std::time::Instant;
-            let answers = |mut worker: Worker| {
-                assert_eq!(worker.call(b"public", 100).unwrap().as_bytes(), b"cilbup");
+            // How long the start alone took, and what came of it: the worker's first answer and
+            // its end take a time of their own.
+            let timed = |start: &dyn Fn() -> Result<Worker, WorkerError>| {
+                let begun = std::time::Instant::now();
+                let started = start();
+                (begun.elapsed(), started)
+            };
+            let answers = |started: Result<Worker, WorkerError>| {
+                let answer = started.unwrap().call(b"public", 100);
+                assert_eq!(answer.unwrap().as_bytes(), b"cilbup");
             };
             let held = windows::hold_turn();
             // The deadline comes before the turn: the start is late.
-            let begun = Instant::now();
-            match Worker::start_within(Options::new(), &[], Duration::from_millis(1500)) {
+            let within = Duration::from_millis(1500);
+            let ((took, late), came) =
+                held.reached_by(|| timed(&|| Worker::start_within(Options::new(), &[], within)));
+            assert!(came, "late before it came to the turn: {late:?}");
+            match late {
                 Err(WorkerError::Start(error)) => {
                     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
                 }
                 other => panic!("{other:?}"),
             }
-            assert!(begun.elapsed() >= Duration::from_millis(1400));
+            assert!(took >= Duration::from_millis(1400), "{took:?}");
             // Without a deadline it waits out the patience of 10 seconds and goes on.
-            let begun = Instant::now();
-            answers(Worker::start(Options::new(), &[]).unwrap());
-            assert!(
-                begun.elapsed() >= Duration::from_secs(9),
-                "{:?}",
-                begun.elapsed()
-            );
+            let (took, started) = timed(&|| Worker::start(Options::new(), &[]));
             drop(held);
+            assert!(took >= Duration::from_secs(9), "{took:?}");
+            answers(started);
             // A turn whose name another object took is gone without waiting.
             let taken = windows::turn_name_taken();
-            let begun = Instant::now();
-            answers(Worker::start(Options::new(), &[]).unwrap());
-            assert!(
-                begun.elapsed() < Duration::from_secs(5),
-                "{:?}",
-                begun.elapsed()
-            );
+            let (took, started) = timed(&|| Worker::start(Options::new(), &[]));
             drop(taken);
+            assert!(took < Duration::from_secs(5), "{took:?}");
+            answers(started);
         },
+    );
+    #[cfg(windows)]
+    run(
+        "a start is seen at its turn by this process's own handle alone",
+        windows::only_this_process_comes_to_the_turn,
     );
     #[cfg(windows)]
     run(
@@ -703,6 +730,11 @@ fn main() {
     run(
         "a parent whose SIGPIPE is at its default gets an error when its worker ends mid-request",
         unix::a_worker_that_ends_mid_request_leaves_its_parent_running,
+    );
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    run(
+        "a start goes on through every Ctrl+Z that comes during it",
+        unix::a_start_goes_on_through_ctrl_z,
     );
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     run(
@@ -1038,6 +1070,23 @@ fn within(limit: Duration, end: impl FnOnce()) {
     watchdog.join().unwrap();
 }
 
+/// Whether the parent refused an answer longer than it allows, and no failure before that one
+/// ended the call.
+fn too_long(answer: &std::io::Result<Secret>) -> bool {
+    matches!(answer, Err(error) if error.kind() == std::io::ErrorKind::InvalidData)
+}
+
+/// Whether a call failed as its worker ended, by itself or at a request longer than it takes: the
+/// channel broke off in the request or before the answer, which the systems tell in different ways.
+/// An answer too long and a deadline end a call with other errors.
+fn broken_off(answer: &std::io::Result<Secret>) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
+    matches!(
+        answer,
+        Err(error) if [BrokenPipe, ConnectionReset, UnexpectedEof].contains(&error.kind())
+    )
+}
+
 fn a_refused_answer_ends_the_worker() {
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
     // The worker is left writing an answer that no pipe holds whole.
@@ -1055,7 +1104,7 @@ fn a_refused_answer_ends_the_worker() {
     assert!(worker.end(), "failed exchange left the worker running");
     // The same from a drop alone, with the answer never read.
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
-    assert!(worker.call(b"huge", 10).is_err());
+    assert!(too_long(&worker.call(b"huge", 10)));
     within(Duration::from_secs(20), move || drop(worker));
     #[cfg(all(
         target_os = "linux",
@@ -1070,15 +1119,18 @@ fn a_request_beyond_the_limit_ends_the_worker() {
     let longest = worker.call(&vec![b'x'; MOST], 10).unwrap();
     assert_eq!(longest.as_bytes(), WHOLE.as_bytes());
     // The worker reads the length, takes nothing more and ends: the call fails.
-    assert!(worker.call(&vec![b'x'; MOST + 1], 10).is_err());
-    assert!(worker.call(b"public", 100).is_err());
+    assert!(broken_off(&worker.call(&vec![b'x'; MOST + 1], 10)));
+    assert_eq!(
+        worker.call(b"public", 100).unwrap_err().kind(),
+        std::io::ErrorKind::BrokenPipe
+    );
     within(Duration::from_secs(20), move || drop(worker));
     // A worker that lives on after it stopped serving does not keep its parent waiting: its
     // streams ended with `serve`, so the request it left unread fails at once.
     within(Duration::from_secs(20), || {
         let mut worker = Worker::start(Options::new(), &[]).unwrap();
         assert_eq!(worker.call(b"linger", 10).unwrap().as_bytes(), b"lingers");
-        assert!(worker.call(&vec![b'x'; MOST + 1], 10).is_err());
+        assert!(broken_off(&worker.call(&vec![b'x'; MOST + 1], 10)));
         assert_eq!(
             worker.call(b"public", 10).unwrap_err().kind(),
             std::io::ErrorKind::BrokenPipe
@@ -1173,7 +1225,7 @@ fn the_channels_to_a_worker_are_told() {
 
 /// [`the_channels_to_a_worker_are_told`] in this process; on Windows the `channels` role.
 fn channels_told() {
-    use secret_protection_core::{ChannelKind, open_channels};
+    use secret_protection_core::{ChannelKind, OpenChannels, open_channels};
     #[cfg(windows)]
     {
         use secret_protection_core::{Keep, close_inherited};
@@ -1200,8 +1252,7 @@ fn channels_told() {
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
     let numbers = worker.channels();
     assert!(numbers.is_sorted(), "{numbers:?}");
-    let told = || {
-        let open = look();
+    let told = |open: OpenChannels| {
         let kinds: Vec<ChannelKind> = (open.channels.iter())
             .filter(|channel| numbers.contains(&channel.descriptor))
             .map(|channel| channel.kind)
@@ -1222,29 +1273,39 @@ fn channels_told() {
             unknown(&open)
         );
     };
-    told();
-    // The worker had the request at least `SLOW` before the call ended, so a look that began after
-    // that and ended before the call did was made while the call waited; one that a busy machine
-    // moved out of it shows nothing, and is made again.
+    told(look());
+    // The worker answers `SLOW` after it has the request. So it had it by that long before the
+    // answer, and the answer came no sooner than that long after the call began: a look between the
+    // two was made while the call waited, and only such a one counts. The call itself opens
+    // something for a moment at its end, for the answer. A machine that is held up may leave no
+    // look there, and the call is made again.
     let during = (0..5).any(|_| {
-        std::thread::scope(|scope| {
-            let look = scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(500));
-                let began = std::time::Instant::now();
-                told();
-                (began, std::time::Instant::now())
+        let asked = std::time::Instant::now();
+        let (looks, answered) = std::thread::scope(|scope| {
+            let looks = scope.spawn(|| {
+                let mut looks = Vec::new();
+                while asked.elapsed() < SLOW {
+                    let began = std::time::Instant::now();
+                    let open = look();
+                    looks.push((began, open, std::time::Instant::now()));
+                    std::thread::sleep(SLOW / 50);
+                }
+                looks
             });
             let answer = worker.call(b"slow", 10);
             let answered = std::time::Instant::now();
             assert_eq!(answer.unwrap().as_bytes(), b"slow");
-            let (began, ended) = look.join().unwrap();
-            began + SLOW >= answered && ended <= answered
-        })
+            (looks.join().unwrap(), answered)
+        });
+        let waited = looks
+            .into_iter()
+            .filter(|(began, _, ended)| *began + SLOW >= answered && *ended <= asked + SLOW);
+        waited.map(|(_, open, _)| told(open)).count() > 0
     });
     assert!(during, "no look fell within a call");
     assert_eq!(worker.channels(), numbers, "a call leaves them as they are");
     // Given up, it holds its process alone, where the system gave something that stands for it.
-    assert!(worker.call(b"slow", 1).is_err());
+    assert!(too_long(&worker.call(b"slow", 1)));
     assert!(worker.given_up());
     assert_eq!(worker.channels().len(), numbers.len() - 2);
     drop(worker);
@@ -1479,12 +1540,8 @@ impl Held {
     fn let_go(self) {
         #[cfg(unix)]
         drop(self.gate);
-        #[cfg(target_os = "macos")]
+        #[cfg(unix)]
         while observed_child(self.id.parse().unwrap()) != ChildState::Collected {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        while std::path::Path::new("/proc").join(&self.id).exists() {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -1518,7 +1575,7 @@ fn the_end_after_a_failed_call_gives_its_answer_again() {
     within(Duration::from_secs(40), || {
         for ended_since in [true, false] {
             let (mut worker, held) = lingering();
-            assert!(worker.call(b"huge", 10).is_err());
+            assert!(too_long(&worker.call(b"huge", 10)));
             assert!(worker.given_up());
             worker.set_end_grace(LONG);
             let can_force = held.can_force;
@@ -1555,17 +1612,23 @@ fn a_worker_that_lingers_is_killed() {
             assert_eq!(worker.end(), held.can_force);
             let took = ending.elapsed();
             assert!(took + tick >= waited, "{asked:?}: {took:?}");
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             assert_eq!(
                 observed_child(held.id.parse().unwrap()),
-                ChildState::Running
+                if held.can_force {
+                    ChildState::Collected
+                } else {
+                    ChildState::Running
+                }
             );
             held.let_go();
         }
     });
 }
 
-#[cfg(target_os = "macos")]
+/// What the kernel says of a child of this process, by the number this process has for it: `/proc`,
+/// where a system has it, may show those of another PID namespace.
+#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 enum ChildState {
     Running,
@@ -1575,7 +1638,7 @@ enum ChildState {
 
 /// WNOWAIT leaves collection to the library's waiter. An exited child still waiting
 /// to be collected returns success here. ECHILD marks the end of our parent relationship.
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn observed_child(pid: libc::id_t) -> ChildState {
     loop {
         // SAFETY: zero represents a siginfo buffer without an event, including si_pid 0.
@@ -1590,10 +1653,15 @@ fn observed_child(pid: libc::id_t) -> ChildState {
             )
         };
         if result == 0 {
-            if status.si_pid == 0 {
+            #[cfg(target_vendor = "apple")]
+            let ended = status.si_pid;
+            // SAFETY: the call wrote the number of a child that ended, or left the zero.
+            #[cfg(not(target_vendor = "apple"))]
+            let ended = unsafe { status.si_pid() };
+            if ended == 0 {
                 return ChildState::Running;
             }
-            assert_eq!(status.si_pid as libc::id_t, pid);
+            assert_eq!(ended as libc::id_t, pid);
             return ChildState::Exited;
         }
         let error = std::io::Error::last_os_error();

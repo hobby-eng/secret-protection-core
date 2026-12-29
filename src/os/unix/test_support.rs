@@ -1,69 +1,196 @@
 //! Helpers of the Unix module's tests: a pseudo-terminal, standard error pointed elsewhere, reads
 //! that do not wait, and a command that waits a while.
 
-use crate::os::{NOT_CHECKED, not_checked};
+use crate::os::{not_checked, pass_on_what_was_left_out};
+use std::fs::File;
+use std::os::fd::{AsRawFd, IntoRawFd};
 
-/// A new pseudo-terminal for the tests: its controller, and the terminal end, which is no
-/// controlling terminal of this process. ptsname's name lives in the C library's one buffer, so
-/// tests that run at once take turns at it.
-pub(crate) fn pseudo_terminal() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    static NAMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _turn = NAMING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // SAFETY: posix_openpt opens a new controller, checked, then owned once here; grantpt and
-    // unlockpt take its descriptor; ptsname gives a NUL-terminated name that open reads at once,
-    // in this turn.
-    unsafe {
-        let controller = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
-        assert!(controller >= 0);
-        let controller = OwnedFd::from_raw_fd(controller);
-        assert_eq!(libc::grantpt(controller.as_raw_fd()), 0);
-        assert_eq!(libc::unlockpt(controller.as_raw_fd()), 0);
-        let name = libc::ptsname(controller.as_raw_fd());
-        assert!(!name.is_null());
-        let terminal = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
-        assert!(terminal >= 0);
-        (controller, OwnedFd::from_raw_fd(terminal))
-    }
+#[path = "../../../tests/support/pty.rs"]
+pub(super) mod pty;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use pty::read_now;
+pub(crate) use pty::{set_waiting, shown};
+pub(crate) use waiting::Waiter;
+
+/// Has `terminal` stop a program that writes to it from behind another, as `stty tostop` does.
+pub(crate) fn stop_writes_from_behind(terminal: &impl AsRawFd) {
+    let mut settings = pty::settings(terminal.as_raw_fd());
+    settings.c_lflag |= libc::TOSTOP;
+    pty::set(terminal.as_raw_fd(), &settings);
 }
 
-/// Standard error pointed at `descriptor` for a test in a process of its own, the old one put back
-/// when this drops.
-pub(crate) struct ErrorTo(std::os::fd::OwnedFd);
-
-impl ErrorTo {
-    pub(crate) fn new(descriptor: i32) -> Self {
-        use std::os::fd::FromRawFd;
-        // SAFETY: dup and dup2 take integers; the copy is owned once, here.
-        unsafe {
-            let saved = libc::dup(libc::STDERR_FILENO);
-            assert!(saved >= 0);
-            assert_eq!(
-                libc::dup2(descriptor, libc::STDERR_FILENO),
-                libc::STDERR_FILENO
-            );
-            Self(std::os::fd::OwnedFd::from_raw_fd(saved))
+/// A new thread of `scope` that runs `call`, which is to wait, and how the others see it wait
+/// there.
+pub(crate) fn waiting_thread<'scope, T: Send + 'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    call: impl FnOnce() -> T + Send + 'scope,
+) -> (Waiter, std::thread::ScopedJoinHandle<'scope, T>) {
+    let (say, known) = std::sync::mpsc::channel();
+    let thread = std::thread::Builder::new().spawn_scoped(scope, move || {
+        let this = Waiter::this();
+        say.send(this.clone()).unwrap();
+        this.through(call)
+    });
+    match (known.recv(), thread) {
+        (Ok(known), Ok(thread)) => (known, thread),
+        (known, thread) => {
+            // A thread that is held just before its write would wait on, and the scope for it.
+            super::PAUSE.store(3, std::sync::atomic::Ordering::SeqCst);
+            let why = (known.err(), thread.err());
+            panic!("no thread that is to wait: {why:?}");
         }
     }
 }
 
-impl Drop for ErrorTo {
-    fn drop(&mut self) {
-        use std::os::fd::AsRawFd;
-        // SAFETY: dup2 takes integers; the copy lives until this returns.
-        unsafe { libc::dup2(self.0.as_raw_fd(), libc::STDERR_FILENO) };
+#[path = "../../../tests/support/waiting.rs"]
+mod waiting;
+
+#[cfg(target_os = "linux")]
+#[path = "../../../tests/support/threads.rs"]
+mod threads;
+#[cfg(target_os = "linux")]
+pub(crate) use threads::threads_named;
+
+/// A new pseudo-terminal, as [`pty::pseudo_terminal`] gives it: these tests need one.
+pub(crate) fn pseudo_terminal() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
+    pty::pseudo_terminal().unwrap()
+}
+
+#[test]
+fn a_read_of_what_waits_tells_how_it_ended_in_a_process_of_its_own() {
+    alone(module_path!(), "a_read_of_what_waits_tells_how_it_ended");
+}
+
+/// What there is to read is given whole, and an end, an empty pipe and a refused read are told
+/// apart. Apart from the check above, as a program that another test starts meanwhile would hold a
+/// copy of the writing end for a moment, and the pipe not be at its end.
+#[test]
+#[ignore = "run in a process of its own by the check above"]
+fn a_read_of_what_waits_tells_how_it_ended() {
+    use std::io::{ErrorKind, Write};
+    use std::os::fd::AsRawFd;
+    if !is_alone() {
+        return;
+    }
+    let read = |of: std::os::fd::RawFd| {
+        let (read, ended) = pty::read_now(of);
+        (read, ended.map(|error| error.kind()))
+    };
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let nothing_more = Some(ErrorKind::WouldBlock);
+    assert_eq!(read(reader.as_raw_fd()), (Vec::new(), nothing_more));
+    writer.write_all(&[7; 300]).unwrap();
+    assert_eq!(read(reader.as_raw_fd()), (vec![7; 300], nothing_more));
+    // The writing end gives nothing to read.
+    let (nothing, refused) = pty::read_now(writer.as_raw_fd());
+    let refused = refused.and_then(|error| error.raw_os_error());
+    assert_eq!((nothing, refused), (Vec::new(), Some(libc::EBADF)));
+    drop(writer);
+    assert_eq!(read(reader.as_raw_fd()), (Vec::new(), None));
+}
+
+/// A descriptor that cannot be set not to wait fails the check that needs it so: one that is not
+/// open, and on Linux one open for its path alone, whose flags are told but not changed.
+#[test]
+fn a_descriptor_that_cannot_be_set_not_to_wait_fails_the_check() {
+    use std::os::fd::AsRawFd;
+    let fails_at = |descriptor, step: &str| {
+        let said = crate::panics::panic_of(|| set_waiting(descriptor, false));
+        assert!(
+            said.as_deref().is_some_and(|said| said.contains(step)),
+            "{said:?}"
+        );
+    };
+    fails_at(-1, "F_GETFL: ");
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut of_the_path = std::fs::File::options();
+        of_the_path.read(true).custom_flags(libc::O_PATH);
+        let of_the_path = of_the_path.open("/dev/null").unwrap();
+        fails_at(of_the_path.as_raw_fd(), "F_SETFL: ");
+    }
+    let null = std::fs::File::open("/dev/null").unwrap();
+    set_waiting(null.as_raw_fd(), false);
+}
+
+/// Standard error pointed at `descriptor` for a test in a process of its own, the old one put back
+/// when this drops.
+pub(crate) struct ErrorTo {
+    _to: StreamTo,
+}
+
+impl ErrorTo {
+    pub(crate) fn new(descriptor: i32) -> Self {
+        Self {
+            _to: StreamTo::new(libc::STDERR_FILENO, descriptor),
+        }
     }
 }
 
-/// Makes reads of `file` not wait, for a test that takes what a terminal showed.
-pub(crate) fn set_nonblocking_for_test(file: &impl std::os::fd::AsRawFd) {
-    // SAFETY: fcntl takes a descriptor the caller holds, and integers.
-    unsafe {
-        let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
-        libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+/// The same for the standard stream of the number `stream`.
+pub(crate) struct StreamTo {
+    stream: i32,
+    saved: std::os::fd::OwnedFd,
+}
+
+impl StreamTo {
+    pub(crate) fn new(stream: i32, descriptor: i32) -> Self {
+        use std::os::fd::FromRawFd;
+        // SAFETY: dup and dup2 take integers; the copy is owned once, here.
+        let saved = unsafe {
+            let saved = libc::dup(stream);
+            assert!(saved >= 0);
+            assert_eq!(libc::dup2(descriptor, stream), stream);
+            std::os::fd::OwnedFd::from_raw_fd(saved)
+        };
+        Self { stream, saved }
     }
+}
+
+impl Drop for StreamTo {
+    fn drop(&mut self) {
+        // SAFETY: dup2 takes integers; the copy lives until this returns.
+        unsafe { libc::dup2(self.saved.as_raw_fd(), self.stream) };
+    }
+}
+
+/// The terminal on `terminal` opened again, for reading alone.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn for_reading(terminal: &impl AsRawFd) -> std::os::fd::OwnedFd {
+    use std::os::fd::FromRawFd;
+    let mut name = [0_u8; 128];
+    // SAFETY: ttyname_r writes at most the buffer's length and ends the name there; open reads
+    // that name and makes a descriptor, owned once, here.
+    unsafe {
+        let named = libc::ttyname_r(terminal.as_raw_fd(), name.as_mut_ptr().cast(), name.len());
+        assert_eq!(named, 0);
+        let opened = libc::open(name.as_ptr().cast(), libc::O_RDONLY | libc::O_NOCTTY);
+        assert!(opened >= 0);
+        std::os::fd::OwnedFd::from_raw_fd(opened)
+    }
+}
+
+/// A pseudo-terminal of `columns` columns and 24 rows.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn sized_terminal(columns: u16) -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
+    let ends = pseudo_terminal();
+    let size = libc::winsize {
+        ws_row: 24,
+        ws_col: columns,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: TIOCSWINSZ reads the struct, which lives for the call.
+    let set = unsafe { libc::ioctl(ends.1.as_raw_fd(), libc::TIOCSWINSZ, &raw const size) };
+    assert_eq!(set, 0);
+    ends
+}
+
+/// Whether the hidden reading of `terminal` has switched all that it switches.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn gives_keys(terminal: &impl AsRawFd) -> bool {
+    pty::gives_keys(&pty::settings(terminal.as_raw_fd()))
 }
 
 /// Stops the output of the terminal on `terminal`, as Ctrl+S does, or lets it go on again: on
@@ -182,6 +309,54 @@ pub(crate) fn pipe_at(path: &std::path::Path, what: &str) -> bool {
     false
 }
 
+/// Whether the system has a rename in `folder` that refuses a taken name, as a file made there and
+/// moved to a free name shows. Asked apart from the library, whose own answer would else decide by
+/// itself what is checked.
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+pub(crate) fn renames_to_new_names(folder: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let (asked, free) = (folder.join("asked"), folder.join("free"));
+    std::fs::write(&asked, b"").unwrap();
+    let name = |path: &std::path::Path| std::ffi::CString::new(path.as_os_str().as_bytes());
+    let (from, to) = (name(&asked).unwrap(), name(&free).unwrap());
+    let (from, to) = (from.as_ptr(), to.as_ptr());
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: both names are C strings that live for the call.
+    let renamed = unsafe {
+        let (call, here) = (libc::SYS_renameat2, libc::AT_FDCWD);
+        libc::syscall(call, here, from, here, to, libc::RENAME_NOREPLACE) == 0
+    };
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: as above.
+    let renamed = unsafe { libc::renamex_np(from, to, libc::RENAME_EXCL) } == 0;
+    let refused = std::io::Error::last_os_error();
+    let lacking = [libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP];
+    assert!(
+        renamed
+            || refused
+                .raw_os_error()
+                .is_some_and(|code| lacking.contains(&code)),
+        "{refused}"
+    );
+    std::fs::remove_file(if renamed { free } else { asked }).unwrap();
+    renamed
+}
+
+/// Other Unix systems have no such rename.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+pub(crate) fn renames_to_new_names(_folder: &std::path::Path) -> bool {
+    false
+}
+
+/// The Landlock ABI of the kernel, asked apart from the library as in [`renames_to_new_names`]; 0
+/// or less without Landlock.
+#[cfg(target_os = "linux")]
+pub(crate) fn landlock_abi() -> libc::c_long {
+    let nothing = std::ptr::null::<u8>();
+    // SAFETY: with a null attribute and the version flag the call only returns a number.
+    unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, nothing, 0_usize, 1_u32) }
+}
+
 /// Whether a folder's mode can refuse this process a change of its entries: root may change any,
 /// so that a check of such a refusal, `what`, is left out there, and named.
 pub(crate) fn modes_refuse(what: &str) -> bool {
@@ -203,14 +378,14 @@ pub(crate) use pidfd::{no_pidfd, no_pidfd_by};
 
 /// A folder on a second volume, as a drive shows one.
 #[cfg(target_os = "linux")]
-pub(crate) struct Drive {
+pub(crate) struct SecondDrive {
     path: std::path::PathBuf,
     /// What shows at its path once it is taken out.
     beneath: std::path::PathBuf,
 }
 
 #[cfg(target_os = "linux")]
-impl Drive {
+impl SecondDrive {
     /// `None`, and said why, where this system has no second volume at `/dev/shm`, or one that
     /// takes no folder of this user's; a panic where the folder could not be made for another
     /// reason.
@@ -249,7 +424,7 @@ impl Drive {
     }
 }
 
-/// Why there is no [`Drive`].
+/// Why there is no [`SecondDrive`].
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
 enum NoDrive {
@@ -358,12 +533,63 @@ fn only_a_system_without_a_second_volume_has_none() {
 }
 
 #[cfg(target_os = "linux")]
-impl Drop for Drive {
+impl Drop for SecondDrive {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_dir_all(&self.path);
         let _ = std::fs::remove_dir_all(&self.beneath);
     }
+}
+
+/// What `work` gives with standard input closed and one number free above standard error: one thing
+/// more can be held open there, and what is opened after it gets the closed stream's number and
+/// cannot move from it. For a process of its own ([`alone`]).
+pub(crate) fn with_one_descriptor_left<T>(work: impl FnOnce() -> T) -> T {
+    let free = File::open("/dev/null").unwrap().as_raw_fd();
+    // SAFETY: closes the standard input of this process, which nothing else here uses.
+    assert_eq!(unsafe { libc::close(0) }, 0);
+    let given = with_numbers_below(libc::rlim_t::try_from(free + 1).unwrap(), work);
+    // Standard input is open again, for the next call.
+    assert_eq!(File::open("/dev/null").unwrap().into_raw_fd(), 0);
+    given
+}
+
+/// What `work` gives where nothing more can be opened. For a process of its own ([`alone`]).
+pub(crate) fn with_no_descriptor_left<T>(work: impl FnOnce() -> T) -> T {
+    with_numbers_below(0, work)
+}
+
+/// What `work` gives where `count` things more can be opened. For a process of its own ([`alone`]).
+pub(crate) fn with_descriptors_left<T>(count: usize, work: impl FnOnce() -> T) -> T {
+    with_numbers_below(256, || {
+        let mut held = Vec::new();
+        while let Ok(file) = File::open("/dev/null") {
+            held.push(file);
+        }
+        held.truncate(held.len() - count);
+        work()
+    })
+}
+
+/// What `work` gives where what is opened takes a number below `end` or fails.
+fn with_numbers_below<T>(end: libc::rlim_t, work: impl FnOnce() -> T) -> T {
+    let mut before = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes the struct, which lives for the call.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut before) };
+    assert_eq!(read, 0);
+    let limit = libc::rlimit {
+        rlim_cur: end,
+        ..before
+    };
+    // SAFETY: setrlimit reads the struct, which lives for the call.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    let given = work();
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &before) }, 0);
+    given
 }
 
 /// Whether [`alone`] started this process for one test.
@@ -395,11 +621,8 @@ pub(crate) fn alone(path: &str, name: &str) {
         output.status.success() && said.contains("1 passed"),
         "{said}{errors}"
     );
-    for line in said.lines().chain(errors.lines()) {
-        if let Some((_, what)) = line.split_once(NOT_CHECKED) {
-            not_checked(what.trim_start());
-        }
-    }
+    pass_on_what_was_left_out(&said);
+    pass_on_what_was_left_out(&errors);
 }
 
 #[test]
@@ -459,6 +682,13 @@ fn the_kernel_refuses_a_work_area_under_a_limit_of_nothing() {
     let area = super::Pages::work_area(super::page_size()).unwrap();
     match crate::memory::lock_limit_lifted() {
         Some(lifted) => assert_eq!(area.locked, lifted),
-        None => not_checked("/proc does not tell whether a limit holds the lock"),
+        None => {
+            // On Android nothing tells the first user namespace from another.
+            let told = cfg!(target_os = "linux")
+                && std::fs::read("/proc/thread-self/status").is_ok()
+                && std::fs::read_link("/proc/self/ns/user").is_ok();
+            assert!(!told, "/proc tells whether a limit holds the lock");
+            not_checked("/proc does not tell whether a limit holds the lock");
+        }
     }
 }

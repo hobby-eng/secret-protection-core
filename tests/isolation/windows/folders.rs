@@ -106,5 +106,5 @@ fn fill_and_remove(filled: &mut WritableFolder, unused: WritableFolder) {
     filled.fill(write).unwrap();
     let path = unused.path().to_owned();
     unused.remove().unwrap();
-    assert!(!path.exists());
+    assert!(!crate::there::is_there(&path));
 }

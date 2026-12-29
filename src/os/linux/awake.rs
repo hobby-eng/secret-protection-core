@@ -9,6 +9,9 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const SYSTEMD_INHIBIT: &str = "/usr/bin/systemd-inhibit";
+/// Keeps `systemd-inhibit` from having the person asked for a password. It does that from systemd
+/// 257 on, the first to know the option; an earlier one asks no one, and ends at the option.
+const NO_PASSWORD: &str = "--no-ask-password";
 /// Started by `systemd-inhibit` once logind holds the lock: it sends back the byte waiting on its
 /// input, which says so, and ends at the input's end, and the lock with it. The first that exists;
 /// whole paths, as `PATH` could name another program.
@@ -27,6 +30,13 @@ pub(crate) struct Awake {
 
 impl Awake {
     pub(crate) fn new(reason: &str) -> io::Result<Self> {
+        Self::by(|| Command::new(SYSTEMD_INHIBIT), reason)
+    }
+
+    /// The hold that the program `inhibit` starts takes: the system's, or one that stands in for it
+    /// in a test.
+    fn by(inhibit: impl Fn() -> Command, reason: &str) -> io::Result<Self> {
+        let no_password = knows_no_password(&inhibit, ANSWER_WITHIN)?.then_some(NO_PASSWORD);
         let (waiting, input) = io::pipe()?;
         // A pipe takes the lowest free numbers: a standard stream the caller closed stays closed.
         let above = |end: std::os::fd::OwnedFd| crate::os::unix::above_streams(end);
@@ -38,8 +48,9 @@ impl Awake {
             .ok()
             .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "secret-protection-core".to_owned());
-        let child = Command::new(SYSTEMD_INHIBIT)
-            .args(["--no-ask-password", "--what=sleep", "--mode=block"])
+        let mut hold = inhibit();
+        hold.args(no_password)
+            .args(["--what=sleep", "--mode=block"])
             .arg(format!("--who={who}"))
             .arg(format!("--why={reason}"))
             .arg(
@@ -47,20 +58,9 @@ impl Awake {
                     .find(|cat| Path::new(cat).exists())
                     .unwrap_or(CAT[0]),
             )
-            .env_clear()
-            .stdin(waiting)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            // A group of its own: Ctrl+C and Ctrl+\ of the terminal go to this program's whole job,
-            // and the hold would end with them where the program takes them and goes on.
-            .process_group(0)
-            .spawn()?;
+            .stdin(waiting);
         // A refusal drops the hold, which ends the child.
-        let mut awake = Self {
-            child,
-            input: Some(input),
-        };
-        let output = awake.child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        let (awake, output) = Self::start(hold, Some(input))?;
         if answered(output, ANSWER_WITHIN)? {
             Ok(awake)
         } else {
@@ -69,6 +69,24 @@ impl Awake {
                  session, and none where it does not run",
             ))
         }
+    }
+
+    /// Starts `command` with no environment and gives what it says; `input` is what keeps it going.
+    fn start(
+        mut command: Command,
+        input: Option<io::PipeWriter>,
+    ) -> io::Result<(Self, ChildStdout)> {
+        let child = command
+            .env_clear()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            // A group of its own: Ctrl+C and Ctrl+\ of the terminal go to this program's whole job,
+            // and the hold would end with them where the program takes them and goes on.
+            .process_group(0)
+            .spawn()?;
+        let mut started = Self { child, input };
+        let output = started.child.stdout.take();
+        Ok((started, output.ok_or(io::ErrorKind::BrokenPipe)?))
     }
 
     pub(crate) fn channel(&self) -> Option<i32> {
@@ -98,14 +116,28 @@ impl Drop for Awake {
     }
 }
 
+/// Whether [`NO_PASSWORD`] is given to the program that `inhibit` starts: not where it ends at it
+/// without a word. One that knows it tells its version after it. Where no answer comes `within`
+/// that time, or it cannot be read, it is given too, as no one is to be asked for a password. An
+/// error where the program does not start.
+fn knows_no_password(inhibit: impl Fn() -> Command, within: Duration) -> io::Result<bool> {
+    let mut version = inhibit();
+    version
+        .args([NO_PASSWORD, "--version"])
+        .stdin(Stdio::null());
+    // Dropped at the end, which waits for the program's.
+    let (_asked, told) = Awake::start(version, None)?;
+    Ok(answered(told, within).unwrap_or(true))
+}
+
 /// `left` as `poll` takes it, in whole milliseconds, rounded up, so that no wait ends before it.
 fn poll_time(left: Duration) -> libc::c_int {
     libc::c_int::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(libc::c_int::MAX)
 }
 
-/// Whether `cat` sent its byte back, which it does once logind holds the lock; `systemd-inhibit`
-/// refused ends without starting it. `TimedOut` where neither has come once `within` is over, at
-/// the last look, which takes what came by then.
+/// Whether something came through `output`, as from `cat`, which sends its byte back once logind
+/// holds the lock; `systemd-inhibit` refused ends without starting it. `TimedOut` where neither has
+/// come once `within` is over, at the last look, which takes what came by then.
 fn answered(mut output: ChildStdout, within: Duration) -> io::Result<bool> {
     let mut entry = libc::pollfd {
         fd: output.as_raw_fd(),
@@ -135,9 +167,55 @@ fn answered(mut output: ChildStdout, within: Duration) -> io::Result<bool> {
     Ok(output.read(&mut byte)? == 1)
 }
 
+/// By what the test programs know a refusal of logind's too.
+#[cfg(test)]
+#[path = "../../../tests/support/inhibit.rs"]
+mod inhibit;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hold is asked for in words that the system's program knows: one from before systemd 257
+    /// ends at the option that keeps a later one from having the person asked for a password, and a
+    /// later one is not asked for a hold without it, nor is one that does not say in time which of
+    /// them it is.
+    #[test]
+    fn a_hold_is_asked_for_in_words_the_program_knows() {
+        if !CAT.into_iter().any(crate::there::is_there) {
+            return crate::os::not_checked("the words a hold is asked for in: no cat by its path");
+        }
+        // As the program does, each runs the last of its words, the command, once it has the hold.
+        let before_257 = r#"for word; do [ "$word" != --no-ask-password ] || exit 1; done
+            exec "$word""#;
+        let since_257 = r#"for word; do case $word in
+                --no-ask-password) quiet=1 ;;
+                --version) echo systemd 257; exit ;;
+            esac; done
+            [ "$quiet" ] && exec "$word""#;
+        let refusing = r#"[ "$2" = --version ] && echo systemd 257; exit 1"#;
+        let program = |script: &str| {
+            let mut program = Command::new("/bin/sh");
+            program.args(["-c", script, SYSTEMD_INHIBIT]);
+            program
+        };
+        let by = |script| {
+            let hold = Awake::by(|| program(script), "a test");
+            hold.map(|hold| hold.channel().is_some())
+        };
+        for (script, within, knows) in [
+            (before_257, ANSWER_WITHIN, false),
+            (since_257, ANSWER_WITHIN, true),
+            ("exec sleep 30", Duration::from_millis(50), true),
+        ] {
+            let told = knows_no_password(|| program(script), within);
+            assert_eq!(told.unwrap(), knows, "{script}");
+        }
+        assert!(by(before_257).unwrap());
+        assert!(by(since_257).unwrap());
+        let refused = by(refusing).unwrap_err().to_string();
+        assert!(refused.starts_with("logind gave no inhibitor"), "{refused}");
+    }
 
     /// Whether logind lists an inhibitor that blocks sleep, for `reason` and no other; an error
     /// where `list` could not be run or did not end well, which says nothing about the hold.
@@ -278,19 +356,29 @@ mod tests {
     #[test]
     #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
     fn the_hold_is_listed_while_it_lives() {
-        if !Path::new(SYSTEMD_INHIBIT).exists() {
+        if !inhibit::is_installed() {
             eprintln!("not checked here: the hold in logind's list: no {SYSTEMD_INHIBIT}");
             return;
         }
         let reason = format!("secret-protection-core test ({})", std::process::id());
         let hold = match Awake::new(&reason) {
+            // An answer that came late may come in time now.
+            Err(late) if late.kind() == io::ErrorKind::TimedOut => Awake::new(&reason),
+            answer => answer,
+        };
+        let hold = match hold {
             Ok(hold) => hold,
             Err(refused) => {
                 assert!(refused.to_string().contains("logind"), "{refused}");
+                // To this user, that is, and not for a wrong request: the system's own program does
+                // not get the same hold either, or not in the time that this waits.
+                assert!(inhibit::is_loginds(&refused), "{refused}");
                 eprintln!("not checked here: the hold in logind's list: {refused}");
                 return;
             }
         };
+        // What would excuse a check without a hold says here that logind gives it.
+        assert!(!inhibit::is_loginds(&io::Error::other("a refusal")));
         assert!(listed(&mut inhibitors(), &reason).unwrap());
         assert!(hold.channel().is_some());
         drop(hold);
