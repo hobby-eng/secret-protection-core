@@ -134923,6 +134923,35 @@
           "siblings": "Files take the same way as folders. On Windows the cleanup goes by paths and had the same gap. `WritableFolder::fill` records nothing before it fails."
         },
         {
+          "id": "AUD-102-FUN007",
+          "category": "FUN",
+          "kind": "finding",
+          "title": "A Ctrl+Z that counts as Ctrl+C is lost where its handler runs more than 50 ms after the command stopped, and the program is stopped",
+          "severity": "low",
+          "status": "fixed",
+          "origin": "incomplete-fix",
+          "area": "product",
+          "confirmation": "reproduced",
+          "releaseBlocking": false,
+          "releaseBlockingReason": "Low: a thread of the program has to be held up for more than 50 ms just as the key comes.",
+          "affectedFiles": [
+            "src/os/unix/signals.rs",
+            "src/command.rs",
+            "tests/isolation/suspending.rs",
+            "docs/API.md",
+            "docs/TECHNICAL.md"
+          ],
+          "reproduction": "`WORK=<folder> python3 docs/audits/harnesses/0.5.0/AUD-102/late_key.py`, on Linux or macOS.",
+          "expected": "docs/API.md: after a Ctrl+Z that counts as Ctrl+C the terminal is put back, `StopSignal::Interrupt` is recorded, and no stop of the command stops the job.",
+          "observed": "The key stops the command at once, and its stop waited 50 ms for the handler of the program. Where that came later, the stop was taken for one of the command's own. To stop the job the library ignores SIGTSTP for a moment, which drops the key that waits. The program was stopped, no Ctrl+C was recorded, and the command went on to its own end once continued.",
+          "impact": "A private screen stays up, with what it shows, on the terminal of a stopped program until `fg`, and the cancel is lost.",
+          "evidence": "Runs 52604529681 and 52609118951 on GitHub, three failures on two Macs, each in the check that sends the key late. It paused for 20 ms, which was meant to be shorter than the wait. In run 52623297313 such a pause took up to 179 ms there, while the key itself came at most 0.7 ms after the stop. On Linux the check passes with a pause of 20 to 50 ms, and fails with the words of the Macs in 19 of 20 runs with 55 to 300 ms; late.log",
+          "recommendedFix": "Wait far longer than a thread is held up, as the wait ends at once when the key shows. Let the check come late on purpose, and well within the wait.",
+          "requiredVerification": "`late_key.py` exit 0, and the isolation program again and again on both Macs.",
+          "originEvidence": "The repair of AUD-098-FUN004 brought the wait, of 50 ms.",
+          "siblings": "The other wait that decides something is that of a handler for a switch of the terminal, 100 ms at most: the guide names it, and its tests leave out the tries that the machine drew out. In the other modes a late key loses nothing, as the stop of the job answers it. No other test has to be faster than a wait of the library."
+        },
+        {
           "id": "AUD-102-BLD001",
           "category": "BLD",
           "kind": "finding",
@@ -135104,6 +135133,31 @@
           "requiredVerification": "The same script, green, and the iOS job.",
           "originEvidence": "Older than AUD-101.",
           "siblings": "Every limit in seconds in the tests was read, on each system. The short ones left are the looks that show that nothing comes and the deadlines that are tested themselves."
+        },
+        {
+          "id": "AUD-102-BLD008",
+          "category": "BLD",
+          "kind": "finding",
+          "title": "A check of Ctrl+C trusts a shell to receive it, and Bash can lose it",
+          "severity": "low",
+          "status": "fixed",
+          "origin": "existing",
+          "area": "tests",
+          "confirmation": "reproduced",
+          "releaseBlocking": false,
+          "releaseBlockingReason": "Low, and no secret is lost or shown.",
+          "affectedFiles": [
+            "tests/isolation/suspending.rs"
+          ],
+          "reproduction": "`WORK=<folder> python3 docs/audits/harnesses/0.5.0/AUD-102/key.py`, where Bash is installed.",
+          "expected": "The check fails only where the library does not pass the signal on.",
+          "observed": "The command was a shell with a `trap`, which ran one short program after another. Bash, the `sh` of macOS, loses a SIGINT that comes once such a program has ended and before the next one starts. The command would go on to its own end, and the check take that for a signal never sent.",
+          "impact": "A red job without a fault of the library, about once in a thousand keys.",
+          "evidence": "key.log. The source of Bash 3.2 as Apple publishes it sets a mark for such a signal, reads it only when the program that it waited for ends, and clears it before the next one. Seen while the cause of run 52604529681 was looked for and first taken for it. It was not: that was AUD-102-FUN007",
+          "recommendedFix": "A program of the tests as the command.",
+          "requiredVerification": "`key.py` exit 0, and both Macs in CI.",
+          "originEvidence": "Older than AUD-101.",
+          "siblings": "Every shell that the tests start was read: no other one is to receive a stop signal."
         },
         {
           "id": "AUD-102-ARC001",
@@ -135452,6 +135506,13 @@
           "evidence": "Once the writer is done, the save and a cleanup take turns on what was staged, on every system: a save gives no name to what a cleanup took, and a cleanup comes only once the save has ended what it named. `tests/open_volume.rs` lets the test that cleans up run alone. `tests/cleanup_beside_saves.rs`, failing before: a cleanup in the writer and at every moment of a save, for a file and a folder, in each way to stage. The tests on ntfs-3g and lowntfs-3g with nine threads: 34 and 60 of 200 runs failed, now none of 300 each."
         },
         {
+          "id": "AUD-102-FUN007",
+          "status": "fixed",
+          "fixCommit": "c5ec66ef4037d2e3235774e58df7aa70565e630f",
+          "verificationCommit": null,
+          "evidence": "A stop of the command waits a second for the program's own handler, and goes on at once where that has run or somebody continued the command. The guide says so. The check sends the key 200 ms late. `late_key.py`: the check fails with the wait of 50 ms and passes now. On two Macs the isolation program failed 6 times of 6 with the wait of 50 ms and passed 32 times of 32 with the repair (run 52623297313)."
+        },
+        {
           "id": "AUD-102-BLD001",
           "status": "fixed",
           "fixCommit": "b2f6505cdc6b50a5f37bdf8cc9e2a051a5810f25",
@@ -135501,6 +135562,13 @@
           "evidence": "What has to come has one minute everywhere, by one number in `tests/support/patience.rs`. The programs that a test starts stay until they are ended. A time with an upper bound is measured without the machine's pauses. TARGETS.md has the rule. `pauses.sh`: exit 1 before, 0 after, with 77 pauses of 11 seconds in all. The iOS simulator in CI."
         },
         {
+          "id": "AUD-102-BLD008",
+          "status": "fixed",
+          "fixCommit": "0361609f1e279289d83a4b6aed3f6747932370ca",
+          "verificationCommit": null,
+          "evidence": "The command that the key is meant for is the test program itself, whose handler counts the signal. TARGETS.md has the rule. `key.py`: of 8000 single keys each, Bash missed 7, the tests' program none."
+        },
+        {
           "id": "AUD-102-ARC001",
           "status": "fixed",
           "fixCommit": "85876c6d209d139975e2427b8b4b8c5181777bbe",
@@ -135524,16 +135592,16 @@
       ],
       "tally": {
         "missed": {
-          "count": 8,
-          "of": "AUD-102-FUN005, AUD-102-FUN006, AUD-102-BLD002, AUD-102-BLD003, AUD-102-BLD004, AUD-102-BLD005, AUD-102-BLD006, AUD-102-BLD007"
+          "count": 9,
+          "of": "AUD-102-FUN005, AUD-102-FUN006, AUD-102-BLD002, AUD-102-BLD003, AUD-102-BLD004, AUD-102-BLD005, AUD-102-BLD006, AUD-102-BLD007, AUD-102-BLD008"
         },
         "regressions": {
           "count": 3,
           "of": "AUD-102-FUN001, AUD-102-ARC001, AUD-102-DOC002"
         },
         "closedWrongly": {
-          "count": 5,
-          "of": "AUD-102-FUN002, AUD-102-FUN003, AUD-102-FUN004, AUD-102-BLD001, AUD-102-DOC001"
+          "count": 6,
+          "of": "AUD-102-FUN002, AUD-102-FUN003, AUD-102-FUN004, AUD-102-FUN007, AUD-102-BLD001, AUD-102-DOC001"
         },
         "unfounded": {
           "count": 0,
@@ -137470,6 +137538,20 @@
           "completedAt": "2026-12-29T17:49:21Z",
           "exitCode": 0,
           "logSha256": "1538510f044229db47dec3c077b0db33a13ab4b4eb4ea0a283bb19e43322c8ec"
+        },
+        {
+          "name": "key",
+          "startedAt": "2026-12-29T20:38:14Z",
+          "completedAt": "2026-12-29T20:38:44Z",
+          "exitCode": 0,
+          "logSha256": "f72b17c1ac84bcc37385332250b7931efbab21fa7e3d2b3e7a0139cd2f303bf5"
+        },
+        {
+          "name": "late",
+          "startedAt": "2026-12-29T22:34:59Z",
+          "completedAt": "2026-12-29T22:38:32Z",
+          "exitCode": 0,
+          "logSha256": "a92d9d69a838cee07fa2a8a0c3e38882c51a83e6eb04afb455f21fb1f1ee819e"
         },
         {
           "name": "keys",
@@ -146659,6 +146741,21 @@
       "evidence": "Once the writer is done, the save and a cleanup take turns on what was staged, on every system: a save gives no name to what a cleanup took, and a cleanup comes only once the save has ended what it named. `tests/open_volume.rs` lets the test that cleans up run alone. `tests/cleanup_beside_saves.rs`, failing before: a cleanup in the writer and at every moment of a save, for a file and a folder, in each way to stage. The tests on ntfs-3g and lowntfs-3g with nine threads: 34 and 60 of 200 runs failed, now none of 300 each. Run 52600032069 on GitHub passed this on the three Windows jobs and both Macs and the three Linux jobs."
     },
     {
+      "id": "AUD-102-FUN007",
+      "severity": "low",
+      "title": "A Ctrl+Z that counts as Ctrl+C is lost where its handler runs more than 50 ms after the command stopped, and the program is stopped",
+      "status": "fixed",
+      "foundIn": {
+        "auditId": "AUD-102",
+        "commit": "aef939aa258800a8f9e8b9bd8451dd0d71e2a355",
+        "sourceFingerprint": "5887e51dc01516d4b0c47dc27f9836896c3fee691fc5e9581d42232dd318c45a",
+        "commitComplete": false
+      },
+      "fixCommits": ["c5ec66ef4037d2e3235774e58df7aa70565e630f"],
+      "verificationCommit": null,
+      "evidence": "A stop of the command waits a second for the program's own handler, and goes on at once where that has run or somebody continued the command. The guide says so. The check sends the key 200 ms late. `late_key.py`: the check fails with the wait of 50 ms and passes now. On two Macs the isolation program failed 6 times of 6 with the wait of 50 ms and passed 32 times of 32 with the repair (run 52623297313). Run 52628417112 on GitHub passed this on both Macs."
+    },
+    {
       "id": "AUD-102-BLD001",
       "severity": "low",
       "title": "A check of how long a program works while it waits measures its helper too, and fails on the iOS simulator",
@@ -146762,6 +146859,21 @@
       "fixCommits": ["6a57063e03192f95dc0787bec41e380fdcb71c35", "85876c6d209d139975e2427b8b4b8c5181777bbe", "b2f6505cdc6b50a5f37bdf8cc9e2a051a5810f25", "e6d63a1cd25164aad544c758ced8ec124e141df4"],
       "verificationCommit": null,
       "evidence": "What has to come has one minute everywhere, by one number in `tests/support/patience.rs`. The programs that a test starts stay until they are ended. A time with an upper bound is measured without the machine's pauses. TARGETS.md has the rule. `pauses.sh`: exit 1 before, 0 after, with 77 pauses of 11 seconds in all. The iOS simulator in CI. Run 52600032069 on GitHub passed this on the iOS simulator."
+    },
+    {
+      "id": "AUD-102-BLD008",
+      "severity": "low",
+      "title": "A check of Ctrl+C trusts a shell to receive it, and Bash can lose it",
+      "status": "fixed",
+      "foundIn": {
+        "auditId": "AUD-102",
+        "commit": "aef939aa258800a8f9e8b9bd8451dd0d71e2a355",
+        "sourceFingerprint": "5887e51dc01516d4b0c47dc27f9836896c3fee691fc5e9581d42232dd318c45a",
+        "commitComplete": false
+      },
+      "fixCommits": ["0361609f1e279289d83a4b6aed3f6747932370ca"],
+      "verificationCommit": null,
+      "evidence": "The command that the key is meant for is the test program itself, whose handler counts the signal. TARGETS.md has the rule. `key.py`: of 8000 single keys each, Bash missed 7, the tests' program none. Run 52628417112 on GitHub passed this on both Macs."
     },
     {
       "id": "AUD-102-ARC001",
