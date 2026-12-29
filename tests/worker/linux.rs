@@ -243,7 +243,7 @@ pub(super) fn without_null() {
 pub(super) fn without_setsid() {
     refuse(&[(libc::SYS_getsid, errno(libc::EPERM))]);
     drop(Worker::start(Options::new(), &[]).unwrap());
-    for refusal in [libc::EPERM, libc::EACCES, libc::ENOSYS] {
+    for refusal in [libc::EPERM, libc::EACCES, libc::ENOSYS, libc::ETIMEDOUT] {
         refuse(&[(libc::SYS_setsid, errno(refusal))]);
         let error = Worker::start(Options::new(), &[]).unwrap_err();
         assert!(matches!(error, WorkerError::Unclean), "{error:?}");

@@ -97,6 +97,8 @@ fn main() {
     }
     match role.as_deref() {
         Ok("isolated") => isolated(),
+        #[cfg(target_os = "linux")]
+        Ok("isolated-thread") => linux::isolated_thread_role(),
         #[cfg(any(
             all(
                 target_os = "linux",
@@ -285,6 +287,9 @@ fn run_filter_role(role: &str) -> bool {
         "speculating" => linux::speculation_role(true),
         "unspeculated" => linux::speculation_role(false),
         "refused" => refused_filter_role(),
+        "signal-option" => linux::the_signal_option_alone_refuses_owners_and_async(),
+        "options-filter" => linux::options_add_one_filter_at_most(),
+        "sibling-filters" => linux::sibling_threads_get_one_filter_each(),
         _ => return false,
     }
     true
@@ -307,7 +312,7 @@ fn linux_role_checks() {
     );
     run(
         "the signal option alone refuses owners and O_ASYNC and leaves locks and flags",
-        linux::the_signal_option_alone_refuses_owners_and_async,
+        || role_ends_well("signal-option"),
     );
     run(
         "a refusal by someone else's policy confirms no protection of this crate's",
@@ -403,11 +408,11 @@ fn filter_checks() {
     );
     run(
         "options refuse file locks and sendmsg, with one more filter at most",
-        linux::options_add_one_filter_at_most,
+        || role_ends_well("options-filter"),
     );
     run(
         "two threads that isolate themselves get one filter each",
-        linux::sibling_threads_get_one_filter_each,
+        || role_ends_well("sibling-filters"),
     );
 }
 
@@ -628,6 +633,10 @@ fn a_role_tells_its_parent() {
 
 /// Every check, in a process that plays no role.
 fn checks() {
+    #[cfg(target_os = "linux")]
+    let limits_at_start = support::core_limits();
+    #[cfg(target_os = "linux")]
+    let dumps_off_at_start = secret_protection_core::core_dumps_off();
     #[cfg(any(unix, windows))]
     a_role_tells_its_parent();
     #[cfg(any(windows, target_os = "linux"))]
@@ -661,17 +670,14 @@ fn checks() {
         },
     );
     #[cfg(target_os = "linux")]
-    if support::LINUX_SECCOMP {
-        run(
-            "an isolated thread is refused what the filter names and keeps what it needs",
-            linux::an_isolated_thread_is_refused_what_the_filter_names,
-        );
-    } else {
-        run(
-            "an isolated Linux thread without seccomp reports its available protections",
-            linux::a_thread_without_seccomp_reports_its_protections,
-        );
-    }
+    run(
+        if support::LINUX_SECCOMP {
+            "an isolated thread is refused what the filter names and keeps what it needs"
+        } else {
+            "an isolated Linux thread without seccomp reports its available protections"
+        },
+        || role_ends_well("isolated-thread"),
+    );
     run(
         "a process is isolated, and as a whole where its system can tell",
         a_process_of_one_thread_is_isolated_as_a_whole,
@@ -763,6 +769,18 @@ fn checks() {
         the_channels_a_process_holds_are_listed_by_kind,
     );
     started_and_terminal_checks();
+    // A check that enters isolation on even one thread can change every later test.
+    #[cfg(target_os = "linux")]
+    run("no check isolates the program that runs them all", || {
+        let limits = support::core_limits();
+        assert_eq!(limits.rlim_max, limits_at_start.rlim_max);
+        assert_eq!(limits.rlim_cur, limits_at_start.rlim_cur);
+        if dumps_off_at_start {
+            support::not_checked_off_ci("core dumps were already disabled at startup");
+        } else {
+            assert!(!secret_protection_core::core_dumps_off());
+        }
+    });
     support::finish();
 }
 
@@ -1337,9 +1355,8 @@ fn threads_and_a_work_area_still_work() {
     assert!(area.as_slice().iter().all(|&byte| byte == 7));
 }
 
-/// Whether a user ID of this process is root's: real, effective and saved, on Linux in a user
-/// namespace of its own the ID each maps to above it, through its `uid_map`, where the system's root,
-/// whose /proc/sys is, has a number in it at all.
+/// Whether a real, effective or saved ID belongs to system root. Linux can give that
+/// user a different number in a nested namespace.
 #[cfg(unix)]
 fn root() -> bool {
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -1348,34 +1365,29 @@ fn root() -> bool {
         // SAFETY: getresuid writes the three IDs, which live for the call.
         let read = unsafe { libc::getresuid(&mut real, &mut effective, &mut saved) };
         assert_eq!(read, 0);
+        let ids = [real, effective, saved];
         #[cfg(target_os = "linux")]
         if !support::first_user_namespace() {
-            use std::os::unix::fs::MetadataExt;
-            let roots = std::fs::metadata("/proc/sys").unwrap().uid();
-            if roots == linux::of_none() && ![real, effective, saved].contains(&roots) {
-                return false;
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+            // A map tells only the parent's IDs. Even its zero can belong to an ordinary user.
+            let file = "/proc/sys/kernel/ostype";
+            let owner = std::fs::metadata(file).unwrap().uid();
+            if !ids.contains(&owner) || owner != linux::of_none() {
+                return ids.contains(&owner);
             }
+            // The unmapped owner and the caller may both appear as nobody. Only the real
+            // owner can open this file without updating its access time in this namespace.
+            return match std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOATIME)
+                .open(file)
+            {
+                Ok(_) => true,
+                Err(error) if error.raw_os_error() == Some(libc::EPERM) => false,
+                Err(error) => panic!("could not check the owner of {file}: {error}"),
+            };
         }
-        // A namespace that maps its IDs: the first, or one whose map names the ID outside.
-        let map = std::fs::read_to_string("/proc/self/uid_map").unwrap_or_default();
-        let outside = |id: libc::uid_t| {
-            map.lines()
-                .filter_map(|line| {
-                    let numbers: Vec<u64> = line
-                        .split_whitespace()
-                        .filter_map(|word| word.parse().ok())
-                        .collect();
-                    let &[inside, outside, count] = numbers.as_slice() else {
-                        return None;
-                    };
-                    let offset = u64::from(id).checked_sub(inside)?;
-                    (offset < count).then_some(outside + offset)
-                })
-                .next()
-        };
-        [real, effective, saved]
-            .into_iter()
-            .any(|id| outside(id).unwrap_or(u64::from(id)) == 0)
+        ids.contains(&0)
     }
     #[cfg(target_os = "macos")]
     {

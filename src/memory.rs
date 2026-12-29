@@ -386,6 +386,14 @@ mod tests {
         if lock_limit_lifted() != Some(false) {
             return crate::os::not_checked("the lock limit, which does not hold here");
         }
+        // With MCL_FUTURE even the test harness needs room under the lock limit.
+        // This child aborted on both Android emulators. Keep the check on systems
+        // with enough headroom and report when the low limit rules it out.
+        if cfg!(target_os = "android") && crate::os::tight_lock_limit() {
+            return crate::os::not_checked(
+                "locking future pages on Android with a limit below 1 MiB",
+            );
+        }
         assert!(!crate::os::new_pages_are_locked());
         let hard = crate::os::lock_limit().unwrap_or(MOST).min(MOST);
         let soft = libc::rlim_t::try_from(hard).unwrap();

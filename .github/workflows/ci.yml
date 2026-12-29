@@ -106,14 +106,11 @@ jobs:
       - name: Run the KeepAwake tests with their output shown
         run: cargo test --locked --lib -- --nocapture awake::tests
       # Only a build that aborts on a panic runs the crate's panic hook for real: the release
-      # profile does, and the isolation tests run it on a pseudo-terminal. The runner allows no core
-      # dump at all, and then its collector of crashes, which only a limit of 1 keeps out, takes part
-      # in the time that the abort is measured by.
+      # profile does, and the isolation tests run it on a pseudo-terminal.
       - name: Run a build that aborts on a panic on a terminal
         run: |
           set -euo pipefail
           cargo build --locked --release --example abort_on_panic
-          sudo prlimit --pid $$ --core=1:1
           SECRET_PROTECTION_CORE_ABORT_EXAMPLE="$PWD/target/release/examples/abort_on_panic" \
             cargo test --locked --test isolation | tee "$RUNNER_TEMP/abort.log"
           grep -q '^test a build that aborts on a panic puts the terminal back and leaves the screen \.\.\. ok$' "$RUNNER_TEMP/abort.log"

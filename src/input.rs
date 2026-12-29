@@ -800,6 +800,19 @@ mod tests {
             taken("a")
         );
         assert_eq!(typed("\x1b[67;46;3;1;8;1_", 64).0, Ok(LineEnd::Cancelled));
+        assert_eq!(
+            [
+                typed("a\x1b[18;56;233;0;0;1_\r", 64),
+                typed("\x1b[67;46;3;1;8;2_\r", 64)
+            ],
+            [taken("aé"), (Ok(LineEnd::Cancelled), String::new())]
+        );
+        assert_eq!(
+            typed("a\x1b[85;22;21;1;8;2_b\x1b[13;28;13;1;0;2_", 64),
+            taken("b")
+        );
+        assert_eq!(typed("a\x1b[65;30;97;1;0;2_\r", 64), unread("a"));
+        assert_eq!(typed("\x1b[67;46;3;1;8;65536_\r", 64), unread(""));
         // A key not told for certain after a line that is full: that is said first.
         let full = Err(std::io::ErrorKind::InvalidInput);
         assert_eq!(typed("abc\x1bOl\r", 2).0, full);

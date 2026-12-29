@@ -17,9 +17,11 @@ const CLEAR: &[u8] = b"\x1b[2J\x1b[H";
 const LEAVE: &[u8] = b"\x1b[2J\x1b[H\x1b[?1049l";
 
 /// The session up now and how far it went, in one word, so that a handler moves on only the
-/// session it looked at: the session's number times 4, plus its phase; 0 for none.
+/// session it looked at: the phase in the low bits, the session number above it. Zero means idle.
 static STATE: AtomicUsize = AtomicUsize::new(0);
-/// Taken, while its owner is recorded; a handler leaves it alone.
+const PHASE_BITS: u32 = 3;
+const PHASE: usize = (1 << PHASE_BITS) - 1;
+/// Reserved, with no output open yet.
 const ENTERING: usize = 0;
 /// Takes writes.
 const UP: usize = 1;
@@ -27,6 +29,8 @@ const UP: usize = 1;
 const STOPPED: usize = 2;
 /// Its clearing went out whole; the console's mode has still to come back.
 const CLEARED: usize = 3;
+/// Interrupted before opening the output. There is nothing to clear.
+const CANCELLED: usize = 4;
 
 /// The numbers sessions get, each its own.
 static NEXT: AtomicUsize = AtomicUsize::new(1);
@@ -51,7 +55,7 @@ static ENTERED_BY: AtomicU32 = AtomicU32::new(0);
 
 /// The word [`STATE`] holds for the session `id` in `phase`.
 const fn state(id: usize, phase: usize) -> usize {
-    id << 2 | phase
+    id << PHASE_BITS | phase
 }
 
 /// The phase of the session `id` in the word `now`, where it is up and this process entered it,
@@ -59,9 +63,9 @@ const fn state(id: usize, phase: usize) -> usize {
 fn phase_in(now: usize, id: usize) -> Option<usize> {
     let session = now & !SEALED;
     (session != 0
-        && session & !3 == state(id, 0)
+        && session & !PHASE == state(id, 0)
         && ENTERED_BY.load(Ordering::SeqCst) == std::process::id())
-    .then_some(session & 3)
+    .then_some(session & PHASE)
 }
 
 /// The phase of the session `id`, as [`phase_in`] reads it now.
@@ -104,7 +108,7 @@ pub(crate) fn ending() -> io::Error {
 fn move_from(id: usize, from: Option<usize>, phase: usize) {
     let _ = STATE.try_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
         let session = now & !SEALED;
-        (session & !3 == state(id, 0) && from.is_none_or(|from| session & 3 == from))
+        (session & !PHASE == state(id, 0) && from.is_none_or(|from| session & PHASE == from))
             .then_some(now & SEALED | state(id, phase))
     });
 }
@@ -117,7 +121,7 @@ fn move_on(id: usize, phase: usize) {
 /// Ends the session `id`, where it is still that session; the seal stays.
 fn end(id: usize) {
     let _ = STATE.try_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
-        (now & !SEALED & !3 == state(id, 0)).then_some(now & SEALED)
+        (now & !SEALED & !PHASE == state(id, 0)).then_some(now & SEALED)
     });
 }
 
@@ -171,9 +175,9 @@ impl PrivateScreen {
             ));
         }
         // Never 0, below the seal once shifted, and never again: refused once they run out, as
-        // a 32-bit system's do after about 2^29 screens.
+        // a 32-bit system's do after about 2^28 screens.
         let Ok(id) = NEXT.try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
-            (next < SEALED >> 2).then_some(next + 1)
+            (next < SEALED >> PHASE_BITS).then_some(next + 1)
         }) else {
             return Err(io::Error::other(
                 "no private screen numbers are left in this process",
@@ -190,19 +194,19 @@ impl PrivateScreen {
         crate::os::screen_begins();
         #[cfg(test)]
         hold_for_test(&HOLD_ENTERING);
-        // Up only where the panic hook did not seal the word meanwhile, which this exchange would
-        // then not find; the session ends, and the seal stays.
-        if STATE
-            .compare_exchange(
-                state(id, ENTERING),
-                state(id, UP),
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            )
-            .is_err()
-        {
+        // The handler can cancel the reservation before there is an output to leave.
+        if let Err(now) = STATE.compare_exchange(
+            state(id, ENTERING),
+            state(id, UP),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
             end(id);
-            return Err(ending());
+            return Err(if now & SEALED != 0 {
+                ending()
+            } else {
+                io::ErrorKind::Interrupted.into()
+            });
         }
         #[cfg(test)]
         hold_for_test(&HOLD_UP);
@@ -409,10 +413,22 @@ pub fn restore_terminal_on_signal() {
     crate::os::keeping_errno(|| {
         // The screen's writes stop first, so that none goes out over the terminal put back.
         let now = STATE.load(Ordering::SeqCst);
-        if now & 3 == UP && ENTERED_BY.load(Ordering::SeqCst) == std::process::id() {
-            // Only the session looked at moves on, and only from taking writes.
+        let session = now & !PHASE;
+        // If entry won the race, stop that same session in UP. Never retry on a new one.
+        let up = session | UP;
+        let writing = now == up
+            || (session != 0
+                && now == session
+                && now & SEALED == 0
+                && STATE.compare_exchange(
+                    now,
+                    session | CANCELLED,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                ) == Err(up));
+        if writing && ENTERED_BY.load(Ordering::SeqCst) == std::process::id() {
             let _ =
-                STATE.compare_exchange(now, now & !3 | STOPPED, Ordering::SeqCst, Ordering::SeqCst);
+                STATE.compare_exchange(up, session | STOPPED, Ordering::SeqCst, Ordering::SeqCst);
         }
         crate::os::restore_input_on_signal();
     });
@@ -564,12 +580,12 @@ pub(crate) fn leave_on_abort() {
     restore_terminal_on_signal();
     // None, or one still being entered, which can no longer go up: nothing written to leave.
     if session == 0
-        || session & 3 == ENTERING
+        || matches!(session & PHASE, ENTERING | CANCELLED)
         || ENTERED_BY.load(Ordering::SeqCst) != std::process::id()
     {
         return;
     }
-    let id = session >> 2;
+    let id = session >> PHASE_BITS;
     if crate::os::screen_abort(id, LEAVE, || LEFT.load(Ordering::SeqCst) == id) {
         move_on(id, CLEARED);
     }
@@ -586,10 +602,10 @@ fn abort_cleanup(deadline: Instant) -> io::Result<()> {
     // A handler of another thread that took the restore up first ends it, by the deadline.
     crate::os::handlers_done(deadline);
     // None, or one still being entered, which can no longer go up: nothing written to leave.
-    if session == 0 || session & 3 == ENTERING {
+    if session == 0 || matches!(session & PHASE, ENTERING | CANCELLED) {
         return Ok(());
     }
-    leave(session >> 2, Some(deadline))
+    leave(session >> PHASE_BITS, Some(deadline))
 }
 
 /// Where a test set them, hold `enter` between taking its session and putting it up, or between
@@ -836,24 +852,28 @@ mod tests {
         if !alone("screen::tests::a_screen_whose_terminal_is_asked_back_meanwhile_is_not_entered") {
             return;
         }
-        let (controller, terminal) = crate::os::pseudo_terminal();
-        crate::os::stop_writes_from_behind(&terminal);
-        let error = crate::os::ErrorTo::new(terminal.as_raw_fd());
-        HOLD_ENTERING.store(1, SeqCst);
-        let entered = std::thread::scope(|scope| {
-            let entering = scope.spawn(PrivateScreen::enter);
-            until("an entry that is held", || HOLD_ENTERING.load(SeqCst) == 2);
-            restore_terminal_on_signal();
-            HOLD_ENTERING.store(3, SeqCst);
-            entering.join().unwrap().map(drop)
-        });
-        drop(error);
-        assert_eq!(
-            entered.map_err(|error| error.kind()),
-            Err(io::ErrorKind::Interrupted)
-        );
-        assert_eq!(shown(&controller), "");
-        assert!(!PrivateScreen::is_up());
+        for stop_behind in [true, false] {
+            let (controller, terminal) = crate::os::pseudo_terminal();
+            if stop_behind {
+                crate::os::stop_writes_from_behind(&terminal);
+            }
+            let error = crate::os::ErrorTo::new(terminal.as_raw_fd());
+            HOLD_ENTERING.store(1, SeqCst);
+            let entered = std::thread::scope(|scope| {
+                let entering = scope.spawn(PrivateScreen::enter);
+                until("an entry that is held", || HOLD_ENTERING.load(SeqCst) == 2);
+                restore_terminal_on_signal();
+                HOLD_ENTERING.store(3, SeqCst);
+                entering.join().unwrap().map(drop)
+            });
+            drop(error);
+            assert_eq!(
+                entered.map_err(|error| error.kind()),
+                Err(io::ErrorKind::Interrupted)
+            );
+            assert_eq!(shown(&controller), "");
+            assert!(!PrivateScreen::is_up());
+        }
     }
 
     /// An entry whose switch cannot go out, as a handler stopped it while the terminal took

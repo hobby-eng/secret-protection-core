@@ -210,7 +210,41 @@ mod tests {
     fn what_a_failed_writer_renamed_is_told_where_only_an_index_tells_a_file() {
         crate::os::tell_by_name(true);
         tells_what_was_renamed();
+        // The same creation tick is deliberately inconclusive, even for an unrelated file.
+        let (place, mut folder) = granted("same-birth");
+        let path = place.join("results");
+        let failed = folder.fill(|folder| {
+            two_files(folder)?;
+            unrelated(&path, true)?;
+            Err::<(), _>(writer_fails())
+        });
         crate::os::tell_by_name(false);
+        assert!(
+            matches!(failed, Err(PublishError::LeftCopy { ref cause, .. }) if is_the_writers(cause)),
+            "{failed:?}"
+        );
+        assert_eq!(names_in(&path), ["theirs"]);
+        assert_eq!(fs::read(path.join("theirs")).unwrap(), b"theirs");
+        drop(folder);
+        fs::remove_dir_all(place).unwrap();
+    }
+
+    // On Windows the test can force identification by creation time. Set that time
+    // explicitly so a fast drive cannot turn the distinct-file case into a collision.
+    #[cfg(windows)]
+    fn unrelated(path: &Path, same_tick: bool) -> io::Result<()> {
+        use std::os::windows::fs::FileTimesExt;
+        let first = fs::metadata(path.join("first"))?.created()?;
+        let when = if same_tick {
+            first
+        } else {
+            first - std::time::Duration::from_secs(60)
+        };
+        let mut file = fs::File::create_new(path.join("theirs"))?;
+        file.write_all(b"theirs")?;
+        file.set_times(fs::FileTimes::new().set_created(when))?;
+        assert_eq!(file.metadata()?.created()?, when);
+        Ok(())
     }
 
     fn tells_what_was_renamed() {
@@ -253,6 +287,9 @@ mod tests {
             (
                 |folder, path| {
                     two_files(folder)?;
+                    #[cfg(windows)]
+                    return unrelated(path, false);
+                    #[cfg(not(windows))]
                     fs::write(path.join("theirs"), b"theirs")
                 },
                 &["theirs"],
@@ -276,10 +313,11 @@ mod tests {
             });
             assert_eq!(names_in(&path), stay);
             match failed {
-                Err(PublishError::LeftCopy { staging, .. }) => {
+                Err(PublishError::LeftCopy { staging, cause }) => {
+                    assert!(is_the_writers(&cause), "{cause:?}");
                     assert!(told && fs::canonicalize(staging).unwrap().ends_with("results"));
                 }
-                Err(PublishError::Io(_)) => assert!(!told, "{stay:?}"),
+                Err(error) if is_the_writers(&error) => assert!(!told, "{stay:?}"),
                 other => panic!("{other:?}"),
             }
             drop(folder);
@@ -295,6 +333,9 @@ mod tests {
         let path = place.join("results");
         let failed = folder.fill(|folder| {
             two_files(folder)?;
+            #[cfg(windows)]
+            unrelated(&path, false)?;
+            #[cfg(not(windows))]
             fs::write(path.join("theirs"), b"theirs")?;
             let _open = folder.new_file("open")?;
             // A name taken already is refused, and not taken away as the writer's.

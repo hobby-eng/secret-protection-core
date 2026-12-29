@@ -143,6 +143,17 @@ impl Mark {
     )]
     fn shown(self) -> Self {
         #[cfg(test)]
+        let mark = if super::mount::MOUNT.get().same_birth {
+            Self {
+                born: Some(SystemTime::UNIX_EPOCH),
+                ..self
+            }
+        } else {
+            self
+        };
+        #[cfg(not(test))]
+        let mark = self;
+        #[cfg(test)]
         if self.len == 0 && !self.folder {
             use super::mount::Empties;
             let (volume, number) = self.number;
@@ -153,10 +164,10 @@ impl Mark {
             };
             return Self {
                 number: (volume, number),
-                ..self
+                ..mark
             };
         }
-        self
+        mark
     }
 
     /// Of what a look `found` at `name` in the folder `dir`, with the time that another one tells
@@ -200,12 +211,18 @@ impl Mark {
     /// Whether it is `found`, which a look in the folder shows, under this name or another. Without the
     /// times their number and kind tell it: a copy that may lie there is named, not forgotten.
     /// Where `numbers_go`, one of the same number is another where it was made at another time.
-    pub(super) fn is(&self, found: &Self, numbers_go: bool) -> bool {
+    fn is(&self, found: &Self, numbers_go: bool) -> bool {
         let made = self.made_in().zip(found.made_in());
         self.number == found.number
             && self.folder == found.folder
             && !is_later(found.born, self.born)
             && !(numbers_go && made.is_some_and(|(one, other)| one != other))
+    }
+
+    /// A match can justify reporting a possible copy without proving that the removal
+    /// accounted for the original. Two empty files on FAT can share both number and tick.
+    pub(super) fn accounted_for_by(&self, removed: &Self, folder: &File) -> bool {
+        !numbers_go(folder) && self.is(removed, false)
     }
 
     /// Whether what a look `found` under a name that is not known for a file system's, one of
@@ -306,21 +323,31 @@ impl Going {
 /// server is not asked what it is.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn held_where_counted(dir: libc::c_int, name: &CStr, found: &wide::stat) -> Option<File> {
-    #[cfg(test)]
-    let stood_in = {
-        let mount = super::mount::MOUNT.get();
-        // Which keeps a file under another name as long as it is held.
-        let kept = mount.keeps_open.then_some(false);
-        kept.or(mount.counts_names)
-    };
-    #[cfg(not(test))]
-    let stood_in = None;
+    let stood_in = count_override();
     if stood_in == Some(false) || (stood_in.is_none() && libc::major(found.st_dev) == 0) {
         return None;
     }
     let held = open_at(dir, name, LOOK).ok()?;
-    let counts = kind_of_volume(&held).is_ok_and(|kind| COUNTS_NAMES.contains(&kind));
-    (counts || stood_in == Some(true)).then_some(held)
+    counts_names(&held).then_some(held)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn count_override() -> Option<bool> {
+    #[cfg(test)]
+    {
+        let mount = super::mount::MOUNT.get();
+        // Which keeps a file under another name as long as it is held.
+        let kept = mount.keeps_open.then_some(false);
+        kept.or(mount.counts_names)
+    }
+    #[cfg(not(test))]
+    None
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn counts_names(held: &File) -> bool {
+    count_override()
+        .unwrap_or_else(|| kind_of_volume(held).is_ok_and(|kind| COUNTS_NAMES.contains(&kind)))
 }
 
 /// The file systems of Linux that give the number of a file that is gone to the next one, and count
@@ -451,7 +478,7 @@ fn told(dir: libc::c_int, name: &CStr, flag: libc::c_int) -> io::Result<Option<M
 
 /// Whether a file in `folder` may change its number though nothing happened to it but that its
 /// first bytes were written or the system forgot it: on FAT and exFAT, which know none.
-pub(super) fn numbers_go(folder: &File) -> bool {
+fn numbers_go(folder: &File) -> bool {
     #[cfg(test)]
     if super::mount::MOUNT.get().numbers_go {
         return true;
@@ -490,6 +517,13 @@ pub(super) fn lists_any(folder: File, sought: &[Mark], apart: &[CString]) -> io:
     for mark in &sought {
         by_number.entry(mark.number).or_default().push(mark);
     }
+    // On these drives only a user can have given a file a name like "cifs-report".
+    // Elsewhere a driver may keep a file open under a name the listing numbers differently.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let hidden_names =
+        !sought.iter().any(|mark| mark.names == Names::Saved) || !counts_names(&folder);
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let hidden_names = true;
     let mut listing = Listing::of(folder)?;
     let entries = listing.entries()?;
     // How many entries bear each number sought.
@@ -519,7 +553,10 @@ pub(super) fn lists_any(folder: File, sought: &[Mark], apart: &[CString]) -> io:
         match Mark::at(dir, &name) {
             Ok(found) => {
                 let mut alike = by_number.get(&found.number).into_iter().flatten();
-                let stays = |mark: &Mark| hiding || mark.stays_as(&found, times.unwrap_or(0));
+                let stays = |mark: &Mark| {
+                    (hiding && (mark.names != Names::Saved || hidden_names))
+                        || mark.stays_as(&found, times.unwrap_or(0))
+                };
                 let made = found.made_in().map(|made| (made, found.folder));
                 if alike.any(|mark| mark.is(&found, numbers_go) && stays(mark))
                     || made.is_some_and(|made| by_time.contains(&made))
@@ -673,6 +710,11 @@ mod tests {
     /// A file made later is another one, whatever number it bears, and so is one of another kind.
     #[test]
     fn one_made_later_with_the_same_number_is_another() {
+        use super::super::{MOUNT, Mount};
+        MOUNT.set(Mount {
+            keeps_open: true,
+            ..Mount::NONE
+        });
         let folder = scratch("later");
         std::fs::write(folder.join(".nfs1"), b"").unwrap();
         let there = Mark::held(&File::open(folder.join(".nfs1")).unwrap()).unwrap();
@@ -693,6 +735,7 @@ mod tests {
             };
             assert!(!lists(&folder, other, &[]).unwrap());
         }
+        MOUNT.set(Mount::default());
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -933,6 +976,7 @@ mod tests {
         let going = Going::of(dir.as_raw_fd(), c"made", &found);
         if let Err(error) = std::fs::hard_link(folder.join("made"), folder.join("copy")) {
             MOUNT.set(Mount::default());
+            assert!(crate::os::no_hard_links(&error), "{error}");
             crate::os::not_checked(&format!("a second name: {error}"));
             return std::fs::remove_dir_all(folder).unwrap();
         }

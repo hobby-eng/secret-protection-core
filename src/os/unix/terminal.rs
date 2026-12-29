@@ -363,6 +363,13 @@ impl HiddenTerminal {
         cancelled_in(self.lease)
     }
 
+    /// Recheck after asking who is in front. A handler can run during that lookup.
+    /// A request to suspend interrupts only a wait for a character's first byte.
+    fn interrupted(&mut self, takes_suspend: bool) -> bool {
+        let asked = takes_suspend && crate::signals::untold_suspend(&mut self.suspend_told);
+        asked || self.cancelled_by_signal()
+    }
+
     /// `result`, or `Interrupted` where a signal handler has put the settings back meanwhile,
     /// which a read-back then finds.
     fn unless_cancelled(&self, result: io::Result<()>) -> io::Result<()> {
@@ -421,10 +428,7 @@ impl HiddenTerminal {
                 let blocked = SignalsBlocked::new()?;
                 // The handler of Ctrl+Z only records it: one that ran before the signals were
                 // blocked, or on another thread, cuts no wait of this one short.
-                let asked = first
-                    && interruptible
-                    && crate::signals::untold_suspend(&mut self.suspend_told);
-                if asked || cancelled() {
+                if self.interrupted(first && interruptible) {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
                 // Waits of 100 ms, so that a handler on another thread ends the reading soon. From
@@ -433,12 +437,7 @@ impl HiddenTerminal {
                 match wait_for(watched, Some(Duration::from_millis(100)), Some(&blocked))? {
                     // Put back or asked on another thread meanwhile: the key stays for the next
                     // reader, or for the next reading.
-                    Waited::Key
-                        if cancelled()
-                            || (first
-                                && interruptible
-                                && crate::signals::untold_suspend(&mut self.suspend_told)) =>
-                    {
+                    Waited::Key if self.interrupted(first && interruptible) => {
                         return Err(io::ErrorKind::Interrupted.into());
                     }
                     Waited::Key if first => match self.key_waiting() {
@@ -456,7 +455,7 @@ impl HiddenTerminal {
                     }
                     // A handler of another thread may come while that is asked.
                     Waited::Time if self.is_left() => {
-                        return Err(if cancelled() {
+                        return Err(if self.interrupted(first && interruptible) {
                             io::ErrorKind::Interrupted.into()
                         } else {
                             io::Error::from_raw_os_error(libc::EIO)
@@ -489,6 +488,9 @@ impl HiddenTerminal {
                         #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
                         tests::around_a_read(tests::Read::Refused);
                         match place(input) {
+                            _ if self.interrupted(interruptible) => {
+                                return Err(io::ErrorKind::Interrupted.into());
+                            }
                             // Another program came to the front just before the read.
                             Place::Behind => (behind, refused) = (true, false),
                             // And this one was brought back since. Refused in front too, the
@@ -539,8 +541,7 @@ impl HiddenTerminal {
                 }
             }
             let blocked = SignalsBlocked::new()?;
-            let asked = crate::signals::untold_suspend(&mut self.suspend_told);
-            if asked || self.cancelled_by_signal() {
+            if self.interrupted(true) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             let began = Instant::now();
@@ -551,13 +552,17 @@ impl HiddenTerminal {
                 waited = wait_for(None, Some(left), Some(&blocked))?;
             }
             drop(blocked);
-            let asked = crate::signals::untold_suspend(&mut self.suspend_told);
-            match waited {
-                _ if asked || self.cancelled_by_signal() => Err(io::ErrorKind::Interrupted.into()),
-                Waited::Signal => Err(io::ErrorKind::Interrupted.into()),
-                Waited::Time => Ok(self.is_left()),
-                Waited::Key => Ok(matches!(key, Some(Key::Readings))),
+            // Checking the foreground group can itself take time. Give a handler that ran
+            // during that check the same precedence as one that ran during the wait.
+            let ready = match waited {
+                Waited::Signal => false,
+                Waited::Time => self.is_left(),
+                Waited::Key => matches!(key, Some(Key::Readings)),
+            };
+            if self.interrupted(true) || matches!(waited, Waited::Signal) {
+                return Err(io::ErrorKind::Interrupted.into());
             }
+            Ok(ready)
         })
     }
 

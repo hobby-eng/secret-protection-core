@@ -96,10 +96,17 @@ fn encoded(inside: &str, last: char) -> Option<Option<char>> {
         // The Windows console's own: key, scan code, character, down, modifiers and repeats.
         ('_', _) if fields.len() > 6 => None,
         ('_', Some(&[_, _, 0, ..] | &[_] | &[_, _])) => return None,
-        ('_', Some(&[18, _, _] | &[18, _, _, 0, ..])) => None,
-        ('_', Some(&[_, _, _] | &[_, _, _, 0, ..])) => return None,
-        ('_', Some(&[_, _, code, _] | &[_, _, code, _, _] | &[_, _, code, _, _, 0 | 1])) => {
-            return (code != 27).then(|| char::from_u32(code));
+        ('_', Some(&[18, _, _])) => None,
+        ('_', Some(&[_, _, _])) => return None,
+        ('_', Some(&[key, _, code, down, ref rest @ ..])) => {
+            if down == 0 && key != 18 {
+                return None;
+            }
+            match rest.get(1).copied().unwrap_or(1) {
+                0 | 1 => return (code != 27).then(|| char::from_u32(code)),
+                2..=65535 if matches!(code, 3 | 10 | 13 | 21) => char::from_u32(code),
+                _ => None,
+            }
         }
         // xterm's: 27, modifiers and one more, the character.
         ('~', Some(&[27, modifiers, code])) => char::from_u32(code).and_then(|key| {

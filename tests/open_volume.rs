@@ -269,19 +269,26 @@ fn a_folder_removed_meanwhile_leaves_nothing() {
 #[ignore = "needs a volume without access rights"]
 fn what_a_failed_writer_renamed_is_told() {
     let scratch = Scratch::new("renamed");
-    for (index, longer) in ["b", "a name that takes more of the folder's entries.txt"]
-        .into_iter()
-        .enumerate()
+    for (index, (longer, replace)) in [
+        ("b", false),
+        ("a name that takes more of the folder's entries.txt", false),
+        ("renamed with a replacement.txt", true),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let path = scratch.0.join(format!("granted-{index}"));
         let mut granted = WritableFolder::create(&path).unwrap();
         let failed = granted.fill(|folder| {
             folder.new_file("a")?.write_all(WORDS)?;
             fs::rename(path.join("a"), path.join(longer))?;
+            if replace {
+                fs::write(path.join("a"), b"")?;
+            }
             Err::<(), _>(writer_fails())
         });
         assert!(
-            matches!(failed, Err(PublishError::LeftCopy { .. })),
+            matches!(&failed, Err(PublishError::LeftCopy { cause, .. }) if saves::is_the_writers(cause)),
             "{longer}: {failed:?}"
         );
         assert_eq!(fs::read(path.join(longer)).unwrap(), WORDS);

@@ -483,7 +483,8 @@ fn spawn(
         // A filter may refuse the child its session, by whatever error. The worker, started without
         // one, is refused it too, and says so itself (`WorkerError::Unclean`); a start that failed
         // for another reason fails again.
-        Err(error) if error.kind() != io::ErrorKind::TimedOut => {
+        // A system ETIMEDOUT can be a refusal too. Only our own deadline ends the attempt.
+        Err(_) if deadline.is_none_or(|limit| std::time::Instant::now() < limit) => {
             attributes.reset(false)?;
             launch(&attributes)
         }

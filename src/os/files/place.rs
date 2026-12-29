@@ -73,6 +73,9 @@ struct Known {
     /// Of the staged name, and of the private folder.
     first: Since,
     container: Since,
+    /// Beside the destination on an open volume, the name alone can lead to a replacement.
+    /// Keep the original mark across removal attempts, even if a directory listing fails.
+    original: Option<Mark>,
     /// What the place held under another name than the save gave it, and the drive as it stood
     /// before it was last found there. Empty with a private folder, which tells by itself.
     elsewhere: Option<(Drive, Vec<Mark>)>,
@@ -124,6 +127,7 @@ impl Known {
         Self {
             apart: Vec::new(),
             first: seen(),
+            original: None,
             elsewhere: None,
             given: false,
             container: seen(),
@@ -631,12 +635,16 @@ impl Place {
         let (holder, container, name) = self.new_holder(container, name)?;
         match make(holder.dir(), &name) {
             Ok((made, identity)) => {
+                let mark = match container {
+                    Some(_) => None,
+                    None => Mark::at(holder.dir(), &name).ok(),
+                };
+                if identity.is_none() {
+                    known.original = mark;
+                }
                 known.first = Some(Seen {
                     drive: self.folder.drive().clone(),
-                    mark: match container {
-                        Some(_) => None,
-                        None => Mark::at(holder.dir(), &name).ok(),
-                    },
+                    mark,
                     _held: match container {
                         Some(_) => None,
                         None => open_at(holder.dir(), &name, LOOK).ok(),

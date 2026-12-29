@@ -153,9 +153,19 @@ const OLDER_CALLS: &[libc::c_long] = &[
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 const OLDER_CALLS: &[libc::c_long] = &[];
 
+/// Even a single thread entering isolation lowers the hard core dump limit for the
+/// whole process. The later abort timing check needs the runner's original limit.
+pub(super) fn isolated_thread_role() {
+    if crate::support::LINUX_SECCOMP {
+        an_isolated_thread_is_refused_what_the_filter_names();
+    } else {
+        a_thread_without_seccomp_reports_its_protections();
+    }
+}
+
 /// In a thread of its own, so that the rest of the test process stays free: what the filter
 /// and Landlock refuse is refused, and what a secret command needs still works.
-pub(super) fn an_isolated_thread_is_refused_what_the_filter_names() {
+fn an_isolated_thread_is_refused_what_the_filter_names() {
     let folder = std::env::temp_dir().join(format!(
         "secret-protection-core-isolation-{}",
         std::process::id()
@@ -242,7 +252,7 @@ pub(super) fn an_isolated_thread_is_refused_what_the_filter_names() {
 }
 
 /// The fallback can confirm the dump limit and may install Landlock without a seccomp filter.
-pub(super) fn a_thread_without_seccomp_reports_its_protections() {
+fn a_thread_without_seccomp_reports_its_protections() {
     let isolation = std::thread::spawn(|| {
         Isolation::enter_with(secret_protection_core::Options::new().all_threads())
     })

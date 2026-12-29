@@ -9,6 +9,11 @@
 
 ### Fixed
 
+- **Files left after a failed save.** On FAT and exFAT, an empty replacement could hide a renamed file from cleanup, both in a granted folder and with `stage_beside`. On Linux drives that reliably count links, `remove_left` could keep reporting a copy just because the saved name began with a prefix such as `cifs`.
+- **Terminal interruptions.** A signal during private screen entry can now stop the switch before it writes. On Unix, a request to restore the terminal or suspend the program during the last foreground check now interrupts an interruptible wait.
+- **Encoded Windows keys.** Hidden input now reads the character sent on Alt release and honours a repeated Ctrl+C in one console event.
+- **Worker startup on Unix.** A system timeout error when requesting a new session no longer counts as the caller’s deadline expiring.
+
 - **Saving to a Samba share set up for Macs.** With `SaveOptions::reserve_name`, a save from a Mac wrote the file or folder and still answered that another program had replaced it. It now answers `Ok`.
 - **A full heap, once more.** `run_on_protected_stack` and `strict` on Windows, `spawn_on_protected_stack` everywhere, and on Android, macOS, iOS and Windows with the GNU toolchain also the calls that make a buffer or clear the stack, could end the program when the heap was full. They now come back, with an error where they give one.
 - **Secret memory after a full heap.** On Linux, a program whose heap was full just as it made its first secret had no later one in the memory that Linux hides even from its own kernel. Now it has.

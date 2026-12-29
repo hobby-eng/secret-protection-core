@@ -84,6 +84,8 @@ pub(crate) struct Mount {
     /// The times of files, not the clock, go in steps of so many nanoseconds, as file systems keep
     /// them: a second with ext3, 100 with NTFS.
     pub(crate) times_in: Option<u32>,
+    /// All entries were made in the same tick, even on a slow test host.
+    pub(crate) same_birth: bool,
     /// Whether the file system is one of those that count a file's names, whichever it is.
     #[cfg_attr(
         not(any(target_os = "linux", target_os = "android")),
@@ -171,6 +173,7 @@ impl Mount {
         unknown_driver: false,
         slow_clock: false,
         times_in: None,
+        same_birth: false,
         counts_names: None,
         numbers_go: false,
         empties: Empties::Lasting,

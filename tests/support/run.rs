@@ -49,23 +49,30 @@ pub(crate) fn first_steps() {
     first_user_namespace();
 }
 
+/// Read the actual limits. A window isolation can set them both to zero while
+/// leaving the process dumpable, so core_dumps_off alone cannot check them.
+#[cfg(target_os = "linux")]
+pub(crate) fn core_limits() -> libc::rlimit {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes the live, writable limit structure.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_CORE, &raw mut limit) };
+    assert_eq!(read, 0, "{}", std::io::Error::last_os_error());
+    limit
+}
+
 /// Keeps a program that collects crashes, as Ubuntu's does, out of the time that a program started
 /// from here takes to end by an abort, which it can hold up for many seconds on a busy machine: at a
 /// limit of 1 for core dumps Linux starts none, and at 0 it still does. `false` where the hard limit
 /// is 0, which lets no program set it.
 #[cfg(target_os = "linux")]
 pub(crate) fn keep_collectors_out() -> bool {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: the calls write and read the struct, which lives for them.
-    unsafe {
-        let read = libc::getrlimit(libc::RLIMIT_CORE, &raw mut limit);
-        assert_eq!(read, 0, "{}", std::io::Error::last_os_error());
-        limit.rlim_cur = 1;
-        limit.rlim_max >= 1 && libc::setrlimit(libc::RLIMIT_CORE, &raw const limit) == 0
-    }
+    let mut limit = core_limits();
+    limit.rlim_cur = 1;
+    // SAFETY: setrlimit reads the live limit structure and keeps no pointer.
+    limit.rlim_max >= 1 && unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const limit) == 0 }
 }
 
 /// How long to wait for a program to end by an abort that is to take `within` at most: a minute more
@@ -159,7 +166,7 @@ pub(crate) fn refusal_in_full<T>(answer: std::io::Result<T>) -> Option<String> {
 /// harness does. A sanitizer puts its own `mlock` in, which locks nothing, so the checks of
 /// locked memory have to be left out under it. A failed check does not stop the next ones, as
 /// in the standard harness: [`finish`] fails the program at the end.
-pub(crate) fn run(name: &str, check: fn()) {
+pub(crate) fn run(name: &str, check: impl FnOnce() + std::panic::UnwindSafe) {
     RUNS_CHECKS.store(true, Ordering::Relaxed);
     #[cfg(unix)]
     RUNNER.get_or_init(std::process::id);

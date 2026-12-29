@@ -185,9 +185,14 @@ impl Parameters {
             // the modifiers, how often.
             ('_', _) if third == 0 => Typed::Nothing,
             ('_', _) if fourth == 0 && first != ALT => Typed::Nothing,
-            ('_', _) if fourth != 0 && sixth <= 1 => {
-                char::from_u32(third).map_or(Typed::Unread, plain)
-            }
+            // Alt's release completes a numeric keypad entry. Multiple copies of a line
+            // ending or Ctrl+U have the same effect here as the first. Keep refusing a
+            // repeated text or editing key rather than silently taking just one copy.
+            ('_', 4..=6) if u16::try_from(sixth).is_ok() => match char::from_u32(third) {
+                Some(key @ ('\u{3}' | '\r' | '\n' | '\u{15}')) => Typed::Key(key),
+                Some(key) if sixth <= 1 => plain(key),
+                _ => Typed::Unread,
+            },
             ('~' | '_', _) => Typed::Unread,
             _ => Typed::Nothing,
         }

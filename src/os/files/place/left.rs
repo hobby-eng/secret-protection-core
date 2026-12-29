@@ -118,7 +118,21 @@ impl Left {
         let mut marks = Vec::new();
         if self.container.is_none() {
             marks.extend(elsewhere.iter().flat_map(|(_, marks)| marks));
-            marks.extend(marked(first, *given));
+            let last = marked(first, *given);
+            if !*given
+                && let Some(original) = known.original
+                && last.is_none_or(|removed| {
+                    !original.accounted_for_by(&removed, self.holder.as_file())
+                })
+                && !marks.contains(&original)
+            {
+                marks.push(original);
+            }
+            if let Some(last) = last
+                && !marks.contains(&last)
+            {
+                marks.push(last);
+            }
         }
         let Answer { taken, lists } = before.without(marks.clone(), apart).asked();
         if taken.is_ok() && first_goes.is_ok() && !*untold {

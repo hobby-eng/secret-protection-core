@@ -155,11 +155,28 @@ mod tests {
             assert_eq!(Job::read(text), None);
         }
         let job = Job::now().unwrap();
-        assert_eq!(job.process, i64::from(std::process::id()));
-        assert_eq!(Some(job.leads_session()), super::super::leads_session());
-        let parent = std::os::unix::process::parent_id().into();
+        // An inherited /proc can number this process and its parent in the outer PID namespace.
+        let link = std::fs::read_link("/proc/self").unwrap();
+        assert_eq!(link.to_str().unwrap(), job.process.to_string());
+        let bytes = std::fs::read("/proc/self/status").unwrap();
+        let status = String::from_utf8_lossy(&bytes);
+        let parent: i64 = status
+            .lines()
+            .find_map(|line| line.strip_prefix("PPid:"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
         assert_eq!(job.parent, parent);
-        // The first program of a PID namespace has none there.
+        // An outer PID can equal the inner PID by chance. Only the kernel's namespace
+        // list tells whether the system call and the record use the same numbering.
+        let ids = status.lines().find_map(|line| line.strip_prefix("NSpid:"));
+        if ids.is_some_and(|ids| ids.split_whitespace().count() == 1) {
+            assert_eq!(job.process, i64::from(std::process::id()));
+            assert_eq!(job.parent, i64::from(std::os::unix::process::parent_id()));
+        }
+        assert_eq!(Some(job.leads_session()), super::super::leads_session());
+        // The first program of a PID namespace has none in its own /proc.
         if parent != 0 {
             assert_eq!(Job::of(parent).unwrap().process, parent);
         }

@@ -171,6 +171,7 @@ fn is_no_administrator_as(id: libc::uid_t) {
         Outcome::Confirmed,
         "{isolation:?}"
     );
+    crate::expect_no_administrator(isolation);
 }
 
 /// The `awake` role: the hold of the system awake outlasts Ctrl+C and Ctrl+\ that the program

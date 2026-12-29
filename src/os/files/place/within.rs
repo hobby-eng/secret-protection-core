@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::{Arc, MutexGuard, PoisonError};
 
 use super::super::c_name;
-use super::super::mark::{Going, Mark, numbers_go};
+use super::super::mark::{Going, Mark};
 use super::super::removal::{Parent, remove_found, still};
 use super::{LOOK, MadeAs, Noted, Within, keeps_rights, new_file_at, new_folder_at, open_at};
 
@@ -83,7 +83,7 @@ impl Within {
             let gone = going.removed(&found);
             let mut marks = self.marks();
             let made = noted.mark.and_then(|place| marks.get_mut(place));
-            match made.filter(|made| made.is(&gone, numbers_go(self.folder.as_file()))) {
+            match made.filter(|made| made.accounted_for_by(&gone, self.folder.as_file())) {
                 Some(made) => *made = gone,
                 None => marks.push(gone),
             }

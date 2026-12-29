@@ -282,7 +282,7 @@ fn a_handler_has_the_last_word_with_a_program_left_behind() {
     }
     let (mut told, tells) = io::pipe().unwrap();
     let mut tells = std::panic::AssertUnwindSafe(tells);
-    beneath_a_shell(move |_controller, terminal| {
+    beneath_a_shell(move |controller, terminal| {
         // SAFETY: getpid only answers.
         let this = unsafe { libc::getpid() };
         // SAFETY: as in the check above, which leaves such a child too.
@@ -295,22 +295,68 @@ fn a_handler_has_the_last_word_with_a_program_left_behind() {
                 let number = terminal.as_raw_fd();
                 // SAFETY: these give numbers alone; the shell leads the session.
                 let (shell, own) = unsafe { (libc::getsid(0), libc::getpgrp()) };
-                for handled in [false, true] {
+                // No handler, a restore, or a request to suspend while checking the shell.
+                #[derive(Clone, Copy, Debug)]
+                enum During {
+                    Neither,
+                    Restore,
+                    Suspend,
+                }
+                use During::{Neither, Restore, Suspend};
+                let mut results = Vec::new();
+                for (look, action) in [
+                    (false, Neither),
+                    (false, Restore),
+                    (false, Suspend),
+                    (true, Neither),
+                    (true, Restore),
+                    (true, Suspend),
+                ] {
+                    crate::signals::clear_suspend();
                     bring(number, own);
                     let mut input = hidden(&terminal);
                     bring(number, shell);
                     at_each_read(move |moment| {
                         assert!(moment == Read::Over, "a read from behind");
-                        if handled {
-                            super::super::terminal::restore_on_signal();
+                        match action {
+                            Neither => (),
+                            Restore => super::super::terminal::restore_on_signal(),
+                            Suspend => crate::signals::request_suspend(),
                         }
                     });
-                    let error = input.next_char(false).unwrap_err();
-                    if handled {
-                        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+                    let result = if look {
+                        input.key_within(Duration::from_millis(50))
                     } else {
-                        assert_eq!(error.raw_os_error(), Some(libc::EIO));
+                        input
+                            .next_char(matches!(action, Suspend))
+                            .map(|key| key.is_some())
+                    };
+                    if !look && matches!(action, Neither) {
+                        assert_eq!(result.as_ref().unwrap_err().raw_os_error(), Some(libc::EIO));
+                    } else {
+                        results.push(result.map_err(|error| error.kind()));
                     }
+                }
+                let stopped = Err(io::ErrorKind::Interrupted);
+                assert_eq!(results, [stopped, stopped, Ok(true), stopped, stopped]);
+                // A key arrived in front but the terminal went back to the shell just
+                // before read. A handler can run while the EIO is being resolved too.
+                for action in [Restore, Suspend] {
+                    crate::signals::clear_suspend();
+                    bring(number, own);
+                    let mut input = hidden(&terminal);
+                    at_each_read(move |moment| match moment {
+                        Read::Next => bring(number, shell),
+                        Read::Refused => match action {
+                            Restore => super::super::terminal::restore_on_signal(),
+                            Suspend => crate::signals::request_suspend(),
+                            Neither => unreachable!(),
+                        },
+                        Read::Over => {}
+                    });
+                    type_keys(&controller, b"x");
+                    let error = input.next_char(true).unwrap_err();
+                    assert_eq!(error.kind(), io::ErrorKind::Interrupted, "{action:?}");
                 }
                 tells.write_all(b"told").unwrap();
             });

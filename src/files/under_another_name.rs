@@ -430,6 +430,111 @@ fn a_saved_file_that_someone_renames_is_no_copy() {
     }
 }
 
+/// A drive that counts names has no hidden copy once the second link is gone. A user
+/// can give the saved file a name that a network file system might use itself.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_single_saved_name_counts_once_even_if_it_begins_with_cifs() {
+    let place = scratch("saved-prefix");
+    let saved = place.join("saved");
+    let extra = place.join("extra");
+    let drive = Mount {
+        counts_names: Some(true),
+        ..Mount::NONE
+    };
+    let result = while_mounted(drive, || {
+        SaveOptions::new()
+            .stage_beside()
+            .publish_file(&saved, |file| {
+                file.write_all(b"public words")?;
+                fs::hard_link(place.join(&names_in(&place)[0]), &extra)
+            })
+    });
+    let Err(PublishError::LeftStagingLink { staging, .. }) = result else {
+        panic!("{result:?}");
+    };
+    let renamed = place.join("cifs-report.txt");
+    fs::rename(saved, &renamed).unwrap();
+    assert_eq!(while_mounted(drive, || remove_left_in(&place)), [&*staging]);
+    fs::remove_file(extra).unwrap();
+    assert!(while_mounted(drive, || remove_left_in(&place)).is_empty());
+    assert_eq!(fs::read(renamed).unwrap(), b"public words");
+    fs::remove_dir_all(place).unwrap();
+}
+
+/// A writer can replace its own name outside the grant. Removing that empty replacement
+/// does not account for the original contents, even if both entries look identical.
+#[test]
+fn an_empty_replacement_in_the_same_tick_does_not_hide_a_renamed_file() {
+    let place = scratch("same-tick");
+    let path = place.join("granted");
+    let mut granted = WritableFolder::create(&path).unwrap();
+    let drive = Mount {
+        without_modes: true,
+        numbers_go: true,
+        empties: Empties::One,
+        same_birth: true,
+        ..Mount::NONE
+    };
+    let failed = while_mounted(drive, || {
+        granted.fill(|folder| {
+            folder.new_file("first")?.write_all(b"public words")?;
+            fs::rename(path.join("first"), path.join("renamed"))?;
+            fs::write(path.join("first"), b"")?;
+            Err::<(), _>(writer_fails())
+        })
+    });
+    assert_eq!(names_in(&path), ["renamed"]);
+    assert_eq!(fs::read(path.join("renamed")).unwrap(), b"public words");
+    assert!(
+        matches!(&failed, Err(PublishError::LeftCopy { cause, .. }) if crate::saves::is_the_writers(cause)),
+        "{failed:?}"
+    );
+    assert_eq!(stays_at(failed), path);
+    drop(granted);
+    fs::remove_dir_all(place).unwrap();
+}
+
+/// Staging beside the destination needs the same check as filling a granted folder.
+#[test]
+fn a_staged_file_renamed_before_an_empty_replacement_is_still_reported() {
+    let place = scratch("staged-tick");
+    let drive = Mount {
+        without_modes: true,
+        numbers_go: true,
+        empties: Empties::One,
+        same_birth: true,
+        ..Mount::NONE
+    };
+    let renamed = place.join("renamed");
+    let save = SaveOptions::new().allow_open_volume().stage_beside();
+    let failed = while_mounted(drive, || {
+        save.publish_file(&place.join("saved"), |file| {
+            file.write_all(b"public words")?;
+            let staged = place.join(&names_in(&place)[0]);
+            fs::rename(&staged, &renamed)?;
+            fs::write(&staged, b"")?;
+            Err::<(), _>(writer_fails())
+        })
+    });
+    assert_eq!(names_in(&place), ["renamed"]);
+    assert!(
+        matches!(&failed, Err(PublishError::LeftCopy { cause, .. }) if crate::saves::is_the_writers(cause)),
+        "{failed:?}"
+    );
+    let reported = stays_at(failed);
+    for _ in 0..2 {
+        assert_eq!(
+            while_mounted(drive, || remove_left_in(&place)),
+            [reported.as_path()]
+        );
+        assert_eq!(fs::read(&renamed).unwrap(), b"public words");
+    }
+    fs::remove_file(renamed).unwrap();
+    assert!(while_mounted(drive, || remove_left_in(&place)).is_empty());
+    fs::remove_dir(place).unwrap();
+}
+
 /// A private folder that someone moved with a copy in it is not forgotten: it is named until that
 /// goes.
 #[test]
@@ -612,6 +717,24 @@ fn a_cleanup_with_few_descriptors_left() {
             assert_eq!(remove_left_in(&place), Vec::<PathBuf>::new());
             fs::remove_dir(&place).unwrap();
         }
+    }
+    // The staged folder stays open while its child is opened and listed.
+    for left in [2, 3] {
+        let place = scratch("nested");
+        leaves(&place, true);
+        let private = place.join(&names_in(&place)[0]);
+        let staged = private.join(&names_in(&private)[0]);
+        fs::create_dir(staged.join("child")).unwrap();
+        let named = with_descriptors_left(left, || remove_left_in(&place));
+        if left == 2 {
+            assert_eq!(named, [private]);
+            assert!(staged.join("child").is_dir());
+        } else {
+            assert!(named.is_empty());
+            assert!(names_in(&place).is_empty());
+        }
+        assert!(remove_left_in(&place).is_empty());
+        fs::remove_dir(&place).unwrap();
     }
     for left in 1..3 {
         let place = scratch("few");

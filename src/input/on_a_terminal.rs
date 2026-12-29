@@ -49,6 +49,8 @@ fn a_line_not_taken_is_told_and_leaves_nothing() {
     for (typed, ended, left) in [
         ("word\r", Ok(LineEnd::Entered), "word"),
         ("word\x03", Ok(LineEnd::Cancelled), ""),
+        ("\x04", Ok(LineEnd::EndOfInput), ""),
+        ("\x1a", Ok(LineEnd::EndOfInput), ""),
         ("words\r", Err(ErrorKind::InvalidInput), ""),
         ("wor\t\r", Err(ErrorKind::InvalidData), ""),
         ("wor\x1bOl\r", Err(ErrorKind::InvalidData), ""),
