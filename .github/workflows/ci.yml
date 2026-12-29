@@ -231,7 +231,19 @@ jobs:
             sudo losetup --detach "$device"
             rm "$VOLUME.img" "$VOLUME-returned.img"
           done
-      # Last, as it changes the runner: while Yama lets any process of the user attach, no worker
+      # Ubuntu's AppArmor lets a program make a user namespace and do nothing in it, so that the
+      # tests above, run as programs meet that system, leave out what is inside one: who is root
+      # there, IDs that map to nobody's, and a PID namespace in another. Here none may be left out.
+      - name: Run the tests that need user namespaces
+        run: |
+          set -euo pipefail
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          {
+            cargo test --locked --lib -- --nocapture root:: 2>&1
+            cargo test --locked --test isolation 2>&1
+          } | tee "$RUNNER_TEMP/namespaces.log"
+          if grep -E 'not checked here:.*(namespace|nobody|maps? to)' "$RUNNER_TEMP/namespaces.log"; then exit 1; fi
+      # Last, as it changes the runner too: while Yama lets any process of the user attach, no worker
       # may start.
       - name: Run the worker tests with Yama's ptrace_scope at 0
         env:
@@ -283,8 +295,10 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force target | Out-Null
           icacls target /grant "*S-1-15-2-2:(OI)(CI)RX"
+      # With bash, as PowerShell would answer for the last command alone.
       - name: Lint on this system
         if: matrix.clippy
+        shell: bash
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --all-targets --all-features -- -D warnings
@@ -306,6 +320,17 @@ jobs:
             cargo test --locked --release --lib --no-run ${{ matrix.target && format('--target {0}', matrix.target) || '' }} 2>&1
           } | tee "$RUNNER_TEMP/build.log"
           if grep -E '^warning' "$RUNNER_TEMP/build.log"; then exit 1; fi
+      # As in the checks job.
+      - name: Run the tests that need user namespaces
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          {
+            cargo test --locked --lib -- --nocapture root:: 2>&1
+            cargo test --locked --test isolation 2>&1
+          } | tee "$RUNNER_TEMP/namespaces.log"
+          if grep -E 'not checked here:.*(namespace|nobody|maps? to)' "$RUNNER_TEMP/namespaces.log"; then exit 1; fi
       # As in the job above, on what each system makes of FAT32 and exFAT; `drive_taken_out` has the
       # volume taken away while it saves there and brought back.
       - name: Save on FAT32 and exFAT volumes (macOS)
@@ -687,3 +712,13 @@ jobs:
             cargo test --locked --release --lib --no-run --target i686-unknown-linux-gnu 2>&1
           } | tee "$RUNNER_TEMP/build.log"
           if grep -E '^warning' "$RUNNER_TEMP/build.log"; then exit 1; fi
+      # As in the checks job.
+      - name: Run the tests that need user namespaces
+        run: |
+          set -euo pipefail
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          {
+            cargo test --locked --target i686-unknown-linux-gnu --lib -- --nocapture root:: 2>&1
+            cargo test --locked --target i686-unknown-linux-gnu --test isolation 2>&1
+          } | tee "$RUNNER_TEMP/namespaces.log"
+          if grep -E 'not checked here:.*(namespace|nobody|maps? to)' "$RUNNER_TEMP/namespaces.log"; then exit 1; fi

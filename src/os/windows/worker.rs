@@ -17,7 +17,7 @@ use windows_sys::core::{HRESULT, PCWSTR};
 
 use super::Descriptor;
 use super::census::{ProcessHandle, WorkerPipe};
-use crate::worker::{PIPE_PREFIX, Until};
+use crate::worker::{PIPE_PREFIX, Until, late, late_past};
 
 /// What a worker may do with its pipe: read it and write to it, and no more, such as making a
 /// further instance of it.
@@ -341,16 +341,6 @@ fn within<T>(
     }
 }
 
-/// `error`, as `TimedOut` keeping its text where `deadline` has passed: the one mapping of a
-/// failure past the deadline, of the start, the startup report and its watchdog alike.
-fn late_past(deadline: Option<std::time::Instant>, error: io::Error) -> io::Error {
-    if passed(deadline) && error.kind() != io::ErrorKind::TimedOut {
-        io::Error::new(io::ErrorKind::TimedOut, format!("{}: {error}", late()))
-    } else {
-        error
-    }
-}
-
 /// Ends the suspended worker `process`, which never ran, after `error` stopped its start, and
 /// waits up to 2 seconds for it to be gone, whatever the request to end it answered, as a worker
 /// already gone refuses it: the error says so where its end cannot be confirmed. The one cleanup
@@ -377,11 +367,6 @@ fn ended_before_it_ran(process: &OwnedHandle, error: io::Error) -> io::Error {
 /// Whether `deadline` has passed.
 fn passed(deadline: Option<std::time::Instant>) -> bool {
     deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
-}
-
-/// The error of a deadline that passed.
-fn late() -> io::Error {
-    io::Error::new(io::ErrorKind::TimedOut, "the worker did not answer in time")
 }
 
 // The system's generator, as std takes it, from bcryptprimitives.dll: a KnownDLL, which Windows

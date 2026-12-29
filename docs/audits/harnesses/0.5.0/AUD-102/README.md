@@ -1,0 +1,21 @@
+# Checks for AUD-102
+
+The [review](../../../0.5.0.md#aud-102) read an uncommitted state: commit `aef939a` with the fixes after AUD-101 and AUD-101-R1. These are its scripts. They use made-up texts alone and need Linux, Bash and the toolchain of the workspace. Nothing asks for root.
+
+## Run
+
+From the root of the repository, with `WORK` a new folder on a disk with ext4, XFS or F2FS, by its real absolute path. The scripts build there. `CRATE` names a copy of the library to check instead.
+
+```sh
+export WORK=/absolute/path/of/a/new/folder CARGO_NET_OFFLINE=true
+D=docs/audits/harnesses/0.5.0/AUD-102
+```
+
+| Command | What it shows |
+| --- | --- |
+| `bash $D/volumes.sh` | Whether a failed save, and a later cleanup, name a copy that is gone, on tmpfs, on overlay and on NTFS as both drivers of ntfs-3g mount it, each in a user namespace of its own (FUN001). A folder given after it is tried too, as one on a FAT32 volume. On the state reviewed it ends with 1 and lists the paths named for good on NTFS, on the repaired one with 0. With 2 a volume could not be made. Needs `mkntfs` and ntfs-3g |
+| `bash $D/namespaces.sh` | What the tests of user namespaces leave out here, for a program that AppArmor confines as on Ubuntu 24.04, and for one of this shell (BLD002). It ends with 0 where nothing that needs a namespace is left out in this shell. The first part shows what the three Linux jobs of CI left out |
+
+`gone.rs` is the program that `volumes.sh` runs, and `program.sh` builds it.
+
+The other findings have tests in the repository, or are about words and workflows. The most of them for FUN001 is `src/files/under_another_name/sequences.rs`, which goes through every short sequence of renames, removals and cleanups on 17 kinds of volume.

@@ -377,7 +377,7 @@ mod tests {
     #[ignore = "locks the memory of its process; run by once_all_memory_is_locked_the_lock_limit_counts"]
     #[expect(
         unsafe_code,
-        reason = "mlockall, setrlimit, mmap and munmap are foreign functions"
+        reason = "mlockall, munlockall, setrlimit, mmap and munmap are foreign functions"
     )]
     fn all_memory_locked_counts_alone() {
         const MOST: u64 = 8 << 20;
@@ -385,14 +385,6 @@ mod tests {
         const BETWEEN: u64 = 1 << 20;
         if lock_limit_lifted() != Some(false) {
             return crate::os::not_checked("the lock limit, which does not hold here");
-        }
-        // With MCL_FUTURE even the test harness needs room under the lock limit.
-        // This child aborted on both Android emulators. Keep the check on systems
-        // with enough headroom and report when the low limit rules it out.
-        if cfg!(target_os = "android") && crate::os::tight_lock_limit() {
-            return crate::os::not_checked(
-                "locking future pages on Android with a limit below 1 MiB",
-            );
         }
         assert!(!crate::os::new_pages_are_locked());
         let hard = crate::os::lock_limit().unwrap_or(MOST).min(MOST);
@@ -410,12 +402,8 @@ mod tests {
         if !locked {
             return crate::os::not_checked("a lock of all memory, which the system refuses");
         }
-        assert!(crate::os::new_pages_are_locked());
-        let figure = available_memory().unwrap();
-        assert!(
-            figure <= hard && figure < before,
-            "{figure}, before {before}"
-        );
+        let told = crate::os::new_pages_are_locked();
+        let figure = available_memory();
         let maps = |bytes: u64| {
             let bytes = usize::try_from(bytes).unwrap();
             let kind = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
@@ -426,10 +414,20 @@ mod tests {
                 new != libc::MAP_FAILED && libc::munmap(new, bytes) == 0
             }
         };
-        assert!(!maps(figure + BETWEEN), "more than {figure} was had");
-        if figure > 2 * BETWEEN {
-            assert!(maps(figure - BETWEEN), "less than {figure} was refused");
-        }
+        let more = figure.is_some_and(|figure| maps(figure + BETWEEN));
+        let less = figure.is_none_or(|figure| figure <= 2 * BETWEEN || maps(figure - BETWEEN));
+        // Before an answer is given: Android's allocator ends the process where a mapping of its
+        // own is refused past the limit, as one was that the harness needed after this check.
+        // SAFETY: munlockall takes nothing.
+        assert_eq!(unsafe { libc::munlockall() }, 0);
+        assert!(told);
+        let figure = figure.unwrap();
+        assert!(
+            figure <= hard && figure < before,
+            "{figure}, before {before}"
+        );
+        assert!(!more, "more than {figure} was had");
+        assert!(less, "less than {figure} was refused");
     }
 
     /// Every system but WebAssembly gives a figure, Linux and Android where /proc/meminfo can be

@@ -13,7 +13,7 @@ use secret_protection_core::{
 
 use super::{ANYONES, PROGRAMS, WITHIN, until};
 #[cfg(target_os = "linux")]
-use super::{FIRST_UNNUMBERED, UNNUMBERED};
+use super::{FIRST_UNNUMBERED, UNNUMBERED, UNTOLD};
 use crate::pty::{set, settings};
 use crate::support::refusal;
 
@@ -221,25 +221,44 @@ fn run_beneath(role: &str) {
     std::process::exit(ended.unwrap().code().unwrap_or(1));
 }
 
-/// Takes SIGUSR1 from now on, and says whether it came.
-fn told_by_a_signal() -> impl Fn() -> bool {
+/// Takes `signal` from now on, and says whether it came.
+fn told_by(signal: libc::c_int) -> impl Fn() -> bool {
     static TOLD: AtomicBool = AtomicBool::new(false);
     extern "C" fn told(_: libc::c_int) {
         TOLD.store(true, Ordering::SeqCst);
     }
     let note = told as extern "C" fn(libc::c_int) as libc::sighandler_t;
     // SAFETY: signal takes a number and a handler that only stores a flag.
-    assert_ne!(unsafe { libc::signal(libc::SIGUSR1, note) }, libc::SIG_ERR);
+    assert_ne!(unsafe { libc::signal(signal, note) }, libc::SIG_ERR);
     || TOLD.load(Ordering::SeqCst)
 }
 
-/// Turns the echo off, and on again once it is told to by SIGUSR1.
+/// Turns the echo off, and on again once it is told to by SIGUSR1: a wait for `fg` until then
+/// sleeps, however slow the system is to start a program.
 fn put_back_once_told() {
-    let told = told_by_a_signal();
+    let told = told_by(libc::SIGUSR1);
     let echo = HiddenEcho::hide().unwrap();
     say_switched();
     until("the word", told);
+    let before = worked();
     echo.restore().unwrap();
+    let waiting = worked() - before;
+    assert!(waiting < Duration::from_millis(250), "{waiting:?}");
+}
+
+/// How long this program has run on a processor.
+fn worked() -> Duration {
+    // SAFETY: a zeroed rusage is valid; the call writes it, which lives for it.
+    let used = unsafe {
+        let mut used: libc::rusage = std::mem::zeroed();
+        assert_eq!(libc::getrusage(libc::RUSAGE_SELF, &raw mut used), 0);
+        used
+    };
+    let time = |part: libc::timeval| {
+        Duration::from_secs(part.tv_sec.try_into().unwrap())
+            + Duration::from_micros(part.tv_usec.try_into().unwrap())
+    };
+    time(used.ru_utime) + time(used.ru_stime)
 }
 
 /// A program whose parent, or the script above it, leaves it without a shell.
@@ -257,7 +276,7 @@ fn without_a_shell(role: &str) {
             } else {
                 "left-behind"
             };
-            let told = told_by_a_signal();
+            let told = told_by(libc::SIGUSR1);
             let mut child = Command::new(std::env::current_exe().unwrap());
             child.env(crate::ROLE, format!("{PROGRAMS}{beneath}"));
             drop(child.spawn().unwrap());
@@ -311,6 +330,18 @@ pub(super) fn program_role(role: &str) {
             return run_beneath(&format!("{first}{role}"));
         }
     }
+    #[cfg(target_os = "linux")]
+    if let Some(role) = role.strip_prefix(UNTOLD) {
+        let own = crate::linux::enter_pid_namespace();
+        // As root of the namespace the next program may mount in it.
+        std::fs::write("/proc/self/uid_map", format!("0 {own} 1")).unwrap();
+        return run_beneath(&format!("covering-{role}"));
+    }
+    #[cfg(target_os = "linux")]
+    let role = role.strip_prefix("covering-").map_or(role, |role| {
+        crate::linux::cover_proc();
+        role
+    });
     if let Some(role) = role.strip_prefix("beneath-") {
         return run_beneath(role);
     }
@@ -409,10 +440,20 @@ pub(super) fn program_role(role: &str) {
             let opened = HiddenInput::open(CtrlC::Signal);
             assert_eq!(refusal(opened).as_deref(), ending);
         }
-        "ignoring-echo" | "isolating-echo" => {
+        "ignoring-echo" | "isolating-echo" | "late-isolated-echo" => {
             // SAFETY: signal takes integers.
             unsafe { libc::signal(libc::SIGTTOU, libc::SIG_IGN) };
             let _echo = HiddenEcho::hide().unwrap();
+            if role == "late-isolated-echo" {
+                // Isolated by then, the thread that puts the terminal back.
+                let _isolation = secret_protection_core::Isolation::enter();
+                let told = told_by(libc::SIGTERM);
+                say_switched();
+                until("the word", told);
+                // Refused where another program is in front.
+                let _ = restore_terminal_before_exit();
+                std::process::exit(143);
+            }
             say_switched();
             std::thread::sleep(WITHIN);
         }

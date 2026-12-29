@@ -360,9 +360,14 @@ pub(super) fn number_shown(inode: u128) -> u128 {
     }
 }
 
+/// Forgets the numbers given for names, which a later file of the same inode would show too.
+pub(crate) fn no_numbers() {
+    NUMBERS.take();
+}
+
 /// Gives what just got the name `name` in the folder `dir`, made or renamed, the number of that
 /// name in that folder, where a test's mount does so.
-pub(super) fn renumber_where_asked(dir: libc::c_int, name: &CStr) {
+pub(crate) fn renumber_where_asked(dir: libc::c_int, name: &CStr) {
     use std::hash::{DefaultHasher, Hash, Hasher};
     if MOUNT.get().renumbers {
         let named = open_at(dir, name, LOOK).unwrap().metadata().unwrap();

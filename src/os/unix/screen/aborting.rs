@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering, fence};
 
 use super::super::signals::pause;
 use super::super::terminal::{Busy, NodeCells, SignalsBlocked, stat_node};
-use super::Node;
+use super::{Node, SHOWN};
 
 /// The descriptor of the session opened last.
 static OUTPUT: Output = Output {
@@ -87,7 +87,7 @@ impl Drop for Turn {
 }
 
 /// From the handler of SIGABRT: writes `clearing` to the terminal of the session `id`, unless it
-/// had `left` by the end of the write at work. Whether the screen is left. It gives up after a
+/// had `left` by the end of the write at work or shown nothing. Whether the screen is left. It gives up after a
 /// second, as on a terminal whose output is stopped, and where the calling thread's table names
 /// another file by the session's number. No lock and no allocation.
 pub(crate) fn screen_abort(id: usize, clearing: &[u8], left: impl Fn() -> bool) -> bool {
@@ -114,8 +114,10 @@ pub(crate) fn screen_abort(id: usize, clearing: &[u8], left: impl Fn() -> bool) 
         pause();
         steps -= 1;
     };
-    // A write still at work could put its text on the main screen, once left.
-    let done = quiet && (left() || write_out(copy, clearing, steps));
+    // A write still at work could put its text on the main screen, once left. With none at work
+    // nothing more is shown.
+    let nothing_to_clear = || left() || !SHOWN.load(Ordering::SeqCst);
+    let done = quiet && (nothing_to_clear() || write_out(copy, clearing, steps));
     // SAFETY: the copy made above, which nothing else holds.
     unsafe { libc::close(copy) };
     done

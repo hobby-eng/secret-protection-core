@@ -185,9 +185,12 @@ impl Parameters {
             // the modifiers, how often.
             ('_', _) if third == 0 => Typed::Nothing,
             ('_', _) if fourth == 0 && first != ALT => Typed::Nothing,
-            // Alt's release completes a numeric keypad entry. Multiple copies of a line
-            // ending or Ctrl+U have the same effect here as the first. Keep refusing a
-            // repeated text or editing key rather than silently taking just one copy.
+            // Alt's release completes a numeric keypad entry. The console may tell the number that
+            // the character has in the old code page then, and sends its mark of that cut off
+            // (`_makeWin32Output`): below 128 all code pages agree.
+            ('_', _) if first == ALT && third >= 128 => Typed::Unread,
+            // Several of a line ending or of Ctrl+U do here what one does. A repeated text or
+            // editing key is refused rather than taken once without a word.
             ('_', 4..=6) if u16::try_from(sixth).is_ok() => match char::from_u32(third) {
                 Some(key @ ('\u{3}' | '\r' | '\n' | '\u{15}')) => Typed::Key(key),
                 Some(key) if sixth <= 1 => plain(key),

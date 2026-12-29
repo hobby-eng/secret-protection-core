@@ -25,7 +25,7 @@ use super::child::Child;
 #[cfg(target_os = "linux")]
 use super::copy_above_streams;
 use super::terminal::SignalsBlocked;
-use crate::worker::Until;
+use crate::worker::{Until, late};
 
 /// The parent's end of a worker: the worker's standard input and output, and the process.
 pub(crate) struct WorkerProcess {
@@ -375,11 +375,6 @@ fn deliver(
             let _ = ready.send(Err(error));
         }
     }
-}
-
-/// The error of a deadline that passed.
-pub(super) fn late() -> io::Error {
-    io::Error::new(io::ErrorKind::TimedOut, "the worker did not answer in time")
 }
 
 /// This program's terminal, opened anew by its name for reading and writing, as the standard error

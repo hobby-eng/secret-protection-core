@@ -378,8 +378,8 @@ pub(crate) use mount::REMOVED;
 pub(crate) use mount::{BEFORE_FLUSH, LOOKS, as_a_drive, no_drives};
 #[cfg(all(unix, test))]
 pub(crate) use mount::{
-    Empties, MOUNT, Mount, Put, REFUSES_AFTER, REMOVALS, Unanswered, let_trials_stay,
-    refuse_what_is_made, stays_as, the_volumes_stayed, trial_stays,
+    Empties, MOUNT, Mount, Put, REFUSES_AFTER, REMOVALS, Unanswered, let_trials_stay, no_numbers,
+    refuse_what_is_made, renumber_where_asked, stays_as, the_volumes_stayed, trial_stays,
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use removal::flushed_from;

@@ -85,6 +85,10 @@ static SCREEN_OUTPUT: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(ptr::null_mu
 /// session puts the mode back and closes the handle.
 static SCREEN_OWNER: AtomicUsize = AtomicUsize::new(0);
 
+/// Whether anything of the session may be on its console. Until then there is nothing to clear, and
+/// a clearing would take what the main screen shows.
+static SCREEN_SHOWN: AtomicBool = AtomicBool::new(false);
+
 /// The private screen's opening, writes, mode and closing take turns.
 static SCREEN_TURN: Mutex<()> = Mutex::new(());
 
@@ -993,6 +997,7 @@ pub(crate) fn screen_open(id: usize) -> io::Result<()> {
     }
     SCREEN_MODE.store(HELD | u64::from(found), Ordering::Release);
     SCREEN_OWNER.store(id, Ordering::Release);
+    SCREEN_SHOWN.store(false, Ordering::Release);
     let old = SCREEN_OUTPUT.swap(copy, Ordering::AcqRel);
     if !old.is_null() {
         // SAFETY: a copy this module made, which nothing else holds.
@@ -1039,14 +1044,19 @@ pub(crate) fn screen_write(
 }
 
 /// Writes `bytes` to the session's console buffer where `session` holds, in the caller's turn,
-/// and runs `cleared`, which a clearing has, there once they went out.
+/// and runs `cleared`, which a clearing has, there once they went out, or at once where nothing was
+/// shown that they would clear. The switch comes before every text, so that this is where a session
+/// begins to show anything.
 fn write_in_turn(
     bytes: &[u8],
     session: &impl Fn() -> io::Result<()>,
     cleared: Option<Box<dyn FnOnce() + Send>>,
 ) -> io::Result<()> {
     session()?;
-    write_bytes(SCREEN_OUTPUT.load(Ordering::Acquire), bytes)?;
+    if cleared.is_none() || SCREEN_SHOWN.load(Ordering::Acquire) {
+        SCREEN_SHOWN.store(true, Ordering::Release);
+        write_bytes(SCREEN_OUTPUT.load(Ordering::Acquire), bytes)?;
+    }
     cleared.into_iter().for_each(|cleared| cleared());
     Ok(())
 }

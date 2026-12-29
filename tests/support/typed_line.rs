@@ -102,6 +102,10 @@ fn encoded(inside: &str, last: char) -> Option<Option<char>> {
             if down == 0 && key != 18 {
                 return None;
             }
+            // By its number in a code page that nothing here tells.
+            if key == 18 && code >= 128 {
+                return Some(None);
+            }
             match rest.get(1).copied().unwrap_or(1) {
                 0 | 1 => return (code != 27).then(|| char::from_u32(code)),
                 2..=65535 if matches!(code, 3 | 10 | 13 | 21) => char::from_u32(code),

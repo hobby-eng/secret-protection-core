@@ -71,7 +71,7 @@ pub(super) fn launch(
         let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"pidfd_spawn".as_ptr()) };
         // The lookup may wait on the loader's lock: the deadline is read after it.
         if late() {
-            return Err(super::worker::late());
+            return Err(crate::worker::late());
         }
         if !symbol.is_null() {
             let order = Handle::order()?;
@@ -107,7 +107,7 @@ pub(super) fn launch(
     }
     // The pidfd attempt took its time: the deadline is read again before the fallback.
     if late() {
-        return Err(super::worker::late());
+        return Err(crate::worker::late());
     }
     let mut pid = 0;
     // SAFETY: the strings and arrays are terminated, actions and attributes initialized.

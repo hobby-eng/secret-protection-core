@@ -276,10 +276,13 @@ pub(crate) fn forked_threads_role() {
                 .find(|measure| measure.protection == Protection::SignalsToSelfOnly)
                 .map(|measure| (measure.outcome, measure.reach))
         };
-        let own = Isolation::enter_with(Options::new().signals_to_self_only());
-        let calling = reach(&own) == Some((Outcome::Confirmed, Reach::Thread))
-            && own.signals_to_self_only
-            && !own.whole_process;
+        // The first report puts the filter in; only the second one looks for a record of it.
+        let calling = [(); 2].map(|()| {
+            let own = Isolation::enter_with(Options::new().signals_to_self_only());
+            reach(&own) == Some((Outcome::Confirmed, Reach::Thread))
+                && own.signals_to_self_only
+                && !own.whole_process
+        });
         let all = Isolation::enter_with(Options::new().signals_to_self_only().all_threads());
         let every =
             reach(&all) == Some((Outcome::Confirmed, Reach::Process)) && all.signals_to_self_only;
@@ -289,7 +292,8 @@ pub(crate) fn forked_threads_role() {
             && std::io::Error::last_os_error().raw_os_error() == Some(libc::EACCES);
         drop(park);
         let _ = sibling.join();
-        let code = i32::from(!calling) | i32::from(!every) << 1 | i32::from(!refused) << 2;
+        let code =
+            i32::from(calling != [true; 2]) | i32::from(!every) << 1 | i32::from(!refused) << 2;
         // SAFETY: ends the child without running its parent's exit handlers.
         unsafe { libc::_exit(code) };
     }

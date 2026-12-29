@@ -297,6 +297,52 @@ fn what_a_failed_writer_renamed_is_told() {
     }
 }
 
+/// The same of a file staged beside its name, which is named until it is gone, and no longer, though
+/// others lie there that were made just before, within the hundredth of a second that FAT keeps.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a volume without access rights"]
+fn what_was_staged_beside_and_renamed_is_named_until_it_is_gone() {
+    let scratch = Scratch::new("beside");
+    let save = SaveOptions::new().allow_open_volume().stage_beside();
+    let left = || {
+        let left = secret_protection_core::remove_left().into_iter();
+        Vec::from_iter(left.filter(|path| path.starts_with(&scratch.0)))
+    };
+    for replace in [false, true] {
+        let mut staged = PathBuf::new();
+        fs::create_dir(scratch.0.join("folder")).unwrap();
+        fs::write(scratch.0.join("empty"), b"").unwrap();
+        fs::write(scratch.0.join("theirs"), WORDS).unwrap();
+        let failed = save.publish_file(&scratch.0.join("saved"), |file| {
+            file.write_all(WORDS)?;
+            let mut names = scratch.names().into_iter();
+            let name = names.find(|name| name.starts_with(".staging-"));
+            staged = scratch.0.join(name.unwrap());
+            fs::rename(&staged, scratch.0.join("renamed"))?;
+            if replace {
+                fs::write(&staged, b"")?;
+            }
+            Err::<(), _>(writer_fails())
+        });
+        assert!(
+            matches!(&failed, Err(PublishError::LeftCopy { staging, .. }) if *staging == staged),
+            "{replace}: {failed:?}"
+        );
+        assert_eq!(left(), [&*staged], "{replace}");
+        fs::rename(scratch.0.join("renamed"), scratch.0.join("once more")).unwrap();
+        assert_eq!(left(), [&*staged], "{replace}");
+        assert_eq!(fs::read(scratch.0.join("once more")).unwrap(), WORDS);
+        fs::remove_file(scratch.0.join("once more")).unwrap();
+        assert_eq!(left(), Vec::<PathBuf>::new(), "{replace}");
+        assert_eq!(scratch.names(), ["empty", "folder", "theirs"], "{replace}");
+        for file in ["empty", "theirs"] {
+            fs::remove_file(scratch.0.join(file)).unwrap();
+        }
+        fs::remove_dir(scratch.0.join("folder")).unwrap();
+    }
+}
+
 /// The volume is a local drive with a letter on Windows, and a folder granted for writing there
 /// says whether it is this user's alone: on Linux by the mode the mount gives it, which its mask
 /// decides, and nowhere else is it.

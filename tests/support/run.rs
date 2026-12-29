@@ -680,6 +680,23 @@ pub(crate) fn first_user_namespace() -> bool {
     *FIRST.get_or_init(|| in_first_user_namespace() == Some(true))
 }
 
+/// Whether the calling thread holds the capability of this number in its user namespace; `None`
+/// where /proc does not tell.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn holds_capability(number: u32) -> Option<bool> {
+    capability_in(&proc_text("/proc/thread-self/status").ok()?, number)
+}
+
+/// The same, as this /proc status of a thread says it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn capability_in(status: &str, number: u32) -> Option<bool> {
+    let effective = status
+        .lines()
+        .find_map(|line| line.strip_prefix("CapEff:"))?;
+    let effective = u64::from_str_radix(effective.trim(), 16).ok()?;
+    Some(effective & (1 << number) != 0)
+}
+
 /// Whether the process is in the first user namespace now; `None` where /proc does not tell.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn in_first_user_namespace() -> Option<bool> {

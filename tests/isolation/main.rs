@@ -745,13 +745,8 @@ fn checks() {
     );
     #[cfg(target_os = "linux")]
     run(
-        "a tracer of another thread makes the whole process readable",
-        || linux::a_traced_process_is_not_reported_unreadable("traced-sibling"),
-    );
-    #[cfg(target_os = "linux")]
-    run(
-        "a process with a tracer attached is not reported unreadable",
-        || linux::a_traced_process_is_not_reported_unreadable("traced"),
+        "a process with a tracer attached to any thread is not reported unreadable",
+        linux::a_process_with_any_thread_traced_is_not_reported_unreadable,
     );
     #[cfg(not(target_arch = "wasm32"))]
     run(
@@ -1415,15 +1410,15 @@ fn root() -> bool {
     }
 }
 
-/// `not_administrator` reads as the process started: on Unix whether a user ID was 0, as the test
-/// read them before any isolation; on Windows refused where the token is elevated, as on the CI
+/// `not_administrator` reads as the process started: on Unix whether a user ID was root's, as the
+/// test read them before any isolation; on Windows refused where the token is elevated, as on the CI
 /// runners, whose user is an administrator without UAC, or the administrators' group is enabled,
 /// as the test asks Windows itself, else confirmed; never unknown.
 pub(crate) fn expect_no_administrator(isolation: Isolation) {
     use secret_protection_core::{Outcome, Protection};
     let outcome = isolation.outcome(Protection::NotAdministrator);
-    // Where the process started in a namespace whose parent is not the first, its IDs map to
-    // nothing it can read.
+    // Where the process started in a user namespace that gives its IDs no number, or shows IDs that
+    // differ as one, nothing tells root's from another's.
     #[cfg(target_os = "linux")]
     if !support::first_user_namespace() && outcome == Outcome::Unknown {
         return;
@@ -1657,6 +1652,9 @@ fn sandbox_answers() -> String {
 fn cannot_be_read_from_outside(pid: u32) {
     #[cfg(target_os = "linux")]
     match support::proc_of(pid) {
+        _ if support::holds_capability(19) != Some(false) => support::not_checked(
+            "the memory of an isolated process, read from outside: this user holds CAP_SYS_PTRACE",
+        ),
         Some(process) => assert_eq!(
             std::fs::File::open(process.join("mem"))
                 .err()

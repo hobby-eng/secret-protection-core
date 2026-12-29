@@ -789,14 +789,53 @@ fn speculation_is_limited_as_reported(isolation: Isolation) {
 }
 
 /// Started with a tracer attached, a process is not reported unreadable: the tracer keeps
-/// reading. The test attaches to the first thread of the child, as a debugger would, without
-/// stopping it, and lets the child enter the isolation: in the `traced` role from that thread,
-/// in the `traced-sibling` role from another one, which shares the memory.
-pub(super) fn a_traced_process_is_not_reported_unreadable(role: &str) {
-    let mut process = super::child(role);
-    let pid = libc::pid_t::try_from(process.id()).unwrap();
+/// reading. The test attaches to one thread of the child, as a debugger would, without stopping
+/// it, and lets the child enter the isolation: in the `traced` role from the first thread, in the
+/// `traced-sibling` role from another one, which shares the memory. It attaches to the first
+/// thread, and to the last one alone.
+pub(super) fn a_process_with_any_thread_traced_is_not_reported_unreadable() {
+    for (role, last) in [
+        ("traced", false),
+        ("traced-sibling", false),
+        ("traced-sibling", true),
+    ] {
+        let mut process = super::child(role);
+        let first = process.id();
+        let thread = if last {
+            crate::support::proc_of(first).map(|shown| last_thread(&shown, first))
+        } else {
+            Some(first)
+        };
+        let Some(thread) = thread else {
+            process.kill().unwrap();
+            process.wait().unwrap();
+            crate::support::not_checked(
+                "a tracer of the last thread: /proc shows the numbers of another PID namespace",
+            );
+            continue;
+        };
+        reads_as_readable_to_a_tracer_of(process, libc::pid_t::try_from(thread).unwrap());
+    }
+}
+
+/// The last thread of the process `first`, which /proc has as `shown`, once it has more than one.
+fn last_thread(shown: &std::path::Path, first: u32) -> u32 {
+    let started = std::time::Instant::now();
+    loop {
+        let listed = fs::read_dir(shown.join("task")).unwrap().flatten();
+        let threads = listed.filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok());
+        let last = threads.max().unwrap();
+        if last != first {
+            return last;
+        }
+        assert!(started.elapsed().as_secs() < 10, "no second thread");
+        std::thread::yield_now();
+    }
+}
+
+fn reads_as_readable_to_a_tracer_of(mut process: std::process::Child, thread: libc::pid_t) {
     // SAFETY: seizing passes no memory; the child keeps running.
-    let seized = unsafe { libc::ptrace(libc::PTRACE_SEIZE, pid, 0_i64, 0_i64) };
+    let seized = unsafe { libc::ptrace(libc::PTRACE_SEIZE, thread, 0_i64, 0_i64) };
     assert_eq!(seized, 0, "{}", io::Error::last_os_error());
     process.stdin.as_mut().unwrap().write_all(b"x").unwrap();
     let mut line = String::new();
@@ -805,6 +844,12 @@ pub(super) fn a_traced_process_is_not_reported_unreadable(role: &str) {
         .unwrap();
     // A traced child would stop at a signal; SIGKILL ends it whatever its state.
     process.kill().unwrap();
+    if process.id().cast_signed() != thread {
+        // The process ends only once its tracer has taken the end of a thread that it traces.
+        // SAFETY: waits for a thread this one traces, and stores nothing.
+        let ended = unsafe { libc::waitpid(thread, std::ptr::null_mut(), libc::__WALL) };
+        assert_eq!(ended, thread, "{}", io::Error::last_os_error());
+    }
     process.wait().unwrap();
     assert_eq!(line, "readable\n");
 }
@@ -1175,14 +1220,34 @@ pub(crate) fn whole_process_is_not_claimed(isolation: Isolation) {
 }
 
 /// Gives the process a user namespace of its own, and its children a PID namespace. A role ends
-/// here, with the system's reason, where the two in one call are refused.
-pub(crate) fn enter_pid_namespace() {
+/// here, with the system's reason, where the two in one call are refused. The user's number outside.
+pub(crate) fn enter_pid_namespace() -> libc::uid_t {
+    // SAFETY: getuid only answers.
+    let own = unsafe { libc::getuid() };
     // SAFETY: unshare takes flags only.
     if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWPID) } != 0 {
         let refused = no_namespace_here();
         crate::support::skip_role(&format!(
             "a user and a PID namespace in one call were refused: {refused}"
         ));
+    }
+    own
+}
+
+/// Covers /proc for this process, root of a user namespace, and for those it starts.
+pub(crate) fn cover_proc() {
+    let (none, root, proc) = (c"none".as_ptr(), c"/".as_ptr(), c"/proc".as_ptr());
+    // SAFETY: unshare takes flags, and mount names that end in a zero byte and live for the calls.
+    let covered = unsafe {
+        let apart = libc::MS_REC | libc::MS_PRIVATE;
+        let nothing = std::ptr::null();
+        libc::unshare(libc::CLONE_NEWNS) == 0
+            && libc::mount(none, root, nothing, apart, nothing.cast()) == 0
+            && libc::mount(none, proc, c"tmpfs".as_ptr(), 0, nothing.cast()) == 0
+    };
+    if !covered {
+        let refused = io::Error::last_os_error();
+        crate::support::skip_role(&format!("/proc could not be covered: {refused}"));
     }
 }
 

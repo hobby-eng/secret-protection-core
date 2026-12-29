@@ -902,10 +902,7 @@ fn has_a_lock_limit() -> bool {
 /// alone. `None` where what was read does not tell.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn locks_without_limit(status: Option<&str>, first_namespace: Option<bool>) -> Option<bool> {
-    let capable = status
-        .and_then(|status| status.lines().find_map(|line| line.strip_prefix("CapEff:")))
-        .and_then(|effective| u64::from_str_radix(effective.trim(), 16).ok())
-        .map(|effective| effective & (1 << 14) != 0);
+    let capable = status.and_then(|status| crate::support::capability_in(status, 14));
     match (capable, first_namespace) {
         (Some(false), _) | (_, Some(false)) => Some(false),
         (Some(true), Some(true)) => Some(true),

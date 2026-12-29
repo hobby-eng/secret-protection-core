@@ -202,6 +202,9 @@ mod tests {
                 assert_eq!(ids, [nobody; 3]);
                 let told = [false, true].map(|apart| super::beside_roots(ids, || apart));
                 assert_eq!(told, [Some(Outcome::Confirmed), None]);
+                // One of another number: the two that are left may be root's.
+                let other = [nobody, nobody, nobody - 1];
+                assert_eq!(super::beside_roots(other, || false), None);
             });
             // SAFETY: ends the child at once.
             unsafe { libc::_exit(i32::from(done.is_err())) };

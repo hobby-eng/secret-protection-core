@@ -86,23 +86,20 @@ pub(super) fn group_in_front(terminal: RawFd) -> libc::pid_t {
 /// `None` where nothing tells: in a worker, or a program that gave its terminal up, which no
 /// terminal's job control reaches, and for a terminal that is not its session's.
 pub(super) fn has_in_front(terminal: RawFd) -> Option<bool> {
-    look(terminal, true).1
+    look(terminal, true)
 }
 
-/// The group in front on `terminal`, by its number, and whether that is this program's own, both
-/// from one answer. The number is 0 where the group has none here or nothing tells it, and it is
-/// `None` whose it is where only a read that could wait for another program's would tell, unless
-/// this `may_wait`. Without a wait it is safe in a handler.
-fn look(terminal: RawFd, may_wait: bool) -> (libc::pid_t, Option<bool>) {
-    let Some((front, own)) = groups(terminal) else {
-        return (0, None);
-    };
+/// Whether the group in front on `terminal` is this program's own, from one answer. `None` also
+/// where only a read that could wait for another program's would tell, unless this `may_wait`.
+/// Without a wait it is safe in a handler.
+fn look(terminal: RawFd, may_wait: bool) -> Option<bool> {
+    let (front, own) = groups(terminal)?;
     let told = same_group(front, own);
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let told = told.or_else(|| Some(!refuses_reads(terminal, may_wait)?));
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let _ = may_wait;
-    (front.try_into().unwrap_or(0), told)
+    told
 }
 
 /// The numbers of the group in front on `terminal` and of this program's own, 0 for one that has
@@ -372,10 +369,16 @@ fn stopped_behind(terminal: RawFd) -> bool {
     behind
 }
 
-/// The number of the group in front on `terminal`, 0 where it has none here or nothing gives one.
-/// Safe in a handler.
+/// The number of the group in front on `terminal`, 0 where it has none here or nothing gives one:
+/// to be kept and compared with a later one of this function, also of another thread. The kernel's
+/// record comes first, as every thread can read it: the call is refused to an isolated one, and the
+/// two can count in different PID namespaces. Safe in a handler.
 pub(super) fn number_in_front(terminal: RawFd) -> libc::pid_t {
-    look(terminal, false).0
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let told = on_record(terminal).or_else(|| groups(terminal));
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let told = groups(terminal);
+    told.map_or(0, |(front, _)| front.try_into().unwrap_or(0))
 }
 
 /// Runs `work`, which puts `terminal` back as a handler asked, and stops nowhere: SIGTTOU waits
@@ -391,9 +394,11 @@ pub(super) fn unless_behind<T>(
     then: libc::pid_t,
     work: impl FnOnce() -> T,
 ) -> Option<T> {
-    let (now, told) = look(terminal, false);
-    if told == Some(false) && (now <= 0 || now != then) {
-        return None;
+    if look(terminal, false) == Some(false) {
+        let now = number_in_front(terminal);
+        if now <= 0 || now != then {
+            return None;
+        }
     }
     let _unstopped = SignalsBlocked::output_stop();
     Some(work())

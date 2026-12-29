@@ -188,6 +188,22 @@ impl<'a> Until<'a> {
     }
 }
 
+/// The error of a deadline that passed.
+pub(crate) fn late() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "the worker did not answer in time")
+}
+
+/// `error`, as `TimedOut` keeping its text where `deadline` has passed: the one mapping of a
+/// failure past the deadline, of the start, the startup report and its watchdog alike.
+pub(crate) fn late_past(deadline: Option<Instant>, error: io::Error) -> io::Error {
+    let passed = deadline.is_some_and(|deadline| Instant::now() >= deadline);
+    if passed && error.kind() != io::ErrorKind::TimedOut {
+        io::Error::new(io::ErrorKind::TimedOut, format!("{}: {error}", late()))
+    } else {
+        error
+    }
+}
+
 /// The error of an exchange that a cancel ended, inside the crate: [`Worker::call_cancellable`]
 /// answers [`CallEnd::Cancelled`] for it.
 pub(crate) fn cancelled() -> io::Error {
@@ -297,7 +313,7 @@ impl Worker {
         }
         let setting = format!("{},{}", options.to_bits(), u8::from(terminal));
         let mut process = crate::os::WorkerProcess::start(&setting, terminal, deadline)
-            .map_err(WorkerError::Start)?;
+            .map_err(|error| WorkerError::Start(late_past(deadline, error)))?;
         let started = Self::report(&mut process, deadline)
             .and_then(|(isolation, clean)| admit(isolation, clean, required));
         match started {
@@ -813,6 +829,23 @@ mod tests {
         assert!(until.late_at(at + Duration::from_nanos(1)));
         assert!(!until.late_at(at - Duration::from_nanos(1)));
         assert!(!Until::new(None, None).late_at(at));
+    }
+
+    /// Whatever a start failed by, once its deadline has come it is late, and says by what.
+    #[test]
+    fn a_failure_past_the_deadline_is_late_and_keeps_its_words() {
+        let refused = || io::Error::new(io::ErrorKind::PermissionDenied, "refused");
+        let now = Instant::now();
+        let late = late_past(Some(now), refused());
+        assert_eq!(late.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            late.to_string(),
+            "the worker did not answer in time: refused"
+        );
+        for later in [None, now.checked_add(Duration::from_secs(3600))] {
+            let early = late_past(later, refused());
+            assert_eq!(early.kind(), io::ErrorKind::PermissionDenied);
+        }
     }
 
     /// On a 32-bit system an answer longer than a `Secret` can hold is refused before anything is

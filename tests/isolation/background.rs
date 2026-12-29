@@ -121,8 +121,14 @@ impl Program {
             } else if libc::WIFSTOPPED(status) {
                 assert!(self.signals.stop_is_whole(), "no SIGCHLD for a stop");
                 #[cfg(target_os = "linux")]
-                if self.beneath {
+                if self.beneath && crate::support::proc_of(std::process::id()).is_some() {
                     until("the program beneath stopped", || last_is_stopped(self.id));
+                } else if self.beneath {
+                    crate::support::not_checked(
+                        "that the program beneath stopped: /proc shows the numbers of another PID \
+                         namespace",
+                    );
+                    std::thread::sleep(Duration::from_millis(200));
                 }
                 return Did::Stop(libc::WSTOPSIG(status));
             } else {
@@ -363,11 +369,14 @@ fn also_without_numbers(role: &str) -> Vec<String> {
 /// The first parts of such roles.
 const UNNUMBERED: &str = "unnumbered-";
 const FIRST_UNNUMBERED: &str = "first-unnumbered-";
+/// That of a role in such a namespace where /proc tells no number either.
+const UNTOLD: &str = "untold-";
 
 /// Whether `did`, the first thing that the program `role` did, is that the system gave it no
 /// namespace.
 fn is_left_out(role: &str, did: Did) -> bool {
-    let left_out = did == Did::End(crate::support::SKIPPED) && role.contains(UNNUMBERED);
+    let within = role.contains(UNNUMBERED) || role.starts_with(UNTOLD);
+    let left_out = did == Did::End(crate::support::SKIPPED) && within;
     if left_out {
         crate::support::not_checked(&format!("{role}: no PID namespace of its own"));
     }
@@ -413,7 +422,7 @@ fn put_back_after_fg(controller: &OwnedFd, terminal: &OwnedFd, shell: libc::pid_
             continue;
         }
         assert_eq!(did, Did::Stop(libc::SIGTTOU), "{role}");
-        let (before, worked) = (kept(terminal), worked_beneath());
+        let before = kept(terminal);
         put_in_front(terminal, program.id);
         program.send(&[libc::SIGCONT]);
         program.switched();
@@ -431,24 +440,7 @@ fn put_back_after_fg(controller: &OwnedFd, terminal: &OwnedFd, shell: libc::pid_
         assert_eq!(program.did(), Did::End(0), "{role}");
         put_in_front(terminal, shell);
         assert_eq!(kept(terminal), before, "{role}");
-        let worked = worked_beneath() - worked;
-        assert!(worked < Duration::from_millis(250), "{role}: {worked:?}");
     }
-}
-
-/// How long the programs that this one waited for have run on a processor, and those beneath them.
-fn worked_beneath() -> Duration {
-    // SAFETY: a zeroed rusage is valid; the call writes it, which lives for it.
-    let used = unsafe {
-        let mut used: libc::rusage = std::mem::zeroed();
-        assert_eq!(libc::getrusage(libc::RUSAGE_CHILDREN, &raw mut used), 0);
-        used
-    };
-    let time = |part: libc::timeval| {
-        Duration::from_secs(part.tv_sec.try_into().unwrap())
-            + Duration::from_micros(part.tv_usec.try_into().unwrap())
-    };
-    time(used.ru_utime) + time(used.ru_stime)
 }
 
 /// Stopped in the middle of a hidden line, by SIGSTOP and by SIGTSTP from outside, and `fg`: the
@@ -667,12 +659,21 @@ fn behind_at_the_end(terminal: &OwnedFd, shell: libc::pid_t, isolated: bool) {
 }
 
 /// One that ignores the stop turns the echo off from behind, and puts back what it found there while
-/// the same group is in front. What another one there set since stays, and so does the terminal
-/// where no number tells whether it is another.
+/// the same group is in front, also where the switch and the end are on threads of which only one
+/// is isolated, and the numbers of /proc are others than those of the calls. What another one there
+/// set since stays, and so does the terminal where no number tells whether it is another.
 fn switched_from_behind(terminal: &OwnedFd, shell: libc::pid_t, isolated: bool) {
     let mut roles = also_without_numbers("ignoring-echo");
+    if cfg!(target_os = "linux") {
+        roles.push(format!("{UNTOLD}ignoring-echo"));
+    }
     if isolated {
-        roles.extend(["isolated-ignoring-echo", "isolating-echo"].map(str::to_owned));
+        roles.push("isolated-ignoring-echo".to_owned());
+        roles.extend(
+            ["isolating-echo", "late-isolated-echo"]
+                .map(also_without_numbers)
+                .concat(),
+        );
     }
     let another = Program::start("idle", terminal);
     for role in &roles {
@@ -695,7 +696,7 @@ fn switched_from_behind(terminal: &OwnedFd, shell: libc::pid_t, isolated: bool) 
             let now = kept(terminal);
             program.send(&[libc::SIGTERM]);
             assert_eq!(program.did(), Did::End(143), "{role}");
-            let stays = others || role.contains(UNNUMBERED);
+            let stays = others || role.starts_with(UNTOLD);
             let end = if stays { now } else { before };
             assert_eq!(kept(terminal), end, "{role}, another in front: {others}");
             put_in_front(terminal, shell);

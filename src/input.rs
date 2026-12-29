@@ -801,12 +801,17 @@ mod tests {
         );
         assert_eq!(typed("\x1b[67;46;3;1;8;1_", 64).0, Ok(LineEnd::Cancelled));
         assert_eq!(
-            [
-                typed("a\x1b[18;56;233;0;0;1_\r", 64),
-                typed("\x1b[67;46;3;1;8;2_\r", 64)
-            ],
-            [taken("aé"), (Ok(LineEnd::Cancelled), String::new())]
+            typed("\x1b[67;46;3;1;8;2_\r", 64),
+            (Ok(LineEnd::Cancelled), String::new())
         );
+        // Alt let go after a number on the keypad: the console may give the character's number in
+        // the old code page there, 233 being é in one and another letter in the next, and its own
+        // mark of that does not come through. Those below 128 are the same in all.
+        assert_eq!(typed("a\x1b[18;56;98;0;0;1_\r", 64), taken("ab"));
+        for state in [0, 32] {
+            let line = format!("a\x1b[18;56;233;0;{state};1_\r");
+            assert_eq!(typed(&line, 64), unread("a"));
+        }
         assert_eq!(
             typed("a\x1b[85;22;21;1;8;2_b\x1b[13;28;13;1;0;2_", 64),
             taken("b")

@@ -168,6 +168,12 @@ pub(super) fn suspended_starts() {
             }
         });
         let starts = std::panic::catch_unwind(|| {
+            // The other thread may come to run only once five quick starts are over.
+            let waited = std::time::Instant::now();
+            while !suspend_requested() {
+                assert!(waited.elapsed().as_secs() < 10, "no Ctrl+Z came");
+                std::thread::yield_now();
+            }
             for _ in 0..5 {
                 let limit = Duration::from_secs(10);
                 let mut worker = Worker::start_within(Options::new(), &[], limit).unwrap();

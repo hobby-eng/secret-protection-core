@@ -180,7 +180,9 @@ struct Refused {
     output: Option<OwnedFd>,
 }
 
-/// Whether anything of the session is on its terminal, written by [`write_whole`].
+/// Whether anything of the session is on its terminal, written by [`write_whole`]. Until then there
+/// is nothing to clear, and a clearing would take what the main screen shows: neither the session's
+/// thread nor the handler of SIGABRT writes one.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// How often a handler had asked for the terminal ([`front::asked`]) when the session began.
@@ -581,8 +583,8 @@ fn as_opened(output: libc::c_int, node: Node) -> bool {
 }
 
 /// Writes `bytes` whole to `output` while `session` holds, by `deadline` where one is given. A
-/// clearing of what the session showed has `cleared`, which runs once the last byte is out, or
-/// where nothing was shown that a clearing would take back. The session is looked at before each
+/// clearing of what the session showed has `cleared`, which runs once the last byte is out; where
+/// nothing was shown it runs at once, and nothing is written. The session is looked at before each
 /// write, and the write follows at once, on this thread alone; waits for room, of 100 ms at most,
 /// look again. Each look, its write and `cleared` are one turn, which the handler of SIGABRT waits
 /// out before it leaves the screen, and after which it lets none begin.
@@ -602,6 +604,10 @@ fn write_whole(
         if deadline.is_some_and(|end| Instant::now() >= end) {
             return Err(io::ErrorKind::TimedOut.into());
         }
+        if cleared.is_some() && !SHOWN.load(Ordering::SeqCst) {
+            session()?;
+            break;
+        }
         // Behind another program, where `stty tostop` is set, a write waits for the front. Once a
         // handler asked for the terminal it stops nowhere: what the session shows is cleared from
         // behind too, and one that shows nothing leaves the other program's screen alone.
@@ -616,8 +622,6 @@ fn write_whole(
                 }
             } else if SHOWN.load(Ordering::SeqCst) || session().is_err() {
                 unstopped = SignalsBlocked::output_stop().ok();
-            } else if cleared.is_some() {
-                break;
             } else {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,

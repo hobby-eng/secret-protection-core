@@ -6,10 +6,13 @@ use crate::WritableFolder;
 #[cfg(target_os = "linux")]
 use crate::os::LOOKS;
 use crate::os::{Empties, MOUNT, Mount};
-use crate::saves::{NO_NAMES, names_in, writer_fails};
+use crate::saves::{NO_NAMES, failed_by_its_writer, names_in, writer_fails};
 use crate::there::is_there;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
+
+mod sequences;
+mod without_numbers;
 
 /// What keeps a removed file that is still open, as NFS and many FUSE file systems do, and the name
 /// that it gives such a file: one that is known, and one that no list has, on a file system that
@@ -300,6 +303,48 @@ fn a_file_made_since_is_not_taken_for_a_copy() {
     }
 }
 
+/// A copy that was kept for who had it open, on a volume without access rights that does not tell
+/// when a file was made, is gone once it is closed, also where a later file gets its number, as
+/// NTFS gives it at once through ntfs-3g.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_that_is_gone_is_not_found_in_a_later_file_of_its_number() {
+    use std::os::unix::fs::MetadataExt;
+    let place = scratch("later");
+    let volume = Mount {
+        without_modes: true,
+        keeps_open: true,
+        unknown_driver: true,
+        counts_names: Some(false),
+        ..Mount::NONE
+    };
+    let mut open = None;
+    let failed = while_mounted(volume, || {
+        let save = SaveOptions::new().allow_open_volume().stage_beside();
+        save.publish_file(&place.join("saved"), |file| {
+            file.write_all(b"public words")?;
+            open = Some(file.try_clone()?);
+            Err::<(), _>(writer_fails())
+        })
+    });
+    let staged = stays_at(failed);
+    let named = while_mounted(volume, || remove_left_in(&place));
+    assert_eq!(named, [&*staged]);
+    let kept = place.join(name_of(Mount::UNKNOWN_KEPT));
+    let number = fs::metadata(&kept).unwrap().ino();
+    drop(open);
+    fs::remove_file(kept).unwrap();
+    fs::write(place.join("later"), b"other, longer words").unwrap();
+    let later = Mount {
+        reused: Some((fs::metadata(place.join("later")).unwrap().ino(), number)),
+        ..volume
+    };
+    let named = while_mounted(later, || remove_left_in(&place));
+    assert_eq!(named, Vec::<PathBuf>::new());
+    assert_eq!(names_in(&place), ["later"]);
+    fs::remove_dir_all(place).unwrap();
+}
+
 /// What lies beside what a save stages is not asked anything: a mount there may answer no look, as
 /// one whose server is gone. A volume that refuses the name stands in for it.
 #[cfg(target_os = "linux")]
@@ -462,79 +507,6 @@ fn a_single_saved_name_counts_once_even_if_it_begins_with_cifs() {
     fs::remove_dir_all(place).unwrap();
 }
 
-/// A writer can replace its own name outside the grant. Removing that empty replacement
-/// does not account for the original contents, even if both entries look identical.
-#[test]
-fn an_empty_replacement_in_the_same_tick_does_not_hide_a_renamed_file() {
-    let place = scratch("same-tick");
-    let path = place.join("granted");
-    let mut granted = WritableFolder::create(&path).unwrap();
-    let drive = Mount {
-        without_modes: true,
-        numbers_go: true,
-        empties: Empties::One,
-        same_birth: true,
-        ..Mount::NONE
-    };
-    let failed = while_mounted(drive, || {
-        granted.fill(|folder| {
-            folder.new_file("first")?.write_all(b"public words")?;
-            fs::rename(path.join("first"), path.join("renamed"))?;
-            fs::write(path.join("first"), b"")?;
-            Err::<(), _>(writer_fails())
-        })
-    });
-    assert_eq!(names_in(&path), ["renamed"]);
-    assert_eq!(fs::read(path.join("renamed")).unwrap(), b"public words");
-    assert!(
-        matches!(&failed, Err(PublishError::LeftCopy { cause, .. }) if crate::saves::is_the_writers(cause)),
-        "{failed:?}"
-    );
-    assert_eq!(stays_at(failed), path);
-    drop(granted);
-    fs::remove_dir_all(place).unwrap();
-}
-
-/// Staging beside the destination needs the same check as filling a granted folder.
-#[test]
-fn a_staged_file_renamed_before_an_empty_replacement_is_still_reported() {
-    let place = scratch("staged-tick");
-    let drive = Mount {
-        without_modes: true,
-        numbers_go: true,
-        empties: Empties::One,
-        same_birth: true,
-        ..Mount::NONE
-    };
-    let renamed = place.join("renamed");
-    let save = SaveOptions::new().allow_open_volume().stage_beside();
-    let failed = while_mounted(drive, || {
-        save.publish_file(&place.join("saved"), |file| {
-            file.write_all(b"public words")?;
-            let staged = place.join(&names_in(&place)[0]);
-            fs::rename(&staged, &renamed)?;
-            fs::write(&staged, b"")?;
-            Err::<(), _>(writer_fails())
-        })
-    });
-    assert_eq!(names_in(&place), ["renamed"]);
-    assert!(
-        matches!(&failed, Err(PublishError::LeftCopy { cause, .. }) if crate::saves::is_the_writers(cause)),
-        "{failed:?}"
-    );
-    let reported = stays_at(failed);
-    for _ in 0..2 {
-        assert_eq!(
-            while_mounted(drive, || remove_left_in(&place)),
-            [reported.as_path()]
-        );
-        assert_eq!(fs::read(&renamed).unwrap(), b"public words");
-    }
-    fs::remove_file(renamed).unwrap();
-    assert!(while_mounted(drive, || remove_left_in(&place)).is_empty());
-    fs::remove_dir(place).unwrap();
-}
-
 /// A private folder that someone moved with a copy in it is not forgotten: it is named until that
 /// goes.
 #[test]
@@ -561,76 +533,6 @@ fn a_private_folder_that_was_moved_is_named_while_it_holds_something() {
         fs::remove_dir(moved).unwrap();
     }
     fs::remove_dir(&place).unwrap();
-}
-
-/// What the writer renamed is told where only its name tells what it made, also where numbers do not
-/// last, as on FAT, and where first bytes change them, as on macOS; whether the name went to the
-/// next file made in the folder, also one still empty, or to one that the writer put there by
-/// itself, at the same time or not. What it did not rename is gone once it is removed: a file made later is not taken for it.
-#[test]
-fn what_a_writer_renamed_is_told_where_numbers_go() {
-    let place = scratch("numbers-go");
-    let told = fs::metadata(&place).unwrap().created().is_ok();
-    let path = place.join("granted");
-    let volumes = [
-        (false, Empties::Lasting),
-        (true, Empties::Lasting),
-        (true, Empties::MadeUp),
-        (true, Empties::One),
-    ];
-    let nexts = [
-        None,
-        Some("in the folder"),
-        Some("empty"),
-        Some("by itself"),
-    ];
-    for (numbers_go, empties) in volumes {
-        for next in nexts {
-            let mut granted = WritableFolder::create(&path).unwrap();
-            let mount = Mount {
-                without_modes: true,
-                numbers_go,
-                empties,
-                // As closely as FAT keeps them.
-                times_in: Some(10_000_000),
-                ..Mount::NONE
-            };
-            let failed = while_mounted(mount, || {
-                granted.fill(|folder| {
-                    folder.new_file("first")?.write_all(b"public words")?;
-                    if next.is_some() {
-                        fs::rename(path.join("first"), path.join("renamed"))?;
-                    }
-                    match next {
-                        Some("in the folder") => {
-                            folder.new_file("first")?.write_all(b"public words")?;
-                        }
-                        Some("empty") => drop(folder.new_file("first")?),
-                        Some(_) => fs::write(path.join("first"), b"public words")?,
-                        None => {}
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(30));
-                    fs::write(path.join("theirs"), b"theirs")?;
-                    Err::<(), _>(writer_fails())
-                })
-            });
-            let left = names_in(&path);
-            if next.is_none() {
-                assert_eq!(left, ["theirs"]);
-                assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
-            } else {
-                assert_eq!(left, ["renamed", "theirs"]);
-                if empties != Empties::Lasting && !told {
-                    crate::os::not_checked("what a writer renamed, by when it was made");
-                } else {
-                    assert_eq!(stays_at(failed), path, "{next:?}, {mount:?}");
-                }
-            }
-            drop(granted);
-            fs::remove_dir_all(&path).unwrap();
-        }
-    }
-    fs::remove_dir_all(place).unwrap();
 }
 
 /// What the file system keeps in a filled folder for who has it open is told too, which the writer

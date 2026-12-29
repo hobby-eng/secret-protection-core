@@ -250,6 +250,19 @@ pub(super) fn without_setsid() {
         assert_eq!(error.to_string(), "the worker's start was not clean");
         let error = Worker::start_on_terminal(Options::new(), &required()).unwrap_err();
         assert!(matches!(error, WorkerError::Unclean), "{error:?}");
+        // Nor does a deadline change that, unless it comes first: then the start is late, by
+        // whatever it failed at that moment.
+        let minute = Duration::from_secs(60);
+        let error = Worker::start_within(Options::new(), &[], minute).unwrap_err();
+        assert!(matches!(error, WorkerError::Unclean), "{error:?}");
+        for turn in 0..100 {
+            let soon = Duration::from_micros(100 + 20 * turn);
+            match Worker::start_within(Options::new(), &[], soon).unwrap_err() {
+                WorkerError::Unclean => {}
+                WorkerError::Start(late) if late.kind() == std::io::ErrorKind::TimedOut => {}
+                other => panic!("{soon:?}: {other:?}"),
+            }
+        }
     }
     // The killed worker would leave a core dump, or hold up its end until one is collected.
     crate::support::keep_collectors_out();

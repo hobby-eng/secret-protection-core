@@ -28,11 +28,17 @@ use super::{
     past_the_mode, renameat_new,
 };
 
+mod known;
 mod left;
 #[cfg(test)]
 #[cfg(target_os = "linux")]
 mod states;
 mod within;
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+use known::Since;
+use known::{Known, Second, Seen};
 
 /// What an object was made as: its device and inode.
 pub(crate) type Identity = (u64, u128);
@@ -62,79 +68,6 @@ pub(crate) struct Staged {
     name: CString,
     identity: Option<Identity>,
     known: Arc<Mutex<Known>>,
-}
-
-/// What is known of what was staged, to the save and to every record of it alike, so that what one
-/// of them was told of a removal counts for the others.
-struct Known {
-    /// The names in the place under which it is no other than known: the staged one, and the one
-    /// that the save gave it or was to give.
-    apart: Vec<CString>,
-    /// Of the staged name, and of the private folder.
-    first: Since,
-    container: Since,
-    /// Beside the destination on an open volume, the name alone can lead to a replacement.
-    /// Keep the original mark across removal attempts, even if a directory listing fails.
-    original: Option<Mark>,
-    /// What the place held under another name than the save gave it, and the drive as it stood
-    /// before it was last found there. Empty with a private folder, which tells by itself.
-    elsewhere: Option<(Drive, Vec<Mark>)>,
-    /// The save gave it its name: whatever else someone calls it from then on is the saved file.
-    given: bool,
-    second: Option<Second>,
-    /// The step that was to make something at the staged name failed, and no look has told since
-    /// whether anything is there: the file system may refuse the very name to a look too, as one
-    /// too long for it or not in its encoding.
-    untold: bool,
-}
-
-/// What was last known to be at a name. `None` once nothing is at the name, nor in the folder under
-/// another one, and the drive took that, until something is found there again.
-type Since = Option<Seen>;
-
-struct Seen {
-    /// The drive as it stood before it was found there, or made: a refusal from then on may be of
-    /// its removal.
-    drive: Drive,
-    /// What tells it, where that is known: as it was made, or as it was last found, which on an
-    /// open volume may be with another number.
-    mark: Option<Mark>,
-    /// Held, where it lies beside the name and that worked: Linux forgets a name no one holds, and
-    /// on a FAT volume whose drive was taken out finds it no more. Until right before its removal,
-    /// as NFS keeps a removed file for whoever holds it.
-    _held: Option<File>,
-}
-
-/// The second name that [`Place::names_are_numbered`] gave a file in the save's private folder and
-/// could not remove, and what it leads to, `None` where nothing tells it but its name: the folder
-/// goes only after it.
-struct Second {
-    name: CString,
-    identity: Option<Identity>,
-    since: Since,
-}
-
-impl Known {
-    /// Of what is made from now on, on the `drive` as it stands.
-    fn made_on(drive: &Drive) -> Self {
-        let seen = || {
-            Some(Seen {
-                drive: drive.clone(),
-                mark: None,
-                _held: None,
-            })
-        };
-        Self {
-            apart: Vec::new(),
-            first: seen(),
-            original: None,
-            elsewhere: None,
-            given: false,
-            container: seen(),
-            second: None,
-            untold: false,
-        }
-    }
 }
 
 /// The private folder of a save: its name in the place, and what it was made as.
@@ -639,13 +572,10 @@ impl Place {
                     Some(_) => None,
                     None => Mark::at(holder.dir(), &name).ok(),
                 };
-                if identity.is_none() {
-                    known.original = mark;
-                }
                 known.first = Some(Seen {
                     drive: self.folder.drive().clone(),
                     mark,
-                    _held: match container {
+                    held: match container {
                         Some(_) => None,
                         None => open_at(holder.dir(), &name, LOOK).ok(),
                     },
@@ -988,7 +918,7 @@ impl Place {
                 since: Some(Seen {
                     drive: self.drive(),
                     mark: None,
-                    _held: None,
+                    held: None,
                 }),
             });
             return;
@@ -998,7 +928,7 @@ impl Place {
         seconds.first = Some(Seen {
             drive: self.drive(),
             mark: Mark::at(holder.dir(), &name).ok(),
-            _held: open_at(holder.dir(), &name, LOOK).ok(),
+            held: open_at(holder.dir(), &name, LOOK).ok(),
         });
         // A save looks how names are numbered once its own name was given.
         seconds.given = true;

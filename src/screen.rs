@@ -27,7 +27,8 @@ const ENTERING: usize = 0;
 const UP: usize = 1;
 /// A signal handler stopped its writes; its clearing has still to go out.
 const STOPPED: usize = 2;
-/// Its clearing went out whole; the console's mode has still to come back.
+/// Its clearing went out whole, or nothing had that it would take back; the console's mode has still
+/// to come back.
 const CLEARED: usize = 3;
 /// Interrupted before opening the output. There is nothing to clear.
 const CANCELLED: usize = 4;
@@ -214,10 +215,12 @@ impl PrivateScreen {
             end(id);
             return Err(error);
         }
+        #[cfg(test)]
+        hold_for_test(&HOLD_OPENED);
         let mut screen = Self { id, left: false };
         if let Err(error) = screen.send(ENTER) {
-            // Entered or not, it is cleared and left before the error goes back; where even that
-            // cannot be written, the screen is let go, so that a later one can be entered.
+            // Entered or not, it is left before the error goes back; where that cannot be written,
+            // the screen is let go, so that a later one can be entered.
             screen.left = true;
             if leave(id, None).is_err() {
                 crate::os::screen_close(id);
@@ -295,10 +298,11 @@ impl std::fmt::Debug for PrivateScreen {
     }
 }
 
-/// Leaves the session `id`: writes the clearing, unless it went out whole already, puts the
-/// terminal's mode back, lets its output go, and only then counts it left. By `deadline` where one
-/// is given, as the panic hook's, which leaves the output and the session to the process's end.
-/// Nothing of a session that is no more, but its output, where it still holds one.
+/// Leaves the session `id`: writes the clearing, unless it went out whole already or nothing was
+/// shown yet, puts the terminal's mode back, lets its output go, and only then counts it left. By
+/// `deadline` where one is given, as the panic hook's, which leaves the output and the session to
+/// the process's end. Nothing of a session that is no more, but its output, where it still holds
+/// one.
 fn leave(id: usize, deadline: Option<Instant>) -> io::Result<()> {
     // A child of `fork` leaves its copy of the handle to `exec` or its end, and takes no lock a
     // thread it does not have may hold.
@@ -608,13 +612,15 @@ fn abort_cleanup(deadline: Instant) -> io::Result<()> {
     leave(session >> PHASE_BITS, Some(deadline))
 }
 
-/// Where a test set them, hold `enter` between taking its session and putting it up, or between
-/// putting it up and opening its output, until the test lets it go: 1 asked, 2 held, anything else
-/// let go.
+/// Where a test set them, hold `enter` between taking its session and putting it up, between
+/// putting it up and opening its output, or between that and the switch, until the test lets it go:
+/// 1 asked, 2 held, anything else let go.
 #[cfg(test)]
 static HOLD_ENTERING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 #[cfg(test)]
 static HOLD_UP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[cfg(test)]
+static HOLD_OPENED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// Holds the panic hook just after its seal, before it stops a session.
 #[cfg(test)]
 static HOLD_SEALED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -651,7 +657,8 @@ mod tests {
         let late = Instant::now() + Duration::from_secs(10);
         while !has_come() {
             if Instant::now() >= late {
-                for held in [&crate::os::PAUSE, &HOLD_ENTERING, &HOLD_UP, &HOLD_SEALED] {
+                let holds = [&HOLD_ENTERING, &HOLD_UP, &HOLD_OPENED, &HOLD_SEALED];
+                for held in holds.into_iter().chain([&crate::os::PAUSE]) {
                     held.store(3, Ordering::SeqCst);
                 }
                 #[cfg(target_os = "linux")]
@@ -841,9 +848,9 @@ mod tests {
     }
 
     /// A handler that asks for the terminal while a screen is entered, where a write from behind
-    /// would stop the program: nothing is shown, and the entry says so, as whatever is written
-    /// next would else go to the main screen. Run in a process of its own; the terminal is not its
-    /// session's, so that nothing says it is in front.
+    /// would stop the program: nothing is shown nor cleared until the switch went out, and the
+    /// entry says so, as whatever is written next would else go to the main screen. Run in a
+    /// process of its own; the terminal is not its session's, so that nothing says it is in front.
     #[cfg(unix)]
     #[test]
     fn a_screen_whose_terminal_is_asked_back_meanwhile_is_not_entered() {
@@ -852,18 +859,19 @@ mod tests {
         if !alone("screen::tests::a_screen_whose_terminal_is_asked_back_meanwhile_is_not_entered") {
             return;
         }
-        for stop_behind in [true, false] {
+        let holds = [&HOLD_ENTERING, &HOLD_UP, &HOLD_OPENED];
+        for (hold, stop_behind) in holds.map(|hold| [(hold, true), (hold, false)]).concat() {
             let (controller, terminal) = crate::os::pseudo_terminal();
             if stop_behind {
                 crate::os::stop_writes_from_behind(&terminal);
             }
             let error = crate::os::ErrorTo::new(terminal.as_raw_fd());
-            HOLD_ENTERING.store(1, SeqCst);
+            hold.store(1, SeqCst);
             let entered = std::thread::scope(|scope| {
                 let entering = scope.spawn(PrivateScreen::enter);
-                until("an entry that is held", || HOLD_ENTERING.load(SeqCst) == 2);
+                until("an entry that is held", || hold.load(SeqCst) == 2);
                 restore_terminal_on_signal();
-                HOLD_ENTERING.store(3, SeqCst);
+                hold.store(3, SeqCst);
                 entering.join().unwrap().map(drop)
             });
             drop(error);
@@ -876,33 +884,91 @@ mod tests {
         }
     }
 
-    /// An entry whose switch cannot go out, as a handler stopped it while the terminal took
-    /// nothing, is told, and the screen is left before the error goes back: cleared, as what went
-    /// out of the switch is not known. Run in a process of its own, on Linux as below.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn an_entry_that_could_not_be_written_is_cleared_and_left() {
+    /// A screen's entry held before its switch, at a terminal that takes nothing where `stopped`,
+    /// while `end` puts the terminal back: nothing is cleared, as the main screen is all there is,
+    /// and the entry answers with an error of the kind `told`. Run in a process of its own, the test `name`.
+    #[cfg(unix)]
+    fn clears_nothing_before_the_switch(name: &str, stopped: bool, end: fn(), told: io::ErrorKind) {
         use std::os::fd::AsRawFd;
-        if !alone("screen::tests::an_entry_that_could_not_be_written_is_cleared_and_left") {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !alone(&format!("screen::tests::{name}")) {
             return;
         }
+        let hold = if stopped {
+            &crate::os::PAUSE
+        } else {
+            &HOLD_OPENED
+        };
         let (controller, terminal) = crate::os::pseudo_terminal();
         let error = crate::os::ErrorTo::new(terminal.as_raw_fd());
-        crate::os::stop_output_for_test(&terminal, true);
+        #[cfg(target_os = "linux")]
+        crate::os::stop_output_for_test(&terminal, stopped);
+        hold.store(1, SeqCst);
         let entered = std::thread::scope(|scope| {
-            let entering = waiting_at_the_terminal(scope, || {
-                PrivateScreen::enter().err().map(|error| error.kind())
-            });
-            restore_terminal_on_signal();
-            // The clearing waits at the terminal in its turn.
+            let entering = scope.spawn(PrivateScreen::enter);
+            until("an entry that is held", || hold.load(SeqCst) == 2);
+            if stopped {
+                hold.store(3, SeqCst);
+            }
+            let ending = scope.spawn(end);
+            // Time for a clearing to come to the terminal that takes nothing.
             std::thread::sleep(Duration::from_millis(150));
+            #[cfg(target_os = "linux")]
             crate::os::stop_output_for_test(&terminal, false);
-            entering.join().unwrap()
+            ending.join().unwrap();
+            hold.store(3, SeqCst);
+            entering.join().unwrap().map(drop)
         });
         drop(error);
-        assert_eq!(entered, Some(io::ErrorKind::Interrupted));
-        assert_eq!(shown(&controller).as_bytes(), LEAVE);
+        assert_eq!(shown(&controller), "");
+        assert_eq!(entered.map_err(|error| error.kind()), Err(told));
         assert!(!PrivateScreen::is_up());
+    }
+
+    /// What the hook does, by a deadline it does not come to.
+    #[cfg(unix)]
+    fn as_the_hook() {
+        abort_cleanup(Instant::now() + Duration::from_secs(5)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_hook_before_the_switch_clears_nothing() {
+        let name = "the_hook_before_the_switch_clears_nothing";
+        clears_nothing_before_the_switch(name, false, as_the_hook, ending().kind());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_abort_before_the_switch_clears_nothing() {
+        let name = "an_abort_before_the_switch_clears_nothing";
+        clears_nothing_before_the_switch(name, false, leave_on_abort, ending().kind());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_signal_while_the_switch_waits_clears_nothing() {
+        let name = "a_signal_while_the_switch_waits_clears_nothing";
+        clears_nothing_before_the_switch(
+            name,
+            true,
+            restore_terminal_on_signal,
+            io::ErrorKind::Interrupted,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_hook_while_the_switch_waits_clears_nothing() {
+        let name = "the_hook_while_the_switch_waits_clears_nothing";
+        clears_nothing_before_the_switch(name, true, as_the_hook, ending().kind());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_abort_while_the_switch_waits_clears_nothing() {
+        let name = "an_abort_while_the_switch_waits_clears_nothing";
+        clears_nothing_before_the_switch(name, true, leave_on_abort, ending().kind());
     }
 
     /// An ordinary leave waiting on a stopped terminal, and the panic hook beside it: the hook

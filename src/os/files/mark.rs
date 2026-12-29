@@ -86,6 +86,8 @@ pub(super) struct Mark {
     written: Option<SystemTime>,
     len: u64,
     names: Names,
+    /// The number is the one it has right now, as who holds it was told: nothing else there has it.
+    now: bool,
 }
 
 impl Mark {
@@ -114,8 +116,24 @@ impl Mark {
             written: found.modified().ok(),
             len: found.len(),
             names: Names::Any,
+            now: false,
         }
         .shown())
+    }
+
+    /// Of the file or folder held as `made`, to be looked for at once.
+    pub(super) fn now(made: &File) -> io::Result<Self> {
+        Self::held(made).map(|mark| Self { now: true, ..mark })
+    }
+
+    pub(super) const fn is_of_now(&self) -> bool {
+        self.now
+    }
+
+    /// Whether it, told by who holds it right now, is `found`, which was looked at right now. Two
+    /// empty files are not told apart where a system gives each of those one number.
+    pub(super) fn is_now(&self, found: &Self) -> bool {
+        self.number == found.number && self.folder == found.folder
     }
 
     /// Of what a look `found`, without the time it was made where only another call tells that.
@@ -132,6 +150,7 @@ impl Mark {
             written: file_time(found.st_mtime.into(), found.st_mtime_nsec),
             len: found.st_size as u64,
             names: Names::Any,
+            now: false,
         }
         .shown()
     }
@@ -159,7 +178,7 @@ impl Mark {
             let (volume, number) = self.number;
             let number = match super::mount::MOUNT.get().empties {
                 Empties::Lasting => number,
-                Empties::MadeUp => u128::from(u64::MAX) - number,
+                Empties::MadeUp => !number,
                 Empties::One => 999_999_999,
             };
             return Self {
@@ -471,6 +490,7 @@ fn told(dir: libc::c_int, name: &CStr, flag: libc::c_int) -> io::Result<Option<M
             written: file_time(written.tv_sec, written.tv_nsec),
             len: found.stx_size,
             names: Names::Any,
+            now: false,
         }
         .shown(),
     ))
@@ -478,7 +498,7 @@ fn told(dir: libc::c_int, name: &CStr, flag: libc::c_int) -> io::Result<Option<M
 
 /// Whether a file in `folder` may change its number though nothing happened to it but that its
 /// first bytes were written or the system forgot it: on FAT and exFAT, which know none.
-fn numbers_go(folder: &File) -> bool {
+pub(super) fn numbers_go(folder: &File) -> bool {
     #[cfg(test)]
     if super::mount::MOUNT.get().numbers_go {
         return true;
@@ -503,13 +523,14 @@ pub(super) fn lists_any(folder: File, sought: &[Mark], apart: &[CString]) -> io:
     }
     let numbers_go = numbers_go(&folder);
     if numbers_go {
-        // Nor a file that was saved, as those know no second names.
-        sought.retain(|mark| mark.names != Names::Saved);
+        // Those know no second names, so that nothing is left of what was removed at its own, or of
+        // the copy of what was saved.
+        sought.retain(|mark| mark.names == Names::Any);
     }
     let renamed = Vec::from_iter(sought.iter().filter(|mark| mark.names == Names::Any));
     let files = renamed.iter().any(|mark| !mark.folder);
     let folders = renamed.iter().any(|mark| mark.folder);
-    let by_time = renamed.iter().filter(|_| numbers_go);
+    let by_time = (renamed.iter()).filter(|mark| numbers_go && !mark.now);
     let by_time = by_time.filter_map(|mark| Some((mark.made_in()?, mark.folder)));
     let by_time = BTreeSet::from_iter(by_time);
     // Several may have borne one number, one after the other.
@@ -544,7 +565,9 @@ pub(super) fn lists_any(folder: File, sought: &[Mark], apart: &[CString]) -> io:
             libc::DT_UNKNOWN => files || folders || hiding || listed,
             _ => false,
         };
-        if !looked_at || apart.contains(&name) {
+        // Nor is anything of the save the folder itself, or the one above, which it lists too.
+        let own = [c".", c".."].contains(&name.as_c_str());
+        if !looked_at || own || apart.contains(&name) {
             continue;
         }
         #[cfg(all(test, target_os = "linux"))]
