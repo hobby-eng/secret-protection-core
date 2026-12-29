@@ -16,7 +16,7 @@ For a quick lookup, see the [call signatures](#call-signatures) and [standard tr
 | [Core dumps](#check-core-dumps)                         | `core_dumps_off`, `hardened_signature`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | [Screen capture](#keep-a-window-out-of-screen-captures) | `exclude_from_capture`, `CaptureExclusion`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | [Worker processes](#run-a-worker)                       | `serve`, `Worker`, `WorkerError`, `CallEnd`, `Worker::LEAST_END_GRACE`, [`TerminalFilter`, `TerminalStream`](#a-workers-writes-to-the-terminal)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| [Protected thread stacks](#protected-thread-stacks)     | `run_on_protected_stack`, `run_on_protected_stack_with`, `spawn_on_protected_stack`, `ProtectedThread`, `StackProperties`, `StackRun`, `StackError`, [`strict`, `strict_required`, `strict_refused`, `StrictError`](#strict-work), [`with_cleared_stack`, `clear_stack`, `clear_stack_bytes`, `with_cleared_stack_steps`, `clear_stack_steps`, `Step` and `Step1K` to `Step16K`, `CLEARED_STACK_BYTES`, `STACK_END_MARGIN_BYTES`, `CLEARING_CUSHION_BYTES`](#clearing-the-calling-threads-stack)                                                                                                                                                                                                                                                                                                               |
+| [Protected thread stacks](#protected-thread-stacks)     | `run_on_protected_stack`, `run_on_protected_stack_with`, `spawn_on_protected_stack`, `ProtectedThread`, `StackProperties`, `StackRun`, `StackError`, [`strict`, `strict_active`, `strict_required`, `strict_refused`, `StrictError`](#strict-work), [`with_cleared_stack`, `with_cleared_stack_once`, `clear_stack`, `clear_stack_bytes`, `with_cleared_stack_steps`, `clear_stack_steps`, `Step` and `Step1K` to `Step16K`, `CLEARED_STACK_BYTES`, `STACK_END_MARGIN_BYTES`, `CLEARING_CUSHION_BYTES`](#clearing-the-calling-threads-stack)                                                                                                                                                                                                                                                                   |
 | [Input and output](#handle-input-and-output)            | `SecretLine`, `Keystroke`, `KeystrokeBytes`, `read_hidden_line`, `read_hidden_line_with`, `Reading`, `ControlKeys`, `LineEnd`, [`HiddenInput`, `CtrlC`](#keys-for-a-programs-own-editor), [`read_secret_line`, `read_secret_line_with`](#secret-lines-from-a-script), [`StandardInput`](#the-whole-of-standard-input), [`TerminalState`, `HiddenEcho`](#the-terminal-around-a-command), [`ControlSequences`](#control-sequences), [`restore_terminal_before_exit`](#before-an-exit), [`leads_session`, `give_up_terminal`, `TerminalKept`, `detach_from_terminal`](#the-controlling-terminal), `displayable`, `displayable_os`, `undisplayable`, [`PrivateScreen`, `restore_terminal_on_signal`, `terminal_size`, `terminal_acts_on_sequences`](#the-private-screen), `write_secret`, `write_secret_to_stderr` |
 | [Stop signals](#stop-signals)                           | `StopHandling`, `StopSignal`, `Suspend`, `stop_signal`, `repeated_stop_signal`, `record_cancel`, `forget_cancel`, `suspend_requested`, `suspend_now`, `on_stop_signal`, `cleanup_done`, [`run_passing_stop_signals`, `own_program`, `CommandEnd`](#a-command-in-a-fresh-process)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | [Saving files](#save-files)                             | `publish_new_file`, `publish_new_folder`, `StagedFolder`, `PublishError`, [`SaveOptions`, `Saved`, `ReservedFile`](#where-a-plain-save-is-refused), [`path_place`, `PathPlace`](#where-a-path-lies-on-windows), [`open_regular_file`, `OpenFileError`](#open-an-ordinary-file), `new_private_file`, `new_private_folder`, `rename_new`, `remove_left`                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -28,7 +28,7 @@ For a quick lookup, see the [call signatures](#call-signatures) and [standard tr
 
 ## Add the dependency
 
-This guide describes version 0.5.0 with what the [changelog](../CHANGELOG.md) lists under Unreleased, which a package or tag made before does not have: such a tag holds [the guide of its own](https://github.com/hobby-eng/secret-protection-core/blob/v0.5.0/docs/API.md). The changelog names what changed since 0.4.1, whose own [API guide](https://github.com/hobby-eng/secret-protection-core/blob/v0.4.1/docs/API.md) describes that version.
+This guide describes the source it lies beside: version 0.5.0 as released on 2026-12-26, with what the [changelog](../CHANGELOG.md) lists as unreleased since. The tag `v0.5.0` lacks two calls described here, [`with_cleared_stack_once`](#clearing-the-calling-threads-stack) and [`strict_active`](#strict-work); [the guide of the tag](https://github.com/hobby-eng/secret-protection-core/blob/v0.5.0/docs/API.md) describes what it has. The release replaced a first 0.5.0 of 2026-12-22 that had the same tag and lacks what the [changelog](../CHANGELOG.md) lists under the later date. The changelog names what changed since 0.4.1, whose own [API guide](https://github.com/hobby-eng/secret-protection-core/blob/v0.4.1/docs/API.md) describes that version.
 
 The crate is published on crates.io, where a version may come some time after its release on GitHub; [its page](https://crates.io/crates/secret-protection-core) lists those it has. Until 0.5.0 is there, take the signed release tag as the source. It requires Rust 1.100 or newer (`rust-version`; the checkout builds with 1.100.1) and uses the 2024 edition. Its dependencies take compatible version ranges, so a program may resolve newer patch or minor releases than the versions in the repository's `Cargo.lock`, which are the ones the crate is tested with; keep the program's own lockfile. On Windows a program with the crate needs at least Windows 10 version 1703 or Windows Server 2016: it does not start without `WerRegisterExcludedMemoryBlock`, which Microsoft's reference lists from these on.
 
@@ -37,11 +37,18 @@ The crate is published on crates.io, where a version may come some time after it
 secret-protection-core = "0.5.0"
 ```
 
-The signed release tag works as a source at once: `secret-protection-core = { git = "https://github.com/hobby-eng/secret-protection-core", tag = "v0.5.0" }`. It holds the crate as it was released: for what the changelog lists under Unreleased, name a commit instead (`rev = "<commit>"`) and read the guide of that commit.
+The signed release tag works as a source at once: `secret-protection-core = { git = "https://github.com/hobby-eng/secret-protection-core", tag = "v0.5.0" }`. A program that took the first 0.5.0 this way keeps it in its `Cargo.lock` until `cargo update secret-protection-core`. For a change that no release has yet, name a commit instead (`rev = "<commit>"`) and read the guide of that commit.
 
 For a local checkout, use `secret-protection-core = { path = "../secret-protection-core" }` in the same table. Import types and functions with `use secret_protection_core::{...};`.
 
-To verify a downloaded release package against the tag, run the following command in a clone that has the tag, with the file in it. [Download v0.5.0](https://github.com/hobby-eng/secret-protection-core/releases/tag/v0.5.0) The package on crates.io, once it has the version, is the same file, so its SHA-256 matches the release's. The source digest is the commit of the signed tag, which `git verify-tag v0.5.0` checks and `git rev-parse 'v0.5.0^{commit}'` prints in the clone.
+To verify a downloaded release package against the tag, run the following command in a clone that has the tag, with the file in it. [Download v0.5.0](https://github.com/hobby-eng/secret-protection-core/releases/tag/v0.5.0) The package on crates.io, once it has the version, is the same file, so its SHA-256 matches the release's. The source digest is the commit of the signed tag, which `git rev-parse 'v0.5.0^{commit}'` prints in the clone. A clone that fetched the tag before 2026-12-26 still has the one of the first 0.5.0: run `git fetch --tags --force` there. Check the tag's signature first, with the key that signs this project's tags and commits. Compare the key below with the signing key that GitHub lists for the account at <https://api.github.com/users/hobby-eng/ssh_signing_keys>. The check ends with exit code 0 for this key and 1 for any other.
+
+```sh
+echo 'hobby-eng namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDVn+VbqVBRbO39kk/NXMjugCAZ1b2Qg1I0OGCL7RJyr' > allowed-signers
+git -c gpg.ssh.allowedSignersFile="$PWD/allowed-signers" verify-tag v0.5.0
+```
+
+Then the package:
 
 ```sh
 gh attestation verify secret-protection-core-0.5.0.crate \
@@ -79,7 +86,7 @@ On Unix and Windows a `Secret` or `SecretVec` of a page or less whose page was l
 | `require(self, required: &[Guarantee]) -> Result<Self, SecretError>`                                         | The buffer where its pages have every guarantee asked for (`Guarantee::Locked`, `OutOfDumps`, `OutOfChildren`), else `NotGuaranteed` with the first one they lack, and the buffer dropped, nothing yet written. Ask it of a new buffer, before any secret goes in. `SecretVec`, `WorkArea` and `ClosedSecret` have it too. `locked` answers `NotLocked` for the lack that `require` names `NotGuaranteed(Guarantee::Locked)`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `is_locked(&self) -> bool`, `is_out_of_dumps(&self) -> bool`, `is_out_of_children(&self) -> bool`            | Report the three [allocation properties](#allocation-properties) independently.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
-```rust
+```rust,no_run
 use secret_protection_core::{Secret, SecretError};
 
 fn main() -> Result<(), SecretError> {
@@ -95,7 +102,7 @@ fn main() -> Result<(), SecretError> {
 
 `read_from` takes the bytes as the reader hands them over, and a reader with a buffer of its own keeps a copy there that nothing wipes. `std::io::stdin()` is one: it reads ahead into a buffer of 8 KiB. Pass a reader with no buffer, such as a `File`, and for standard input [`StandardInput`](#the-whole-of-standard-input). A reader that passes the bytes through its own stack, such as a decompressor, can run inside `with_cleared_stack`.
 
-```rust
+```rust,no_run
 use secret_protection_core::{Guarantee, Secret, StandardInput};
 use std::io;
 
@@ -124,7 +131,7 @@ fn main() -> io::Result<()> {
 
 Windows unlocks a page it makes inaccessible, and the page file can then take it, so there a lock and a closure exclude each other: `locked` keeps the lock, `with_capacity` the closure, and `preferring_lock` the lock where Windows gives one, else the closure. In [strict work](#strict-work) that requires the lock every one of them keeps it, so `is_closed` is false there; [the technical description](TECHNICAL.md) says how strict work asks for it. The guard requests closure after use, including when a callback unwinds. If closure matters to the caller, check before storing a secret and after each use. If the OS refuses to open the pages and their current permissions cannot serve the operation, the process aborts. If the owner of a buffer written to cannot obtain write access to wipe it on drop, the process aborts; one never written to nor lent for writing is dropped closed. A program's tests can have a closing refused with the feature `fault-injection` ([Faults for a program's tests](#faults-for-a-programs-tests)).
 
-```rust
+```rust,no_run
 use secret_protection_core::ClosedSecret;
 use std::{error::Error, io};
 
@@ -166,7 +173,7 @@ A value that owns memory elsewhere, such as a `String`, has only its own fields 
 
 It dereferences to `[T]`, so values are read and changed through the slice. Its `Debug` shows the counts only.
 
-```rust
+```rust,no_run
 use secret_protection_core::{SecretError, SecretVec};
 
 fn main() -> Result<(), SecretError> {
@@ -193,7 +200,7 @@ A `SecretText` keeps text, such as a password or a phrase, in the pages of a `Se
 | `truncate(&mut self, len: usize)`                                                                                                                                                                   | Shortens the text to `len` bytes, or to the last whole character before them, and wipes what it cuts. A longer `len` changes nothing. |
 | `capacity(&self) -> usize`, `is_locked(&self) -> bool`, `is_out_of_dumps(&self) -> bool`, `is_out_of_children(&self) -> bool`, `require(self, required: &[Guarantee]) -> Result<Self, SecretError>` | As for `Secret`.                                                                                                                      |
 
-```rust
+```rust,no_run
 use secret_protection_core::SecretText;
 use std::fmt::Write;
 
@@ -217,7 +224,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `is_locked(&self) -> bool`, `is_out_of_dumps(&self) -> bool`, `is_out_of_children(&self) -> bool` | Report the properties of this allocation. A large scratch area can exceed a process lock quota even if a small key succeeds.                                                                                                                                                                                                                    |
 | `require(self, required: &[Guarantee]) -> Result<Self, SecretError>`                              | As for `Secret`.                                                                                                                                                                                                                                                                                                                                |
 
-```rust
+```rust,no_run
 use secret_protection_core::{SecretError, WorkArea};
 
 fn main() -> Result<(), SecretError> {
@@ -239,7 +246,7 @@ fn main() -> Result<(), SecretError> {
 
 `ZeroingAllocator` is the system's allocator, wiping every block before it frees it, so that the copies a program and its Rust dependencies make of a secret in ordinary memory, such as a normalized text or a library's own buffers, are wiped too. A grown or shrunk block is a new one: the bytes are copied, the old block wiped and freed. A program registers it once:
 
-```rust
+```rust,no_run
 use secret_protection_core::ZeroingAllocator;
 
 #[global_allocator]
@@ -275,7 +282,7 @@ Three calls each belong at the start of `main`. A program that makes more than o
 
 Then comes the rest: `StopHandling`; on Windows the inventory for `only_since`; the files the program needs, isolation, other threads and the first secret. On Linux, threads that run already, the one that a started worker leaves in its parent among them, need `Options::all_threads` at the isolation; the other systems ignore the option, and `whole_process` tells whether every thread was reached.
 
-```rust
+```rust,no_run
 use secret_protection_core::{
     Keep, NoSwap, Options, Secret, Worker, close_inherited, restart_without_swap, serve,
 };
@@ -325,7 +332,7 @@ Enter isolation in the process that will handle the secret. Apply it before read
 
 This Linux example refuses to proceed unless the file-lock restriction, the ban on new sockets and whole-process isolation cover every thread.
 
-```rust
+```rust,no_run
 use secret_protection_core::{Isolation, Options, Protection};
 use std::error::Error;
 
@@ -352,7 +359,7 @@ A program with a window on Windows or macOS cannot enter the full isolation: a j
 
 On Windows the access lists keep the user's other programs from opening the process to read its memory, but not from putting code into it: a program of the user on the same desktop, at the same integrity level or above, loads a DLL of its own into a process with a window through a window hook (`SetWindowsHookEx`) or a WinEvent hook in the process's context, which no access list stops, and that DLL reads what it likes. The policy that turns those hooks off, which `enter` sets, would also turn off the legacy input methods and the hooks of accessibility tools such as screen readers, so the call leaves it and reads `NoMemoryReading` refused; a full isolation that follows keeps later hooks out, but not a DLL a hook loaded before it. On macOS, where no sandbox keeps the process from loading code, `NoMemoryReading` needs library validation as well, which the disable-library-validation entitlement turns off: without it a plug-in from a folder the user's other programs can write, such as a colour picker in `~/Library/ColorPickers`, loads into the process. The outcome reads `Unknown` wherever the code-signing status shows no library validation, which is also the case of a program signed ad hoc with `--options runtime` alone; sign a program with a window with `codesign --options runtime,library`. Linux preserves the process's dumpable flag because xdg-desktop-portal, through which a Flatpak or Snap program, and GTK 4, KDE or Electron on the host too, open file dialogs, refuses a process that is not, as it cannot open its `/proc/PID/root`; if the flag is set, a pipe in `core_pattern` may still take a core dump, and a process of the user that Yama lets attach may read the memory. `WholeProcess` reads `Confirmed`, as every measure holds for the process but two that read the calling thread, Windows's reading of the administrators' group and the shadow stack on Linux and Android, and every other protection `NotRequested`, whether the system offers it or not: the call applies none of them. A program that refuses to run as root or administrator requires `NotAdministrator`; on Windows its reach is the calling thread, as the administrators' group is read from that thread's token, so `require` takes it there and `require_process_wide` does not. The report is what read back at the call: code in the process can undo each measure, as nothing filters its calls, so a crash handler that makes the process dumpable again or a library that changes its access lists takes the protection away. On Windows the lists hold for the process and the threads it has at the call. What it makes afterwards gets the ordinary list, unlike after a full isolation: the pipes through which it reads the output of a program it starts, that program itself, mutexes and events, and also its new threads, which the user's other programs can open to change what they run. The process's own list keeps the user's other processes from querying it, so Task Manager's details, an accessibility tool and the Restart Manager see less of it. Whether drag and drop, the OLE clipboard and COM calls between processes still work with these lists is not tested. Swap stays the system's, and the program checks it with `unencrypted_swap`. A full isolation may follow, as in a worker the program starts.
 
-```rust
+```rust,no_run
 use secret_protection_core::{Isolation, Protection};
 use std::error::Error;
 
@@ -401,7 +408,7 @@ Every process of the user can read a granted folder, as any of the user's folder
 
 This example is for Unix. On Windows `only` refuses every process: take an inventory at the start of `main`, name `folder.channel()` and check with [`only_since`](#inspect-open-channels) instead.
 
-```rust
+```rust,no_run
 use secret_protection_core::{Isolation, Options, Protection, WritableFolder, open_channels};
 use std::error::Error;
 use std::os::fd::AsRawFd;
@@ -478,7 +485,7 @@ On iOS the crate reports the core-size setting, whether the program runs as root
 
 On Windows on x86-64 the mark that an executable is compatible with CET shadow stacks lets Windows run the program with them from its start, where the processor has them, and the processes it starts from the same file too; a broken return then ends the process in its own code as well. The mark makes no result by itself: `ProtectedReturns` reports the policy each process reads back, `Confirmed` where shadow stacks are on and enforced, `Refused` where they are off or only audited, as a system's policy can set them, and `Unknown` where the policy cannot be read. A worker asks for shadow stacks at its creation, with or without the mark, and reports its own policy, so a worker can read `Confirmed` under an unmarked parent that reads `Refused`. Rust does not mark an executable by default. MSVC's linker marks it with `/CETCOMPAT`, which a build script of the program can pass, as variables such as `RUSTFLAGS` replace the flags of a Cargo configuration:
 
-```rust
+```rust,no_run
 // build.rs of the program
 fn main() {
     let target = std::env::var("TARGET").unwrap_or_default();
@@ -514,7 +521,7 @@ A program whose code or libraries move return addresses by hand, as some corouti
 | `Channel`       | `descriptor: i32`, `kind: ChannelKind`, `writable: Option<bool>`. `Some(true)` means open for writing or, on Windows, an unidentified object treated as writable. In the latter case the inventory is incomplete. `Some(false)` means the channel was opened without write access. `None` means the mode could not be determined.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `ChannelKind`   | `Socket`, `File`, `Pipe` (including FIFOs), `Terminal`, `Device`, `Directory`, `Other` or `Unknown`. A denied terminal ioctl can make a terminal appear as `Device`. On Windows a handle of a pipe's type that tells itself neither a pipe nor a socket is `Unknown`, which leaves the listing incomplete, but the folder of named pipes itself, a `Directory`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
-```rust
+```rust,no_run
 use secret_protection_core::{open_channels, ChannelKind};
 use std::io;
 
@@ -551,7 +558,7 @@ It is `unsafe` because closing a descriptor that something in the process owns b
 
 On Windows, where `only` refuses every process, take the inventory after `close_inherited` as the start of `only_since` instead.
 
-```rust
+```rust,no_run
 use secret_protection_core::{Keep, close_inherited, open_channels};
 use std::error::Error;
 
@@ -588,7 +595,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 Where it is not `Forbidden`, `unencrypted_swap` tells what swap may still take.
 
-```rust
+```rust,no_run
 use secret_protection_core::{NoSwap, restart_without_swap};
 
 fn main() {
@@ -601,7 +608,7 @@ fn main() {
 
 `SwapError::Unsupported` comes on every system but Linux, Android, macOS and Windows, and from `hibernation_possible` on Android too. `SwapError::Unreadable` means that what the system says of its swap, `/proc/swaps`, macOS's state or Windows's settings, could not be read or has another form, so nothing is known: a check that cannot tell is no all-clear.
 
-```rust
+```rust,no_run
 use secret_protection_core::{SwapError, unencrypted_swap};
 
 fn main() {
@@ -623,7 +630,7 @@ fn main() {
 - Windows: a power request `PowerRequestSystemRequired`, which `powercfg /requests` lists. A sleep the person starts, by the power button, the lid or the Start menu, goes ahead, and on a Modern Standby system on battery Windows ends the request 5 minutes after the sleep timeout.
 - Elsewhere: `Unsupported`.
 
-```rust
+```rust,no_run
 use secret_protection_core::KeepAwake;
 
 fn main() {
@@ -649,7 +656,7 @@ A limit whose use cannot be read leaves no room, whether its file does not open 
 
 `unlocked_counts() -> UnlockedCounts` tells how many buffers, work areas and protected stacks of the process have held a secret in pages not locked, which can reach swap. An ordinary Unix child inherits the counts at fork. Fields are read independently and wrap after `usize::MAX`. The fields are `buffers` for `Secret`, `ClosedSecret` and `SecretVec`, those the crate makes for itself included, such as a reading's; `work_areas`; and `stacks`, those that work ran on. Each counts once, from its first write: a buffer when a byte or a value first goes in, a work area when it is first borrowed for writing, a stack when work starts on it. A buffer refused before a byte went in, as by `Secret::locked` or `require`, is not counted. On Windows a `ClosedSecret` counts once a closing has taken the lock of pages written to, and on WebAssembly, where nothing is locked, each one written counts. A nonempty mutable loan counts when handed out. A reader counts when a read brings bytes, fails or unwinds out of the reader, as such a read may have written part of a secret; an end of input does not count, nor an unwind that comes later, while the secret it returned lives. The library wipes the room on drop, including after an error or unwind. At immediate EOF the empty returned secret owns the room until it drops. These process-wide counters include other threads and do not count a buffer again when reused. `UnlockedCounts` is `#[non_exhaustive]` and compares with `==`.
 
-```rust
+```rust,no_run
 use secret_protection_core::{Secret, unlocked_counts};
 
 fn main() {
@@ -717,7 +724,7 @@ On Unix the parent keeps the worker channels and process handle above descriptor
 
 On Unix, keep application output off the worker’s standard output. Startup inspects descriptors above standard error. Windows launches without handle inheritance and uses a named pipe. The executable and the libraries it loads must let ALL RESTRICTED APPLICATION PACKAGES (`S-1-15-2-2`) read and run them, as Program Files and System32 do: the worker's AppContainer is the less privileged kind, without ALL APPLICATION PACKAGES. Worker launch is unsupported on Android, iOS and WebAssembly. Windows supports `start`, but does not offer the terminal mode.
 
-```rust
+```rust,no_run
 use secret_protection_core::{serve, Options, Protection, Secret, Worker};
 use std::{error::Error, io};
 
@@ -770,7 +777,7 @@ A worker taken over can leave the private screen at any time, also one that the 
 
 ## Protected thread stacks
 
-```rust
+```rust,no_run
 use secret_protection_core::{run_on_protected_stack, StackError, StackProperties};
 
 fn main() -> Result<(), StackError> {
@@ -860,7 +867,7 @@ Use `SecretLine` to collect text one Unicode scalar value at a time. A GUI can s
 | `KeystrokeBytes::as_bytes(&self) -> &[u8]`                          | Borrows the one-to-five bytes to send. The frame wipes its storage on drop. The original copyable `Keystroke` has no destructor.            |
 | `Keystroke::from_bytes(bytes: &[u8]) -> Option<Keystroke>`          | Decodes exactly one complete event. Returns `None` for unknown tags, malformed UTF-8, extra or missing bytes.                               |
 
-```rust
+```rust,no_run
 use secret_protection_core::{Keystroke, SecretLine};
 use std::{error::Error, io};
 
@@ -927,7 +934,7 @@ Every other key goes into the line as it is, characters that show nothing includ
 | `InvalidData`  | The terminal sent bytes that are not UTF-8, or the console a lone surrogate; or, at Enter, the line holds a key whose character the terminal did not tell for certain, or a control key where those are refused.                                                   |
 | another kind   | The echo could not be turned off, the input is set not to wait, the settings did not read back as restored, waiting input could not be dropped, another program set the terminal and may have it still, the terminal was closed (Unix), or a read or write failed. |
 
-```rust
+```rust,no_run
 use secret_protection_core::{LineEnd, SecretLine, read_hidden_line};
 use std::io;
 
@@ -958,7 +965,7 @@ fn main() -> io::Result<()> {
 
 What the caller keeps of the characters is the caller's to protect, as in a `SecretLine`. On Unix a reading waits for a key with `pselect`, every signal blocked but during the wait: a handler of the reading thread runs only there, so after its `restore_terminal_on_signal` the reading ends `Interrupted` and takes no key, with `SA_RESTART` or without. A handler on another thread ends the reading within 100 ms, as the reading waits in slices of that length, and what is typed after its restore stays for the next reader: the reading looks for the restore again between a wait and its read, and a handler that comes between that look and the read lets the read end first, 100 ms at most, before it puts the settings back. Past that time, as where another reader of the same terminal took the key or the machine held the reading thread up, the read waits on for a whole line and takes the first byte of it. On Windows, whose console control handler always runs on a thread of its own, `key_within` ends within 100 ms and a wait for a character at the next key, which it takes, so that this key reaches no later reader; a restore in the instant between the reading's look at its mark and `ReadConsoleW` leaves that read waiting for Enter; the reading must be the console's only reader, as another reader of its input can empty the queue between a look at a key and its read. The reading's own restore then does what the handler's could not: the flush of the keys that waited, and the settings.
 
-```rust
+```rust,no_run
 use secret_protection_core::{CtrlC, HiddenInput};
 use std::io;
 
@@ -982,7 +989,7 @@ The reader takes one byte at a time directly from the system. If a line exceeds 
 
 `read_secret_line_with(capacity, reading: Reading)` uses the supplied stack and discard settings. The maximum number of bytes read is `capacity + reading.dropped_bytes() + 2`, including the byte that reveals the overflow and the final probe. `read_secret_line` uses `Reading::new()`, giving a limit of `capacity + 65536 + 2` in ordinary builds.
 
-```rust
+```rust,no_run
 use secret_protection_core::read_secret_line;
 use std::io;
 
@@ -1000,7 +1007,7 @@ fn main() -> io::Result<()> {
 
 `StandardInput::open() -> std::io::Result<StandardInput>` takes a copy of standard input's descriptor or handle and reads it with no buffer in between, for `Secret::read_from` or a program's own bounded reader, on Unix and Windows. `channel(&self) -> Option<i32>` tells the copy's number for the [strict check](#inspect-open-channels), `OpenChannels::only` or on Windows `only_since`.
 
-```rust
+```rust,no_run
 use secret_protection_core::{Guarantee, Secret, StandardInput, StopHandling, stop_signal};
 use std::io;
 
@@ -1064,7 +1071,7 @@ A screen that is up writes through a descriptor of its own beside the prepared o
 
 `terminal_size() -> Option<(u16, u16)>`, on Unix and Windows, gives the columns and rows of the terminal on standard error, where a private screen shows, else on standard output, else, on Unix, on standard input; on Windows those of the console's window, not of its buffer. It is `None` where none of them is a terminal or the terminal gives no size, as a serial line may. A program lays a secret out for the width it is shown in, such as words in columns, and asks again after the terminal is resized (`SIGWINCH` on Unix). It only reads the size and writes nothing.
 
-```rust
+```rust,no_run
 use secret_protection_core::PrivateScreen;
 use std::io;
 
@@ -1089,7 +1096,7 @@ fn main() -> io::Result<()> {
 
 `write_secret(text: &str) -> std::io::Result<()>` is exported on non-`wasm32` targets. It flushes Rust’s standard-output buffer and writes the supplied text directly, without adding a newline. Flush and write errors propagate. On Windows it writes UTF-16 to a console and UTF-8 to redirected output. Use it only when the output destination is intended to receive the text. It does not control terminal scrollback, redirected files or readers. On Unix a worker’s standard output is reserved for its protocol. `write_secret_to_stderr(text: &str) -> std::io::Result<()>` does the same on standard error, where a program shows the person what is not its output, such as a secret it saves to a file meanwhile.
 
-```rust
+```rust,no_run
 use secret_protection_core::write_secret;
 use std::io;
 
@@ -1232,7 +1239,7 @@ Both passes run with the stack cleared after them. `unicode-normalization`'s own
 
 `equal_bytes(a: &[u8], b: &[u8]) -> bool` says whether two slices hold the same bytes, in a time that does not depend on their contents: for a code a person typed, a tag or a checksum of a secret, held against the one expected. `==` stops at the first byte that differs, so its time tells how many leading bytes were right, and a guess can be built byte by byte. Slices of different lengths compare unequal at once: their lengths are taken to be no secret, so compare values of a fixed length, such as tags. The comparison is that of the [`subtle`](https://crates.io/crates/subtle) crate, whose optimization barrier is a best effort to keep the compiler from ending the loop early, as `subtle` itself says: no language binds how long a processor takes, a crate of the same build that turns on `subtle`'s feature `core_hint_black_box` changes the barrier for every user of `subtle` there, and the caller's own branch on the answer is the caller's.
 
-```rust
+```rust,no_run
 use secret_protection_core::equal_bytes;
 
 fn tag_matches(expected: &[u8; 32], received: &[u8; 32]) -> bool {
@@ -1262,7 +1269,7 @@ secret-protection-core = { version = "0.5.0", features = ["fault-injection"] }
 
 A refused closing leaves the pages open: `is_closed()` turns false, later uses work, and the next closing counts. A refused opening that a use needs ends the process, as the system's own refusal does, and so does a refused opening for the wipe on drop of a secret written to. So ask for the refusal inside a use, where it meets the closing at its end:
 
-```rust
+```rust,no_run
 use secret_protection_core::{ClosedSecret, fault_injection};
 
 #[test]

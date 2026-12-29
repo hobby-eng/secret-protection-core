@@ -32,6 +32,19 @@ mod terminal_filter;
 mod window;
 mod worker;
 
+/// The examples of docs/API.md, which a run of the documentation's tests with every feature
+/// builds, so that none shows a call that the crate does not have. Built only: they read a
+/// terminal, start programs and write files. The one marked `ignore` calls what only a fuzz build
+/// has, and is built and run by such a one, which is asked for the ignored ones.
+#[cfg(all(
+    doctest,
+    target_os = "linux",
+    feature = "fault-injection",
+    feature = "nfkd"
+))]
+#[doc = include_str!("../docs/API.md")]
+mod guide {}
+
 pub use awake::KeepAwake;
 pub use channels::{
     Channel, ChannelKind, InheritedError, Keep, OpenChannels, SharedMapping, close_inherited,

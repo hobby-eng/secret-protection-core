@@ -6,29 +6,6 @@
 
 - **One clearing for many calls.** `with_cleared_stack_once` clears the stack once after a call made of others that use it too, and leaves it to strict work inside that.
 - **Asking for strict work.** `strict_active` tells whether strict work runs on this thread, without memory from the heap, but for [a library loaded while the program runs](docs/API.md#strict-work) on Linux.
-- **Saving to a USB stick.** [`SaveOptions`](docs/API.md#where-a-plain-save-is-refused) lets a program save to FAT32 and exFAT drives, which a plain save refuses because they keep no access rights. `Saved::is_private` tells you whether the file is the user's alone.
-- **Saving where a plain save cannot.** `SaveOptions::reserve_name` saves where the file system cannot refuse a taken name by itself, such as FAT on macOS, and may then answer the new `PublishError::LeftReservation`. `stage_beside` saves in a granted folder on Linux 5.13 to 5.18. `make_folders` makes a folder and the missing ones above it.
-- **Saving after isolation.** `SaveOptions::reserve_file` makes the file before the program isolates itself, and `ReservedFile::fill` writes it later. `SaveOptions::try_folder` checks in advance whether a save in a folder would work.
-- **Opening a file someone named.** [`open_regular_file`](docs/API.md#open-an-ordinary-file) opens ordinary files only. It refuses a folder, a pipe or a device instead of waiting for it. `Secret::read_exact_from` then reads a file of known size into a single buffer, avoiding the extra allocation when `read_from` would need to grow its buffer.
-- **Filling a granted folder.** `WritableFolder::fill` writes a whole set of files into a folder after isolation and tries to remove them if writing fails. Check `LeftCopy` for anything that may remain. `WritableFolder::remove` removes a folder that was not used. [Folders for writing](docs/API.md#grant-folders-for-writing)
-- **Reading all of standard input.** [`StandardInput`](docs/API.md#the-whole-of-standard-input) reads a pipe, a file or a terminal without a buffer that would keep a copy of the secret. Ctrl+C ends the reading, and text typed in a Windows console arrives as UTF-8.
-- **Exit without a broken terminal.** Call [`restore_terminal_before_exit`](docs/API.md#before-an-exit) before `std::process::exit`. It tries to restore the previous terminal settings and leave the private screen, even if another thread was using them. Both steps share a one-second deadline. Check the result for cleanup errors.
-- **Echo off for a command.** [`HiddenEcho`](docs/API.md#the-terminal-around-a-command) hides what is typed while another program runs, until that program hides it itself.
-- **Colours on Windows.** [`ControlSequences`](docs/API.md#control-sequences) turns on colours and cursor moves in a Windows console and puts the console back afterwards.
-- **The controlling terminal.** [`give_up_terminal`](docs/API.md#the-controlling-terminal) gives it up before the program's first question, `leads_session` tells in advance whether that can work, and `detach_from_terminal` configures a `Command` to run without it. Call `spawn` to start the program.
-- **Second Ctrl+C.** `repeated_stop_signal` reports it, and [`Worker::call_cancellable_by_repeat`](docs/API.md#run-a-worker) keeps waiting after the first Ctrl+C. The second requests cancellation. A reply can arrive before the worker call observes it, and an expired deadline takes precedence. Your program decides how to ask the worker to finish after the first signal. `StopHandling::unblock_signals` makes Ctrl+C work even if the program that started yours had turned it off.
-- **Ctrl+Z between hidden readings.** With `Suspend::RequestWhileHidden` a program that computes for a long time stops at once on Ctrl+Z, as other programs do. Only while a hidden reading has the echo off does Ctrl+Z wait until the program has turned it back on. [Stop signals](docs/API.md#stop-signals)
-- **A command's own private screen.** `TerminalFilter::without_private_screen` leaves out a command's requests to switch the screen, for a program that shows the command's output inside a private screen of its own. Otherwise the command could close that screen and show the main one.
-- **Secret text.** [`SecretText`](docs/API.md#secrettext) is a protected buffer that reads as `str` and takes `write!`.
-- **Protected thread in the background.** [`spawn_on_protected_stack`](docs/API.md#protected-thread-stacks) does not wait for the work, unlike `run_on_protected_stack`. `run_on_protected_stack_with` tells the work how its stack is protected.
-- **More checks.** `swap_state` tells "no swap" from "no unencrypted swap". `hibernation_possible` says whether the system may write all memory to a disk. `hardened_signature` checks the program's signature on macOS. [`path_place`](docs/API.md#where-a-path-lies-on-windows) tells whether a Windows path is on a local drive and outside the Startup folders. `Worker::channels`, and `channel` of `PrivateScreen`, `StandardInput`, `WritableFolder` and `ReservedFile`, name the handles that belong to each, so that a program can recognize them among its open ones. `OpenChannels::only_since` leaves out what was open when the program started, because Windows opens handles of its own in every program. `WritableFolder::still_new` tells whether a folder is still the empty one that was made, which isolation asks before it grants it.
-- `ClosedSecret::try_with_capacity` and `try_preferring_lock` return an error when there is no memory, instead of ending the program.
-
-### Changed
-
-- On Linux, `restart_without_swap` no longer restarts a program whose memory is limited by its control group, because the restart would remove the limit. It returns the new `NoSwap::MemoryLimited`.
-- On Windows, if all folder checks pass but the integrity level cannot be read, `FolderWrites` now reports `Unknown`. It used to report `Refused`. If the folders are otherwise valid, a drive without access lists gives `Unsupported` unless the process was refused low integrity.
-- On Windows, `FolderWrites` now reads `Unsupported` for a folder on a drive without access rights and `Unknown` if the integrity level could not be read. Both used to read `Refused`.
 
 ### Fixed
 
@@ -69,6 +46,38 @@
 - **Root in a sandbox.** On Linux, in one sandbox inside another, as `bwrap --dev` makes, the isolation report could say that the program runs as root although it does not, or the other way round. It now asks the kernel which number is root's there.
 - **Refused work, on Windows.** Where a protected stack lacked what strict work inside strict work asked for, what that work held was dropped on another thread, without the outer work's guarantees. It is dropped on its own thread now, inside the outer work.
 - **Settings of a Windows console.** Where `TerminalState::restore` or a `HiddenEcho` could not put one of the console's settings back, it left the others as they were too. Now it tries them all.
+
+## 0.5.0 (2026-12-26)
+
+This release replaces the first 0.5.0, published on GitHub on 2026-12-22, under the same version and tag. The entries here say what changed since then; those of the first 0.5.0 follow below. If you have it, [get the new one](docs/API.md#add-the-dependency).
+
+### New features
+
+- **Saving to a USB stick.** [`SaveOptions`](docs/API.md#where-a-plain-save-is-refused) lets a program save to FAT32 and exFAT drives, which a plain save refuses because they keep no access rights. `Saved::is_private` tells you whether the file is the user's alone.
+- **Saving where a plain save cannot.** `SaveOptions::reserve_name` saves where the file system cannot refuse a taken name by itself, such as FAT on macOS, and may then answer the new `PublishError::LeftReservation`. `stage_beside` saves in a granted folder on Linux 5.13 to 5.18. `make_folders` makes a folder and the missing ones above it.
+- **Saving after isolation.** `SaveOptions::reserve_file` makes the file before the program isolates itself, and `ReservedFile::fill` writes it later. `SaveOptions::try_folder` checks in advance whether a save in a folder would work.
+- **Opening a file someone named.** [`open_regular_file`](docs/API.md#open-an-ordinary-file) opens ordinary files only. It refuses a folder, a pipe or a device instead of waiting for it. `Secret::read_exact_from` then reads a file of known size into a single buffer, avoiding the extra allocation when `read_from` would need to grow its buffer.
+- **Filling a granted folder.** `WritableFolder::fill` writes a whole set of files into a folder after isolation and tries to remove them if writing fails. Check `LeftCopy` for anything that may remain. `WritableFolder::remove` removes a folder that was not used. [Folders for writing](docs/API.md#grant-folders-for-writing)
+- **Reading all of standard input.** [`StandardInput`](docs/API.md#the-whole-of-standard-input) reads a pipe, a file or a terminal without a buffer that would keep a copy of the secret. Ctrl+C ends the reading, and text typed in a Windows console arrives as UTF-8.
+- **Exit without a broken terminal.** Call [`restore_terminal_before_exit`](docs/API.md#before-an-exit) before `std::process::exit`. It tries to restore the previous terminal settings and leave the private screen, even if another thread was using them. Both steps share a one-second deadline. Check the result for cleanup errors.
+- **Echo off for a command.** [`HiddenEcho`](docs/API.md#the-terminal-around-a-command) hides what is typed while another program runs, until that program hides it itself.
+- **Colours on Windows.** [`ControlSequences`](docs/API.md#control-sequences) turns on colours and cursor moves in a Windows console and puts the console back afterwards.
+- **The controlling terminal.** [`give_up_terminal`](docs/API.md#the-controlling-terminal) gives it up before the program's first question, `leads_session` tells in advance whether that can work, and `detach_from_terminal` configures a `Command` to run without it. Call `spawn` to start the program.
+- **Second Ctrl+C.** `repeated_stop_signal` reports it, and [`Worker::call_cancellable_by_repeat`](docs/API.md#run-a-worker) keeps waiting after the first Ctrl+C. The second requests cancellation. A reply can arrive before the worker call observes it, and an expired deadline takes precedence. Your program decides how to ask the worker to finish after the first signal. `StopHandling::unblock_signals` makes Ctrl+C work even if the program that started yours had turned it off.
+- **Ctrl+Z between hidden readings.** With `Suspend::RequestWhileHidden` a program that computes for a long time stops at once on Ctrl+Z, as other programs do. Only while a hidden reading has the echo off does Ctrl+Z wait until the program has turned it back on. [Stop signals](docs/API.md#stop-signals)
+- **A command's own private screen.** `TerminalFilter::without_private_screen` leaves out a command's requests to switch the screen, for a program that shows the command's output inside a private screen of its own. Otherwise the command could close that screen and show the main one.
+- **Secret text.** [`SecretText`](docs/API.md#secrettext) is a protected buffer that reads as `str` and takes `write!`.
+- **Protected thread in the background.** [`spawn_on_protected_stack`](docs/API.md#protected-thread-stacks) does not wait for the work, unlike `run_on_protected_stack`. `run_on_protected_stack_with` tells the work how its stack is protected.
+- **More checks.** `swap_state` tells "no swap" from "no unencrypted swap". `hibernation_possible` says whether the system may write all memory to a disk. `hardened_signature` checks the program's signature on macOS. [`path_place`](docs/API.md#where-a-path-lies-on-windows) tells whether a Windows path is on a local drive and outside the Startup folders. `Worker::channels`, and `channel` of `PrivateScreen`, `StandardInput`, `WritableFolder` and `ReservedFile`, name the handles that belong to each, so that a program can recognize them among its open ones. `OpenChannels::only_since` leaves out what was open when the program started, because Windows opens handles of its own in every program. `WritableFolder::still_new` tells whether a folder is still the empty one that was made, which isolation asks before it grants it.
+- `ClosedSecret::try_with_capacity` and `try_preferring_lock` return an error when there is no memory, instead of ending the program.
+
+### Changed
+
+- On Linux, `restart_without_swap` no longer restarts a program whose memory is limited by its control group, because the restart would remove the limit. It returns the new `NoSwap::MemoryLimited`.
+- On Windows, if all folder checks pass but the integrity level cannot be read, `FolderWrites` now reports `Unknown`. It used to report `Refused`. If the folders are otherwise valid, a drive without access lists gives `Unsupported` unless the process was refused low integrity.
+
+### Fixed
+
 - **Memory of other threads on Linux.** Making a secret could overwrite memory that another thread had just been given, so that the program crashed or lost data. It took more secrets than the system lets the user lock in memory (`ulimit -l`) and other threads that asked for memory at the same moment. Every version since 0.1.0 has this error.
 - **A full heap.** `Secret::try_with_capacity` and the other calls that return an error when there is no memory could still end the program when the heap was full: on Linux and Android for a few bytes read from `/proc`, on macOS and iOS for a lock. They now come back.
 - **Saving to a network share from a Mac.** A save could fail on SMB servers that do not support the full macOS flush. For those servers the save now falls back to `fsync` when the full flush reports an unsupported operation.
