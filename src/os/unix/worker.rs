@@ -49,9 +49,6 @@ impl WorkerProcess {
         terminal: bool,
         deadline: Option<std::time::Instant>,
     ) -> io::Result<Self> {
-        if cfg!(any(target_os = "android", target_os = "ios")) {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
         if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
             return Err(late());
         }

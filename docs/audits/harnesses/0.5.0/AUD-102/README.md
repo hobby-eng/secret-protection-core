@@ -18,4 +18,4 @@ D=docs/audits/harnesses/0.5.0/AUD-102
 
 `gone.rs` is the program that `volumes.sh` runs, and `program.sh` builds it.
 
-The other findings have tests in the repository, or are about words and workflows. The most of them for FUN001 is `src/files/under_another_name/sequences.rs`, which goes through every short sequence of renames, removals and cleanups on 17 kinds of volume.
+The other findings have tests in the repository, or are about words and workflows. The most of them for FUN001 is `src/files/under_another_name/sequences.rs`, which goes through every short sequence of renames, removals and cleanups on 20 kinds of volume.

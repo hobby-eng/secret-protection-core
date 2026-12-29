@@ -333,6 +333,32 @@ jobs:
           if grep -E 'not checked here:.*(namespace|nobody|maps? to)' "$RUNNER_TEMP/namespaces.log"; then exit 1; fi
       # As in the job above, on what each system makes of FAT32 and exFAT; `drive_taken_out` has the
       # volume taken away while it saves there and brought back.
+      - name: Which call fails on a real volume (temporary)
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          set -uo pipefail
+          for system in "MS-DOS FAT32" ExFAT; do
+            hdiutil create -quiet -size 64m -fs "$system" -volname PROBEVOL "$RUNNER_TEMP/probe.dmg"
+            hdiutil attach -mountpoint "$RUNNER_TEMP/probe" "$RUNNER_TEMP/probe.dmg" | tee "$RUNNER_TEMP/probed"
+            export SECRET_PROTECTION_CORE_OPEN_VOLUME="$RUNNER_TEMP/probe"
+            mount | grep PROBE -i
+            echo "PROBE on $system"
+            cargo test --locked --test volume_probe -- --ignored --nocapture
+            for threads in 9 1; do
+              bad=0
+              for run in $(seq 1 12); do
+                cargo test --locked --test open_volume -- --ignored --nocapture \
+                  --test-threads=$threads > "$RUNNER_TEMP/one" 2>&1 || {
+                    bad=$((bad + 1)); grep -E "panicked|Err|FAILED" -A2 "$RUNNER_TEMP/one"; }
+              done
+              echo "PROBE the tests with $threads threads: $bad of 12 failed"
+            done
+            hdiutil detach -force "$(awk 'NR == 1 { print $1 }' "$RUNNER_TEMP/probed")"
+            sleep 3
+            rm "$RUNNER_TEMP/probe.dmg"
+          done
       - name: Save on FAT32 and exFAT volumes (macOS)
         if: runner.os == 'macOS'
         run: |

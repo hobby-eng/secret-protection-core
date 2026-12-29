@@ -332,9 +332,8 @@ pub(super) fn program_role(role: &str) {
     }
     #[cfg(target_os = "linux")]
     if let Some(role) = role.strip_prefix(UNTOLD) {
-        let own = crate::linux::enter_pid_namespace();
         // As root of the namespace the next program may mount in it.
-        std::fs::write("/proc/self/uid_map", format!("0 {own} 1")).unwrap();
+        crate::linux::enter_pid_namespace_as_root();
         return run_beneath(&format!("covering-{role}"));
     }
     #[cfg(target_os = "linux")]

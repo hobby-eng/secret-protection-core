@@ -236,6 +236,20 @@ impl World {
         fs::set_permissions(&self.place, fs::Permissions::from_mode(bits)).unwrap();
     }
 
+    /// Whether what the save made can be told under another name: by a number that goes with it, or,
+    /// where numbers do not last, for a file of the writer's by when it was made, which Android
+    /// does not say. A staged copy is held meanwhile, and shows its number of the moment.
+    fn tells(&self, mount: Mount) -> bool {
+        let made = fs::symlink_metadata(&self.place).unwrap().created();
+        let dated = made.is_ok() && !mount.unknown_driver;
+        match self.what {
+            What::Granted if mount.numbers_go => {
+                dated || !mount.renumbers && mount.empties == Empties::Lasting
+            }
+            _ => !mount.renumbers || mount.numbers_go,
+        }
+    }
+
     /// What is wrong with a cleanup that was `how` and said whether something is `named`.
     fn ended(&mut self, mount: Mount, how: Step, named: bool) -> Option<String> {
         self.begin(Clean);
@@ -255,13 +269,12 @@ impl World {
         let stays =
             |thing: &&Thing| thing.names.contains(&own) || thing.counts && !thing.names.is_empty();
         let left = self.things.iter().find(stays);
-        // Where each name has a number of its own, or no list tells the names, nothing tells of
-        // what has another name, unless it was found there before.
-        let numbers_tell = !mount.renumbers || mount.numbers_go && self.what != What::Granted;
-        let untold = !there.contains(&own) && (!numbers_tell || how == Unlisted && !self.told);
+        // Where no list tells the names, or nothing tells one file from another, what has another
+        // name is not found, unless it was before.
+        let untold = !there.contains(&own) && (!self.tells(mount) || how == Unlisted && !self.told);
         let elsewhere = left.is_some() && !there.contains(&own);
         if how != Unlisted {
-            self.told = named && elsewhere && numbers_tell;
+            self.told = named && elsewhere && self.tells(mount);
         }
         // What nothing there may tell from the save's: a file that got the number of what is gone,
         // where it came as soon as here; in a granted folder what was made in the same hundredth
@@ -480,6 +493,9 @@ searches! {
     fat: {empties: Empties::Lasting} on FAT;
     fat_made_up: {empties: Empties::MadeUp} on FAT;
     fat_one: {empties: Empties::One} on FAT;
+    fat_undated: {empties: Empties::Lasting, unknown_driver: true} on FAT;
+    fat_made_up_undated: {empties: Empties::MadeUp, unknown_driver: true} on FAT;
+    fat_one_undated: {empties: Empties::One, unknown_driver: true} on FAT;
     fat_same_time: {empties: Empties::Lasting, same_birth: true} on FAT;
     fat_made_up_same_time: {empties: Empties::MadeUp, same_birth: true} on FAT;
     fat_one_same_time: {empties: Empties::One, same_birth: true} on FAT;

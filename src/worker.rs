@@ -299,6 +299,10 @@ impl Worker {
                 "a worker starts no worker: main calls serve first",
             )));
         }
+        // What the system cannot do at all is no matter of time: said before any deadline counts.
+        if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
+            return Err(WorkerError::Start(io::ErrorKind::Unsupported.into()));
+        }
         // On Linux the worker is dumpable from `exec` until its isolation, and in a user namespace
         // its user owns it stays open to the user's processes after it too. Where any of them may
         // attach, it could take the worker and its channel, and nothing the worker reported could

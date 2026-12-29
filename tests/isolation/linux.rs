@@ -1234,6 +1234,18 @@ pub(crate) fn enter_pid_namespace() -> libc::uid_t {
     own
 }
 
+/// The same, as root there. Where the system gives the namespaces and lets nothing be done in them,
+/// as Ubuntu's AppArmor, the role ends too.
+pub(crate) fn enter_pid_namespace_as_root() {
+    let own = enter_pid_namespace();
+    if let Err(refused) = fs::write("/proc/self/uid_map", format!("0 {own} 1")) {
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+        crate::support::skip_role(&format!(
+            "this user could not be mapped in a user namespace: {refused}"
+        ));
+    }
+}
+
 /// Covers /proc for this process, root of a user namespace, and for those it starts.
 pub(crate) fn cover_proc() {
     let (none, root, proc) = (c"none".as_ptr(), c"/".as_ptr(), c"/proc".as_ptr());
@@ -1247,7 +1259,9 @@ pub(crate) fn cover_proc() {
     };
     if !covered {
         let refused = io::Error::last_os_error();
-        crate::support::skip_role(&format!("/proc could not be covered: {refused}"));
+        crate::support::skip_role(&format!(
+            "/proc could not be covered in a namespace: {refused}"
+        ));
     }
 }
 

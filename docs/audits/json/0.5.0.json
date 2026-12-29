@@ -134437,7 +134437,7 @@
         "audit-report-rust.schema.json": "9a3c9114d1d4a2aa0eedb874b73186e583de898d712dcdb009b328287f7c3600",
         "audit-version.schema.json": "e11f7e620875d20ea137fa86d384581a6fd71387e76e30cadba31361d1ecdb76",
         "audits.instructions.md": "904e68fb34d061e6b30295fe11b3c1e083ac7b5b34b6fcce3adf3f8631df178b",
-        "TARGETS.md": "7b6007bbc77751e6fd6914a94957acabfd49a85349742e25f1e28a66b9d77301"
+        "TARGETS.md": "69f98a484bbbfddee8170d52f1402c780f771dd488fb8c7b60144d7c19e279a7"
       },
       "checks": [
         {
@@ -135361,7 +135361,7 @@
           "status": "fixed",
           "fixCommit": null,
           "verificationCommit": null,
-          "evidence": "A save tells what it holds open by the number that its descriptor shows at that moment. A copy has one record, which goes once the copy is gone. The folder itself and the one above are never looked at as copies. On FAT, which knows no second names, nothing that a removal took is looked for again. `src/files/under_another_name/sequences.rs`: every sequence of three things that can happen in the folder, on 17 kinds of volume, 24,514 in all: 334 of the 18,802 that the reviewed code could run gave a wrong answer, now none, and none of 1,023,540 with five. `volumes.sh`: exit 1 before, 0 after. `tests/open_volume.rs` on real FAT32 and exFAT in CI."
+          "evidence": "A save tells what it holds open by the number that its descriptor shows at that moment. A copy has one record, which goes once the copy is gone. The folder itself and the one above are never looked at as copies. On FAT, which knows no second names, nothing that a removal took is looked for again. `src/files/under_another_name/sequences.rs`: every sequence of three things that can happen in the folder, on 20 kinds of volume, 28,462 in all: 312 of the 22,918 that went on with the reviewed code gave a wrong answer, now none, and none of 1,172,514 with five. `volumes.sh`: exit 1 before, 0 after. `tests/open_volume.rs` on real FAT32 and exFAT in CI."
         },
         {
           "id": "AUD-102-FUN002",
@@ -135477,12 +135477,12 @@
         {
           "kind": "observation",
           "title": "Why findings on copies left behind came again and again",
-          "evidence": "Each repair since AUD-094 was tested for the case found, on the volume where it was found, and the next audit found the same rule wrong in another order of events or on another volume. After this audit a search goes through every sequence of three things that others, the writer or a cleanup can do in the folder, on 17 kinds of volume for a file, a folder and a granted folder. On the state reviewed it finds 334 wrong answers, FUN001 among them, on the repaired one none, and none with five steps, which are 1,023,540 sequences. What it cannot tell apart is named in it and in the guide."
+          "evidence": "Each repair since AUD-094 was tested for the case found, on the volume where it was found, and the next audit found the same rule wrong in another order of events or on another volume. After this audit a search goes through every sequence of three things that others, the writer or a cleanup can do in the folder, on 20 kinds of volume for a file, a folder and a granted folder. On the state reviewed it finds 312 wrong answers among 22,918, FUN001 among them, on the repaired one none among 28,462, and none with five steps, which are 1,172,514 sequences. What it cannot tell apart is named in it and in the guide."
         },
         {
           "kind": "observation",
           "title": "No copy was forgotten",
-          "evidence": "All wrong answers found name a copy too many. None leaves one untold where the guide promises to tell it."
+          "evidence": "298 of the wrong answers name a copy too many. The other 14 leave one untold, on two stand-ins for a volume that gives a file another number with its first bytes and tells no times. No system known makes one: macOS does the first and tells the times."
         }
       ],
       "limitations": [
@@ -137392,8 +137392,8 @@
         },
         {
           "name": "in-namespaces",
-          "startedAt": "2026-12-29T17:41:34Z",
-          "completedAt": "2026-12-29T17:44:09Z",
+          "startedAt": "2026-12-29T18:12:00Z",
+          "completedAt": "2026-12-29T18:14:36Z",
           "exitCode": 0,
           "logSha256": "f00b4a2cb4b51b8d009c48928fdae12f67601c3da216436db55a9492d81696d3"
         },
@@ -146497,7 +146497,7 @@
       },
       "fixCommits": [],
       "verificationCommit": null,
-      "evidence": "A save tells what it holds open by the number that its descriptor shows at that moment. A copy has one record, which goes once the copy is gone. The folder itself and the one above are never looked at as copies. On FAT, which knows no second names, nothing that a removal took is looked for again. `src/files/under_another_name/sequences.rs`: every sequence of three things that can happen in the folder, on 17 kinds of volume, 24,514 in all: 334 of the 18,802 that the reviewed code could run gave a wrong answer, now none, and none of 1,023,540 with five. `volumes.sh`: exit 1 before, 0 after. `tests/open_volume.rs` on real FAT32 and exFAT in CI."
+      "evidence": "A save tells what it holds open by the number that its descriptor shows at that moment. A copy has one record, which goes once the copy is gone. The folder itself and the one above are never looked at as copies. On FAT, which knows no second names, nothing that a removal took is looked for again. `src/files/under_another_name/sequences.rs`: every sequence of three things that can happen in the folder, on 20 kinds of volume, 28,462 in all: 312 of the 22,918 that went on with the reviewed code gave a wrong answer, now none, and none of 1,172,514 with five. `volumes.sh`: exit 1 before, 0 after. `tests/open_volume.rs` on real FAT32 and exFAT in CI."
     },
     {
       "id": "AUD-102-FUN002",
