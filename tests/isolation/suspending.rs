@@ -6,7 +6,7 @@
     reason = "raise, signal, sigaction, waitpid and kill are foreign functions"
 )]
 
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -19,7 +19,7 @@ use secret_protection_core::{
     run_passing_stop_signals, stop_signal, suspend_now, suspend_requested,
 };
 
-use crate::patience::COMING;
+use crate::patience::{ALARM, COMING};
 use crate::pty::{as_set, pseudo_terminal, set_waiting, settings};
 
 /// The role that goes on switching the terminal while signals come at any moment.
@@ -28,10 +28,12 @@ const RACE: &str = "suspend-race";
 const ONE_KEY: &str = "suspend-one-key";
 /// The role that a script runs, which gets Ctrl+Z with it.
 const SCRIPTED: &str = "suspend-scripted";
+/// The command of [`ONE_KEY`] that Ctrl+Z as Ctrl+C is to reach.
+const UNTIL_CTRL_C: &str = "suspend-until-ctrl-c";
 /// The roles of this file: every way to switch the terminal and back and to stop, on the main
 /// thread, on a second one, on a second one while the main thread blocks SIGTSTP, and on a
-/// protected stack; then [`RACE`], [`ONE_KEY`] and [`SCRIPTED`].
-pub(crate) const ROLES: [&str; 7] = [
+/// protected stack; then [`RACE`], [`ONE_KEY`], [`SCRIPTED`] and [`UNTIL_CTRL_C`].
+pub(crate) const ROLES: [&str; 8] = [
     "suspend-steps",
     "suspend-steps-thread",
     "suspend-steps-main-blocked",
@@ -39,6 +41,7 @@ pub(crate) const ROLES: [&str; 7] = [
     RACE,
     ONE_KEY,
     SCRIPTED,
+    UNTIL_CTRL_C,
 ];
 /// How often each of the first four stops: counted by its parent, which continues it.
 const STOPS: usize = 13 + 2 * STOPS_WHILE_TAKEN + 3 + 4;
@@ -50,7 +53,7 @@ const KEYS: usize = 8;
 
 /// The steps, each stop found with the terminal as it was, whichever thread takes them.
 pub(crate) fn ctrl_z_is_taken_only_while_the_terminal_is_switched() {
-    let steps = |role: &&str| ![RACE, ONE_KEY, SCRIPTED].contains(role);
+    let steps = |role: &&str| ![RACE, ONE_KEY, SCRIPTED, UNTIL_CTRL_C].contains(role);
     for role in ROLES.into_iter().filter(steps) {
         let Some((status, stops, said)) = continued(role) else {
             return crate::support::skip_off_ci("no pseudo-terminal");
@@ -227,7 +230,7 @@ fn continued(role: &str) -> Option<(ExitStatus, usize, String)> {
             // First, so that the role goes on for a while after each stop; of different lengths, so
             // that the signals come at different points of its work.
             std::thread::sleep(Duration::from_micros(200 + u64::from(looks % 7) * 150));
-            if start.elapsed() > Duration::from_secs(60) {
+            if start.elapsed() > Duration::from_secs(ALARM.into()) {
                 end_group(id);
             } else if role == RACE {
                 // SAFETY: sends a signal to the child, which is not reaped yet.
@@ -287,6 +290,7 @@ pub(crate) fn role(role: &str) {
         RACE => race(),
         ONE_KEY => one_key_during_a_command(),
         SCRIPTED => in_a_script(),
+        UNTIL_CTRL_C => goes_on_until_ctrl_c(),
         _ => {
             let (sender, ready) = std::sync::mpsc::channel::<()>();
             let second = std::thread::spawn(move || {
@@ -576,10 +580,35 @@ fn requests_around_commands() {
     assert!(!suspend_requested());
 }
 
-/// A shell that says when it is ready and goes on until Ctrl+C reaches it, however late that is: it
-/// ends by itself, with another code, only after ten seconds.
-const UNTIL_CTRL_C: &str = "trap 'exit 8' INT; echo; n=0; \
-     while [ $n -lt 1000 ]; do n=$((n + 1)); /bin/sleep 0.01; done; exit 7";
+/// Says when it is ready and runs one short program after another, as a script does, until Ctrl+C
+/// reaches it, however late that is: it ends with 7 only where none comes. No shell plays this
+/// part: bash, the `sh` of macOS, loses a SIGINT that comes once the program it waited for has
+/// ended and before it starts the next, so that its `trap` never runs.
+fn goes_on_until_ctrl_c() {
+    let handler = child_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: signal takes a number and a handler that only counts.
+    unsafe { libc::signal(libc::SIGINT, handler) };
+    let mut said = std::io::stdout();
+    said.write_all(b"\n").unwrap();
+    said.flush().unwrap();
+    let start = Instant::now();
+    while CHILD_SIGNALS.load(Ordering::SeqCst) == 0 {
+        if start.elapsed() > COMING {
+            std::process::exit(7);
+        }
+        let mut short = Command::new("/bin/sleep");
+        let end = short.arg("0.01").stdin(Stdio::null()).status().unwrap();
+        assert!(end.success(), "{end}");
+    }
+    std::process::exit(8);
+}
+
+/// The command that plays [`UNTIL_CTRL_C`], saying so to `output`.
+fn until_ctrl_c(output: std::io::PipeWriter) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.env(crate::ROLE, UNTIL_CTRL_C).stdout(output);
+    command
+}
 
 /// Ctrl+Z as the terminal sends it, to every program of the job: this one, its command and what that
 /// started. Where it counts as Ctrl+C they all go on and the command gets that; else the job stops
@@ -593,19 +622,21 @@ fn one_key_during_a_command() {
     ] {
         install(mode);
         let interrupts = mode == Suspend::AsInterrupt;
-        // The key comes while the shell waits for the program it started, or, where nothing is to
-        // stop, also as it starts that: a shell that does so by `vfork` shows no stop then, as it
-        // waits for the other one, stopped, to become that program.
-        let script = if interrupts {
-            UNTIL_CTRL_C
-        } else {
-            "trap 'exit 8' INT; /bin/sh -c 'echo; exec cat'; exit 7"
-        };
+        // The key comes while the command waits for the program it started, or, where nothing is to
+        // stop, also as it starts that: one that does so by `vfork` shows no stop then, as it waits
+        // for the other one, stopped, to become that program.
+        let script = "trap 'exit 8' INT; /bin/sh -c 'echo; exec cat'; exit 7";
         for key in 0..KEYS {
             let (input, gate) = std::io::pipe().unwrap();
             let (mut said, output) = std::io::pipe().unwrap();
-            let mut command = Command::new("/bin/sh");
-            command.args(["-c", script]).stdin(input).stdout(output);
+            let mut command = if interrupts {
+                until_ctrl_c(output)
+            } else {
+                let mut shell = Command::new("/bin/sh");
+                shell.args(["-c", script]).stdout(output);
+                shell
+            };
+            command.stdin(input);
             let end = std::thread::scope(|scope| {
                 scope.spawn(move || {
                     said.read_exact(&mut [0]).unwrap();
@@ -617,9 +648,13 @@ fn one_key_during_a_command() {
                 run_passing_stop_signals(&mut command).unwrap()
             });
             let expected = (if interrupts { 8 } else { 7 }, false);
-            assert_eq!((end.code(), end.killed()), expected, "{mode:?}, {key}");
             let signal = interrupts.then_some(StopSignal::Interrupt);
-            assert_eq!(stop_signal(), signal, "{mode:?}, {key}");
+            assert_eq!(stop_signal(), signal, "{mode:?}, {key}: {end:?}");
+            assert_eq!(
+                (end.code(), end.killed()),
+                expected,
+                "{mode:?}, {key}: {end:?}"
+            );
             forget_cancel();
         }
     }
@@ -696,8 +731,7 @@ fn stopped_again_and_again() {
 fn key_seen_late() {
     for key in 0..KEYS {
         let (mut said, output) = std::io::pipe().unwrap();
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", UNTIL_CTRL_C]).stdout(output);
+        let mut command = until_ctrl_c(output);
         // For the thread that waits too, which takes the mask over, so that the key waits here.
         block(true);
         let end = std::thread::scope(|scope| {
@@ -709,8 +743,8 @@ fn key_seen_late() {
             block(false);
             waits.join().unwrap()
         });
-        assert_eq!((end.code(), end.killed()), (8, false), "{key}");
-        assert_eq!(stop_signal(), Some(StopSignal::Interrupt), "{key}");
+        assert_eq!(stop_signal(), Some(StopSignal::Interrupt), "{key}: {end:?}");
+        assert_eq!((end.code(), end.killed()), (8, false), "{key}: {end:?}");
         forget_cancel();
     }
 }
