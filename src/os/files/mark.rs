@@ -813,11 +813,11 @@ mod tests {
             born: Some(now + Duration::from_secs(3600)),
             ..mark
         };
-        let start = std::time::Instant::now();
-        for _ in 0..1000 {
-            far.let_its_time_pass();
-        }
-        let took = start.elapsed();
+        let ((), took) = crate::patience::unpaused(|_| {
+            for _ in 0..1000 {
+                far.let_its_time_pass();
+            }
+        });
         assert!(took < Duration::from_secs(1), "{took:?}");
         MOUNT.set(Mount::default());
         std::fs::remove_dir_all(folder).unwrap();

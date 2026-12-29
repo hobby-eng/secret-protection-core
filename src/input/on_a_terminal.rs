@@ -36,7 +36,7 @@ fn a_line_not_taken_is_told_and_leaves_nothing() {
         let answer = std::thread::scope(|scope| {
             scope.spawn(|| {
                 let start = Instant::now();
-                while !gives_keys(&terminal) && start.elapsed() < Duration::from_secs(10) {
+                while !gives_keys(&terminal) && start.elapsed() < crate::patience::COMING {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 let mut keys = controller.lock().unwrap();

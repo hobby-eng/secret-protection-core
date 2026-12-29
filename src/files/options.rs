@@ -2156,12 +2156,12 @@ mod tests {
                 if turns.get() > 0 {
                     turns.set(turns.get() - 1);
                     waits.send(()).unwrap();
-                    goes.recv_timeout(Duration::from_secs(120)).unwrap();
+                    goes.recv_timeout(2 * crate::patience::COMING).unwrap();
                 }
             })));
             crate::remove_left()
         });
-        let long = Duration::from_secs(60);
+        let long = crate::patience::COMING;
         // Once for each of the two, which are kept on lists of their own: what comes in the first
         // turn is on the second list by the time that is tried.
         let mut left = Vec::new();

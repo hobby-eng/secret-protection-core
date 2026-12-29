@@ -19,6 +19,7 @@ use secret_protection_core::{
 };
 
 use crate::coming::{Queue, with_records_coming};
+use crate::patience::COMING;
 use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
@@ -199,7 +200,7 @@ pub(crate) fn console_keys_role() {
         assert_ne!(read, 0);
         events
     };
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + COMING;
     while waiting() == 0 && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -239,7 +240,7 @@ pub(crate) fn console_keys_role() {
     .unwrap();
     // SAFETY: sends Ctrl+Break to the processes of this console, which this role alone is on.
     assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0) }, 0);
-    let handed = received.recv_timeout(Duration::from_secs(10)).unwrap();
+    let handed = received.recv_timeout(COMING).unwrap();
     assert_eq!(
         (handed, stop_signal()),
         (StopSignal::Interrupt, Some(StopSignal::Interrupt))
@@ -257,7 +258,7 @@ pub(crate) fn console_keys_role() {
     assert_eq!(repeated_stop_signal(), None);
     StopHandling::new().unblock_signals().install().unwrap();
     ctrl_c();
-    let handed = received.recv_timeout(Duration::from_secs(10)).unwrap();
+    let handed = received.recv_timeout(COMING).unwrap();
     assert_eq!(
         (handed, repeated_stop_signal()),
         (StopSignal::Interrupt, Some(StopSignal::Interrupt))
@@ -383,13 +384,13 @@ fn last_of(shown: &str) -> &str {
 
 /// The `console-closing` role: writes through the private screen, a mebibyte of units at a time,
 /// until a write fails, then leaves the screen and ends with 0; with 4 where the write failed by an
-/// error of the crate's own, not one that Windows gives nor that it took nothing, and with 3 once a
-/// minute went by.
+/// error of the crate's own, not one that Windows gives nor that it took nothing, and with 3 where
+/// none does in twice the time that the close is waited for.
 pub(crate) fn console_closing_role() {
     let _input = take_the_console();
     let screen = PrivateScreen::enter().unwrap();
     let text = "c".repeat(1 << 20);
-    let until = Instant::now() + Duration::from_secs(60);
+    let until = Instant::now() + 2 * COMING;
     while Instant::now() < until {
         if let Err(failed) = screen.write(&text) {
             // The console is gone: the leave can write nothing, and puts back what it holds.
@@ -636,7 +637,7 @@ impl OnConsole {
 
     /// Types `keys` once the console shows `prompt`, which a reading writes after its switch.
     fn type_after(&mut self, prompt: &str, keys: &str) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + COMING;
         let shows = || self.text().contains(prompt);
         while !shows() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
@@ -655,7 +656,7 @@ impl OnConsole {
     }
 
     /// Closes the console while the role runs, which fails where it has ended by itself, then waits
-    /// for the role to end and the close to be done, 30 seconds at most for both, and returns the
+    /// for the role to end and the close to be done, one [`COMING`] at most for both, and returns the
     /// role's exit code, `None` where it did not end, and what the console showed.
     fn close_while_running(self) -> (Option<u32>, String) {
         let process = self.process.as_raw_handle();
@@ -666,7 +667,7 @@ impl OnConsole {
             "the role ended before the close:\n{}",
             last_of(&self.text())
         );
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = Instant::now() + COMING;
         let console = self.console;
         let (closed, closing) = std::sync::mpsc::channel();
         // A close that waits for the console's clients, as on some Windows, waits on its own

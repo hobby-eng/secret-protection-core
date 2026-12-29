@@ -171,12 +171,11 @@ pub(super) fn suspended_starts() {
             // The other thread may come to run only once five quick starts are over.
             let waited = std::time::Instant::now();
             while !suspend_requested() {
-                assert!(waited.elapsed().as_secs() < 10, "no Ctrl+Z came");
+                assert!(waited.elapsed() < COMING, "no Ctrl+Z came");
                 std::thread::yield_now();
             }
             for _ in 0..5 {
-                let limit = Duration::from_secs(10);
-                let mut worker = Worker::start_within(Options::new(), &[], limit).unwrap();
+                let mut worker = Worker::start_within(Options::new(), &[], COMING).unwrap();
                 assert_eq!(worker.call(b"public", 6).unwrap().as_bytes(), b"cilbup");
                 assert!(worker.end());
             }
@@ -312,7 +311,7 @@ pub(super) fn on_a_terminal() {
             type_keys(&controller, keys);
             Some(prompt? + &read_until(&controller, "\n")?)
         });
-        let line = worker.call_within(b"hidden", 100, Duration::from_secs(20));
+        let line = worker.call_within(b"hidden", 100, COMING);
         (line.unwrap(), typist.join().unwrap())
     });
     assert_eq!(line.as_str().unwrap(), "line:sec\u{e9}t");
@@ -442,7 +441,7 @@ pub(super) fn a_workers_channel_cannot_be_opened_again() {
 pub(super) fn the_waiting_thread_takes_no_signal() {
     let waiting = || crate::threads::threads_named("worker-wait");
     // The thread of an earlier check's worker told its end, and may still be ending itself.
-    let late = std::time::Instant::now() + Duration::from_secs(10);
+    let late = std::time::Instant::now() + COMING;
     while !waiting().is_empty() && std::time::Instant::now() < late {
         std::thread::sleep(Duration::from_millis(1));
     }

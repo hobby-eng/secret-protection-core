@@ -348,8 +348,14 @@ fn command_taken() -> bool {
     COMMAND.load(Ordering::SeqCst) > 0
 }
 
+/// How often [`pause`] was called.
+#[cfg(test)]
+static PAUSES: AtomicUsize = AtomicUsize::new(0);
+
 /// Waits 10 ms; safe in a handler.
 pub(super) fn pause() {
+    #[cfg(test)]
+    PAUSES.fetch_add(1, Ordering::SeqCst);
     // SAFETY: poll with no descriptor waits out its timeout.
     unsafe { libc::poll(std::ptr::null_mut(), 0, 10) };
 }
@@ -1012,7 +1018,7 @@ pub(super) mod tests {
         // out before the next one comes.
         let out = |all: usize| {
             let start = std::time::Instant::now();
-            while sent() < all && start.elapsed().as_secs() < 10 {
+            while sent() < all && start.elapsed() < crate::patience::COMING {
                 std::thread::yield_now();
             }
         };
@@ -1040,7 +1046,9 @@ pub(super) mod tests {
         ];
         for (comes, times) in cases {
             forget_cancel();
-            let mut command = crate::os::unix::waiting_command(30).spawn().unwrap();
+            let mut command = crate::os::unix::waiting_command(crate::patience::ALARM.into())
+                .spawn()
+                .unwrap();
             // Twice: the command after this one gets once what is recorded by then.
             for (again, times) in [(false, times), (true, usize::from(times > 0))] {
                 let before = sent();
@@ -1094,7 +1102,9 @@ pub(super) mod tests {
             marked_stopped(libc::pid_t::try_from(std::process::id()).unwrap()),
             Some(false)
         );
-        let mut command = crate::os::unix::waiting_command(30).spawn().unwrap();
+        let mut command = crate::os::unix::waiting_command(crate::patience::ALARM.into())
+            .spawn()
+            .unwrap();
         let id = libc::pid_t::try_from(command.id()).unwrap();
         for (signal, stopped) in [(libc::SIGSTOP, true), (libc::SIGCONT, false)] {
             // SAFETY: sends a signal to the command, which is not reaped yet.
@@ -1102,7 +1112,7 @@ pub(super) mod tests {
             let start = std::time::Instant::now();
             while marked_stopped(id) != Some(stopped) {
                 assert!(
-                    start.elapsed().as_secs() < 10,
+                    start.elapsed() < crate::patience::COMING,
                     "{signal}: {:?}",
                     marked_stopped(id)
                 );
@@ -1131,7 +1141,7 @@ pub(super) mod tests {
         if !crate::os::is_alone() {
             return;
         }
-        let mut command = crate::os::unix::waiting_command(30);
+        let mut command = crate::os::unix::waiting_command(crate::patience::ALARM.into());
         // SAFETY: the child sets SIGHUP to its default and lets it through before `exec`, calls a
         // child of `fork` may make: a parent that ignores it, as under `nohup`, or blocks it would
         // pass that on.
@@ -1155,7 +1165,7 @@ pub(super) mod tests {
 
     /// Runs SIGABRT's handler in a child of `fork`, which has no relay, as on the thread starting
     /// a command whose number the start has stored as `command`, 0 for none yet: whether it was
-    /// done within half a second. SIGABRT is ignored there, so that the handler's raise returns.
+    /// done without a wait. SIGABRT is ignored there, so that the handler's raise returns.
     fn abort_while_starting(command: libc::pid_t) -> bool {
         // SAFETY: the child calls only what a handler may, then `_exit`.
         let child = unsafe { libc::fork() };
@@ -1167,11 +1177,12 @@ pub(super) mod tests {
             STARTING.store(this_thread(), Ordering::SeqCst);
             // SAFETY: SIGABRT ignored in this child alone.
             unsafe { libc::signal(libc::SIGABRT, libc::SIG_IGN) };
-            let started = std::time::Instant::now();
+            // Counted, as a time could be the system's, which held the child up.
+            let before = PAUSES.load(Ordering::SeqCst);
             on_abort(libc::SIGABRT);
-            let quick = started.elapsed() < std::time::Duration::from_millis(500);
+            let waited = PAUSES.load(Ordering::SeqCst) != before;
             // SAFETY: ends the child at once with the answer.
-            unsafe { libc::_exit(i32::from(!quick)) };
+            unsafe { libc::_exit(i32::from(waited)) };
         }
         // A wait for -1, where `fork` made none, would be one for any child.
         assert!(child > 0, "fork: {}", io::Error::last_os_error());

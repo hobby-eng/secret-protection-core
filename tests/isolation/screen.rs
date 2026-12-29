@@ -15,6 +15,8 @@ use secret_protection_core::{self as protect, PrivateScreen};
 use secret_protection_core::{CtrlC, HiddenInput};
 
 #[cfg(target_os = "linux")]
+use crate::patience::{ALARM, COMING, unpaused};
+#[cfg(target_os = "linux")]
 use crate::pty::{as_set, open_flags, set, set_waiting, settings};
 use crate::pty::{pseudo_terminal, shown};
 use crate::screens::one_screen;
@@ -166,7 +168,6 @@ pub(crate) fn a_build_that_aborts_on_a_panic_puts_the_terminal_back() {
         }
         let (controller, terminal) = pseudo_terminal().unwrap();
         let original = settings(terminal.as_raw_fd());
-        let start = std::time::Instant::now();
         let root = std::env::temp_dir().join(format!("spc-abort-{}", std::process::id()));
         let report = root.join("report");
         std::fs::DirBuilder::new()
@@ -174,26 +175,29 @@ pub(crate) fn a_build_that_aborts_on_a_panic_puts_the_terminal_back() {
             .create(&root)
             .unwrap();
         let uncollected = crate::support::keep_collectors_out();
-        let mut child = Command::new(&example)
+        let mut command = Command::new(&example);
+        command
             .arg(mode)
             .env("TERM", "xterm")
             .env("SECRET_PROTECTION_CORE_ABORT_REPORT", &report)
             .stdin(terminal.try_clone().unwrap())
             .stdout(terminal.try_clone().unwrap())
-            .stderr(terminal.try_clone().unwrap())
-            .spawn()
-            .unwrap();
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
+            .stderr(terminal.try_clone().unwrap());
+        let (status, took) = unpaused(|_| {
+            let start = Instant::now();
+            let mut child = command.spawn().unwrap();
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if start.elapsed() > crate::support::for_an_abort(COMING) {
+                    child.kill().unwrap();
+                    break child.wait().unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(20));
             }
-            if start.elapsed() > crate::support::for_an_abort(Duration::from_secs(10)) {
-                child.kill().unwrap();
-                break child.wait().unwrap();
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        let took = start.elapsed();
+        });
+        drop(command);
         let after = settings(terminal.as_raw_fd());
         // SAFETY: tcflow takes integers; output goes on for the controller to read.
         unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOON) };
@@ -268,13 +272,18 @@ pub(crate) fn waits_are_told() -> bool {
     let (say, thread) = std::sync::mpsc::channel();
     let (end, ended) = std::sync::mpsc::channel::<()>();
     let waiting = std::thread::spawn(move || {
-        say.send(crate::support::own_thread()).unwrap();
-        ended.recv()
+        let this = crate::waiting::Waiter::this();
+        say.send((crate::support::own_thread(), this.clone()))
+            .unwrap();
+        this.through(|| ended.recv())
     });
-    let thread = thread.recv().unwrap();
-    let told = found_within(Duration::from_secs(1), || waits_in(&thread)).is_some();
+    let (thread, known) = thread.recv().unwrap();
+    // Asleep there by its state: a place that is not told now is never told.
+    let waits = known.waits();
+    let told = waits_in(&thread).is_some();
     drop(end);
     assert!(waiting.join().unwrap().is_err());
+    assert!(waits, "a thread that waits was not seen to");
     told
 }
 
@@ -287,10 +296,10 @@ pub(crate) fn needs_the_waits_of_threads() {
     }
 }
 
-/// What `look` finds, looked for every millisecond and `within` that time.
+/// What `look` finds, looked for every millisecond as long as it can be [`COMING`].
 #[cfg(target_os = "linux")]
-fn found_within<T>(within: Duration, look: impl Fn() -> Option<T>) -> Option<T> {
-    let late = Instant::now() + within;
+fn found<T>(look: impl Fn() -> Option<T>) -> Option<T> {
+    let late = Instant::now() + COMING;
     loop {
         let found = look();
         if found.is_some() || Instant::now() >= late {
@@ -313,7 +322,7 @@ fn screen_waits_in() -> Option<String> {
 /// Where the screen's thread waits for the next write, with none asked of it.
 #[cfg(target_os = "linux")]
 pub(crate) fn screen_at_rest() -> String {
-    found_within(Duration::from_secs(10), screen_waits_in).expect("the screen's thread never rests")
+    found(screen_waits_in).expect("the screen's thread never rests")
 }
 
 /// Returns once the screen's thread waits elsewhere than `at_rest`: a write of another thread is
@@ -325,7 +334,7 @@ pub(crate) fn screen_at_rest() -> String {
 #[must_use]
 pub(crate) fn a_write_waits(at_rest: &str) -> bool {
     let elsewhere = || screen_waits_in().filter(|place| place != at_rest);
-    let found = found_within(Duration::from_secs(10), elsewhere).is_some();
+    let found = found(elsewhere).is_some();
     if !found {
         // SAFETY: tcflow takes integers.
         unsafe { libc::tcflow(2, libc::TCOON) };
@@ -348,7 +357,7 @@ pub(crate) fn screen_lent_role() {
     needs_the_waits_of_threads();
     // SAFETY: alarm, dup and dup2 take integers; the descriptors are this process's.
     let saved_error = unsafe {
-        libc::alarm(20);
+        libc::alarm(ALARM);
         let saved = libc::dup(2);
         assert!(saved >= 0);
         assert_eq!(libc::dup2(terminal.as_raw_fd(), 2), 2);
@@ -662,10 +671,8 @@ pub(crate) fn screen_namespace_role() {
     };
     let told_outside = waits_are_told();
     // A process with another thread, counted a moment after its join too, gets no user namespace.
-    found_within(Duration::from_secs(5), || {
-        threads_counted().filter(|&count| count == 1)
-    })
-    .expect("a thread that was joined is still counted");
+    found(|| threads_counted().filter(|&count| count == 1))
+        .expect("a thread that was joined is still counted");
     let named_outside = crate::support::proc_of(std::process::id()).is_some();
     crate::linux::enter_pid_namespace();
     // SAFETY: the process has one thread, so the child may go on as any process.
@@ -841,7 +848,7 @@ pub(crate) fn screen_held_role() {
     let at_rest = written.is_ok().then(screen_at_rest);
     // SAFETY: alarm and tcflow take integers.
     let stopped = unsafe {
-        libc::alarm(20);
+        libc::alarm(ALARM);
         libc::tcflow(terminal.as_raw_fd(), libc::TCOOFF)
     };
     let (waited, waiting) = std::thread::scope(|scope| {
@@ -1023,7 +1030,7 @@ pub(crate) fn screen_tables_role() {
     // SAFETY: ttyname_r writes a NUL-terminated name of at most the buffer's length into it; open
     // reads it; alarm, dup and dup2 take integers, and the descriptors are this process's.
     let (waiting, independent, other, saved_error) = unsafe {
-        libc::alarm(30);
+        libc::alarm(ALARM);
         assert_eq!(
             libc::ttyname_r(terminal.as_raw_fd(), name.as_mut_ptr(), name.len()),
             0

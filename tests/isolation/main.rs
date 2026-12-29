@@ -18,6 +18,8 @@
               check panics, as in a test harness"
 )]
 
+#[path = "../support/patience.rs"]
+mod patience;
 #[cfg(unix)]
 #[path = "../support/pty.rs"]
 mod pty;

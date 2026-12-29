@@ -17,6 +17,8 @@
               check panics, as in a test harness"
 )]
 
+#[path = "support/patience.rs"]
+mod patience;
 #[cfg(target_os = "linux")]
 #[path = "support/pidfd.rs"]
 mod pidfd;
@@ -38,7 +40,8 @@ mod support;
 #[cfg(target_os = "linux")]
 #[path = "support/threads.rs"]
 mod threads;
-use support::{run, unpaused};
+use patience::{COMING, unpaused};
+use support::run;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -503,7 +506,7 @@ fn main() {
             || {
                 for started in [
                     Worker::start(Options::new(), &[]),
-                    Worker::start_within(Options::new(), &[], Duration::from_secs(10)),
+                    Worker::start_within(Options::new(), &[], COMING),
                     Worker::start_on_terminal(Options::new(), &[]),
                 ] {
                     assert!(matches!(
@@ -676,7 +679,7 @@ fn main() {
             };
             let held = windows::hold_turn();
             // The deadline comes before the turn: the start is late.
-            let within = Duration::from_millis(1500);
+            let within = Duration::from_secs(5);
             let ((took, late), came) =
                 held.reached_by(|| timed(&|| Worker::start_within(Options::new(), &[], within)));
             assert!(came, "late before it came to the turn: {late:?}");
@@ -686,7 +689,7 @@ fn main() {
                 }
                 other => panic!("{other:?}"),
             }
-            assert!(took >= Duration::from_millis(1400), "{took:?}");
+            assert!(took >= Duration::from_millis(4900), "{took:?}");
             // Without a deadline it waits out the patience of 10 seconds and goes on.
             let (took, started) = timed(&|| Worker::start(Options::new(), &[]));
             drop(held);
@@ -694,7 +697,7 @@ fn main() {
             answers(started);
             // A turn whose name another object took is gone without waiting.
             let taken = windows::turn_name_taken();
-            let (took, started) = timed(&|| Worker::start(Options::new(), &[]));
+            let (started, took) = unpaused(|_| Worker::start(Options::new(), &[]));
             drop(taken);
             assert!(took < Duration::from_secs(5), "{took:?}");
             answers(started);
@@ -1051,16 +1054,16 @@ fn a_worker_lacking_a_protection_is_stopped() {
 }
 
 /// Runs `end` here, where a worker it ends belongs, and ends the process with a failure when it
-/// takes longer than `limit`: a worker that waits for its parent, which waits for it, would hang
+/// does not come back: a worker that waits for its parent, which waits for it, would hang
 /// the test for ever.
-fn within(limit: Duration, end: impl FnOnce()) {
+fn comes_back(end: impl FnOnce()) {
     let (done, finished) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::spawn(move || {
         // A panic of `end` drops the sender, and the test fails by that panic.
-        if finished.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+        if finished.recv_timeout(COMING) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
             #[allow(clippy::print_stderr, reason = "the test says why it ends the process")]
             {
-                eprintln!("not done within {limit:?}");
+                eprintln!("not done within {COMING:?}");
             }
             std::process::exit(1);
         }
@@ -1105,7 +1108,7 @@ fn a_refused_answer_ends_the_worker() {
     // The same from a drop alone, with the answer never read.
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
     assert!(too_long(&worker.call(b"huge", 10)));
-    within(Duration::from_secs(20), move || drop(worker));
+    comes_back(move || drop(worker));
     #[cfg(all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -1124,10 +1127,10 @@ fn a_request_beyond_the_limit_ends_the_worker() {
         worker.call(b"public", 100).unwrap_err().kind(),
         std::io::ErrorKind::BrokenPipe
     );
-    within(Duration::from_secs(20), move || drop(worker));
+    comes_back(move || drop(worker));
     // A worker that lives on after it stopped serving does not keep its parent waiting: its
     // streams ended with `serve`, so the request it left unread fails at once.
-    within(Duration::from_secs(20), || {
+    comes_back(|| {
         let mut worker = Worker::start(Options::new(), &[]).unwrap();
         assert_eq!(worker.call(b"linger", 10).unwrap().as_bytes(), b"lingers");
         assert!(broken_off(&worker.call(&vec![b'x'; MOST + 1], 10)));
@@ -1510,10 +1513,8 @@ fn a_call_past_its_deadline_gives_up() {
         }
         other => panic!("{other:?}"),
     }
-    let mut worker = Worker::start_within(Options::new(), &[], Duration::from_secs(60)).unwrap();
-    let answer = worker
-        .call_within(b"abc", 10, Duration::from_secs(60))
-        .unwrap();
+    let mut worker = Worker::start_within(Options::new(), &[], COMING).unwrap();
+    let answer = worker.call_within(b"abc", 10, COMING).unwrap();
     assert_eq!(answer.as_bytes(), b"cba");
     let (late, took) = unpaused(|_| worker.call_within(b"slow", 10, Duration::from_millis(300)));
     assert_eq!(late.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
@@ -1572,7 +1573,7 @@ fn lingering() -> (Worker, Held) {
 /// another wait, for which it is given a long grace.
 fn the_end_after_a_failed_call_gives_its_answer_again() {
     const LONG: Duration = Duration::from_secs(12);
-    within(Duration::from_secs(40), || {
+    comes_back(|| {
         for ended_since in [true, false] {
             let (mut worker, held) = lingering();
             assert!(too_long(&worker.call(b"huge", 10)));
@@ -1600,7 +1601,7 @@ fn the_end_after_a_failed_call_gives_its_answer_again() {
 /// way the end waits first for the grace: one under the least is raised to it, and a longer
 /// one is waited whole. Windows' wait may end a clock tick early.
 fn a_worker_that_lingers_is_killed() {
-    within(Duration::from_secs(20), || {
+    comes_back(|| {
         let tick = Duration::from_millis(16);
         for (asked, waited) in [
             (Duration::from_millis(200), Worker::LEAST_END_GRACE),

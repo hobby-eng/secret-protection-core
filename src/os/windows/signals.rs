@@ -167,14 +167,17 @@ mod tests {
     #[test]
     fn the_wait_for_the_cleanup_ends_by_the_clock() {
         let started = Instant::now();
-        super::wait_for_cleanup(started + Duration::from_millis(200), || false);
+        let ((), unpaused) = crate::patience::unpaused(|_| {
+            super::wait_for_cleanup(started + Duration::from_millis(200), || false);
+        });
         let waited = started.elapsed();
         assert!(
-            waited >= Duration::from_millis(200) && waited < Duration::from_secs(2),
-            "{waited:?}"
+            waited >= Duration::from_millis(200) && unpaused < Duration::from_secs(2),
+            "{waited:?}, {unpaused:?}"
         );
-        let started = Instant::now();
-        super::wait_for_cleanup(started + Duration::from_secs(10), || true);
-        assert!(started.elapsed() < Duration::from_millis(500));
+        let ((), unpaused) = crate::patience::unpaused(|_| {
+            super::wait_for_cleanup(Instant::now() + crate::patience::COMING, || true);
+        });
+        assert!(unpaused < Duration::from_millis(500), "{unpaused:?}");
     }
 }

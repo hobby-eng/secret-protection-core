@@ -129,6 +129,11 @@ mod screens;
 #[path = "../tests/support/systemd.rs"]
 mod systemd;
 
+/// How long the tests wait, those of the test programs too.
+#[cfg(test)]
+#[path = "../tests/support/patience.rs"]
+mod patience;
+
 /// By what the tests know that nothing lies at a path, those of the test programs too.
 #[cfg(test)]
 #[cfg(any(unix, windows))]

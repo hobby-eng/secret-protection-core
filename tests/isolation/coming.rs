@@ -41,8 +41,8 @@ pub(crate) fn with_records_coming<T>(queue: &impl Queue, look: impl FnOnce() -> 
     let (looked, finished) = channel::<()>();
     std::thread::scope(|scope| {
         scope.spawn(move || {
-            if finished.recv_timeout(Duration::from_secs(10)) == Err(RecvTimeoutError::Timeout) {
-                eprintln!("a look with no time to wait did not end in 10 seconds");
+            if finished.recv_timeout(crate::patience::COMING) == Err(RecvTimeoutError::Timeout) {
+                eprintln!("a look with no time to wait did not end");
                 std::process::exit(5);
             }
         });

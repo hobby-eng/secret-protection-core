@@ -46,11 +46,11 @@ impl Waiter {
     }
 
     /// Returns once the thread waits in that call: false where the call came back without, or came
-    /// to no wait within ten seconds. The caller ends the wait all the same and fails after that,
+    /// to no wait. The caller ends the wait all the same and fails after that,
     /// as the thread would wait on.
     #[must_use]
     pub(crate) fn waits(&self) -> bool {
-        self.waits_within(Duration::from_secs(10))
+        self.waits_within(crate::patience::COMING)
     }
 
     fn waits_within(&self, limit: Duration) -> bool {

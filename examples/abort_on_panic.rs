@@ -22,6 +22,11 @@ use std::io::{self, Write};
 #[cfg(unix)]
 use std::sync::{Arc, Mutex, mpsc};
 
+/// How long to wait for what has to come: under the check's own limit, one minute, even twice, so
+/// that this program says first what did not come.
+#[cfg(unix)]
+const COMING: std::time::Duration = std::time::Duration::from_secs(25);
+
 /// What is up at the panic.
 #[cfg(unix)]
 type Up = (HiddenInput, Option<Arc<PrivateScreen>>);
@@ -66,7 +71,7 @@ fn screen_elsewhere() -> io::Result<Up> {
     std::panic::set_hook(Box::new(move |_| {
         if let Some((go, finished)) = previous.lock().unwrap().take() {
             go.send(()).unwrap();
-            let _ = finished.recv_timeout(std::time::Duration::from_secs(2));
+            let _ = finished.recv_timeout(COMING);
         }
     }));
     let input = HiddenInput::open(CtrlC::Key)?;
@@ -127,11 +132,11 @@ fn screen_here(stopped: bool) -> io::Result<Up> {
 }
 
 /// Where in the kernel the screen's own thread waits, once that is a place `sought`; `TimedOut`
-/// where it does not come within three seconds.
+/// where it never does.
 #[cfg(target_os = "linux")]
 fn screen_waits(sought: impl Fn(&str) -> bool) -> io::Result<String> {
     use std::time::{Duration, Instant};
-    let late = Instant::now() + Duration::from_secs(3);
+    let late = Instant::now() + COMING;
     while Instant::now() < late {
         for thread in std::fs::read_dir("/proc/self/task")? {
             let thread = thread?.path();

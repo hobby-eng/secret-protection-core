@@ -1876,7 +1876,7 @@ pub(super) mod tests {
             let child = std::process::Command::new(std::env::current_exe()?)
                 .args(["--exact", &format!("{module}::waits_when_asked")])
                 .args(["--test-threads=1", "--quiet"])
-                .env(WAIT_SECONDS, "30")
+                .env(WAIT_SECONDS, crate::patience::ALARM.to_string())
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -1958,7 +1958,7 @@ pub(super) mod tests {
         let worker = Waiting::start()?;
         let quick = super::within(
             &worker.0,
-            Until::new(Some(Instant::now() + Duration::from_secs(10)), None),
+            Until::new(Some(Instant::now() + crate::patience::COMING), None),
             || Ok(7),
         );
         assert_eq!(quick?, 7);
@@ -1983,7 +1983,7 @@ pub(super) mod tests {
         use crate::worker::Until;
         use std::sync::atomic::{AtomicBool, Ordering};
         use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
-        for far in [None, Some(Duration::from_secs(60))] {
+        for far in [None, Some(crate::patience::COMING)] {
             let worker = Waiting::start()?;
             let flag = AtomicBool::new(false);
             let until = Until::new(far.map(|far| Instant::now() + far), Some(&flag));
@@ -2004,11 +2004,13 @@ pub(super) mod tests {
                     flag.store(true, Ordering::SeqCst);
                     Some(now)
                 });
-                let cancelled = super::within(&worker.0, until, move || {
-                    let _ = begun.send(());
-                    // A pipe read that the end of the worker breaks: here a wait for that end.
-                    Ok(waited_on.state(10_000))
-                });
+                let cancelled =
+                    super::within(&worker.0, until, move || {
+                        let _ = begun.send(());
+                        // A pipe read that the end of the worker breaks: here a wait for that end.
+                        Ok(waited_on
+                            .state(u32::try_from(crate::patience::COMING.as_millis()).unwrap()))
+                    });
                 // As the work's result comes: the join below waits for the flag, and for a thread
                 // that may be held up after it.
                 let back = Instant::now();
@@ -2019,7 +2021,7 @@ pub(super) mod tests {
             let error = cancelled.unwrap_err();
             assert!(was_set, "{far:?}: ended before the flag was set: {error}");
             assert_eq!(error.to_string(), "the call was cancelled", "{far:?}");
-            assert!(took < Duration::from_secs(5), "{took:?}");
+            assert!(took < crate::patience::COMING / 2, "{took:?}");
             assert_eq!(
                 worker.state(0),
                 WAIT_OBJECT_0,
@@ -2041,7 +2043,7 @@ pub(super) mod tests {
         let now = Instant::now();
         for (deadline, late) in [
             (None, false),
-            (Some(now + Duration::from_secs(60)), false),
+            (Some(now + crate::patience::COMING), false),
             (Some(now), true),
         ] {
             let worker = Waiting::start()?;

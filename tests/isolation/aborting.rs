@@ -15,6 +15,7 @@ use secret_protection_core::{
     restore_terminal_before_exit,
 };
 
+use crate::patience::COMING;
 use crate::pty::{as_set, gives_keys, pseudo_terminal, settings, shown};
 use crate::screens::one_screen;
 use crate::support::refusal;
@@ -112,7 +113,7 @@ fn ended_on_a_terminal(role: &str) -> Option<(ExitStatus, String)> {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if start.elapsed() > crate::support::for_an_abort(Duration::from_secs(20)) {
+        if start.elapsed() > crate::support::for_an_abort(COMING) {
             child.kill().unwrap();
             break child.wait().unwrap();
         }
@@ -191,12 +192,9 @@ pub(crate) fn screen_exit_role(role: &str) {
             let _screen = up();
             // The reading waits for a key by the time the exit begins.
             std::thread::spawn(move || {
-                let late = Instant::now() + Duration::from_secs(10);
+                let late = Instant::now() + COMING;
                 while !gives_keys(&settings(0)) {
-                    assert!(
-                        Instant::now() < late,
-                        "no hidden reading within ten seconds"
-                    );
+                    assert!(Instant::now() < late, "no hidden reading");
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 ready.send(()).unwrap();

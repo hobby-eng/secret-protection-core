@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 mod programs;
 
+use crate::patience::COMING;
 use crate::pty::{
     as_set, gives_keys, pseudo_terminal, read_now, set, set_waiting, settings, shown,
 };
@@ -27,18 +28,16 @@ const PROGRAMS: &str = "background-";
 /// How often a program that handles the signal is asked to end: which of its threads takes the
 /// signal is the system's choice.
 const ROUNDS: usize = 5;
-/// How long the shell waits for a program to stop, to go on or to end.
-const WITHIN: Duration = Duration::from_secs(10);
 
 /// Starts the `background` role and expects it to end well.
 pub(crate) fn a_program_behind_another_is_ended_or_brought_to_the_front() {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.env(crate::ROLE, "background").stdin(Stdio::null());
     let mut shell = crate::support::Started::new("background", &mut command);
-    // Two steps, each with a limit of its own: a program continued behind the shell takes a second
-    // to stop again.
-    shell.reaches("the programs that a signal ends");
-    shell.ends("the programs brought to the front, or behind at their end");
+    // Each program is a step with a limit of its own: there are many, and one continued behind the
+    // shell takes a second to stop again.
+    while shell.reaches("the next program") {}
+    shell.ends("the last program");
 }
 
 /// What a program did last, as its shell is told.
@@ -61,22 +60,9 @@ struct Program {
     ended: bool,
 }
 
-fn note_slow(said: &str) {
-    if let Some(path) = std::env::var_os("SPC_SLOW") {
-        let file = std::fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(path);
-        let now = std::time::SystemTime::UNIX_EPOCH
-            .elapsed()
-            .unwrap()
-            .as_secs_f64();
-        let _ = file.and_then(|mut file| writeln!(file, "SLOW {now:.1} {said}"));
-    }
-}
-
 impl Program {
     fn start(role: &str, terminal: &OwnedFd) -> Self {
+        next_step();
         let signals = ChildSignals::counted();
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
@@ -111,7 +97,7 @@ impl Program {
 
     /// What it did, once it stopped or ended.
     fn did(&mut self) -> Did {
-        self.did_within(WITHIN)
+        self.did_within(COMING)
     }
 
     /// Whether it stopped or ended by now.
@@ -121,29 +107,11 @@ impl Program {
 
     fn did_within(&mut self, within: Duration) -> Did {
         let start = Instant::now();
-        // Temporary: a measurement of how late a stop can come.
-        let within = if within == WITHIN {
-            Duration::from_secs(90)
-        } else {
-            within
-        };
-        let mut slow = false;
         loop {
-            if !slow && start.elapsed() > Duration::from_secs(2) {
-                slow = true;
-                note_slow(&format!("{}: nothing for 2 s", self.id));
-            }
             let mut status = 0;
             // SAFETY: waits for the child, which is not reaped yet, and writes its status.
             let waited =
                 unsafe { libc::waitpid(self.id, &mut status, libc::WNOHANG | libc::WUNTRACED) };
-            if slow && (waited != 0 || start.elapsed() >= within) {
-                note_slow(&format!(
-                    "{}: {waited} {status:#x} after {:?}",
-                    self.id,
-                    start.elapsed()
-                ));
-            }
             assert!(waited >= 0, "{}", io::Error::last_os_error());
             if waited == 0 {
                 if start.elapsed() >= within {
@@ -241,7 +209,7 @@ fn change(terminal: &OwnedFd) {
 fn until(what: &str, look: impl Fn() -> bool) {
     let start = Instant::now();
     while !look() {
-        assert!(start.elapsed() < WITHIN, "{what}: not within {WITHIN:?}");
+        assert!(start.elapsed() < COMING, "{what}: not within {COMING:?}");
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -252,6 +220,12 @@ pub(crate) fn role(role: &str) {
         Some(program) => programs::program_role(program),
         None => shell_role(),
     }
+}
+
+/// Tells the check that starts the shell that another of its programs comes, with a byte.
+fn next_step() {
+    io::stdout().write_all(b".").unwrap();
+    io::stdout().flush().unwrap();
 }
 
 /// The `background` role: the shell.
@@ -327,14 +301,12 @@ fn shell_role() {
         });
         stops_writes(true);
         program.send(&[signal]);
-        let did = program.did_within(crate::support::for_an_abort(WITHIN));
+        let did = program.did_within(crate::support::for_an_abort(COMING));
         assert_eq!(did, end, "shown");
         let last = shown(&controller);
         one_screen(&last);
     }
     stops_writes(false);
-    io::stdout().write_all(b".").unwrap();
-    io::stdout().flush().unwrap();
 
     in_front_again(&controller, &terminal, shell, isolated);
     put_back_after_fg(&controller, &terminal, shell);
@@ -357,6 +329,7 @@ fn shell_role() {
     behind_at_the_end(&terminal, shell, isolated);
 
     // A group whose shell is gone is never stopped: the reading is refused, as it always was.
+    next_step();
     let mut parent = Command::new(std::env::current_exe().unwrap());
     let said = parent
         .env(crate::ROLE, format!("{PROGRAMS}parent"))
@@ -573,6 +546,7 @@ fn abandoned_behind(
     terminal: &OwnedFd,
     shell: libc::pid_t,
 ) {
+    next_step();
     let mut parent = Command::new(std::env::current_exe().unwrap());
     let mut parent = parent
         .env(crate::ROLE, format!("{PROGRAMS}{role}"))
@@ -707,9 +681,9 @@ fn switched_from_behind(terminal: &OwnedFd, shell: libc::pid_t, isolated: bool) 
                 .concat(),
         );
     }
-    let another = Program::start("idle", terminal);
     for role in &roles {
         for others in [false, true] {
+            let another = others.then(|| Program::start("idle", terminal));
             let before = kept(terminal);
             let mut program = Program::start(role, terminal);
             let mut did = Did::Nothing;
@@ -721,7 +695,7 @@ fn switched_from_behind(terminal: &OwnedFd, shell: libc::pid_t, isolated: bool) 
             }
             assert_eq!(did, Did::Nothing, "{role}");
             program.switched();
-            if others {
+            if let Some(another) = &another {
                 change(terminal);
                 put_in_front(terminal, another.id);
             }

@@ -259,7 +259,7 @@ fn censuses_while_a_read_waits_leave_few_threads() {
     unsafe { CloseHandle(other_end) };
     first.release();
     more.into_iter().for_each(WaitingRead::release);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + crate::patience::COMING;
     loop {
         let census = open_channels().unwrap();
         if census.complete {
@@ -318,9 +318,9 @@ impl Threads {
     }
 
     /// The threads once those of censuses are `of_censuses`, no more and no fewer: one that is
-    /// through with its work is there for a moment yet. Fails where they are not within 10 seconds.
+    /// through with its work is there for a moment yet. Fails where they never are.
     fn settled(of_censuses: usize) -> Self {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + crate::patience::COMING;
         loop {
             let threads = Self::now();
             if threads.of_censuses == of_censuses {
@@ -404,7 +404,7 @@ impl WaitingRead {
             };
             (made != 0, read, byte)
         });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + crate::patience::COMING;
         loop {
             let mut waits = 0;
             // SAFETY: asks about the thread just started, whose handle is open, writing one word.

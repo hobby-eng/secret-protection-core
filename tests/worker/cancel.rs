@@ -8,7 +8,7 @@ use secret_protection_core::{CallEnd, Options, Worker};
 
 #[cfg(unix)]
 use super::ROLE;
-use super::support::{counted_in, unpaused};
+use super::patience::{COMING, counted_in, unpaused};
 #[cfg(windows)]
 use super::{snapshot::threads_of, windows};
 
@@ -82,7 +82,7 @@ impl Slow {
     /// Waits until the worker works on the request, and tells when it was seen at it; `None` where
     /// the call has `ended` without that.
     fn begun(&self, ended: &AtomicBool) -> Option<Instant> {
-        let late = Instant::now() + Duration::from_secs(60);
+        let late = Instant::now() + COMING;
         while !ended.load(Ordering::SeqCst) {
             if self.is_worked_on() {
                 return Some(Instant::now());
@@ -175,7 +175,7 @@ pub(super) fn a_cancelled_call_gives_the_worker_up() {
     flag.store(false, Ordering::SeqCst);
     let (during, took) = cancelled_at_work(
         &mut worker,
-        |worker, slow| worker.call_cancellable(slow, 10, &flag, Some(Duration::from_secs(60))),
+        |worker, slow| worker.call_cancellable(slow, 10, &flag, Some(COMING)),
         || flag.store(true, Ordering::SeqCst),
     );
     assert!(matches!(during, Ok(CallEnd::Cancelled)), "{during:?}");
@@ -348,7 +348,7 @@ pub(super) fn signalled() {
 
 /// The timer of the cancel checks ends with its work: after a return, having counted the time the
 /// work ran, but for what may have been a pause, and during a panic of the work, which then comes
-/// out of it. Watched from here for 10 seconds, so that a timer that does not end fails the check
+/// out of it. Watched from here, so that a timer that does not end fails the check
 /// instead of hanging it.
 pub(super) fn the_timer_ends_with_its_work() {
     let (sent, ended) = std::sync::mpsc::channel();
@@ -363,7 +363,7 @@ pub(super) fn the_timer_ends_with_its_work() {
         let _ = sent.send((took, carried));
     });
     let (took, carried) = ended
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(COMING)
         .unwrap_or_else(|_| panic!("the timer did not end with its work"));
     // Whole, or with a pause that counted for 100 ms.
     assert!(took >= Duration::from_micros(99_900), "{took:?}");

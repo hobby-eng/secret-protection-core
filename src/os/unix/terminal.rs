@@ -1920,6 +1920,7 @@ fn set(descriptor: RawFd, settings: &libc::termios) -> io::Result<()> {
 pub(super) mod tests {
     use super::*;
     use crate::input::{LineEnd, edit};
+    use crate::patience::COMING;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     use crate::os::unix::{Waiter, pseudo_terminal, read_now, set_waiting, shown, waiting_thread};
@@ -1976,7 +1977,7 @@ pub(super) mod tests {
         set(terminal.as_raw_fd(), &switched)?;
         let paste = b"the rest of a paste";
         type_keys(&controller, paste);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + COMING;
         while waiting(&terminal) < 19 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -2070,7 +2071,7 @@ pub(super) mod tests {
         let input = terminal.as_raw_fd();
         let mut hidden = HiddenTerminal::on_dropping(input, None, CtrlC::Key, 8)?;
         type_keys(&controller, &[b'x'; 64]);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + COMING;
         while waiting(&terminal) < 64 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -2132,7 +2133,7 @@ pub(super) mod tests {
             assert!(left.starts_with("another program set the terminal"));
             assert!(same(&settings(terminal.as_raw_fd())?, &theirs), "{round}");
             // The terminal takes in what was typed a moment later.
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + COMING;
             while waiting(&terminal) < 7 && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -2356,7 +2357,7 @@ pub(super) mod tests {
             keys.c_lflag &= !(libc::ISIG | libc::ICANON | libc::ECHO);
             set(terminal.as_raw_fd(), &keys)?;
             type_keys(&controller, typed);
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + COMING;
             while usize::try_from(waiting(&terminal)).unwrap_or(0) < typed.len() {
                 assert!(Instant::now() < deadline, "the keys did not arrive");
                 std::thread::sleep(Duration::from_millis(1));
@@ -2445,7 +2446,7 @@ pub(super) mod tests {
         let mut hidden = hidden(&terminal)?;
         assert!(!hidden.key_within(Duration::from_millis(20))?);
         type_keys(&controller, b"x");
-        assert!(hidden.key_within(Duration::from_secs(5))?);
+        assert!(hidden.key_within(COMING)?);
         assert_eq!(hidden.next_char(false)?, Some('x'));
         Ok(())
     }
@@ -2467,7 +2468,7 @@ pub(super) mod tests {
         if !crate::os::is_alone() {
             return Ok(());
         }
-        for wait in [Duration::ZERO, Duration::from_secs(5)] {
+        for wait in [Duration::ZERO, COMING] {
             let (controller, terminal) = pseudo_terminal();
             let mut hidden = hidden(&terminal)?;
             assert!(!hidden.key_within(Duration::ZERO)?);
@@ -2664,7 +2665,7 @@ pub(super) mod tests {
             let mark = HANDLER.cancelled.load(Ordering::SeqCst);
             let claims = HANDLER.generation.load(Ordering::SeqCst);
             start.wait();
-            let deadline = Instant::now() + Duration::from_secs(1);
+            let deadline = Instant::now() + COMING;
             while from_claim
                 && HANDLER.generation.load(Ordering::SeqCst) != claims.wrapping_add(2)
                 && Instant::now() < deadline
@@ -2726,7 +2727,7 @@ pub(super) mod tests {
                 // Before the handler begins its wait.
                 let start = Instant::now();
                 let (known, handler) = waiting_thread(scope, restore_on_signal);
-                let deadline = start + Duration::from_secs(5);
+                let deadline = start + COMING;
                 while HANDLER.cancelled.load(Ordering::SeqCst) == mark && Instant::now() < deadline
                 {
                     std::thread::yield_now();
@@ -2761,7 +2762,7 @@ pub(super) mod tests {
         let before = settings(descriptor)?;
         let mut hidden = holding_the_slot(descriptor)?;
         type_keys(&controller, b"k");
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + COMING;
         while waiting(&terminal) < 1 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -2826,7 +2827,7 @@ pub(super) mod tests {
             type_keys(&typist, b"k\r");
             waits
         });
-        let waited = reader.through(|| hidden.key_within(Duration::from_secs(20)));
+        let waited = reader.through(|| hidden.key_within(COMING));
         assert!(restoring.join().unwrap(), "no wait for a key was seen");
         assert_eq!(
             waited.map_err(|error| error.kind()),
@@ -2842,9 +2843,7 @@ pub(super) mod tests {
         type Waiting = fn(&mut HiddenTerminal) -> io::Result<()>;
         let _one = one_reading();
         let waits: [(&str, &[u8], Waiting); 3] = [
-            ("a key", b"", |hidden| {
-                hidden.key_within(Duration::from_secs(20)).map(drop)
-            }),
+            ("a key", b"", |hidden| hidden.key_within(COMING).map(drop)),
             ("a character", b"", |hidden| {
                 hidden.next_char(true).map(drop)
             }),
@@ -2860,7 +2859,7 @@ pub(super) mod tests {
                 // It lies at the terminal before the wait begins, which takes it.
                 let start = Instant::now();
                 while !started.is_empty() && waiting(&terminal) <= 0 {
-                    assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+                    assert!(start.elapsed() < COMING, "{what}");
                     std::thread::yield_now();
                 }
                 let reader = Waiter::this();
@@ -2868,7 +2867,7 @@ pub(super) mod tests {
                     let restoring = scope.spawn(|| {
                         // First the reading takes what there is of the character.
                         let start = Instant::now();
-                        while waiting(&terminal) > 0 && start.elapsed() < Duration::from_secs(20) {
+                        while waiting(&terminal) > 0 && start.elapsed() < COMING {
                             std::thread::yield_now();
                         }
                         let waits = reader.waits();
@@ -2886,7 +2885,7 @@ pub(super) mod tests {
                     "{what}, {line}"
                 );
                 hidden.restore()?;
-                let come = wait_readable(terminal.as_raw_fd(), Some(Duration::from_secs(5)), None);
+                let come = wait_readable(terminal.as_raw_fd(), Some(COMING), None);
                 assert!(matches!(come?, Waited::Key), "{what}, {line}: no line left");
                 let mut read = [0_u8; 16];
                 // SAFETY: read writes at most the buffer's length into it, which lives for the
@@ -2922,7 +2921,7 @@ pub(super) mod tests {
             let known = reader.clone();
             let asking = scope.spawn(move || {
                 // A byte that came before the call is taken first.
-                while waiting(terminal) > 0 && start.elapsed() < Duration::from_secs(20) {
+                while waiting(terminal) > 0 && start.elapsed() < COMING {
                     std::thread::yield_now();
                 }
                 let waits = known.waits();
@@ -2954,7 +2953,7 @@ pub(super) mod tests {
         let _one = one_reading();
         let (controller, terminal) = pseudo_terminal();
         let interrupted = Err(io::ErrorKind::Interrupted);
-        let long = Duration::from_secs(60);
+        let long = COMING;
         let mut hidden = hidden(&terminal)?;
         let both = (&controller, &terminal);
         let (waited, asked) = asked_meanwhile(both, b"a", long, || hidden.key_within(long));
@@ -3062,7 +3061,7 @@ pub(super) mod tests {
                 hidden.switch(&hidden.draining.unwrap())?;
             } else {
                 type_keys(&controller, b"k");
-                assert!(within(Duration::from_secs(5), &|| waiting(&terminal) == 1));
+                assert!(within(COMING, &|| waiting(&terminal) == 1));
             }
             let (lease, ended) = (hidden.lease, AtomicBool::new(false));
             let looked = std::cell::OnceCell::new();
@@ -3071,13 +3070,13 @@ pub(super) mod tests {
                     let start = Instant::now();
                     let cancelled = cancelled_in(lease);
                     let handler = scope.spawn(restore_on_signal);
-                    assert!(within(Duration::from_secs(5), &|| cancelled_in(lease)));
+                    assert!(within(COMING, &|| cancelled_in(lease)));
                     within(Duration::from_millis(20), &|| handler.is_finished());
                     looked.get_or_init(|| start.elapsed());
                     cancelled
                 };
                 let enter = scope.spawn(|| {
-                    let ended = within(Duration::from_secs(2), &|| ended.load(Ordering::SeqCst));
+                    let ended = within(COMING, &|| ended.load(Ordering::SeqCst));
                     if !ended {
                         type_keys(&controller, b"\r");
                     }
@@ -3149,7 +3148,7 @@ pub(super) mod tests {
             );
         }
         type_keys(&controller, b"typed early\r");
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + COMING;
         while waiting(&terminal) < 12 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -3330,7 +3329,7 @@ pub(super) mod tests {
         let (keys, input) = (controller.try_clone()?, terminal.try_clone()?);
         before_the_restore(move || {
             type_keys(&keys, b"late\n");
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + COMING;
             while waiting(&input) < 5 && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -3429,7 +3428,7 @@ pub(super) mod tests {
                 let waits = known.waits();
                 // SAFETY: the reading thread lives until this thread is joined.
                 assert_eq!(unsafe { libc::pthread_kill(reader, libc::SIGUSR2) }, 0);
-                let waited = end.recv_timeout(Duration::from_secs(10));
+                let waited = end.recv_timeout(COMING);
                 if waited == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
                     type_keys(&controller, b"x");
                 }

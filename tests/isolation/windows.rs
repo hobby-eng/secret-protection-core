@@ -583,7 +583,7 @@ pub(super) fn session_end_role() {
         StopHandling, StopSignal, cleanup_done, on_stop_signal, stop_signal,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         ENDSESSION_LOGOFF, FindWindowExW, GetWindowThreadProcessId, IsWindow, PostThreadMessageW,
         SendMessageW, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION, WM_QUIT,
@@ -645,17 +645,14 @@ pub(super) fn session_end_role() {
     );
     // SAFETY: IsWindow takes a handle only.
     assert_ne!(unsafe { IsWindow(window) }, 0, "the window was destroyed");
-    let started = Instant::now();
-    // SAFETY: as above.
-    unsafe { SendMessageW(window, WM_ENDSESSION, 1, logoff) };
+    let ((), took) = crate::patience::unpaused(|_| {
+        // SAFETY: as above.
+        unsafe { SendMessageW(window, WM_ENDSESSION, 1, logoff) };
+    });
     assert_eq!(
         RAN.load(Ordering::SeqCst),
         2,
         "the end of the session ran nothing"
     );
-    assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "{:?}",
-        started.elapsed()
-    );
+    assert!(took < Duration::from_secs(3), "{took:?}");
 }

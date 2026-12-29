@@ -428,7 +428,7 @@ fn a_program_that_left_its_parent_has_the_shell_of_its_group() {
                 looks.write_all(b".").unwrap();
                 let start = std::time::Instant::now();
                 while place(number) != Place::Left {
-                    assert!(start.elapsed() < Duration::from_secs(10), "still behind");
+                    assert!(start.elapsed() < crate::patience::COMING, "still behind");
                     pause();
                 }
                 tells.write_all(b"told").unwrap();
@@ -473,7 +473,7 @@ fn a_look_waits_for_no_other_reader() {
             assert!(seen.waits(), "nobody reads");
             let (answers, answer) = std::sync::mpsc::channel();
             scope.spawn(move || answers.send(refuses_reads(number, false)).unwrap());
-            let answered = answer.recv_timeout(Duration::from_secs(2));
+            let answered = answer.recv_timeout(crate::patience::COMING);
             type_keys(&controller, b"a\n");
             assert_eq!(reader.join().unwrap(), 2);
             assert_eq!(answered, Ok(Some(false)));

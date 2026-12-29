@@ -475,8 +475,10 @@ mod tests {
     #[test]
     fn the_start_and_the_end_of_a_command_wait_for_a_handler_recording() {
         let _turn = crate::os::unix::relay_turn();
-        let long = Duration::from_secs(10);
-        let mut command = crate::os::unix::waiting_command(30).spawn().unwrap();
+        let long = crate::patience::COMING;
+        let mut command = crate::os::unix::waiting_command(crate::patience::ALARM.into())
+            .spawn()
+            .unwrap();
         let id = libc::pid_t::try_from(command.id()).unwrap();
         let (start_waits, started) = while_a_handler_records(long, || start(id));
         let taken = taking();
@@ -503,7 +505,7 @@ mod tests {
             stop();
         });
         assert!(!waits, "an end not begun was seen to wait");
-        assert!(begun.elapsed() < Duration::from_secs(10));
+        assert!(begun.elapsed() < crate::patience::COMING);
     }
 
     /// Why no pidfd of the child `id` takes a signal here, asked apart from the relay, which would

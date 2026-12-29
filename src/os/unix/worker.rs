@@ -807,7 +807,7 @@ mod launch_tests {
             drop(started);
             let (done, exited) = mpsc::sync_channel(1);
             let launcher = std::thread::spawn(move || deliver(child, &ready, &done));
-            let ended = collected(&exited, std::time::Duration::from_secs(10));
+            let ended = collected(&exited, crate::patience::COMING);
             assert_eq!(ended, Ok(()), "private {private}, by a handle {stable}");
             launcher.join().unwrap();
             drop((writer, reader));
@@ -930,7 +930,7 @@ mod tests {
         };
         writer.write_all(b"answer")?;
         let flag = AtomicBool::new(false);
-        let until = Until::new(Some(Instant::now() + Duration::from_secs(60)), Some(&flag));
+        let until = Until::new(Some(Instant::now() + crate::patience::COMING), Some(&flag));
         let answered = process.exchanging(until, |process, until| {
             let mut answer = [0; 6];
             process.read_exact_until(&mut answer, until)?;
@@ -959,24 +959,26 @@ mod tests {
         let (reader, mut writer) = io::pipe()?;
         let flag = AtomicBool::new(false);
         let started = Instant::now();
-        let (waited, set, took) = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(150));
-                flag.store(true, Ordering::SeqCst);
-            });
-            let waited = ready(
-                reader.as_raw_fd(),
-                libc::POLLIN,
-                Until::new(None, Some(&flag)),
-            );
-            // As the wait returns: the scope's end waits for the thread that sets the flag.
-            (waited, flag.load(Ordering::SeqCst), started.elapsed())
+        let ((waited, set, took), unpaused) = crate::patience::unpaused(|_| {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(150));
+                    flag.store(true, Ordering::SeqCst);
+                });
+                let waited = ready(
+                    reader.as_raw_fd(),
+                    libc::POLLIN,
+                    Until::new(None, Some(&flag)),
+                );
+                // As the wait returns: the scope's end waits for the thread that sets the flag.
+                (waited, flag.load(Ordering::SeqCst), started.elapsed())
+            })
         });
         assert!(waited.is_err_and(|error| error.to_string() == "the call was cancelled"));
         assert!(set, "cancelled after {took:?}, before the flag was set");
         assert!(
-            took >= Duration::from_millis(150) && took < Duration::from_secs(2),
-            "{took:?}"
+            took >= Duration::from_millis(150) && unpaused < Duration::from_secs(2),
+            "{took:?}, {unpaused:?}"
         );
         let unset = AtomicBool::new(false);
         let soon = Some(Instant::now() + Duration::from_millis(60));

@@ -157,7 +157,7 @@ mod tests {
                 came.extend(&keys[..read.unwrap_or(0)]);
             }
             controller.write_all(b"bcd").unwrap();
-            let late = Instant::now() + Duration::from_secs(20);
+            let late = Instant::now() + crate::patience::COMING;
             while came.len() < 4 {
                 let read = input.read(&mut keys, || Instant::now() >= late).unwrap();
                 let read = read.expect("the keys came in time");

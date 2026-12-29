@@ -2015,7 +2015,7 @@ mod tests {
     fn a_turn_past_its_deadline_is_refused_even_when_free() {
         let lock = Mutex::new(());
         assert!(turn_by(&lock, Instant::now()).is_none());
-        assert!(turn_by(&lock, Instant::now() + Duration::from_secs(1)).is_some());
+        assert!(turn_by(&lock, Instant::now() + crate::patience::COMING).is_some());
     }
 
     /// A restore holds the claim a hidden reading takes, from its check to the read-back: a

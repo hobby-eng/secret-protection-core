@@ -19,6 +19,7 @@ use secret_protection_core::{
     run_passing_stop_signals, stop_signal, suspend_now, suspend_requested,
 };
 
+use crate::patience::COMING;
 use crate::pty::{as_set, pseudo_terminal, set_waiting, settings};
 
 /// The role that goes on switching the terminal while signals come at any moment.
@@ -168,7 +169,7 @@ impl ChildSignals {
         self.stops += 1;
         let start = Instant::now();
         while CHILD_SIGNALS.load(Ordering::SeqCst) < self.stops {
-            if start.elapsed() > Duration::from_secs(10) {
+            if start.elapsed() > COMING {
                 return false;
             }
             std::thread::sleep(Duration::from_micros(50));
@@ -719,11 +720,10 @@ fn key_seen_late() {
 /// took.
 fn end_waits(input: &mut HiddenInput) {
     let interrupted = std::io::ErrorKind::Interrupted;
-    let long = Duration::from_secs(20);
     asks();
-    let ended = input.key_within(long).map_err(|error| error.kind());
+    let ended = input.key_within(COMING).map_err(|error| error.kind());
     assert_eq!(ended, Err(interrupted));
-    assert!(input.key_within(long).unwrap());
+    assert!(input.key_within(COMING).unwrap());
     asks();
     let ended = input.next_char().map_err(|error| error.kind());
     assert_eq!(ended, Err(interrupted));
@@ -746,7 +746,7 @@ fn end_waits(input: &mut HiddenInput) {
             });
             known.through(|| {
                 while input.next_char().map_err(|error| error.kind()) != Err(interrupted) {
-                    assert!(start.elapsed() < long, "{on_the_waiting_thread}");
+                    assert!(start.elapsed() < COMING, "{on_the_waiting_thread}");
                 }
             });
             assert!(asking.join().unwrap(), "no wait for a key was seen");
@@ -785,7 +785,7 @@ fn a_failed_open() {
         let failed = loop {
             match HiddenInput::open(CtrlC::Key) {
                 Err(error) => break Some(error.kind()),
-                Ok(_) if start.elapsed() > Duration::from_secs(20) => break None,
+                Ok(_) if start.elapsed() > COMING => break None,
                 Ok(_) => {}
             }
         };
@@ -802,7 +802,7 @@ fn race() {
     let start = Instant::now();
     let mut rounds = 0;
     while rounds < 100 || start.elapsed() < Duration::from_secs(3) || !suspend_requested() {
-        assert!(start.elapsed() < Duration::from_secs(40), "{rounds} rounds");
+        assert!(start.elapsed() < COMING, "{rounds} rounds");
         let switched = if rounds % 2 == 0 {
             HiddenInput::open(CtrlC::Key).map(drop)
         } else {

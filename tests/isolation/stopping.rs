@@ -12,6 +12,7 @@ use secret_protection_core::{
     repeated_stop_signal, run_passing_stop_signals, stop_signal, suspend_requested,
 };
 
+use crate::patience::COMING;
 use crate::support::code_of_child;
 
 fn raise(signal: libc::c_int) {
@@ -27,7 +28,7 @@ fn stop_signals_role() {
         let _ = sender.lock().unwrap().send(signal);
     })
     .unwrap();
-    let next = || received.recv_timeout(Duration::from_secs(5)).unwrap();
+    let next = || received.recv_timeout(COMING).unwrap();
     // Ctrl+Z as a request: the program is asked, nothing is recorded.
     raise(libc::SIGTSTP);
     assert!(suspend_requested());
@@ -197,10 +198,7 @@ fn a_child_of_fork_wakes_nothing_of_its_parent(received: &mpsc::Receiver<StopSig
     );
     assert_eq!(repeated_stop_signal(), None, "the child's signal came here");
     raise(libc::SIGHUP);
-    assert_eq!(
-        received.recv_timeout(Duration::from_secs(5)),
-        Ok(StopSignal::Hangup)
-    );
+    assert_eq!(received.recv_timeout(COMING), Ok(StopSignal::Hangup));
 }
 
 /// The signals blocked as a launcher may leave them: an install leaves the mask as it is and

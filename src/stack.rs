@@ -1522,7 +1522,7 @@ mod threads {
         assert!(!finished, "it waits for the caller");
         let since = Instant::now();
         while !thread.is_finished() {
-            assert!(since.elapsed() < Duration::from_secs(60));
+            assert!(since.elapsed() < crate::patience::COMING);
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(thread.join().unwrap(), 42);

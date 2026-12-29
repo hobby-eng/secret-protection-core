@@ -326,7 +326,7 @@ pub(crate) fn screen_ctrl_c_role() {
             libc::pthread_sigmask(libc::SIG_BLOCK, &raw const interrupt, std::ptr::null_mut()),
             0
         );
-        libc::alarm(20);
+        libc::alarm(crate::patience::ALARM);
         let saved = libc::dup(2);
         assert!(saved >= 0);
         assert_eq!(libc::dup2(terminal.as_raw_fd(), 2), 2);
@@ -377,7 +377,7 @@ pub(crate) fn screen_ctrl_c_role() {
         let user = scope.spawn(|| {
             let waits = crate::screen::a_write_waits(&at_rest);
             typed(b"\x03");
-            let late = Instant::now() + Duration::from_secs(10);
+            let late = Instant::now() + crate::patience::COMING;
             while !refused.load(Ordering::SeqCst) && Instant::now() < late {
                 std::thread::sleep(Duration::from_millis(1));
             }

@@ -1255,7 +1255,7 @@ mod tests {
                 let _ = tell.send((made, step));
             });
             let (made, step) = told
-                .recv_timeout(std::time::Duration::from_secs(20))
+                .recv_timeout(crate::patience::COMING)
                 .expect("it waits at the pipe");
             assert_eq!(made.map_err(|error| error.kind()), Err(kind));
             let refused = step.unwrap_err();

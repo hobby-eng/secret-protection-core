@@ -69,7 +69,7 @@ pub(super) fn unsignalling(options: Options) {
         assert!(unpaused < GRACE * 5 / 3, "{unpaused:?}");
     }
     drop(gate);
-    within(Duration::from_secs(20), move || {
+    comes_back(move || {
         while observed_child(number) != ChildState::Collected {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -219,7 +219,7 @@ pub(super) fn without_listing() {
 pub(super) fn without_null() {
     const GRACE: Duration = Duration::from_millis(1500);
     refuse_read_write_opens();
-    within(Duration::from_secs(20), || {
+    comes_back(|| {
         let mut worker = Worker::start(Options::new(), &[]).unwrap();
         worker.set_end_grace(GRACE);
         let (gate, _id) = exit_gate(&mut worker);

@@ -3,7 +3,9 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+#[cfg(windows)]
+use std::time::Duration;
+use std::time::Instant;
 
 use secret_protection_core::{
     ChannelKind, Isolation, Secret, StandardInput, forget_cancel, open_channels, record_cancel,
@@ -170,7 +172,7 @@ fn stopped(input: &mut StandardInput) {
     let error = input.read(&mut [0; 64]).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Other, "{error}");
     assert!(stop_signal().is_some());
-    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(start.elapsed() < crate::patience::COMING);
     forget_cancel();
 }
 

@@ -289,7 +289,7 @@ mod tests {
     }
 
     /// The stand-ins of one test on this thread, put back however it ends, and the guard that
-    /// closes the command's input after 10 seconds, should the command never end otherwise.
+    /// closes the command's input, should the command never end otherwise.
     #[cfg(unix)]
     struct StandIns {
         stop: Option<std::sync::mpsc::Sender<()>>,
@@ -305,7 +305,7 @@ mod tests {
             COLLECTED.set(None);
             let (stop, stopped) = std::sync::mpsc::channel::<()>();
             let guard = std::thread::spawn(move || {
-                let late = stopped.recv_timeout(std::time::Duration::from_secs(10))
+                let late = stopped.recv_timeout(crate::patience::COMING)
                     == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
                 late && open_gate(&gate)
             });
@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(ended, Err(RELAY_REFUSED.to_owned()));
         assert_eq!(kills, 1);
         assert_eq!(collected, Some(Some(7)));
-        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+        assert!(took < crate::patience::COMING, "{took:?}");
         let next = run_passing_stop_signals(&mut crate::os::waiting_command(0));
         assert!(next.is_ok_and(|end| end.code() == 0));
     }
@@ -376,7 +376,7 @@ mod tests {
         let since = std::time::Instant::now();
         while !WAITING.load(std::sync::atomic::Ordering::SeqCst) {
             assert!(!first.is_finished(), "the first command took no signals");
-            assert!(since.elapsed() < std::time::Duration::from_secs(60));
+            assert!(since.elapsed() < crate::patience::COMING);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let second = run_passing_stop_signals(&mut waiting_command(0));

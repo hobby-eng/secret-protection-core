@@ -283,7 +283,7 @@ mod tests {
             child.wait().unwrap();
             (answer.map_err(|error| error.kind()), took)
         };
-        let long = Duration::from_secs(20);
+        let long = crate::patience::COMING;
         assert_eq!(said("echo", long).0, Ok(true));
         assert_eq!(said("sleep 0.1; echo", long).0, Ok(true));
         assert_eq!(said("exit 1", long).0, Ok(false));
@@ -383,7 +383,7 @@ mod tests {
         assert!(hold.channel().is_some());
         drop(hold);
         // logind drops an inhibitor once its holder's descriptor closes, which may take a moment.
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + crate::patience::COMING;
         while listed(&mut inhibitors(), &reason).unwrap() {
             assert!(Instant::now() < deadline, "the hold outlived its drop");
             std::thread::sleep(Duration::from_millis(50));

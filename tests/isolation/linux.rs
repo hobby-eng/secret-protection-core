@@ -828,7 +828,10 @@ fn last_thread(shown: &std::path::Path, first: u32) -> u32 {
         if last != first {
             return last;
         }
-        assert!(started.elapsed().as_secs() < 10, "no second thread");
+        assert!(
+            started.elapsed() < crate::patience::COMING,
+            "no second thread"
+        );
         std::thread::yield_now();
     }
 }

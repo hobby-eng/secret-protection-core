@@ -1222,14 +1222,16 @@ mod tests {
         };
         assert_eq!(full, io::ErrorKind::WouldBlock);
         let blocked = SignalsBlocked::for_output().unwrap();
-        let start = Instant::now();
-        let room = wait_writable(descriptor, &blocked, Some(start + Duration::from_millis(5)));
-        assert!(!room.unwrap());
-        assert!(
-            start.elapsed() < Duration::from_millis(60),
-            "{:?}",
+        // The shortest of some: the system can hold up any one of them, and a whole slice is in all
+        // where it is in one.
+        let waits = (0..20).map(|_| {
+            let start = Instant::now();
+            let room = wait_writable(descriptor, &blocked, Some(start + Duration::from_millis(5)));
+            assert!(!room.unwrap());
             start.elapsed()
-        );
+        });
+        let shortest = waits.min().unwrap();
+        assert!(shortest < Duration::from_millis(60), "{shortest:?}");
     }
 
     /// A panic of the caller, its text lent: the unwinding waits in the guard's drop until the
@@ -1269,9 +1271,9 @@ mod tests {
         let (queue, taken) = mpsc::channel();
         queue.send((bytes, reply)).unwrap();
         drop(taken);
-        let start = Instant::now();
-        assert!(lent.outcome().is_err());
-        assert!(start.elapsed() < Duration::from_secs(1));
+        let (outcome, took) = crate::patience::unpaused(|_| lent.outcome());
+        assert!(outcome.is_err());
+        assert!(took < Duration::from_secs(1), "{took:?}");
     }
 
     /// The work's own failure leaves `errno` as the code before it set it.

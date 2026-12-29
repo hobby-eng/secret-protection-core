@@ -654,7 +654,7 @@ mod tests {
     /// threads of the check end, and the check fails.
     #[cfg(unix)]
     fn until(step: &str, has_come: impl Fn() -> bool) {
-        let late = Instant::now() + Duration::from_secs(10);
+        let late = Instant::now() + crate::patience::COMING;
         while !has_come() {
             if Instant::now() >= late {
                 let holds = [&HOLD_ENTERING, &HOLD_UP, &HOLD_OPENED, &HOLD_SEALED];
@@ -728,7 +728,7 @@ mod tests {
             let writer = scope.spawn(|| screen.write("admitted words"));
             until_a_write_is_held();
             let (known, hook) = crate::os::waiting_thread(scope, || {
-                abort_cleanup(Instant::now() + Duration::from_secs(5))
+                abort_cleanup(Instant::now() + crate::patience::COMING)
             });
             let waited = let_the_write_go_behind(&known);
             let admitted = writer.join().unwrap();
@@ -835,7 +835,7 @@ mod tests {
         let (entered, cleaned) = std::thread::scope(|scope| {
             let entering = scope.spawn(PrivateScreen::enter);
             until("an entry that is held", || HOLD_ENTERING.load(SeqCst) == 2);
-            let cleaned = abort_cleanup(Instant::now() + Duration::from_secs(5));
+            let cleaned = abort_cleanup(Instant::now() + crate::patience::COMING);
             HOLD_ENTERING.store(3, SeqCst);
             (entering.join().unwrap().map(drop), cleaned)
         });
@@ -928,7 +928,7 @@ mod tests {
     /// What the hook does, by a deadline it does not come to.
     #[cfg(unix)]
     fn as_the_hook() {
-        abort_cleanup(Instant::now() + Duration::from_secs(5)).unwrap();
+        abort_cleanup(Instant::now() + crate::patience::COMING).unwrap();
     }
 
     #[cfg(unix)]
@@ -988,9 +988,9 @@ mod tests {
         crate::os::stop_output_for_test(&terminal, true);
         let (took, cleaned, refused_meanwhile, left) = std::thread::scope(|scope| {
             let leaving = waiting_at_the_terminal(scope, move || screen.leave());
-            let start = Instant::now();
-            let cleaned = abort_cleanup(start + Duration::from_millis(300));
-            let took = start.elapsed();
+            let (cleaned, took) = crate::patience::unpaused(|_| {
+                abort_cleanup(Instant::now() + Duration::from_millis(300))
+            });
             let refused = refused_entry();
             crate::os::stop_output_for_test(&terminal, false);
             (took, cleaned, refused, leaving.join().unwrap())
@@ -1036,7 +1036,7 @@ mod tests {
             std::thread::scope(|scope| scope.spawn(|| screen.write("other words")).join().unwrap());
         drop(paused);
         // The new thread names itself once it runs.
-        let named = Instant::now() + Duration::from_secs(2);
+        let named = Instant::now() + crate::patience::COMING;
         while screen_threads() == 0 && Instant::now() < named {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -1046,8 +1046,9 @@ mod tests {
         let (stayed, waited, threads, waiting) = std::thread::scope(|scope| {
             let writer = waiting_at_the_terminal(scope, || screen.write("waiting words"));
             let start = Instant::now();
-            let stayed = crate::os::screen_pause().is_none();
-            let waited = start.elapsed();
+            let (stayed, unpaused) =
+                crate::patience::unpaused(|_| crate::os::screen_pause().is_none());
+            let waited = (start.elapsed(), unpaused);
             let threads = screen_threads();
             crate::os::stop_output_for_test(&terminal, false);
             (stayed, waited, threads, writer.join().unwrap())
@@ -1062,8 +1063,8 @@ mod tests {
         assert!(own.is_ok() && other.is_ok() && after.is_ok(), "{shown:?}");
         assert_eq!(resumed, 1);
         assert!(stayed && threads == 1, "{waited:?}");
-        assert!(waited >= Duration::from_millis(900), "{waited:?}");
-        assert!(waited < Duration::from_secs(3), "{waited:?}");
+        assert!(waited.0 >= Duration::from_millis(900), "{waited:?}");
+        assert!(waited.1 < Duration::from_secs(3), "{waited:?}");
         assert!(waiting.is_ok() && last.is_ok() && left.is_ok(), "{shown:?}");
         assert_eq!(gone, 0);
         let order = [
@@ -1097,7 +1098,7 @@ mod tests {
         let entered = std::thread::scope(|scope| {
             let entering = scope.spawn(PrivateScreen::enter);
             until("a screen just up", || HOLD_UP.load(SeqCst) == 2);
-            let hook = scope.spawn(|| abort_cleanup(Instant::now() + Duration::from_secs(1)));
+            let hook = scope.spawn(|| abort_cleanup(Instant::now() + crate::patience::COMING));
             until("the hook's seal", || HOLD_SEALED.load(SeqCst) == 2);
             // The session up and sealed, not stopped: the entry goes on and writes its switch.
             HOLD_UP.store(3, SeqCst);
@@ -1166,7 +1167,7 @@ mod tests {
         screen.write("shown words").unwrap();
         HOLD_SEALED.store(1, SeqCst);
         let (left, cleaned) = std::thread::scope(|scope| {
-            let hook = scope.spawn(|| abort_cleanup(Instant::now() + Duration::from_secs(1)));
+            let hook = scope.spawn(|| abort_cleanup(Instant::now() + crate::patience::COMING));
             until("the hook's seal", || HOLD_SEALED.load(SeqCst) == 2);
             let left = screen.leave();
             HOLD_SEALED.store(3, SeqCst);
@@ -1209,18 +1210,19 @@ mod tests {
     #[test]
     fn a_leave_with_a_deadline_waits_for_its_turn_no_longer() {
         let held = leaving_turn(None).unwrap();
-        let start = Instant::now();
-        let given_up = std::thread::scope(|scope| {
-            let other = scope.spawn(|| {
-                let late = leaving_turn(Some(Instant::now())).is_none();
-                late && leaving_turn(Some(Instant::now() + Duration::from_millis(50))).is_none()
-            });
-            other.join().unwrap()
+        let (given_up, took) = crate::patience::unpaused(|_| {
+            std::thread::scope(|scope| {
+                let other = scope.spawn(|| {
+                    let late = leaving_turn(Some(Instant::now())).is_none();
+                    late && leaving_turn(Some(Instant::now() + Duration::from_millis(50))).is_none()
+                });
+                other.join().unwrap()
+            })
         });
         assert!(given_up);
-        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(took < Duration::from_secs(1), "{took:?}");
         drop(held);
-        assert!(leaving_turn(Some(Instant::now() + Duration::from_secs(1))).is_some());
+        assert!(leaving_turn(Some(Instant::now() + crate::patience::COMING)).is_some());
     }
 }
 

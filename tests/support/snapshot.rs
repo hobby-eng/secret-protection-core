@@ -141,7 +141,7 @@ pub(crate) fn a_list_is_whole_or_an_error() {
         thread.thread().unpark();
         thread.join().unwrap();
         // That Windows lists none whose end it has told is nowhere promised.
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + crate::patience::COMING;
         let mut without = threads_of(std::process::id());
         while without.contains(&id) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));

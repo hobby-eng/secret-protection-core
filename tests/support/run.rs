@@ -5,7 +5,7 @@
 use std::io::Read;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
@@ -173,8 +173,7 @@ pub(crate) fn run(name: &str, check: impl FnOnce() + std::panic::UnwindSafe) {
     let arguments: Vec<String> = std::env::args().collect();
     let left_out = arguments
         .windows(2)
-        .any(|pair| pair[0] == "--skip" && name.contains(pair[1].as_str()))
-        || std::env::var("SPC_ONLY").is_ok_and(|only| !name.contains(&only));
+        .any(|pair| pair[0] == "--skip" && name.contains(pair[1].as_str()));
     if left_out {
         return println!("test {name} ... ignored");
     }
@@ -352,7 +351,7 @@ pub(crate) fn role_ended(role: &str, status: ExitStatus, stderr: &[u8]) {
 
 /// How long a check waits for one step of a role: far longer than any takes on a machine held up,
 /// and far shorter than a whole job of CI.
-const STEP: Duration = Duration::from_secs(600);
+const STEP: Duration = Duration::from_secs(120);
 
 /// A role in a process of its own, of which no step is waited for past a limit: the process is
 /// ended and collected then, and the check fails with the name of the step.
@@ -538,51 +537,6 @@ pub(crate) fn a_role_tells_what_it_left_out(start: fn(&str) -> std::process::Out
         .expect_err("a role that failed ends the check that started it");
     let said = failed.downcast_ref::<String>().unwrap();
     assert!(said.contains(FAILS), "{said}");
-}
-
-/// Runs `work` and tells how long it took, in microseconds that a thread adds up every 5 ms, from
-/// when `work` last set them to 0. A pause of the whole test, as a thermal guard freezes it, or of
-/// that thread adds 100 ms at most, so it is not taken for slow work. Without one the time is no
-/// shorter than the clock's, but for less than a microsecond at each addition, and longer by an
-/// addition or two. A `work` that panics ends the count as well, so that its panic, not a hang, is
-/// what the test shows.
-pub(crate) fn unpaused<T>(work: impl FnOnce(&AtomicU32) -> T) -> (T, Duration) {
-    let counted = AtomicU32::new(0);
-    counted_in(&counted, || work(&counted))
-}
-
-/// [`unpaused`] that adds the time up in `counted`, for a thread that goes on after `work` to set
-/// it to 0: what that one does then is no part of the time.
-pub(crate) fn counted_in<T>(counted: &AtomicU32, work: impl FnOnce() -> T) -> (T, Duration) {
-    /// Marks the work done when dropped, after a return or during an unwind.
-    struct Done<'a>(&'a AtomicBool);
-    impl Drop for Done<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
-        }
-    }
-    /// What one addition counts at most.
-    const PAUSED: Duration = Duration::from_millis(100);
-    let done = AtomicBool::new(false);
-    let mut last = Instant::now();
-    let result = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let mut going = true;
-            // Once more after the work is done, for the time since the addition before.
-            while going {
-                std::thread::sleep(Duration::from_millis(5));
-                going = !done.load(Ordering::Acquire);
-                let now = Instant::now();
-                let since = u32::try_from((now - last).min(PAUSED).as_micros()).unwrap();
-                counted.fetch_add(since, Ordering::Relaxed);
-                last = now;
-            }
-        });
-        let _done = Done(&done);
-        work()
-    });
-    let counted = u64::from(counted.load(Ordering::Relaxed));
-    (result, Duration::from_micros(counted))
 }
 
 /// A file of /proc as text. A name in it, a mapped file's path or a command's, need not be UTF-8

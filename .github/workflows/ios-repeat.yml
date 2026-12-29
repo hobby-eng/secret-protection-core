@@ -1,0 +1,65 @@
+name: iOS again
+
+# Temporary: the tests in four more simulators, each right after its start.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ios-simulator:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup show
+      - name: Build the tests for the simulator
+        run: |
+          set -euo pipefail
+          cargo test --locked --no-run --target aarch64-apple-ios-sim \
+            --message-format=json-render-diagnostics \
+            | jq -r 'select(.profile.test == true and .executable != null) | .executable' \
+            > "$RUNNER_TEMP/tests"
+          test -s "$RUNNER_TEMP/tests"
+      - name: Boot an iPhone simulator
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available --json \
+            | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[]
+                | select(.name | startswith("iPhone"))][0].udid')
+          test -n "$device" && test "$device" != null
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          echo "SIMULATOR=$device" >> "$GITHUB_ENV"
+      # simctl passes a variable on to the program with the prefix SIMCTL_CHILD_.
+      - name: Run the tests in the simulator
+        env:
+          SIMCTL_CHILD_CI: "true"
+        # Every program runs, as --no-fail-fast runs them elsewhere, and those that failed are
+        # named at the end.
+        run: |
+          set -uo pipefail
+          failed=()
+          # The one that failed goes first, while the simulator still starts its own programs.
+          { grep /isolation- "$RUNNER_TEMP/tests"; cat "$RUNNER_TEMP/tests"; } > "$RUNNER_TEMP/twice"
+          uptime
+          while read -r program; do
+            echo "::group::$(basename "$program")"
+            xcrun simctl spawn "$SIMULATOR" "$program" < /dev/null || failed+=("$(basename "$program")")
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/twice"; uptime
+          if (( ${#failed[@]} )); then
+            echo "::error::failed in the simulator: ${failed[*]}"
+            exit 1
+          fi

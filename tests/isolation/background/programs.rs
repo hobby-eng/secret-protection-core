@@ -11,9 +11,10 @@ use secret_protection_core::{
     TerminalState, on_stop_signal, read_hidden_line, restore_terminal_before_exit, stop_signal,
 };
 
-use super::{ANYONES, PROGRAMS, WITHIN, until};
+use super::{ANYONES, PROGRAMS, until};
 #[cfg(target_os = "linux")]
 use super::{FIRST_UNNUMBERED, UNNUMBERED, UNTOLD};
+use crate::patience::{ALARM, COMING};
 use crate::pty::{set, settings};
 use crate::support::refusal;
 
@@ -77,7 +78,7 @@ fn read_and_take_the_signal_late(line: &mut SecretLine) {
         until("the program continued", || CONTINUED.load(Ordering::SeqCst));
         std::thread::sleep(SLOW);
         crate::support::set_mask(libc::SIG_UNBLOCK, &[libc::SIGTERM]);
-        std::thread::sleep(WITHIN);
+        until_ended();
     });
 }
 
@@ -206,7 +207,7 @@ fn put_back_from_behind(role: &str) {
     if late {
         std::process::exit(143);
     }
-    std::thread::sleep(WITHIN);
+    until_ended();
 }
 
 /// Runs the program `role` as a child of this one, which ends as it does. A signal meant for that
@@ -267,7 +268,9 @@ fn without_a_shell(role: &str) {
     match role {
         "parent" => {
             let mut child = Command::new(std::env::current_exe().unwrap());
-            child.env(crate::ROLE, format!("{PROGRAMS}orphan"));
+            child
+                .env(crate::ROLE, format!("{PROGRAMS}orphan"))
+                .env(PARENT, std::process::id().to_string());
             drop(child.spawn().unwrap());
         }
         "leaving-parent" | "leaving-script" => {
@@ -292,25 +295,18 @@ fn without_a_shell(role: &str) {
             let mut input = HiddenInput::open(CtrlC::Signal).unwrap();
             say_switched();
             until("the shell in front", || !in_front());
-            // One that waits on ends by it, and the check that reads its answer goes on.
-            // SAFETY: alarm takes a number.
-            unsafe { libc::alarm(10) };
             let start = Instant::now();
             while !input.key_within(Duration::from_millis(50)).unwrap() {
-                assert!(start.elapsed() < WITHIN, "nothing to read");
+                assert!(start.elapsed() < COMING, "nothing to read");
             }
             let refused = input.next_char().map_err(|error| error.raw_os_error());
             print!("{:?}", refused.unwrap_err());
         }
         _ => {
-            // SAFETY: getppid only answers.
-            let parent = || unsafe { libc::getppid() };
-            let first = parent();
-            // The parent may be gone already.
-            let start = Instant::now();
-            while parent() == first && start.elapsed() < Duration::from_secs(1) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            let parent = std::env::var(PARENT).unwrap().parse().unwrap();
+            until("the end of the parent", || {
+                std::os::unix::process::parent_id() != parent
+            });
             let refused = read_hidden_line("", &mut SecretLine::with_capacity(64))
                 .map_err(|error| error.raw_os_error());
             print!("{:?}", refused.unwrap_err());
@@ -318,11 +314,22 @@ fn without_a_shell(role: &str) {
     }
 }
 
+/// The variable that names, to the `orphan` role, the parent whose end it waits for.
+const PARENT: &str = "SECRET_PROTECTION_CORE_TEST_PARENT";
+
+/// Waits for the signal that ends the program, or for its alarm: one that ended by itself while the
+/// shell was held up would be taken for another end.
+fn until_ended() -> ! {
+    loop {
+        std::thread::sleep(COMING);
+    }
+}
+
 /// A program of the shell.
 pub(super) fn program_role(role: &str) {
     // Whatever goes wrong, no program is left behind.
     // SAFETY: alarm takes an integer.
-    unsafe { libc::alarm(120) };
+    unsafe { libc::alarm(ALARM) };
     #[cfg(target_os = "linux")]
     for (within, first) in [(UNNUMBERED, "beneath-"), (FIRST_UNNUMBERED, "")] {
         if let Some(role) = role.strip_prefix(within) {
@@ -377,17 +384,17 @@ pub(super) fn program_role(role: &str) {
             let reading = || read_hidden_line("", &mut line).map_err(|error| error.kind());
             let read = std::thread::scope(|scope| scope.spawn(reading).join().unwrap());
             assert_eq!(read.unwrap_err(), io::ErrorKind::Interrupted);
-            std::thread::sleep(WITHIN);
+            until_ended();
         }
         "slow" => read_and_take_the_signal_late(&mut line),
         "screen-plain" | "screen-handled" => {
             let _screen = PrivateScreen::enter();
-            std::thread::sleep(WITHIN);
+            until_ended();
         }
         "shown-handled" => {
             let screen = PrivateScreen::enter().unwrap();
             screen.write("shown").unwrap();
-            std::thread::sleep(WITHIN);
+            until_ended();
         }
         "parent" | "leaving-parent" | "leaving-script" | "script" | "left-behind" | "orphan" => {
             without_a_shell(role);
@@ -404,7 +411,7 @@ pub(super) fn program_role(role: &str) {
                 // The thread of the stop signals ends the program.
                 Err(error) => {
                     assert_eq!(error.kind(), io::ErrorKind::Interrupted);
-                    return std::thread::sleep(WITHIN);
+                    until_ended();
                 }
             };
             let mut typed = String::new();
@@ -413,7 +420,7 @@ pub(super) fn program_role(role: &str) {
             echo.restore().unwrap();
         }
         "told" => put_back_once_told(),
-        "idle" => std::thread::sleep(6 * WITHIN),
+        "idle" => until_ended(),
         "echo" | "input" | "state" | "late-echo" | "late-state" => put_back_from_behind(role),
         "ending" => {
             until("the front", in_front);
@@ -454,7 +461,7 @@ pub(super) fn program_role(role: &str) {
                 std::process::exit(143);
             }
             say_switched();
-            std::thread::sleep(WITHIN);
+            until_ended();
         }
         "key" | "masking-key" => {
             let mut input = HiddenInput::open(CtrlC::Signal).unwrap();
@@ -462,13 +469,13 @@ pub(super) fn program_role(role: &str) {
             let waited = input.next_char().map_err(|error| error.kind());
             assert_eq!(waited, Err(io::ErrorKind::Interrupted));
             drop(input);
-            std::thread::sleep(WITHIN);
+            until_ended();
         }
         _ => {
             let read = read_hidden_line("", &mut line).map_err(|error| error.kind());
             assert_eq!(read.unwrap_err(), io::ErrorKind::Interrupted);
             // The thread of the stop signals ends the program.
-            std::thread::sleep(WITHIN);
+            until_ended();
         }
     }
 }
