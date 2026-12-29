@@ -1,0 +1,504 @@
+//! Every short sequence of what others can do in the folder to what a save staged beside its name,
+//! or what a writer made in a granted folder, against a model of what lies there: an answer that
+//! nothing stays is right, a copy is named only while something of the save, or what was found at
+//! its name, lies there, and nothing goes but what was at that name.
+use super::*;
+use crate::os::{no_numbers, renumber_where_asked};
+use std::collections::BTreeSet;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
+
+/// One thing that happens, to what is at the staged name where it says no other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    /// It is renamed in the folder.
+    Rename,
+    /// It gets a second name there.
+    Link,
+    /// Someone removes it.
+    Remove,
+    /// Something of someone else's comes to the name, empty or as long as the copy.
+    PutEmpty,
+    PutWords,
+    /// The writer of a granted folder makes a file at the name again.
+    Another,
+    /// The copy, which lies under another name, is renamed once more, removed, or comes back.
+    Again,
+    Gone,
+    Back,
+    /// Someone makes a file elsewhere in the folder.
+    Empty,
+    Words,
+    /// The save fails, or a cleanup comes after that: with all it needs, where it may remove
+    /// nothing from the folder, and where it may not list it.
+    Clean,
+    Unremovable,
+    Unlisted,
+}
+
+use Step::*;
+
+const STEPS: [Step; 14] = [
+    Rename,
+    Link,
+    Remove,
+    PutEmpty,
+    PutWords,
+    Another,
+    Again,
+    Gone,
+    Back,
+    Empty,
+    Words,
+    Clean,
+    Unremovable,
+    Unlisted,
+];
+
+const WORDS: &[u8] = b"public words";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum What {
+    File,
+    Folder,
+    Granted,
+}
+
+/// One file or folder that lies there, by its names.
+#[derive(Debug)]
+struct Thing {
+    names: Vec<String>,
+    /// Of the save, or found at its name by a cleanup where nothing but that name tells what the
+    /// save made.
+    counts: bool,
+    /// An empty file of someone else's.
+    empty: bool,
+    /// Someone else's that got the number of what was there before.
+    reused: bool,
+}
+
+struct World {
+    place: PathBuf,
+    held: fs::File,
+    what: What,
+    name: String,
+    things: Vec<Thing>,
+    others: usize,
+    /// The numbers of what the save made, and of what lay at its name.
+    numbers: BTreeSet<u64>,
+    /// The writer made a file at the name twice.
+    again: bool,
+    /// The last cleanup found something of the save under another name.
+    told: bool,
+}
+
+impl World {
+    fn at(&self, name: &str) -> Option<usize> {
+        let mut things = self.things.iter();
+        things.position(|thing| thing.names.iter().any(|own| own == name))
+    }
+
+    /// The first thing of the save that has another name, and that name.
+    fn elsewhere(&self) -> Option<(usize, String)> {
+        let things = self.things.iter().enumerate().filter(|(_, it)| it.counts);
+        let mut named = things.flat_map(|(at, it)| it.names.iter().map(move |name| (at, name)));
+        let (at, name) = named.find(|(_, name)| **name != self.name)?;
+        Some((at, name.clone()))
+    }
+
+    fn new_name(&mut self) -> String {
+        self.others += 1;
+        format!("other-{}", self.others)
+    }
+
+    /// The number that the volume gave what is at `name`.
+    fn number(&self, name: &str) -> u64 {
+        fs::symlink_metadata(self.place.join(name)).unwrap().ino()
+    }
+
+    /// Has the mount give what is at `name` the number of that name, where it does so.
+    fn numbered(&self, name: &str) {
+        let name = std::ffi::CString::new(name).unwrap();
+        renumber_where_asked(self.held.as_raw_fd(), &name);
+    }
+
+    fn rename(&mut self, at: usize, from: &str, to: &str) {
+        fs::rename(self.place.join(from), self.place.join(to)).unwrap();
+        self.numbered(to);
+        let names = &mut self.things[at].names;
+        names.retain(|name| name != from);
+        names.push(to.to_owned());
+    }
+
+    /// Knows of what the save made just now at its name.
+    fn made(&mut self) {
+        self.numbers.insert(self.number(&self.name));
+        self.things.push(Thing {
+            names: vec![self.name.clone()],
+            counts: true,
+            empty: false,
+            reused: false,
+        });
+    }
+
+    /// Puts something of someone else's at `name`.
+    fn put(&mut self, name: &str, words: &[u8], folder: bool) {
+        let path = self.place.join(name);
+        if folder {
+            fs::create_dir(path).unwrap();
+        } else {
+            fs::write(path, words).unwrap();
+        }
+        self.numbered(name);
+        let reused = self.numbers.contains(&self.number(name));
+        let names = vec![name.to_owned()];
+        self.things.push(Thing {
+            names,
+            counts: false,
+            empty: words.is_empty() && !folder,
+            reused,
+        });
+    }
+
+    fn remove(&mut self, name: &str) {
+        let path = self.place.join(name);
+        if path.is_dir() {
+            fs::remove_dir_all(path).unwrap();
+        } else {
+            fs::remove_file(path).unwrap();
+        }
+        self.things
+            .iter_mut()
+            .for_each(|thing| thing.names.retain(|own| own != name));
+    }
+
+    /// Does `step`, one that is no cleanup; `false` where nothing is there for it.
+    fn step(&mut self, step: Step, granted: Option<&crate::StagedFolder>) -> bool {
+        let own = self.name.clone();
+        let at = self.at(&own);
+        match (step, at) {
+            (Rename, Some(at)) => {
+                let to = self.new_name();
+                self.rename(at, &own, &to);
+            }
+            (Link, Some(at)) if self.what != What::Folder && !MOUNT.get().numbers_go => {
+                let to = self.new_name();
+                if MOUNT.get().renumbers
+                    || fs::hard_link(self.place.join(&own), self.place.join(&to)).is_err()
+                {
+                    return false;
+                }
+                self.things[at].names.push(to);
+            }
+            (Remove, Some(_)) => self.remove(&own),
+            (PutEmpty, None) => self.put(&own, b"", self.what == What::Folder),
+            (PutWords, None) => self.put(&own, WORDS, false),
+            (Another, None) => {
+                let Some(granted) = granted else { return false };
+                self.again = true;
+                granted.new_file(&own).unwrap().write_all(WORDS).unwrap();
+                self.made();
+            }
+            (Again | Gone | Back, at) => {
+                let Some((which, from)) = self.elsewhere() else {
+                    return false;
+                };
+                match (step, at) {
+                    (Again, _) => {
+                        let to = self.new_name();
+                        self.rename(which, &from, &to);
+                    }
+                    (Gone, _) => self.remove(&from),
+                    // Over a name that the writer gave again it is told as another's there.
+                    (_, None) if !self.again => self.rename(which, &from, &own),
+                    _ => return false,
+                }
+            }
+            (Empty | Words, _) => {
+                let name = self.new_name();
+                self.put(&name, if step == Words { WORDS } else { b"" }, false);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Gives the folder the rights for a cleanup that is `how`.
+    fn begin(&mut self, how: Step) {
+        if is_there(self.place.join(&self.name)) {
+            self.numbers.insert(self.number(&self.name));
+        }
+        let bits = match how {
+            Unremovable => 0o500,
+            Unlisted => 0o300,
+            _ => 0o700,
+        };
+        fs::set_permissions(&self.place, fs::Permissions::from_mode(bits)).unwrap();
+    }
+
+    /// Whether what the save made can be told under another name: by a number that goes with it, or,
+    /// where numbers do not last, for a file of the writer's by when it was made, which Android
+    /// does not say. A staged copy is held meanwhile, and shows its number of the moment.
+    fn tells(&self, mount: Mount) -> bool {
+        let made = fs::symlink_metadata(&self.place).unwrap().created();
+        let dated = made.is_ok() && !mount.unknown_driver;
+        match self.what {
+            What::Granted if mount.numbers_go => {
+                dated || !mount.renumbers && mount.empties == Empties::Lasting
+            }
+            _ => !mount.renumbers || mount.numbers_go,
+        }
+    }
+
+    /// What is wrong with a cleanup that was `how` and said whether something is `named`.
+    fn ended(&mut self, mount: Mount, how: Step, named: bool) -> Option<String> {
+        self.begin(Clean);
+        let there = names_in(&self.place);
+        let own = self.name.clone();
+        if let Some(at) = self.at(&own) {
+            self.things[at].counts |= mount.without_modes;
+            self.things[at]
+                .names
+                .retain(|name| *name != own || there.contains(name));
+        }
+        let mut known = Vec::from_iter(self.things.iter().flat_map(|thing| thing.names.clone()));
+        known.sort();
+        if known != there {
+            return Some(format!("it left {there:?} of {known:?}"));
+        }
+        let stays =
+            |thing: &&Thing| thing.names.contains(&own) || thing.counts && !thing.names.is_empty();
+        let left = self.things.iter().find(stays);
+        // Where no list tells the names, or nothing tells one file from another, what has another
+        // name is not found, unless it was before.
+        let untold = !there.contains(&own) && (!self.tells(mount) || how == Unlisted && !self.told);
+        let elsewhere = left.is_some() && !there.contains(&own);
+        if how != Unlisted {
+            self.told = named && elsewhere && self.tells(mount);
+        }
+        // What nothing there may tell from the save's: a file that got the number of what is gone,
+        // where it came as soon as here; in a granted folder what was made in the same hundredth
+        // of a second, or at any time where the volume does not tell that; and all empty files
+        // where those have one number.
+        let one_number = mount.numbers_go && mount.empties == Empties::One;
+        let timeless = mount.numbers_go || mount.unknown_driver || mount.times_in.is_some();
+        let alike = self.things.iter().any(|thing| {
+            let as_new = self.what == What::Granted && timeless && !thing.counts;
+            !thing.names.is_empty() && (as_new || thing.reused || one_number && thing.empty)
+        });
+        let left = left.filter(|left| !(one_number && left.empty) || left.names.contains(&own));
+        match (named, left) {
+            (false, Some(left)) if !untold => Some(format!("forgotten: {left:?}")),
+            (true, None) if how == Clean && !alike => {
+                Some(format!("named with nothing there: {there:?}"))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// How far a sequence went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Went {
+    /// Something in it cannot happen after what was before.
+    No,
+    /// A cleanup before its end had nothing left to do.
+    Early,
+    Whole,
+}
+
+/// Goes through `steps` on `mount`, and tells what was wrong.
+fn goes(root: &Path, what: What, mount: Mount, steps: &[Step]) -> Result<Went, String> {
+    let place = root.join("place");
+    no_numbers();
+    let mut granted = WritableFolder::create(&place).unwrap();
+    let mut world = World {
+        held: fs::File::open(&place).unwrap(),
+        place: place.clone(),
+        what,
+        name: String::new(),
+        things: Vec::new(),
+        others: 0,
+        numbers: BTreeSet::new(),
+        again: false,
+        told: false,
+    };
+    let ends = |step: &&Step| [Clean, Unremovable, Unlisted].contains(step);
+    let (first, rest) = steps.split_at(steps.iter().position(|step| ends(&step)).unwrap());
+    let (how, rest) = (rest[0], &rest[1..]);
+    let mut could = true;
+    let mut before = |world: &mut World, granted: Option<&crate::StagedFolder>| {
+        world.name = names_in(&place).pop().unwrap();
+        world.made();
+        could = first.iter().all(|step| world.step(*step, granted));
+        world.begin(if could { how } else { Clean });
+        writer_fails()
+    };
+    let options = SaveOptions::new().allow_open_volume().stage_beside();
+    let failed = while_mounted(mount, || match what {
+        What::File => {
+            let saved = options.publish_file(&place.join("saved"), |file| {
+                file.write_all(WORDS)?;
+                Err::<(), _>(before(&mut world, None))
+            });
+            saved.map(drop)
+        }
+        What::Folder => {
+            let saved = options.publish_folder(&place.join("saved"), |folder| {
+                folder.new_file("words")?.write_all(WORDS)?;
+                Err::<(), _>(before(&mut world, None))
+            });
+            saved.map(drop)
+        }
+        What::Granted => granted.fill(|folder| {
+            folder.new_file("first")?.write_all(WORDS)?;
+            Err::<(), _>(before(&mut world, Some(folder)))
+        }),
+    });
+    let named = matches!(failed, Err(PublishError::LeftCopy { .. }));
+    if !named && !failed_by_its_writer(&failed) {
+        return Err(format!("{failed:?}"));
+    }
+    let clean = |world: &mut World, how| {
+        world.begin(how);
+        let named = !while_mounted(mount, || remove_left_in(&place)).is_empty();
+        world.ended(mount, how, named).map_or(Ok(named), Err)
+    };
+    let mut on = || {
+        if !could {
+            return Ok(Went::No);
+        }
+        world.ended(mount, how, named).map_or(Ok(()), Err)?;
+        if !named {
+            // Nothing is left to clean up: whatever comes to the name now is none of the save.
+            return Ok(Went::Early);
+        }
+        for step in rest {
+            if ends(&step) {
+                if !clean(&mut world, *step)? {
+                    return Ok(Went::Early);
+                }
+            } else if !while_mounted(mount, || world.step(*step, None)) {
+                return Ok(Went::No);
+            }
+        }
+        if what != What::Granted && clean(&mut world, Clean)? {
+            let all = world.things.iter();
+            let of_it = all.filter(|thing| thing.counts || thing.names.contains(&world.name));
+            for name in Vec::from_iter(of_it.flat_map(|thing| thing.names.clone())) {
+                world.remove(&name);
+            }
+            clean(&mut world, Clean).map_err(|wrong| format!("at the end, {wrong}"))?;
+        }
+        Ok(Went::Whole)
+    };
+    let went = on();
+    world.begin(Clean);
+    fs::remove_dir_all(&place).unwrap();
+    drop(crate::files::noted_in(&place));
+    went
+}
+
+/// Goes through all sequences of up to `most` steps on `mount`, a longer one only where all of the
+/// one before it could happen, and tells the first ones that end wrong.
+#[expect(
+    clippy::print_stdout,
+    reason = "how far a search went; libtest shows it with a failure or where asked"
+)]
+fn search(name: &str, what: What, mount: Mount, most: usize) {
+    if !crate::os::modes_refuse(&format!("every sequence of steps: {name}")) {
+        return;
+    }
+    let root = scratch(&format!("sequences-{name}"));
+    let (mut count, mut wrong) = (0, Vec::new());
+    let mut ways = vec![Vec::new()];
+    for _ in 0..most {
+        let mut on = Vec::new();
+        for (way, step) in ways.iter().flat_map(|way| STEPS.map(|step| (way, step))) {
+            let ended = |way: &[Step]| {
+                [Clean, Unremovable, Unlisted]
+                    .iter()
+                    .any(|end| way.contains(end))
+            };
+            // A granted folder has no cleanup after the writer's failure.
+            if what == What::Granted && ended(way) {
+                continue;
+            }
+            let way = [way.as_slice(), &[step]].concat();
+            let whole = if ended(&way) {
+                way.clone()
+            } else {
+                [way.as_slice(), &[Clean]].concat()
+            };
+            count += 1;
+            match goes(&root, what, mount, &whole) {
+                Ok(Went::Whole) => on.push(way),
+                // What comes before the end of the save goes on whatever a cleanup says then.
+                Ok(Went::Early) if !ended(&way) => on.push(way),
+                Ok(_) => {}
+                Err(why) => wrong.push(format!("{whole:?}: {why}")),
+            }
+        }
+        ways = on;
+    }
+    println!("{name}: {count} sequences, {} wrong", wrong.len());
+    assert!(
+        wrong.is_empty(),
+        "{name}: {} wrong:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(400)].join("\n")
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// On a volume that keeps access rights, where the numbers tell what the save made.
+const KEEPS_RIGHTS: Mount = Mount {
+    unflushed: true,
+    ..Mount::NONE
+};
+/// On one that keeps none, where only its name does.
+const OPEN: Mount = Mount {
+    without_modes: true,
+    ..KEEPS_RIGHTS
+};
+const FAT: Mount = Mount {
+    numbers_go: true,
+    ..OPEN
+};
+
+macro_rules! searches {
+    ($($name:ident: {$($field:ident: $is:expr),*} on $volume:ident;)*) => {
+        $(mod $name {
+            use super::*;
+            const MOUNT: Mount = Mount { $($field: $is,)* ..$volume };
+            #[test] fn file() { search(concat!(stringify!($name), "-file"), What::File, MOUNT, DEPTH) }
+            #[test] fn folder() { search(concat!(stringify!($name), "-folder"), What::Folder, MOUNT, DEPTH) }
+            #[test] fn granted() { search(concat!(stringify!($name), "-granted"), What::Granted, MOUNT, DEPTH) }
+        })*
+    };
+}
+
+const DEPTH: usize = 3;
+
+searches! {
+    counted: {counts_names: Some(true)} on KEEPS_RIGHTS;
+    counted_open: {counts_names: Some(true)} on OPEN;
+    uncounted: {counts_names: Some(false)} on KEEPS_RIGHTS;
+    uncounted_open: {counts_names: Some(false)} on OPEN;
+    undated: {counts_names: Some(false), unknown_driver: true} on KEEPS_RIGHTS;
+    undated_open: {counts_names: Some(false), unknown_driver: true} on OPEN;
+    seconds: {counts_names: Some(true), times_in: Some(1_000_000_000)} on KEEPS_RIGHTS;
+    renumbered: {counts_names: Some(false), renumbers: true} on KEEPS_RIGHTS;
+    renumbered_open: {counts_names: Some(false), renumbers: true} on OPEN;
+    fat: {empties: Empties::Lasting} on FAT;
+    fat_made_up: {empties: Empties::MadeUp} on FAT;
+    fat_one: {empties: Empties::One} on FAT;
+    fat_undated: {empties: Empties::Lasting, unknown_driver: true} on FAT;
+    fat_made_up_undated: {empties: Empties::MadeUp, unknown_driver: true} on FAT;
+    fat_one_undated: {empties: Empties::One, unknown_driver: true} on FAT;
+    fat_same_time: {empties: Empties::Lasting, same_birth: true} on FAT;
+    fat_made_up_same_time: {empties: Empties::MadeUp, same_birth: true} on FAT;
+    fat_one_same_time: {empties: Empties::One, same_birth: true} on FAT;
+    fat_renumbered: {empties: Empties::MadeUp, renumbers: true} on FAT;
+    fat_renumbered_same_time: {empties: Empties::MadeUp, renumbers: true, same_birth: true} on FAT;
+}

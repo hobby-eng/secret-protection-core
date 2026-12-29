@@ -32,7 +32,8 @@ use windows_sys::Win32::System::WindowsProgramming::{
 };
 
 use super::Descriptor;
-use super::place::{folder_user_alone, is_folder, is_made, plain_path, user_alone};
+use super::place::{folder_user_alone, is_folder, is_made, marked_or_left, plain_path, user_alone};
+use crate::os::LeftAtName;
 
 /// The flag of a volume that keeps access lists and integrity labels (winnt.h).
 const FILE_PERSISTENT_ACLS: u32 = 0x8;
@@ -81,6 +82,8 @@ impl Folder {
     /// access lists (FAT32, exFAT) takes neither: the folder is made, not private. Refused, and
     /// the folder removed again, where the label did not take on a drive that keeps it.
     pub(crate) fn create(path: &Path) -> io::Result<Self> {
+        // First, by its text alone: a name that no folder can have is no question of where it lies.
+        plain_path(path)?;
         if !on_local_drive(path) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -97,6 +100,7 @@ impl Folder {
         create_folder(&name)?;
         let made = Self::hold(path, &name);
         if made.is_err() {
+            // Where that fails, the folder stays, empty, as the documentation of the call says.
             // SAFETY: removes the folder this call made, which is still empty, by its name.
             unsafe { RemoveDirectoryW(name.as_ptr()) };
         }
@@ -182,7 +186,7 @@ impl Folder {
 
     /// Removes the folder where it is empty, only while its path still leads to it.
     pub(crate) fn remove(&self) -> io::Result<()> {
-        super::place::remove_made(&self.path, self.identity)
+        super::place::remove_made(&self.path, self.identity).map(drop)
     }
 
     /// The handle it is held by.
@@ -251,11 +255,11 @@ pub(super) fn create_folder(name: &[u16]) -> io::Result<()> {
     Ok(())
 }
 
-/// The refusal of a volume that keeps no access lists.
+/// The refusal of what was made and does not read back as this user's alone, whatever the reason.
 pub(super) fn not_private() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
-        "the volume keeps no access lists: nothing saved there is private",
+        "what was made was not found to be this user's alone: the volume may keep no access lists",
     )
 }
 
@@ -272,6 +276,7 @@ pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
     if kept.as_ref().is_ok_and(|&made| made) {
         return Ok(());
     }
+    // Where that fails, the folder stays, empty, as the documentation of the call says.
     // SAFETY: removes the empty folder this call made, by its name.
     unsafe { RemoveDirectoryW(name.as_ptr()) };
     Err(kept.err().unwrap_or_else(not_private))
@@ -280,14 +285,16 @@ pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
 /// A new file at `path`, for writing, that this user alone may open; `AlreadyExists` where
 /// something is there.
 pub(crate) fn private_file(path: &Path) -> io::Result<std::fs::File> {
-    create_private_file(path, 0, false)
+    crate::files::file_shaped(path)?;
+    create_private_file(path, false).map_err(LeftAtName::untold)
 }
 
-/// [`private_file`], its handle with the rights `more` too, and shared with no one while open; on
-/// an `open` volume, which keeps no access lists, a file as the volume makes it.
-pub(super) fn create_private_file(path: &Path, more: u32, open: bool) -> io::Result<std::fs::File> {
+/// [`private_file`], its handle with the right to rename and remove it, and shared with no one
+/// while open; on an `open` volume, which keeps no access lists, a file as the volume makes it.
+/// Where one was refused and may stay, the error is a [`LeftAtName`].
+pub(super) fn create_private_file(path: &Path, open: bool) -> io::Result<std::fs::File> {
     use windows_sys::Win32::Foundation::GENERIC_WRITE;
-    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, FILE_ATTRIBUTE_NORMAL};
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, DELETE, FILE_ATTRIBUTE_NORMAL};
     plain_path(path)?;
     let name = wide_path(path)?;
     let descriptor = only_user()?;
@@ -297,7 +304,7 @@ pub(super) fn create_private_file(path: &Path, more: u32, open: bool) -> io::Res
     let raw = unsafe {
         CreateFileW(
             name.as_ptr(),
-            GENERIC_WRITE | READ_CONTROL | more,
+            GENERIC_WRITE | READ_CONTROL | DELETE,
             0,
             &raw const attributes,
             CREATE_NEW,
@@ -316,12 +323,13 @@ pub(super) fn create_private_file(path: &Path, more: u32, open: bool) -> io::Res
         true => user_alone(held.as_raw_handle()),
         false => Ok(open),
     });
+    #[cfg(test)]
+    let alone = if made_is_refused() { Ok(false) } else { alone };
     match alone {
         Ok(true) => Ok(std::fs::File::from(held)),
         kept => {
-            drop(held);
-            let _ = std::fs::remove_file(path);
-            Err(kept.err().unwrap_or_else(not_private))
+            let refused = kept.err().unwrap_or_else(not_private);
+            Err(marked_or_left(refused, &held))
         }
     }
 }
@@ -440,16 +448,55 @@ pub(crate) fn path_place(path: &Path) -> crate::PathPlace {
 pub(crate) type Identity = (u64, u128);
 
 /// The [`Identity`] of what `handle` holds: on a volume without 128-bit identifiers, as FAT and
-/// exFAT, by the 64-bit index, which holds there while the file is open or stays at its name.
+/// exFAT, by the 64-bit index, which holds there while the file is open or stays at its name
+/// ([`mark_of`]).
 pub(super) fn identity_of(
     handle: std::os::windows::io::BorrowedHandle<'_>,
 ) -> io::Result<Identity> {
+    if let Some(identity) = identifier_of(handle)? {
+        return Ok(identity);
+    }
+    index_of(handle)
+}
+
+/// What tells a file or folder under whatever name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Mark {
+    Number(Identity),
+    /// When it was made, in hundredths of a second, as closely as FAT and exFAT keep it, where the
+    /// volume has an index alone: that is the place of its entry in the folder, which may be
+    /// another once the file was renamed, and another file's by then, while this stays.
+    Time(u64),
+}
+
+/// The [`Mark`] of what `handle` holds.
+pub(super) fn mark_of(handle: std::os::windows::io::BorrowedHandle<'_>) -> io::Result<Mark> {
+    #[cfg(test)]
+    let indexed = BY_NAME.get();
+    #[cfg(not(test))]
+    let indexed = false;
+    if !indexed && let Some(number) = identifier_of(handle)? {
+        return Ok(Mark::Number(number));
+    }
+    // In steps of 100 ns.
+    let made = information_of(handle)?.ftCreationTime;
+    let made = u64::from(made.dwHighDateTime) << 32 | u64::from(made.dwLowDateTime);
+    Ok(Mark::Time(made / 100_000))
+}
+
+/// The [`Identity`] of what `handle` holds by its 128-bit identifier; `None` where the volume or
+/// the system knows none.
+fn identifier_of(handle: std::os::windows::io::BorrowedHandle<'_>) -> io::Result<Option<Identity>> {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
     };
     #[cfg(test)]
     if UNTOLD.get() {
         return Err(io::ErrorKind::Other.into());
+    }
+    #[cfg(test)]
+    if BY_NAME.get() {
+        return Ok(Some((1, index_by_name(handle))));
     }
     // SAFETY: an all-zero FILE_ID_INFO is valid; the call fills it.
     let mut information: FILE_ID_INFO = unsafe { std::mem::zeroed() };
@@ -462,19 +509,65 @@ pub(super) fn identity_of(
             size_of::<FILE_ID_INFO>() as u32,
         )
     };
-    if read == 0 {
-        return index_of(handle);
-    }
     let id = u128::from_le_bytes(information.FileId.Identifier);
-    Ok((information.VolumeSerialNumber, id))
+    Ok((read != 0).then_some((information.VolumeSerialNumber, id)))
 }
 
 // Set by a test: neither query tells its thread what a handle holds, or no path leads it anywhere,
-// as with the drive gone, whose handles may still answer.
+// as with the drive gone, whose handles may still answer; with BACK the drive is there again once
+// a folder on it was not found. With UNREAD it goes right after the next name on it was opened,
+// before the handle tells what it leads to. With STAYS as `refuse_what_is_made` says.
 #[cfg(test)]
 thread_local! {
     pub(super) static UNTOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static AWAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static UNREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BY_NAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static STAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TRIAL_STAYS: std::cell::Cell<Option<io::ErrorKind>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// While it is `on`, this thread's volumes tell a file by an index alone, and that by its name, as
+/// FAT32 does by the place of its entry in the folder.
+#[cfg(test)]
+pub(crate) fn tell_by_name(on: bool) {
+    BY_NAME.set(on);
+}
+
+/// The index of what `handle` holds on such a volume.
+#[cfg(test)]
+fn index_by_name(handle: std::os::windows::io::BorrowedHandle<'_>) -> u128 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let path = final_path(&handle.try_clone_to_owned().unwrap()).unwrap();
+    let mut index = DefaultHasher::new();
+    path.hash(&mut index);
+    index.finish().into()
+}
+
+/// Why the empty file of this thread's trials cannot be removed.
+#[cfg(test)]
+pub(crate) fn trial_stays() -> Option<io::ErrorKind> {
+    TRIAL_STAYS.get()
+}
+
+/// Lets the empty file of this thread's trials stay, for the reason `kind`, or go again.
+#[cfg(test)]
+pub(crate) fn let_trials_stay(kind: Option<io::ErrorKind>) {
+    TRIAL_STAYS.set(kind);
+}
+
+/// While it is `on`, what this thread's calls make is refused and cannot be removed again.
+#[cfg(test)]
+pub(crate) fn refuse_what_is_made(on: bool) {
+    STAYS.set(on);
+}
+
+/// Whether what this thread's calls make is refused and stays.
+#[cfg(test)]
+pub(super) fn made_is_refused() -> bool {
+    STAYS.get()
 }
 
 /// The serial number of the volume and the index on it of what `handle` holds.
@@ -940,11 +1033,27 @@ mod tests {
         let folder = Folder::create(&path).unwrap();
         assert!(folder.is_private());
         assert!(folder.still_new());
-        assert!(Folder::create(&path).is_err());
+        let again = Folder::create(&path).map(drop);
+        assert_eq!(again.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         std::fs::write(path.join("x"), b"public").unwrap();
         assert!(!folder.still_new());
         drop(folder);
         std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    /// The path kept is the one given, with a separator or a `.` at its end too, and leads to the
+    /// folder all the same.
+    #[test]
+    fn a_folder_keeps_its_path_as_it_was_given() {
+        let path = std::env::temp_dir().join(format!("spc-given-{}", std::process::id()));
+        for end in ["", r"\", "/", r"\."] {
+            let given = format!("{}{end}", path.display());
+            let folder = Folder::create(Path::new(&given)).unwrap();
+            assert_eq!(folder.path().as_os_str(), given.as_str());
+            assert!(folder.still_new(), "{given}");
+            drop(folder);
+            std::fs::remove_dir(&path).unwrap();
+        }
     }
 
     /// A folder whose access list someone widened after it was made is no longer granted, while

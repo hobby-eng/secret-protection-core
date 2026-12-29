@@ -25,7 +25,7 @@ use std::path::Component;
 use std::path::{Path, PathBuf};
 
 use crate::files::{PublishError, StagedFolder};
-use crate::os::{Within, wide};
+use crate::os::{Drive, Within, wide};
 
 /// How a folder is held: on Linux a handle that reads nothing, which Landlock takes.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -41,6 +41,8 @@ pub struct WritableFolder {
     path: PathBuf,
     /// Device and inode, as made.
     identity: (u64, u64),
+    /// Its drive, as it stood before the folder was made.
+    drive: Drive,
     private: bool,
     filled: bool,
 }
@@ -52,20 +54,14 @@ impl WritableFolder {
     /// user's. A file system that keeps no Unix modes (FAT, exFAT, NTFS, many network mounts)
     /// gives it the mount's: [`WritableFolder::is_private`] says which. Isolation checks the path
     /// as given, so a relative one stops leading to it after a change of directory; a final `/`
-    /// or `/.` is not kept.
+    /// or `/.`, a doubled `/` and a `/.` inside it are not kept.
     pub fn create(path: impl AsRef<Path>) -> io::Result<Self> {
         // Without a final `/` or `/.`, after which a check of the path would follow a link there.
         let path: PathBuf = path.as_ref().components().collect();
         let path = path.as_path();
-        let name = path.file_name().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "the path names no folder")
-        })?;
-        let parent = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        };
-        let parent = open_at(libc::AT_FDCWD, parent.as_os_str().as_bytes(), HOLD)?;
-        let name = CString::new(name.as_bytes())?;
+        let (parent, name) = parent_of(path)?;
+        let (device, inode) = identity(&status(parent.as_raw_fd())?);
+        let drive = Drive::numbered(Some((device, inode.into())));
         // SAFETY: a NUL-terminated name, relative to the parent held. mkdirat refuses a name
         // that exists and follows no symbolic link at it.
         if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
@@ -74,7 +70,7 @@ impl WritableFolder {
         // The folder made, as the parent lists it now: the one `hold` must open, and the only
         // one a failure removes again.
         let made = identity(&entry(&parent, &name)?);
-        let held = Self::hold(&parent, &name, path, made);
+        let held = Self::hold(&parent, &name, path, made, drive);
         // SAFETY: geteuid takes nothing and only answers.
         let user = unsafe { libc::geteuid() };
         if held.is_err()
@@ -91,7 +87,13 @@ impl WritableFolder {
     /// itself, never a link or another folder put in its place; a file system without modes
     /// ignores it. A umask that took the owner's read bit makes it fail, and `create` removes
     /// the folder again.
-    fn hold(parent: &OwnedFd, name: &CStr, path: &Path, made: (u64, u64)) -> io::Result<Self> {
+    fn hold(
+        parent: &OwnedFd,
+        name: &CStr,
+        path: &Path,
+        made: (u64, u64),
+        drive: Drive,
+    ) -> io::Result<Self> {
         let opened = open_at(
             parent.as_raw_fd(),
             name.to_bytes(),
@@ -117,6 +119,7 @@ impl WritableFolder {
             descriptor,
             path: path.to_owned(),
             identity: made,
+            drive,
             private,
             filled: false,
         })
@@ -144,10 +147,10 @@ impl WritableFolder {
 
     /// Whether its path still leads to the folder held and it is empty, as isolation requires of
     /// each folder before it grants it: ask it of each where [`super::Protection::FolderWrites`]
-    /// was refused. Where all are, it was the process: isolated before, or with no Landlock layer
-    /// or sandbox; or on macOS a folder's path that the sandbox profile cannot hold: one with a
-    /// quotation mark or a backslash, not in UTF-8, or that the system does not give
-    /// (docs/API.md). An answer of this moment.
+    /// was refused. Where all are, it was the process: isolated before, or on macOS with no
+    /// sandbox, on Linux with no Landlock layer or filter of this crate; or on macOS a folder's
+    /// path that the sandbox profile cannot hold: one with a quotation mark or a backslash, not in
+    /// UTF-8, or that the system does not give (docs/API.md). An answer of this moment.
     pub fn still_new(&self) -> bool {
         self.at_its_path().unwrap_or(false) && empty(&self.descriptor).unwrap_or(false)
     }
@@ -168,14 +171,23 @@ impl WritableFolder {
     /// what the writer made this way is removed again, the last first, each only while its name
     /// still leads to it, which on a volume without access rights the name alone tells; what anyone
     /// put into the folder otherwise stays, and the folder can be filled once more. `LeftCopy`
-    /// where something of it stays: a removal failed, the drive was taken out, something else lies
-    /// at its name, or a folder it made holds what is not its own. The path is looked at before and
-    /// after: where it no longer leads to the folder, `Replaced`, and nothing of what the writer
-    /// made stays. Filled once, it is `Taken`. [`crate::remove_left`] does not know of it, but for
-    /// one file: before the writer runs, an empty file made in the folder and removed shows what
-    /// the volume keeps, and where that one cannot be removed `LeftCopy` names it instead of the
-    /// folder and `remove_left` tries again. Isolation grants no folder it lies in. A panic goes on
-    /// to the caller, which hears nothing of what stayed.
+    /// where something of it may stay: a removal failed, also that of what was refused as it was
+    /// made, or its drive did not confirm it, the drive was taken out, something else lies at its
+    /// name, a folder it made holds what is not its own, or the folder holds it under another name:
+    /// after a rename by the writer, or as NFS and many FUSE file systems keep a removed file until
+    /// it is closed. A mount that numbers each name by itself, as sshfs does, does not tell the
+    /// last. Filled once, it is `Taken`.
+    ///
+    /// The path is looked at first: where it no longer leads to the folder, `Replaced`, and the
+    /// writer is not called. After the writer the first failure is the answer: its own error, a
+    /// stop signal, and only where neither came a second look at the path, `Replaced` too. So an
+    /// error of the writer and `Stopped` do not tell where the path leads by then.
+    ///
+    /// [`crate::remove_left`] does not know of it, but for one file: before the writer runs, an
+    /// empty file made in the folder and removed shows what the volume keeps, and where that one
+    /// cannot be removed `LeftCopy` names it instead of the folder and `remove_left` tries again.
+    /// Isolation grants no folder it lies in. A panic goes on to the caller, which hears nothing of
+    /// what stayed.
     pub fn fill<T>(
         &mut self,
         write: impl FnOnce(&StagedFolder) -> io::Result<T>,
@@ -195,17 +207,24 @@ impl WritableFolder {
 
     /// Removes the folder where no [`WritableFolder::fill`] succeeded, it is empty and its path
     /// still leads to it, through no link at its name; an error where it was not removed, as
-    /// `NotFound` where nothing is at its path. A filled one stays, and that is no error. An
-    /// isolation that granted it refuses its removal, and it stays, empty. Dropped, the folder
-    /// stays.
+    /// `NotFound` where nothing is at its path, or may not have been, as on a drive taken out. A
+    /// filled one stays, and that is no error. An isolation that granted it refuses its removal,
+    /// and it stays. Dropped, the folder stays.
     pub fn remove(self) -> io::Result<()> {
         if self.filled {
             return Ok(());
         }
-        if !self.at_its_path()? {
-            return Err(io::Error::other("the path leads to another folder"));
+        let (device, inode) = self.identity;
+        let removed = parent_of(&self.path).and_then(|(parent, name)| {
+            crate::os::remove_folder(parent, &name, (device, inode.into()))
+        });
+        match removed {
+            // Said only where its own drive tells so.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                crate::os::gone_with_its_folder(&self.path, device, &self.drive).and(Err(error))
+            }
+            removed => removed,
         }
-        std::fs::remove_dir(&self.path)
     }
 }
 
@@ -228,6 +247,16 @@ impl fmt::Debug for WritableFolder {
             .field("private", &self.private)
             .finish_non_exhaustive()
     }
+}
+
+/// The folder that `path` lies in, held open, and the name that it has there.
+fn parent_of(path: &Path) -> io::Result<(OwnedFd, CString)> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no folder"))?;
+    let parent = crate::files::folder_of(path).as_os_str().as_bytes();
+    let parent = open_at(libc::AT_FDCWD, parent, HOLD)?;
+    Ok((parent, CString::new(name.as_bytes())?))
 }
 
 /// Opens `name`, relative to `directory`, as a directory: an owned descriptor.
@@ -446,12 +475,13 @@ fn empty(_descriptor: &OwnedFd) -> io::Result<bool> {
 mod tests {
     use super::*;
 
-    /// A final `/.` is no part of the path kept, which a check follows by name.
+    /// A final `/.` is no part of the path kept, which a check follows by name, nor is what names
+    /// nothing inside it.
     #[test]
     fn a_folder_keeps_its_path_without_a_final_separator() {
         let place = crate::fixture_root("folder-test");
         let made = place.join("made");
-        let folder = WritableFolder::create(format!("{}/.", made.display())).unwrap();
+        let folder = WritableFolder::create(format!("{}//./made/.", place.display())).unwrap();
         assert_eq!(folder.path().as_os_str(), made.as_os_str());
         assert!(folder.still_new());
         // The folder moved away and a link to it put at its path: the path leads to it no more.

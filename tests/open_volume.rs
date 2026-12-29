@@ -14,24 +14,51 @@
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use secret_protection_core::{
     PathPlace, PublishError, SaveOptions, Saved, StagedFolder, WritableFolder, path_place,
     publish_new_file,
 };
 
+#[path = "support/saves.rs"]
+mod saves;
+use saves::{failed_by_its_writer, refuses_no_taken_name, writer_fails};
+
 const WORDS: &[u8] = b"public words";
 
+/// The turn of a test: `remove_left` takes what any save of the process staged, so that the test
+/// which calls it runs alone.
+#[expect(dead_code, reason = "held until the test ends")]
+enum Turn {
+    Among(RwLockReadGuard<'static, ()>),
+    Alone(RwLockWriteGuard<'static, ()>),
+}
+
+static TURNS: RwLock<()> = RwLock::new(());
+
 /// A new folder on the volume, removed with what it holds when dropped.
-struct Scratch(PathBuf);
+struct Scratch(PathBuf, #[expect(dead_code, reason = "held")] Turn);
 
 impl Scratch {
     fn new(name: &str) -> Self {
+        let turn = TURNS.read().unwrap_or_else(PoisonError::into_inner);
+        Self::made(name, Turn::Among(turn))
+    }
+
+    /// For a test that calls `remove_left`.
+    #[cfg(unix)]
+    fn alone(name: &str) -> Self {
+        let turn = TURNS.write().unwrap_or_else(PoisonError::into_inner);
+        Self::made(name, Turn::Alone(turn))
+    }
+
+    fn made(name: &str, turn: Turn) -> Self {
         let volume = std::env::var_os("SECRET_PROTECTION_CORE_OPEN_VOLUME")
             .expect("SECRET_PROTECTION_CORE_OPEN_VOLUME names a folder on the volume");
         let folder = Path::new(&volume).join(format!("{name}-{}", std::process::id()));
         fs::create_dir(&folder).unwrap();
-        let scratch = Self(folder);
+        let scratch = Self(folder, turn);
         #[cfg(target_os = "linux")]
         scratch.shows_what_it_is();
         scratch
@@ -83,9 +110,10 @@ fn options_that_save(scratch: &Scratch) -> SaveOptions {
             assert!(!saved.is_private());
             open
         }
-        Err(PublishError::Io(error)) if error.kind() == ErrorKind::Unsupported => {
+        Err(error) if refuses_no_taken_name(&error) => {
             println!("the volume needs a name reserved");
-            assert!(save(open, &scratch.0.join("probe")).is_err());
+            let refused = save(open, &scratch.0.join("probe"));
+            assert!(refused.is_err_and(|error| refuses_no_taken_name(&error)));
             let options = open.reserve_name();
             assert!(!options.try_folder(&scratch.0).unwrap().is_private());
             options
@@ -112,8 +140,14 @@ fn a_plain_save_is_refused_and_leaves_nothing() {
         matches!(&refused, Err(PublishError::Io(error)) if error.kind() == ErrorKind::PermissionDenied),
         "{refused:?}"
     );
-    assert!(SaveOptions::new().try_folder(&scratch.0).is_err());
-    assert!(SaveOptions::new().reserve_file(&path).is_err());
+    let tried = SaveOptions::new().try_folder(&scratch.0);
+    assert!(
+        matches!(&tried, Err(PublishError::Io(error))
+            if error.kind() == ErrorKind::PermissionDenied),
+        "{tried:?}"
+    );
+    let reserved = SaveOptions::new().reserve_file(&path);
+    assert_eq!(reserved.unwrap_err().kind(), ErrorKind::PermissionDenied);
     assert_eq!(scratch.names(), [""; 0]);
 }
 
@@ -130,30 +164,29 @@ fn a_save_that_allows_the_volume_is_whole_and_replaces_nothing() {
         assert!(matches!(again, Err(PublishError::Taken(_))), "{again:?}");
         assert_eq!(fs::read(&path).unwrap(), WORDS);
         let folder = scratch.0.join(format!("{name}.d"));
-        let fill = |options: SaveOptions| {
+        let fill = |options: SaveOptions, words: &[u8]| {
             options.publish_folder(&folder, |staged| {
-                staged.new_file("inner.txt")?.write_all(WORDS)
+                staged.new_file("inner.txt")?.write_all(words)
             })
         };
         let mut options = options;
-        let mut made = fill(options);
+        let mut made = fill(options, WORDS);
         // A hard link refuses a taken name for a file alone: a folder may need it reserved there.
-        if matches!(&made, Err(PublishError::Io(error)) if error.kind() == ErrorKind::Unsupported)
-            && has_hard_links(&path)
-        {
+        if made.as_ref().is_err_and(refuses_no_taken_name) && has_hard_links(&path) {
             println!("a folder needs a name reserved");
             options = options.reserve_name();
-            made = fill(options);
+            made = fill(options, WORDS);
         }
         assert!(!made.unwrap().1.is_private());
         assert_eq!(fs::read(folder.join("inner.txt")).unwrap(), WORDS);
-        let again = fill(options);
+        let again = fill(options, b"other words");
         assert!(matches!(again, Err(PublishError::Taken(_))), "{again:?}");
+        assert_eq!(fs::read(folder.join("inner.txt")).unwrap(), WORDS);
         let failed = options.publish_file(&scratch.0.join("failed.txt"), |file| {
             file.write_all(WORDS)?;
-            Err(ErrorKind::Other.into())
+            Err(writer_fails())
         });
-        assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+        assert!(failed_by_its_writer(&failed), "{failed:?}");
     }
     assert_eq!(scratch.names(), ["a.txt", "a.txt.d", "b.txt", "b.txt.d"]);
 }
@@ -166,7 +199,8 @@ fn a_reserved_file_is_filled_or_removed() {
     let path = scratch.0.join("words.txt");
     let mut reserved = open.reserve_file(&path).unwrap();
     assert!(!reserved.is_private());
-    assert!(open.reserve_file(&path).is_err());
+    let again = open.reserve_file(&path);
+    assert_eq!(again.unwrap_err().kind(), ErrorKind::AlreadyExists);
     reserved.fill(|file| file.write_all(WORDS)).unwrap();
     drop(reserved);
     assert_eq!(fs::read(&path).unwrap(), WORDS);
@@ -216,7 +250,6 @@ fn a_renamed_file_has_one_number() {
 fn a_folder_removed_meanwhile_leaves_nothing() {
     let scratch = Scratch::new("removed");
     let remove_staged = || fs::remove_dir_all(scratch.0.join(scratch.names().pop().unwrap()));
-    let failure = || std::io::Error::from(ErrorKind::Other);
     let open = SaveOptions::new().allow_open_volume();
     let file = open.publish_file(&scratch.0.join("words.txt"), |file| {
         file.write_all(WORDS)?;
@@ -227,21 +260,18 @@ fn a_folder_removed_meanwhile_leaves_nothing() {
             }
             removed => removed?,
         }
-        Err(failure())
+        Err(writer_fails())
     });
     assert_eq!(scratch.names(), [""; 0]);
     let folder = open.publish_folder(&scratch.0.join("words"), |staged| {
         staged.new_file("words")?.write_all(WORDS)?;
         remove_staged()?;
-        Err::<(), _>(failure())
+        Err::<(), _>(writer_fails())
     });
     assert_eq!(scratch.names(), [""; 0]);
     for failed in [file.map(drop), folder.map(drop)] {
         // The writer's own failure alone.
-        assert!(
-            matches!(&failed, Err(PublishError::Io(error)) if error.kind() == ErrorKind::Other),
-            "{failed:?}"
-        );
+        assert!(failed_by_its_writer(&failed), "{failed:?}");
     }
     let mut granted = WritableFolder::create(scratch.0.join("granted")).unwrap();
     let filled = granted.fill(|folder| {
@@ -253,6 +283,87 @@ fn a_folder_removed_meanwhile_leaves_nothing() {
         "{filled:?}"
     );
     assert_eq!(scratch.names(), [""; 0]);
+}
+
+/// A file that the writer of a granted folder gave another name before it failed is told, though the
+/// volume may tell it by another number by then: Windows takes that from the place of its entry in
+/// the folder, which a longer name moves.
+#[test]
+#[ignore = "needs a volume without access rights"]
+fn what_a_failed_writer_renamed_is_told() {
+    let scratch = Scratch::new("renamed");
+    for (index, (longer, replace)) in [
+        ("b", false),
+        ("a name that takes more of the folder's entries.txt", false),
+        ("renamed with a replacement.txt", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = scratch.0.join(format!("granted-{index}"));
+        let mut granted = WritableFolder::create(&path).unwrap();
+        let failed = granted.fill(|folder| {
+            folder.new_file("a")?.write_all(WORDS)?;
+            fs::rename(path.join("a"), path.join(longer))?;
+            if replace {
+                fs::write(path.join("a"), b"")?;
+            }
+            Err::<(), _>(writer_fails())
+        });
+        assert!(
+            matches!(&failed, Err(PublishError::LeftCopy { cause, .. }) if saves::is_the_writers(cause)),
+            "{longer}: {failed:?}"
+        );
+        assert_eq!(fs::read(path.join(longer)).unwrap(), WORDS);
+        drop(granted);
+        fs::remove_dir_all(&path).unwrap();
+    }
+}
+
+/// The same of a file staged beside its name, which is named until it is gone, and no longer, though
+/// others lie there that were made just before, within the hundredth of a second that FAT keeps.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a volume without access rights"]
+fn what_was_staged_beside_and_renamed_is_named_until_it_is_gone() {
+    let scratch = Scratch::alone("beside");
+    let save = SaveOptions::new().allow_open_volume().stage_beside();
+    let left = || {
+        let left = secret_protection_core::remove_left().into_iter();
+        Vec::from_iter(left.filter(|path| path.starts_with(&scratch.0)))
+    };
+    for replace in [false, true] {
+        let mut staged = PathBuf::new();
+        fs::create_dir(scratch.0.join("folder")).unwrap();
+        fs::write(scratch.0.join("empty"), b"").unwrap();
+        fs::write(scratch.0.join("theirs"), WORDS).unwrap();
+        let failed = save.publish_file(&scratch.0.join("saved"), |file| {
+            file.write_all(WORDS)?;
+            let mut names = scratch.names().into_iter();
+            let name = names.find(|name| name.starts_with(".staging-"));
+            staged = scratch.0.join(name.unwrap());
+            fs::rename(&staged, scratch.0.join("renamed"))?;
+            if replace {
+                fs::write(&staged, b"")?;
+            }
+            Err::<(), _>(writer_fails())
+        });
+        assert!(
+            matches!(&failed, Err(PublishError::LeftCopy { staging, .. }) if *staging == staged),
+            "{replace}: {failed:?}"
+        );
+        assert_eq!(left(), [&*staged], "{replace}");
+        fs::rename(scratch.0.join("renamed"), scratch.0.join("once more")).unwrap();
+        assert_eq!(left(), [&*staged], "{replace}");
+        assert_eq!(fs::read(scratch.0.join("once more")).unwrap(), WORDS);
+        fs::remove_file(scratch.0.join("once more")).unwrap();
+        assert_eq!(left(), Vec::<PathBuf>::new(), "{replace}");
+        assert_eq!(scratch.names(), ["empty", "folder", "theirs"], "{replace}");
+        for file in ["empty", "theirs"] {
+            fs::remove_file(scratch.0.join(file)).unwrap();
+        }
+        fs::remove_dir(scratch.0.join("folder")).unwrap();
+    }
 }
 
 /// The volume is a local drive with a letter on Windows, and a folder granted for writing there
@@ -310,9 +421,9 @@ fn a_granted_folder_is_filled_after_a_failure() {
     };
     let failed = folder.fill(|folder| {
         write(folder)?;
-        Err::<(), _>(std::io::Error::other("the disk is full"))
+        Err::<(), _>(writer_fails())
     });
-    assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+    assert!(failed_by_its_writer(&failed), "{failed:?}");
     assert!(folder.still_new());
     folder.fill(write).unwrap();
     let inner = scratch.0.join("granted").join("inner").join("words");

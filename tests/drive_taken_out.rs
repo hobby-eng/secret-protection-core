@@ -16,6 +16,12 @@ use secret_protection_core::{
     PublishError, SaveOptions, StagedFolder, WritableFolder, remove_left,
 };
 
+#[path = "support/saves.rs"]
+mod saves;
+#[path = "support/there.rs"]
+mod there;
+use saves::{is_the_writers, writer_fails};
+
 const WORDS: &[u8] = b"public words";
 
 fn named(variable: &str) -> PathBuf {
@@ -43,13 +49,13 @@ fn write_in(folder: &StagedFolder) -> io::Result<()> {
 
 /// What each writer answers once the drive went.
 fn gone<T>() -> io::Result<T> {
-    Err(io::Error::other("the drive is gone"))
+    Err(writer_fails())
 }
 
-/// Where `answer` says that the copy stays.
+/// Where `answer`, of a save whose writer failed once the drive went, says that the copy stays.
 fn staying<T: std::fmt::Debug>(answer: Option<Result<T, PublishError>>) -> PathBuf {
     match answer.expect("the writer before it failed") {
-        Err(PublishError::LeftCopy { staging, .. }) => staging,
+        Err(PublishError::LeftCopy { staging, cause }) if is_the_writers(&cause) => staging,
         other => panic!("{other:?}"),
     }
 }
@@ -122,6 +128,10 @@ fn saves_whose_drive_is_taken_out_say_that_their_copies_stay() {
     for _ in 0..2 {
         assert_eq!(left(), copies);
     }
+    // Nor is the folder said to be removed, though the system may find it empty.
+    let granted_at = granted.path().to_owned();
+    let removed = granted.remove();
+    assert!(removed.is_err(), "{}", granted_at.display());
 
     run("SECRET_PROTECTION_CORE_DRIVE_RETURNS");
     // Beside the name, but on Windows in a private folder all the same.
@@ -134,18 +144,23 @@ fn saves_whose_drive_is_taken_out_say_that_their_copies_stay() {
         exported.join("export").join("part"),
         staged(&beside, "beside.txt"),
         staged(&topmost, "topmost.txt"),
-        folder.join("granted").join("part"),
+        granted_at.join("part"),
     ] {
         assert_eq!(fs::read(&copy).unwrap(), WORDS, "{}", copy.display());
     }
     if cfg!(windows) {
         assert_eq!(left(), Vec::<PathBuf>::new());
-        assert!(copies.iter().all(|copy| !copy.exists()), "{copies:?}");
+        assert!(
+            copies.iter().all(|copy| !crate::there::is_there(copy)),
+            "{copies:?}"
+        );
     } else {
         assert_eq!(left(), copies);
-        assert!(copies.iter().all(|copy| copy.exists()), "{copies:?}");
+        assert!(
+            copies.iter().all(|copy| crate::there::is_there(copy)),
+            "{copies:?}"
+        );
         fs::remove_file(&topmost).unwrap();
     }
-    drop(granted);
     fs::remove_dir_all(&folder).unwrap();
 }

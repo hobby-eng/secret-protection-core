@@ -5,18 +5,21 @@ use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use super::{PublishError, Saved, file_shaped, not_there, stopped};
-use crate::os::{Allowed, Place, flushed, remove_reserved, still_at};
+use super::{PublishError, Saved, file_shaped, not_there, stopped, written_by};
+use crate::os::{Allowed, Drive, LeftAtName, Place, remove_reserved, still_at};
 
 /// A new file at a name chosen before the program isolates itself, empty and held open, to be
 /// filled when no file may be made any more ([`crate::SaveOptions::reserve_file`]). Unlike a
-/// published file it is seen at its name, empty or half written, until [`ReservedFile::fill`]
-/// returns.
+/// published file it is at its name before it is whole: on Unix others can read it there, empty or
+/// half written, until [`ReservedFile::fill`] returns, and on Windows, which shares it with no one,
+/// it cannot be opened until this value is dropped.
 ///
 /// One that no `fill` succeeded for is removed when it is dropped, or by [`ReservedFile::remove`],
 /// which says whether it went: an isolation that lets the program change no folder refuses that on
-/// Unix, and the file stays, empty. It stays open over the isolation, and a strict check is given
-/// its number as the program's own ([`ReservedFile::channel`]).
+/// Unix, and the file stays. It is empty then, unless a `fill` wrote to it and could not empty it
+/// again, as one that ends with [`PublishError::LeftCopy`], or by a panic, which tells nothing. The
+/// file stays open over the isolation, and a strict check is given its number as the program's own
+/// ([`ReservedFile::channel`]).
 pub struct ReservedFile {
     file: File,
     /// As given, for messages.
@@ -24,6 +27,8 @@ pub struct ReservedFile {
     /// Where it lies, through the folder's real path: a later change of directory has no say.
     real: PathBuf,
     saved: Saved,
+    /// Its drive, as it stood before the file was made.
+    drive: Drive,
     filled: bool,
     /// The last emptying was refused, by the system or by the drive, which may hold what was
     /// written before it though the file reads as empty.
@@ -42,10 +47,11 @@ impl ReservedFile {
             },
         )?;
         Ok(Self {
-            file: place.make_file(&name)?,
+            file: place.make_file(&name).map_err(LeftAtName::untold)?,
             path: path.to_owned(),
             real: place.path().join(name),
             saved: Saved::in_place(&place),
+            drive: place.drive(),
             filled: false,
             refused: false,
         })
@@ -62,24 +68,33 @@ impl ReservedFile {
     }
 
     /// The number under which [`crate::open_channels`] lists the file held open, to name among the
-    /// expected channels of [`crate::OpenChannels::only`]: a descriptor, or on Windows a handle, for
-    /// [`crate::OpenChannels::only_since`].
+    /// expected channels of [`crate::OpenChannels::only`]: a descriptor, or on Windows a handle,
+    /// for [`crate::OpenChannels::only_since`].
     pub fn channel(&self) -> Option<i32> {
         crate::os::number_of(&self.file)
     }
 
-    /// Has `write` fill the file, empty, and flushes it to the disk. On Unix the name is looked at
-    /// before and after: where it no longer leads to the file, as when another program removed or
-    /// replaced it, `Replaced`, and nothing of what was written stays in the file; on Windows the
-    /// file held open keeps its name in place. After any failure, a stop signal that came meanwhile
-    /// (`Stopped`) and a panic of `write` too, the file is empty again and can be filled once more;
-    /// `LeftCopy` where it could not be emptied, as on a drive taken out: each call from then on
-    /// that finds the file at its name empties it first, and answers the same without calling
-    /// `write` until the drive took that. With the cause `Replaced`, what lies at the name is not
-    /// the file held, and no call touches it: it is someone else's, or, on Unix, the file itself on
-    /// its drive mounted anew, to be deleted by its path. [`crate::remove_left`] knows of neither.
-    /// A panic goes on to the caller, which hears nothing of an emptying that failed. Filled once,
-    /// it is `Taken`.
+    /// Writes to the reserved file and flushes it to disk. A second call after success
+    /// returns `Taken` and leaves the file intact. `write` gets a copy of the file's handle, one
+    /// descriptor more while it runs: whatever it leaves there, the reserved file is the one
+    /// flushed, looked for at its name and emptied.
+    ///
+    /// On Unix the name is checked first. If that fails, `Replaced` leaves both the held file and
+    /// the current directory entry untouched, and `write` is not called. On Windows the open handle
+    /// keeps the name in place.
+    ///
+    /// After `write` come the flush, the look for a stop signal that came meanwhile (`Stopped`) and
+    /// on Unix a second check of the name (`Replaced`). The first failure, one of `write` too, is
+    /// the answer, and the steps after it are left out: on Unix an `Io` or `Stopped` does not tell
+    /// where the name leads by then. The file is emptied again, and can be filled once more. Where
+    /// it could not be emptied, as on a drive taken out, `LeftCopy` wraps the error, and the next
+    /// call empties it before it calls `write`. If the name leads elsewhere by then, the cause is
+    /// `Replaced` and nothing is touched: what lies there is someone else's or, on Unix, the
+    /// reserved file itself on its drive mounted anew. Look at it before you delete it by its path.
+    /// [`crate::remove_left`] does not handle reserved files.
+    ///
+    /// During unwinding, cleanup runs without reporting failure to the caller. If the
+    /// process aborts without unwinding, written bytes may remain.
     pub fn fill(
         &mut self,
         write: impl FnOnce(&mut File) -> io::Result<()>,
@@ -100,7 +115,7 @@ impl ReservedFile {
                 Ok(self.saved)
             }
             Err(failure) => {
-                let _ = emptying.0.empty();
+                let _ = emptying.0.empty(true);
                 std::mem::forget(emptying);
                 Err(self.unless_left(failure))
             }
@@ -123,22 +138,28 @@ impl ReservedFile {
         &mut self,
         write: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> Result<(), PublishError> {
-        self.empty()?;
-        write(&mut self.file)?;
-        self.file.sync_all()?;
+        self.empty(false)?;
+        written_by(&self.drive, &self.file, write)?;
         stopped()?;
         self.named()
     }
 
-    /// The file emptied, on its drive too, and its position back at the start. An empty one is left
-    /// as it is, as macOS asks its sandbox about a truncation, and not about a write to a file open
-    /// already; but not one whose last emptying was `refused`, which reads as empty all the same.
-    fn empty(&mut self) -> io::Result<()> {
+    /// The file emptied, on its drive too, and its position back at the start. One that reads as
+    /// empty is left as it is, but not once its last emptying was `refused`, nor where a writer
+    /// `ran`, who may have emptied it on a drive that did not take that. It is cut to nothing again
+    /// then, so that the flush has something to write: a system tells a failed write once. What
+    /// macOS's sandbox says of cutting an empty file does not count, as it asks about that and not
+    /// about a write to a file open already.
+    fn empty(&mut self, ran: bool) -> io::Result<()> {
         let reads_as_empty = self.file.metadata().is_ok_and(|found| found.len() == 0);
-        if self.refused || !reads_as_empty {
-            self.refused = true;
-            self.file.set_len(0)?;
-            flushed(&self.file)?;
+        if ran || self.refused || !reads_as_empty {
+            let forbidden = |error: &io::Error| error.kind() == io::ErrorKind::PermissionDenied;
+            let was_refused = std::mem::replace(&mut self.refused, true);
+            self.drive
+                .takes_where_it_flushes(&self.file, || match cut(&self.file) {
+                    Err(error) if reads_as_empty && !was_refused && forbidden(&error) => Ok(()),
+                    done => done,
+                })?;
             self.refused = false;
         }
         self.file.seek(SeekFrom::Start(0)).map(|_| ())
@@ -151,9 +172,14 @@ impl ReservedFile {
         }
     }
 
-    /// Removes the file where no [`ReservedFile::fill`] succeeded, and only while its name still
-    /// leads to it; an error where it stays, at its name or elsewhere, or may, as on a drive taken
-    /// out. A filled one stays, and that is no error.
+    /// Removes the file from the name it was reserved under, where no [`ReservedFile::fill`]
+    /// succeeded, and only while that name still leads to it. `Ok` says that it is not at that name
+    /// any more, on Windows once every copy of its handle is closed too, as one that a writer kept:
+    /// a file that someone gave another name meanwhile, as by a hard link, stays under that one,
+    /// and so does one that NFS and many FUSE file systems keep under another name while a copy of
+    /// its handle is open; the answer tells of neither. An error where it stays at its name, was
+    /// moved from it, or may stay, as on a drive taken out: with what a failed `fill` wrote, where
+    /// that answered `LeftCopy`. A filled one stays, and that is no error.
     pub fn remove(mut self) -> io::Result<()> {
         self.take_away()
     }
@@ -162,8 +188,17 @@ impl ReservedFile {
         if std::mem::replace(&mut self.filled, true) {
             return Ok(());
         }
-        remove_reserved(&self.file, &self.real)
+        remove_reserved(&self.file, &self.real, &self.drive)
     }
+}
+
+/// Cuts `file` to nothing.
+fn cut(file: &File) -> io::Result<()> {
+    #[cfg(all(test, unix))]
+    if crate::os::MOUNT.get().uncut {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    file.set_len(0)
 }
 
 /// Empties the file again where the caller's writing unwinds; forgotten once it returned.
@@ -171,7 +206,7 @@ struct Emptying<'a>(&'a mut ReservedFile);
 
 impl Drop for Emptying<'_> {
     fn drop(&mut self) {
-        let _ = self.0.empty();
+        let _ = self.0.empty(true);
     }
 }
 
@@ -217,6 +252,13 @@ impl std::os::windows::io::AsHandle for ReservedFile {
 mod tests {
     use super::*;
     use crate::SaveOptions;
+    use crate::panics::panic_of;
+    #[cfg(unix)]
+    use crate::saves::{MOVED, is_the_writers};
+    use crate::saves::{failed_by_its_writer, writer_fails};
+    #[cfg(windows)]
+    use crate::saves::{move_refused_as_held, refused_as_held};
+    use crate::there::is_there;
     use std::fs;
     use std::io::Write;
 
@@ -226,6 +268,61 @@ mod tests {
             .reserve_file(&folder.join("saved"))
             .unwrap();
         (folder, file)
+    }
+
+    /// How a filling failed.
+    #[cfg(unix)]
+    #[derive(Debug, PartialEq)]
+    enum Failed {
+        /// By [`writer_fails`], and the file was emptied again.
+        ByItsWriter,
+        /// By [`writer_fails`], and the copy is said to stay, as the emptying after it was refused.
+        ByItsWriterAndStays,
+        /// Before its writer ran: the emptying before it was refused, by this kind of error and the
+        /// system's number for it, and the copy is said to stay.
+        Unemptied(io::ErrorKind, Option<i32>),
+    }
+
+    /// Has `write` fill the `file`, and says how that failed. A `write` that comes to its end fails
+    /// by [`writer_fails`]; no other failure is taken for one of [`Failed`], such as one of its
+    /// steps or of the look at the name.
+    #[cfg(unix)]
+    fn how_it_fails(
+        file: &mut ReservedFile,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> Failed {
+        let path = file.path().to_owned();
+        let mut ran = false;
+        let filled = file.fill(|file| {
+            ran = true;
+            write(file)?;
+            Err(writer_fails())
+        });
+        let failed = match &filled {
+            Err(PublishError::LeftCopy { staging, cause }) => {
+                assert_eq!(*staging, path);
+                let stays = format!("may stay at {}", path.display());
+                let told = filled.as_ref().unwrap_err().to_string();
+                assert!(told.ends_with(&stays), "{told}");
+                match &**cause {
+                    cause if is_the_writers(cause) => Failed::ByItsWriterAndStays,
+                    PublishError::Io(error) if !ran => {
+                        Failed::Unemptied(error.kind(), error.raw_os_error())
+                    }
+                    _ => panic!("{filled:?}"),
+                }
+            }
+            filled if failed_by_its_writer(filled) => Failed::ByItsWriter,
+            _ => panic!("{filled:?}"),
+        };
+        assert_eq!(ran, !matches!(failed, Failed::Unemptied(..)), "{filled:?}");
+        failed
+    }
+
+    /// How a filling fails that the system refuses by its error number `code`.
+    #[cfg(unix)]
+    fn unemptied(code: i32) -> Failed {
+        Failed::Unemptied(io::Error::from_raw_os_error(code).kind(), Some(code))
     }
 
     /// The inventory lists the file, and a granted folder, under the number each tells.
@@ -266,6 +363,16 @@ mod tests {
         );
         let again = file.fill(|file| file.write_all(b"other"));
         assert!(matches!(again, Err(PublishError::Taken(_))), "{again:?}");
+        // The words hold for a file that is no longer at its name too, where the system lets it go.
+        let moved = folder.join("moved");
+        if cfg!(unix) {
+            fs::rename(&path, &moved).unwrap();
+            let again = file.fill(|_| panic!("a filled file is written again"));
+            let said = again.unwrap_err().to_string();
+            let words = "exists already, or was saved there before; nothing was replaced";
+            assert_eq!(said, format!("{} {words}", path.display()));
+            fs::rename(&moved, &path).unwrap();
+        }
         file.remove().unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"public words");
         fs::remove_dir_all(&folder).unwrap();
@@ -279,30 +386,90 @@ mod tests {
         let path = folder.join("saved");
         let failed = file.fill(|file| {
             file.write_all(b"more than what follows")?;
-            Err(io::Error::other("the disk is full"))
+            Err(writer_fails())
         });
-        assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
+        assert!(failed_by_its_writer(&failed), "{failed:?}");
         assert_eq!(fs::metadata(&path).unwrap().len(), 0);
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = file.fill(|file| {
+        let said = panic_of(|| {
+            file.fill(|file| {
                 file.write_all(b"more than what follows")?;
                 panic!("the caller's own")
-            });
-        }));
-        assert!(panicked.is_err());
+            })
+        });
+        assert_eq!(said.as_deref(), Some("the caller's own"));
         assert_eq!(fs::metadata(&path).unwrap().len(), 0);
         file.fill(|file| file.write_all(b"whole")).unwrap();
         drop(file);
         assert_eq!(fs::read(&path).unwrap(), b"whole");
         let unused = folder.join("unused");
         drop(SaveOptions::new().reserve_file(&unused).unwrap());
-        assert!(!unused.exists());
+        assert!(!is_there(&unused));
         SaveOptions::new()
             .reserve_file(&unused)
             .unwrap()
             .remove()
             .unwrap();
-        assert!(!unused.exists());
+        assert!(!is_there(&unused));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// While it is filled, a reserved file can be read at its name on Unix, as far as it is
+    /// written, and not opened on Windows until it is let go.
+    #[test]
+    fn a_reserved_file_is_seen_half_written_on_unix_alone() {
+        let (folder, mut file) = reserved("half-written");
+        let path = folder.join("saved");
+        let seen = |whole: &[u8]| match fs::read(&path) {
+            Ok(read) => assert!(cfg!(unix) && read == whole, "{read:?}"),
+            // ERROR_SHARING_VIOLATION.
+            Err(error) => assert!(cfg!(windows) && error.raw_os_error() == Some(32), "{error}"),
+        };
+        seen(b"");
+        let filled = file.fill(|file| {
+            file.write_all(b"public ")?;
+            seen(b"public ");
+            file.write_all(b"words")
+        });
+        assert!(filled.is_ok(), "{filled:?}");
+        seen(b"public words");
+        drop(file);
+        assert_eq!(fs::read(&path).unwrap(), b"public words");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A writer that puts another file in the handle it was given changes nothing of what follows:
+    /// the reserved file is the one emptied where the writing fails or panics, filled after, and
+    /// flushed, and the other keeps what it holds.
+    #[test]
+    fn a_writer_may_leave_another_handle_in_a_reserved_file() {
+        let (folder, mut file) = reserved("another-handle");
+        let (path, other) = (folder.join("saved"), folder.join("other"));
+        fs::write(&other, b"theirs").unwrap();
+        let swap = |file: &mut File| {
+            file.write_all(b"public words")?;
+            *file = File::options().read(true).write(true).open(&other)?;
+            Ok::<_, io::Error>(())
+        };
+        let failed = file.fill(|file| {
+            swap(file)?;
+            Err(writer_fails())
+        });
+        assert!(failed_by_its_writer(&failed), "{failed:?}");
+        let held = || [&path, &other].map(|path| fs::metadata(path).unwrap().len());
+        assert_eq!(held(), [0, 6]);
+        let said = panic_of(|| {
+            file.fill(|file| {
+                swap(file)?;
+                panic!("the caller's own")
+            })
+        });
+        assert_eq!(said.as_deref(), Some("the caller's own"));
+        assert_eq!(held(), [0, 6]);
+        let filled = file.fill(swap);
+        assert!(filled.is_ok(), "{filled:?}");
+        drop(file);
+        assert_eq!(fs::read(&path).unwrap(), b"public words");
+        assert_eq!(fs::read(&other).unwrap(), b"theirs");
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -322,7 +489,7 @@ mod tests {
             matches!(during, Err(PublishError::Replaced(_))),
             "{during:?}"
         );
-        let before = file.fill(|written| written.write_all(b"public words"));
+        let before = file.fill(|_| panic!("a file no longer at its name is written"));
         assert!(
             matches!(before, Err(PublishError::Replaced(_))),
             "{before:?}"
@@ -330,12 +497,12 @@ mod tests {
         assert_eq!(fs::metadata(&moved).unwrap().len(), 0);
         // Lying elsewhere, it keeps what someone writes to it there, and it is not gone.
         fs::write(&moved, b"theirs too").unwrap();
-        let before = file.fill(|written| written.write_all(b"public words"));
+        let before = file.fill(|_| panic!("a file no longer at its name is written"));
         assert!(
             matches!(before, Err(PublishError::Replaced(_))),
             "{before:?}"
         );
-        assert!(file.remove().is_err());
+        assert_eq!(file.remove().unwrap_err().to_string(), MOVED);
         assert_eq!(fs::read(&moved).unwrap(), b"theirs too");
         assert_eq!(fs::read(&path).unwrap(), b"theirs");
         fs::remove_file(&path).unwrap();
@@ -344,6 +511,29 @@ mod tests {
         fs::write(&path, b"theirs").unwrap();
         file.remove().unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"theirs");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A removal takes the file from the name it was reserved under and from no other: one that
+    /// someone linked to it stays, and the file under it.
+    #[test]
+    fn a_removal_takes_the_name_reserved_alone() {
+        let (folder, file) = reserved("two-names");
+        let link = folder.join("link");
+        if let Err(error) = fs::hard_link(folder.join("saved"), &link) {
+            // Held as it is on Windows, it would keep its folder.
+            drop(file);
+            fs::remove_dir_all(&folder).unwrap();
+            // Android refuses every hard link to an app and to its shell.
+            assert!(crate::os::no_hard_links(&error), "{error}");
+            crate::os::not_checked(&format!("a reserved file with two names: {error}"));
+            return;
+        }
+        file.remove().unwrap();
+        assert_eq!(crate::saves::names_in(&folder), ["link"]);
+        // The file itself: it takes and gives what is written to it.
+        fs::write(&link, b"theirs").unwrap();
+        assert_eq!(fs::read(&link).unwrap(), b"theirs");
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -360,35 +550,25 @@ mod tests {
             ..Mount::default()
         };
         let mut fail = |words: &[u8], during, after| {
-            let failed = file.fill(|file| {
+            let failed = how_it_fails(&mut file, |file| {
                 file.write_all(words)?;
                 MOUNT.set(during);
-                Err(io::Error::other("the writer fails"))
+                Ok(())
             });
             MOUNT.set(after);
-            match failed {
-                Err(PublishError::LeftCopy { staging, cause }) => {
-                    assert_eq!(staging, folder.join("saved"));
-                    assert!(matches!(*cause, PublishError::Io(_)), "{cause:?}");
-                    true
-                }
-                Err(PublishError::Io(_)) => false,
-                other => panic!("{other:?}"),
-            }
+            failed
         };
         let there = Mount::default();
-        assert!(fail(b"public words", taken_out, taken_out));
-        assert!(fail(b"", taken_out, there));
-        // The next filling empties it first, which a drive that is there takes.
-        assert!(!fail(b"", there, there));
-        assert!(!fail(b"public words", there, there));
-        assert!(fail(b"public words", taken_out, taken_out));
+        let and_stays = Failed::ByItsWriterAndStays;
+        assert_eq!(fail(b"public words", taken_out, taken_out), and_stays);
+        // The next filling empties it first, which the drive refuses before the writer runs.
+        assert_eq!(fail(b"", taken_out, there), unemptied(libc::EIO));
+        // A drive that is there takes it.
+        assert_eq!(fail(b"", there, there), Failed::ByItsWriter);
+        assert_eq!(fail(b"public words", there, there), Failed::ByItsWriter);
+        assert_eq!(fail(b"public words", taken_out, taken_out), and_stays);
         // The file reads as empty, and one that is to be empty is no less refused.
-        let filled = file.fill(|_| Ok(()));
-        assert!(
-            matches!(filled, Err(PublishError::LeftCopy { .. })),
-            "{filled:?}"
-        );
+        assert_eq!(how_it_fails(&mut file, |_| Ok(())), unemptied(libc::EIO));
         // The drive mounted anew at the same path shows another file there, with what it held.
         let (path, dead) = (folder.join("saved"), folder.join("dead"));
         fs::rename(&path, &dead).unwrap();
@@ -401,7 +581,7 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        assert!(file.remove().is_err());
+        assert_eq!(file.remove().unwrap_err().to_string(), MOVED);
         MOUNT.set(there);
         fs::remove_file(&path).unwrap();
         let mut file = SaveOptions::new().reserve_file(&path).unwrap();
@@ -412,20 +592,194 @@ mod tests {
         file = SaveOptions::new()
             .reserve_file(&folder.join("filled"))
             .unwrap();
-        for (words, mount) in [(&b"public words"[..], taken_out), (b"whole", there)] {
-            let filled = file.fill(|file| {
-                file.write_all(words)?;
-                MOUNT.set(mount);
-                if mount.unwritten {
-                    return Err(io::Error::other("the writer fails"));
-                }
-                Ok(())
-            });
-            MOUNT.set(there);
-            assert_eq!(filled.is_err(), mount.unwritten, "{filled:?}");
-        }
+        let failed = how_it_fails(&mut file, |file| {
+            file.write_all(b"public words")?;
+            MOUNT.set(taken_out);
+            Ok(())
+        });
+        MOUNT.set(there);
+        assert_eq!(failed, and_stays);
+        file.fill(|file| file.write_all(b"whole")).unwrap();
         file.remove().unwrap();
         assert_eq!(fs::read(folder.join("filled")).unwrap(), b"whole");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A file that cannot be removed stays, whether [`ReservedFile::remove`] tells it or a drop
+    /// passes over it: empty where nothing was written or a failed filling emptied it, and with
+    /// what was written where that could not be cut either.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_go_stays_with_what_could_not_be_emptied() {
+        use crate::os::{MOUNT, Mount};
+        use std::os::unix::fs::PermissionsExt;
+        if !crate::os::modes_refuse("a reserved file that cannot go") {
+            return;
+        }
+        for (name, words, uncut, stays) in [
+            ("unfilled", None, false, &b""[..]),
+            ("emptied-again", Some(Failed::ByItsWriter), false, b""),
+            (
+                "not-emptied",
+                Some(Failed::ByItsWriterAndStays),
+                true,
+                b"public words",
+            ),
+        ] {
+            for told in [true, false] {
+                let (folder, mut file) = reserved(name);
+                if let Some(fails) = &words {
+                    MOUNT.set(Mount {
+                        uncut,
+                        ..Mount::default()
+                    });
+                    let failed = how_it_fails(&mut file, |file| file.write_all(b"public words"));
+                    MOUNT.set(Mount::default());
+                    assert_eq!(failed, *fails, "{name}");
+                }
+                fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+                if told {
+                    let kind = file.remove().map_err(|error| error.kind());
+                    assert_eq!(kind, Err(io::ErrorKind::PermissionDenied), "{name}");
+                } else {
+                    drop(file);
+                }
+                fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+                assert_eq!(fs::read(folder.join("saved")).unwrap(), stays, "{name}");
+                fs::remove_dir_all(&folder).unwrap();
+            }
+        }
+    }
+
+    /// A writer that empties the file itself and then fails leaves it as any other does: empty
+    /// where the drive takes that, and else its copy is said to stay.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_its_writer_emptied_is_flushed_too() {
+        use crate::os::{MOUNT, Mount};
+        let (folder, mut file) = reserved("emptied");
+        for (unwritten, fails) in [
+            (false, Failed::ByItsWriter),
+            (true, Failed::ByItsWriterAndStays),
+        ] {
+            let failed = how_it_fails(&mut file, |file| {
+                file.write_all(b"public words")?;
+                file.sync_all()?;
+                MOUNT.set(Mount {
+                    unwritten,
+                    ..Mount::default()
+                });
+                file.set_len(0)
+            });
+            MOUNT.set(Mount::default());
+            assert_eq!(failed, fails);
+        }
+        file.fill(|file| file.write_all(b"whole")).unwrap();
+        assert_eq!(fs::read(folder.join("saved")).unwrap(), b"whole");
+        drop(file);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// What macOS's sandbox says of cutting a file does not count where the file reads as empty: a
+    /// writer that fails before it wrote anything leaves no copy. One that wrote does.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_cut_counts_as_empty_where_nothing_was_written() {
+        use crate::os::{MOUNT, Mount};
+        let (folder, mut file) = reserved("uncut");
+        // Once a cut was refused with something in the file, one more counts, empty or not.
+        // It is asked for before the writer runs then, and refused.
+        let uncut = Failed::Unemptied(io::ErrorKind::PermissionDenied, None);
+        for (words, fails) in [
+            (&b""[..], Failed::ByItsWriter),
+            (b"public words", Failed::ByItsWriterAndStays),
+            (b"", uncut),
+        ] {
+            MOUNT.set(Mount {
+                uncut: true,
+                ..Mount::default()
+            });
+            let failed = how_it_fails(&mut file, |file| file.write_all(words));
+            MOUNT.set(Mount::default());
+            assert_eq!(failed, fails);
+            fs::write(folder.join("saved"), b"").unwrap();
+        }
+        file.fill(|file| file.write_all(b"whole")).unwrap();
+        assert_eq!(fs::read(folder.join("saved")).unwrap(), b"whole");
+        drop(file);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A reserved file whose folder went, with another volume at its path since, as where a drive
+    /// was mounted: that one cannot tell what the drive took, and the file is said to stay.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_volume_in_the_place_of_the_drive_does_not_tell_of_it() {
+        let Some(drive) = crate::os::SecondDrive::new("reserved") else {
+            return;
+        };
+        let reserved = SaveOptions::new().reserve_file(&drive.path().join("saved"));
+        let file = reserved.unwrap();
+        drive.take_out();
+        assert_eq!(file.remove().unwrap_err().to_string(), crate::saves::UNTOLD);
+        // Nor where it went between the removal and the look for what the drive took.
+        let Some(drive) = crate::os::SecondDrive::new("reserved-goes") else {
+            return;
+        };
+        let reserved = SaveOptions::new().reserve_file(&drive.path().join("saved"));
+        let file = reserved.unwrap();
+        let drive = std::rc::Rc::new(drive);
+        let goes = std::rc::Rc::clone(&drive);
+        crate::os::REMOVED.set(Some(Box::new(move || goes.take_out())));
+        assert_eq!(file.remove().unwrap_err().to_string(), crate::saves::UNTOLD);
+    }
+
+    /// A reserved file that another program removed is said to be gone once the drive took that:
+    /// its folder tells, or, where that went with it, the one above.
+    #[cfg(unix)]
+    #[test]
+    fn a_reserved_file_removed_as_the_drive_went_is_said_to_stay() {
+        use crate::os::{MOUNT, Mount};
+        let there = Mount::default();
+        let unwritten = Mount {
+            unwritten: true,
+            ..there
+        };
+        let unread = Mount {
+            unread: true,
+            ..there
+        };
+        let finds_nothing = Mount {
+            finds_nothing: true,
+            ..there
+        };
+        // The drive's own refusal to take the removal, and none where only nothing is told of it.
+        let refused = io::Error::from_raw_os_error(libc::EIO).to_string();
+        let untold = Some(crate::saves::UNTOLD);
+        let folder = crate::fixture_root("reserved-removed");
+        let within = folder.join("within");
+        for with_its_folder in [false, true] {
+            for (mount, refused) in [
+                (there, None),
+                (unwritten, Some(refused.as_str())),
+                (unread, untold),
+                (finds_nothing, untold),
+            ] {
+                fs::create_dir(&within).unwrap();
+                let path = within.join("saved");
+                let file = SaveOptions::new().reserve_file(&path).unwrap();
+                fs::remove_file(&path).unwrap();
+                if with_its_folder {
+                    fs::remove_dir(&within).unwrap();
+                }
+                MOUNT.set(mount);
+                let removed = file.remove();
+                MOUNT.set(there);
+                let removed = removed.err().map(|error| error.to_string());
+                assert_eq!(removed.as_deref(), refused, "{with_its_folder} {mount:?}");
+                let _ = fs::remove_dir(&within);
+            }
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -438,15 +792,10 @@ mod tests {
         let path = folder.join("saved");
         // Nothing is emptied through a handle that only reads.
         let writable = std::mem::replace(&mut file.file, File::open(&path).unwrap());
-        for words in [&b"public words"[..], b""] {
-            let failed = file.fill(|_| {
-                fs::write(&path, words)?;
-                Err(io::Error::other("the writer fails"))
-            });
-            assert!(
-                matches!(failed, Err(PublishError::LeftCopy { .. })),
-                "{failed:?}"
-            );
+        // The second is refused its emptying before its writer runs.
+        for fails in [Failed::ByItsWriterAndStays, unemptied(libc::EINVAL)] {
+            let failed = how_it_fails(&mut file, |_| fs::write(&path, b"public words"));
+            assert_eq!(failed, fails);
             fs::write(&path, b"").unwrap();
         }
         file.file = writable;
@@ -479,9 +828,10 @@ mod tests {
     fn a_reserved_file_is_held_at_its_name() {
         let (folder, mut file) = reserved("held");
         let path = folder.join("saved");
-        assert!(fs::rename(&path, folder.join("moved")).is_err());
-        assert!(fs::remove_file(&path).is_err());
-        assert!(fs::rename(&folder, folder.with_extension("moved")).is_err());
+        assert!(move_refused_as_held(&path, &folder.join("moved")));
+        assert!(refused_as_held(fs::remove_file(&path)));
+        let moved = folder.with_extension("moved");
+        assert!(move_refused_as_held(&folder, &moved));
         file.fill(|file| file.write_all(b"public words")).unwrap();
         drop(file);
         assert_eq!(fs::read(&path).unwrap(), b"public words");
