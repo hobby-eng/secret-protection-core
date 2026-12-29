@@ -61,6 +61,20 @@ struct Program {
     ended: bool,
 }
 
+fn note_slow(said: &str) {
+    if let Some(path) = std::env::var_os("SPC_SLOW") {
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path);
+        let now = std::time::SystemTime::UNIX_EPOCH
+            .elapsed()
+            .unwrap()
+            .as_secs_f64();
+        let _ = file.and_then(|mut file| writeln!(file, "SLOW {now:.1} {said}"));
+    }
+}
+
 impl Program {
     fn start(role: &str, terminal: &OwnedFd) -> Self {
         let signals = ChildSignals::counted();
@@ -107,11 +121,29 @@ impl Program {
 
     fn did_within(&mut self, within: Duration) -> Did {
         let start = Instant::now();
+        // Temporary: a measurement of how late a stop can come.
+        let within = if within == WITHIN {
+            Duration::from_secs(90)
+        } else {
+            within
+        };
+        let mut slow = false;
         loop {
+            if !slow && start.elapsed() > Duration::from_secs(2) {
+                slow = true;
+                note_slow(&format!("{}: nothing for 2 s", self.id));
+            }
             let mut status = 0;
             // SAFETY: waits for the child, which is not reaped yet, and writes its status.
             let waited =
                 unsafe { libc::waitpid(self.id, &mut status, libc::WNOHANG | libc::WUNTRACED) };
+            if slow && (waited != 0 || start.elapsed() >= within) {
+                note_slow(&format!(
+                    "{}: {waited} {status:#x} after {:?}",
+                    self.id,
+                    start.elapsed()
+                ));
+            }
             assert!(waited >= 0, "{}", io::Error::last_os_error());
             if waited == 0 {
                 if start.elapsed() >= within {

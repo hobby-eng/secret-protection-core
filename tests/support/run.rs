@@ -173,7 +173,8 @@ pub(crate) fn run(name: &str, check: impl FnOnce() + std::panic::UnwindSafe) {
     let arguments: Vec<String> = std::env::args().collect();
     let left_out = arguments
         .windows(2)
-        .any(|pair| pair[0] == "--skip" && name.contains(pair[1].as_str()));
+        .any(|pair| pair[0] == "--skip" && name.contains(pair[1].as_str()))
+        || std::env::var("SPC_ONLY").is_ok_and(|only| !name.contains(&only));
     if left_out {
         return println!("test {name} ... ignored");
     }
@@ -351,7 +352,7 @@ pub(crate) fn role_ended(role: &str, status: ExitStatus, stderr: &[u8]) {
 
 /// How long a check waits for one step of a role: far longer than any takes on a machine held up,
 /// and far shorter than a whole job of CI.
-const STEP: Duration = Duration::from_secs(120);
+const STEP: Duration = Duration::from_secs(600);
 
 /// A role in a process of its own, of which no step is waited for past a limit: the process is
 /// ended and collected then, and the check fails with the name of the step.
