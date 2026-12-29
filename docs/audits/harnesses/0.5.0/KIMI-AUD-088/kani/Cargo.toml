@@ -1,0 +1,7 @@
+[package]
+name = "spc-kani-checks"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+secret-protection-core = { path = "../../../../../..", default-features = false }

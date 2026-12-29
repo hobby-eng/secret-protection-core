@@ -65,7 +65,7 @@ Reports keep the paths of the day they were written: an `AUD-NNN-<date>.md` repo
 | [AUD-057](0.4.0.md#aud-057) | [0.4.0](0.4.0.md) | 2026-12-06 | `498c0a0` | FAIL | 6 fixed (4 verified), 1 deferred |
 | [AUD-058](0.4.0.md#aud-058) | [0.4.0](0.4.0.md) | 2026-12-06 | `f1e2c0f` | INCOMPLETE | All 3 fixed |
 | [AUD-059](0.4.1.md#aud-059) | [0.4.1](0.4.1.md) | 2026-12-07 | `0023b7a` | INCOMPLETE | All 4 fixed |
-| [AUD-060](0.5.0.md#aud-060) | [0.5.0](0.5.0.md) | 2026-12-16 | `85881f7` | FAIL | One Medium fixed in `2a53fdc` and verified by the run of the tag |
+| [AUD-060](0.5.0.md#aud-060) | [0.5.0](0.5.0.md) | 2026-12-16 | `85881f7` | FAIL | One Medium fixed in `fabfd76` and verified by the run of the tag |
 | [AUD-061](0.5.0.md#aud-061) | [0.5.0](0.5.0.md) | 2026-12-17 | `2a53fdc` | FAIL | One Medium withdrawn |
 | [AUD-062](0.5.0.md#aud-062) | [0.5.0](0.5.0.md) | 2026-12-20 | `3c64399` | STOPPED | No findings |
 | [AUD-063](0.5.0.md#aud-063) | [0.5.0](0.5.0.md) | 2026-12-20 | `3c64399` | FAIL | All 27 fixed and verified |
@@ -85,7 +85,29 @@ Reports keep the paths of the day they were written: an `AUD-NNN-<date>.md` repo
 | [AUD-077](0.5.0.md#aud-077) | [0.5.0](0.5.0.md) | 2026-12-23 | `bd235ba` | FAIL | All 22 verified after the fixes |
 | [AUD-078](0.5.0.md#aud-078) | [0.5.0](0.5.0.md) | 2026-12-24 | `22375f4` | FAIL | All 10 verified after the fixes |
 | [KIMI-AUD-079](0.5.0.md#aud-079) | [0.5.0](0.5.0.md) | 2026-12-24 | `22375f4` | FAIL | One verified after the fix |
-| [AUD-080](0.5.0.md#aud-080) | [0.5.0](0.5.0.md) | 2026-12-24 | `6ac66b6` | FAIL | 6 verified after the fixes; 3 fixed, waiting for a run on Windows |
-| [AUD-081](0.5.0.md#aud-081) | [0.5.0](0.5.0.md) | 2026-12-24 | `6ac66b6` with the repairs after AUD-080 | FAIL | 13 verified after the fixes; 2 fixed, waiting for a run on Windows |
+| [AUD-080](0.5.0.md#aud-080) | [0.5.0](0.5.0.md) | 2026-12-24 | `6ac66b6` | FAIL | All 9 verified after the fixes |
+| [AUD-081](0.5.0.md#aud-081) | [0.5.0](0.5.0.md) | 2026-12-24 | `6ac66b6` with the repairs after AUD-080 | FAIL | All 15 verified after the fixes |
+| [AUD-082](0.5.0.md#aud-082) | [0.5.0](0.5.0.md) | 2026-12-25 | `8203e2f` | FAIL | All 23 verified after the fixes, 3 on network folders in CI |
+| [AUD-083](0.5.0.md#aud-083) | [0.5.0](0.5.0.md) | 2026-12-25 | `a34da96` | FAIL | All 7 verified after the fixes |
+| [AUD-084](0.5.0.md#aud-084) | [0.5.0](0.5.0.md) | 2026-12-25 | `8ef52aa` | NOT RECORDED | No findings filed: it corrected the texts itself |
+| [KIMI-AUD-085](0.5.0.md#aud-085) | [0.5.0](0.5.0.md) | 2026-12-25 | `8ef52aa` | STOPPED | 4 verified after the fixes, including 2 on Windows in AUD-087; 1 not reproduced |
+| [AUD-086](0.5.0.md#aud-086) | [0.5.0](0.5.0.md) | 2026-12-25 | `8ef52aa` | FAIL | All 9 verified after the fixes |
+| [AUD-087](0.5.0.md#aud-087) | [0.5.0](0.5.0.md) | 2026-12-25 | `83e6c12` | INCOMPLETE | All 13 verified after the fixes, BLD003 on Windows in CI |
+| [KIMI-AUD-088](0.5.0.md#aud-088) | [0.5.0](0.5.0.md) | 2026-12-26 | `21d69a0` | FAIL | All 4 verified after the fixes |
+| [AUD-089](0.5.0.md#aud-089) | [0.5.0](0.5.0.md) | 2026-12-26 | `923feab` | FAIL | All 22 verified after the fixes |
+| [AUD-090](0.5.0.md#aud-090) | [0.5.0](0.5.0.md) | 2026-12-27 | `f2a645d` | FAIL | All 16 verified after the fixes. Functional review only. |
+| [AUD-091](0.5.0.md#aud-091) | [0.5.0](0.5.0.md) | 2026-12-27 | `8aa1c0b` | FAIL | All 17 verified after the fixes. Functional review only. |
+| [AUD-092](0.5.0.md#aud-092) | [0.5.0](0.5.0.md) | 2026-12-28 | `74d9327` with the fixes after AUD-091 | FAIL | All 16 verified after the fixes. Functional review only. |
+| [AUD-093](0.5.0.md#aud-093) | [0.5.0](0.5.0.md) | 2026-12-28 | `74d9327` with the fixes after AUD-092 | FAIL | All 29 verified after the fixes. Functional review only. |
+| [AUD-094](0.5.0.md#aud-094) | [0.5.0](0.5.0.md) | 2026-12-28 | `7b3dcdb` | FAIL | All 33 fixed: 21 verified by AUD-095 and one by AUD-096; the other 11 passed on the systems they are about and are still to verify. Functional review only. CI passed all 12 jobs. |
+| [AUD-095](0.5.0.md#aud-095) | [0.5.0](0.5.0.md) | 2026-12-28 | `2f48c6c` + local changes | FAIL | All 10 and AUD-094-BLD012 fixed: 8 verified by AUD-096; the other 3 passed on Windows and are still to verify. Functional review only. |
+| [AUD-096](0.5.0.md#aud-096) | [0.5.0](0.5.0.md) | 2026-12-28 | `2f48c6c` + local changes | FAIL | All 17 fixed: 13 verified by AUD-097; the other 4 passed on Windows and are still to verify. Functional review only. |
+| [AUD-097](0.5.0.md#aud-097) | [0.5.0](0.5.0.md) | 2026-12-29 | `2f48c6c` + local changes | FAIL | All 29 fixed: 3 verified by AUD-098, 26 read as closed by AUD-099 and still to verify. |
+| [AUD-098](0.5.0.md#aud-098) | [0.5.0](0.5.0.md) | 2026-12-29 | `2f48c6c` + local changes | FAIL | All 14 fixed: read as closed by AUD-099 and still to verify. |
+| [AUD-099](0.5.0.md#aud-099) | [0.5.0](0.5.0.md) | 2026-12-29 | `2f48c6c` + local changes | FAIL | All 18 fixed: read as closed by AUD-100 and still to verify. |
+| [AUD-100](0.5.0.md#aud-100) | [0.5.0](0.5.0.md) | 2026-12-29 | `2f48c6c` + local changes | FAIL | All 19 fixed: read by AUD-101 and still to verify. |
+| [AUD-101](0.5.0.md#aud-101) | [0.5.0](0.5.0.md) | 2026-12-29 | `2f48c6c` + local changes | INCOMPLETE | All 9 fixed: read by AUD-102 and still to verify. |
+| [AUD-101-R1](0.5.0.md#aud-101-r1) | [0.5.0](0.5.0.md) | 2026-12-29 | `2f48c6c` + local changes | INCOMPLETE | All 14 further findings fixed, 7 of them verified by AUD-102; AUD-101-FUN002 corrected again. |
+| [AUD-102](0.5.0.md#aud-102) | [0.5.0](0.5.0.md) | 2026-12-29 | `aef939a` + local changes | INCOMPLETE | All 16 fixed; still to verify. |
 
 Each record's register gives finding IDs, fix commits and verification; the 0.1.0 and 0.2.0 records also list corrections to older reports. The [native CI run of 0.1.1](https://github.com/hobby-eng/secret-protection-core/actions/runs/43745920704) covered Linux x86-64, Linux ARM64, macOS and Windows. The [native CI run of 0.2.0](https://github.com/hobby-eng/secret-protection-core/actions/runs/45691047894) covered them at `ccec213`, after the fixes of what the first native runs found: [Native verification of 0.2.0](0.2.0.md#native-verification-of-020). The [native CI run of 0.5.0](https://github.com/hobby-eng/secret-protection-core/actions/runs/50167303177) covered every runner of the matrix at `c22b902`, after the fixes of what the first native runs found: [Native verification of 0.5.0](0.5.0.md#native-verification-of-050).
