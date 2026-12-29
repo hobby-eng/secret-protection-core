@@ -16,8 +16,8 @@ pub enum CtrlC {
     /// On Unix a handler on the reading thread ends the reading at once, one on another thread
     /// within 100 ms, and what is typed after the restore stays for the next reader; on Windows
     /// `key_within` ends within 100 ms, a wait for a character at the next key, which is taken and
-    /// reaches no later reader. On both a restore just between a look and its read leaves that read
-    /// waiting for Enter, and it takes the first of what was typed.
+    /// reaches no later reader, and a restore just between a look and its read leaves that read
+    /// waiting for Enter, to take the first of what was typed.
     Signal,
 }
 
@@ -60,8 +60,9 @@ impl HiddenInput {
     }
 
     /// [`HiddenInput::open`], dropping at most `reading`'s [`crate::Reading::dropped`] bytes of the
-    /// keys waiting when it opens and when it is put back, on Unix; a drain that would drop more
-    /// refuses the opening, and the restore. Its stack is the program's to clear.
+    /// keys waiting when it opens and when it is put back, on Unix. Where more wait, the opening is
+    /// refused; the restore puts the settings back all the same, leaves the rest to the next reader
+    /// and returns an error. Its stack is the program's to clear.
     pub fn open_with(ctrl_c: CtrlC, reading: crate::Reading) -> io::Result<Self> {
         crate::screen::restore_on_abort();
         if crate::screen::sealed() {
@@ -73,12 +74,16 @@ impl HiddenInput {
 
     /// The next character typed, `None` at the end of the input: Enter as `'\r'` or `'\n'`, an
     /// arrow or a function key as its escape sequence, a character at a time, through a buffer
-    /// that is wiped. Invalid UTF-8 is an error. On Unix a signal handled on this thread
-    /// while waiting for the first byte gives `Interrupted` even with `SA_RESTART` set, and so does
+    /// that is wiped, and so any key that the terminal sends as one, such as those of a keypad in
+    /// its application mode. Invalid UTF-8 is an error. Where the program was stopped on Unix and
+    /// another one set the terminal meanwhile, it is hidden again before a key is taken. While the
+    /// program lies in the background this waits, and takes none of another program's keys; where
+    /// nothing tells whether that one has the terminal still, it is an error. On Unix a signal
+    /// handled on this thread while waiting for the first byte gives `Interrupted` even with `SA_RESTART` set, and so does
     /// a request to stop ([`crate::suspend_requested`]) that came just before or on another
     /// thread, once for all that came since the last wait of this reader that ended so, and once
     /// for a request that stood when it was opened: a key that came meanwhile stays for the next
-    /// call.
+    /// call. A Ctrl+C retained at open is returned before checking for a pending suspend.
     /// On Windows Ctrl+Break can interrupt the wait for the first UTF-16 unit.
     /// After that the read finishes the character unless a handler restores the terminal,
     /// which interrupts every reading as [`CtrlC::Signal`] describes.
@@ -87,12 +92,19 @@ impl HiddenInput {
     }
 
     /// Whether a key waits, or comes within `wait`, without reading it: what tells the Escape key
-    /// from the start of an escape sequence, whose bytes come at once. A key typed before the call
-    /// is found with no time to wait too: on Windows every input record waiting at the call is
-    /// looked at first, and with no time none that comes after. Ctrl+Space and Ctrl+@, U+0000, are
-    /// found there where the keyboard's layout types it with Ctrl and Shift, as the US one does. A
-    /// signal or a request to stop on Unix, as for [`HiddenInput::next_char`], and a restore by a
-    /// signal handler end the wait with `Interrupted`.
+    /// from the start of an escape sequence, whose bytes come at once. A key that came in time is
+    /// found also where the thread was held up meanwhile. `wait` bounds the waiting and does not
+    /// date the key: one that came after the time was over, while the thread was held up, may count
+    /// too. A key typed before the call is found with no time to wait too: on
+    /// Windows every input record waiting at the call is looked at first, and with no time none
+    /// that comes after. Ctrl+Space and Ctrl+@, U+0000, are found there where the keyboard's
+    /// layout types it with Ctrl and Shift, as the US one does. A signal or a request to stop on
+    /// Unix, as for [`HiddenInput::next_char`], and a restore by a signal handler end the wait with
+    /// `Interrupted`. A Ctrl+C retained at open makes this return `true` before any wait or
+    /// suspend check. On Unix the end of the input counts as a key that waits, as where the
+    /// terminal was closed: the next [`HiddenInput::next_char`] then gives `None`, or the system's
+    /// error, as in the background once the shell that would bring it back is gone. It hides the
+    /// terminal again as that does, and in the background another program's keys count as none.
     pub fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
         self.0.key_within(wait)
     }
@@ -106,6 +118,8 @@ impl HiddenInput {
     /// Puts the settings back once the keys typed and not read are dropped; an error when the
     /// terminal did not take them back or the keys could not be dropped. After a signal handler
     /// put the terminal back, the keys typed since, which it showed, stay for the next reader.
+    /// Where a reading ended because another program set the terminal and may have it still, that
+    /// one's settings stay, and this is an error.
     pub fn restore(mut self) -> io::Result<()> {
         self.0.restore()
     }

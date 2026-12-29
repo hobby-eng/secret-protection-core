@@ -23,9 +23,9 @@ static WORK: OnceLock<Box<dyn Fn(StopSignal) + Send + Sync>> = OnceLock::new();
 /// How long Windows lets a handler of a closing console run, less a margin, counted from the
 /// signal, the program's work included.
 const CLOSE_WAIT: Duration = Duration::from_millis(4_500);
-/// How long each look for the cleanup sleeps, in milliseconds; a sleep can last a tick of the
-/// system's timer longer, which the clock read between them takes into account.
-const STEP_MS: u32 = 50;
+/// How long a look for the cleanup sleeps at most; a sleep can last a tick of the system's timer
+/// longer than asked, which the clock read between them takes into account.
+const STEP: Duration = Duration::from_millis(50);
 
 unsafe extern "system" fn on_event(event: u32) -> BOOL {
     let signal = match event {
@@ -44,7 +44,7 @@ unsafe extern "system" fn on_event(event: u32) -> BOOL {
 /// allows.
 pub(super) fn stop(signal: StopSignal, ending: bool) {
     let until = Instant::now() + CLOSE_WAIT;
-    crate::signals::record(signal);
+    crate::signals::record(signal, false);
     crate::restore_terminal_on_signal();
     if let Some(work) = WORK.get() {
         work(signal);
@@ -54,12 +54,29 @@ pub(super) fn stop(signal: StopSignal, ending: bool) {
     }
 }
 
-/// Waits, in sleeps of [`STEP_MS`], until `cleaned` answers true or `until` has passed, by the
-/// clock, which a sleep longer than asked does not stretch.
+/// Waits until `cleaned` answers true or `until` has passed, by the system's clock.
 fn wait_for_cleanup(until: Instant, cleaned: impl Fn() -> bool) {
-    while !cleaned() && Instant::now() < until {
+    looks_for_cleanup(until, cleaned, Instant::now, |milliseconds| {
         // SAFETY: Sleep takes a duration only.
-        unsafe { Sleep(STEP_MS) };
+        unsafe { Sleep(milliseconds) }
+    });
+}
+
+/// The looks of [`wait_for_cleanup`], with the clock and the sleep given, so that a test can give
+/// its own. No sleep is asked to go past `until`: the last ones are as short as the time left, in
+/// whole milliseconds, rounded down, and a sleep of 0 only lets other threads run.
+fn looks_for_cleanup(
+    until: Instant,
+    cleaned: impl Fn() -> bool,
+    mut now: impl FnMut() -> Instant,
+    mut sleep: impl FnMut(u32),
+) {
+    while !cleaned() {
+        let left = until.saturating_duration_since(now());
+        if left.is_zero() {
+            return;
+        }
+        sleep(u32::try_from(left.min(STEP).as_millis()).unwrap_or(0));
     }
 }
 
@@ -102,21 +119,65 @@ pub(crate) fn pass_stop_signals_to(_command: Option<u32>) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::time::{Duration, Instant};
+
+    use super::{CLOSE_WAIT, looks_for_cleanup};
+
+    /// However late the look comes, as where the program's own work took its time, no sleep is
+    /// asked to go past the end of the wait, and none is asked once that has come. The clock and
+    /// the sleep are this test's own.
+    #[test]
+    fn no_sleep_is_asked_to_go_past_the_end() {
+        let started = Instant::now();
+        let end = started + Duration::from_millis(4_500);
+        assert_eq!(started + CLOSE_WAIT, end);
+        for (begun_us, first) in [
+            (0, Some(50)),
+            (4_450_000, Some(50)),
+            (4_450_001, Some(49)),
+            (4_490_000, Some(10)),
+            (4_499_000, Some(1)),
+            (4_499_500, Some(0)),
+            (4_500_000, None),
+            (4_501_000, None),
+        ] {
+            let begun = started + Duration::from_micros(begun_us);
+            let time = Cell::new(begun);
+            let mut asked = Vec::new();
+            looks_for_cleanup(
+                end,
+                || false,
+                || time.get(),
+                |milliseconds| {
+                    asked.push(milliseconds);
+                    let woken = time.get() + Duration::from_millis(milliseconds.into());
+                    assert!(woken <= end, "{begun_us}: {asked:?}");
+                    // A sleep of 0 takes a moment too, else the clock would stand still.
+                    time.set(woken + Duration::from_micros(u64::from(milliseconds == 0)));
+                },
+            );
+            assert_eq!(asked.first().copied(), first, "{begun_us}: {asked:?}");
+            assert_eq!(time.get(), end.max(begun), "{begun_us}: {asked:?}");
+        }
+    }
 
     /// The wait ends once its time has passed, by the clock, and at once where the cleanup is
     /// done.
     #[test]
     fn the_wait_for_the_cleanup_ends_by_the_clock() {
         let started = Instant::now();
-        super::wait_for_cleanup(started + Duration::from_millis(200), || false);
+        let ((), unpaused) = crate::patience::unpaused(|_| {
+            super::wait_for_cleanup(started + Duration::from_millis(200), || false);
+        });
         let waited = started.elapsed();
         assert!(
-            waited >= Duration::from_millis(200) && waited < Duration::from_secs(2),
-            "{waited:?}"
+            waited >= Duration::from_millis(200) && unpaused < Duration::from_secs(2),
+            "{waited:?}, {unpaused:?}"
         );
-        let started = Instant::now();
-        super::wait_for_cleanup(started + Duration::from_secs(10), || true);
-        assert!(started.elapsed() < Duration::from_millis(500));
+        let ((), unpaused) = crate::patience::unpaused(|_| {
+            super::wait_for_cleanup(Instant::now() + crate::patience::COMING, || true);
+        });
+        assert!(unpaused < Duration::from_millis(500), "{unpaused:?}");
     }
 }

@@ -13,22 +13,23 @@ use std::time::{Duration, Instant};
 use std::{mem, ptr};
 
 use secret_protection_core::{
-    ControlSequences, CtrlC, Guarantee, HiddenEcho, HiddenInput, LineEnd, PrivateScreen, Secret,
-    SecretLine, StandardInput, StopHandling, StopSignal, StrictError, TerminalState,
-    on_stop_signal, read_hidden_line, repeated_stop_signal, restore_terminal_before_exit,
-    stop_signal, strict, write_secret_to_stderr,
+    CtrlC, Guarantee, HiddenInput, LineEnd, PrivateScreen, Secret, SecretLine, StandardInput,
+    StopHandling, StopSignal, StrictError, TerminalState, on_stop_signal, read_hidden_line,
+    repeated_stop_signal, stop_signal, strict, write_secret_to_stderr,
 };
+
+use crate::coming::{Queue, with_records_coming};
+use crate::patience::COMING;
 use windows_sys::Win32::Foundation::{
-    GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Console::{
     COORD, CTRL_BREAK_EVENT, CTRL_C_EVENT, ClosePseudoConsole, CreatePseudoConsole,
-    ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_OUTPUT,
-    ENABLE_VIRTUAL_TERMINAL_PROCESSING, FlushConsoleInputBuffer, GenerateConsoleCtrlEvent,
-    GetConsoleMode, GetNumberOfConsoleInputEvents, GetStdHandle, HPCON, INPUT_RECORD, KEY_EVENT,
+    ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, FlushConsoleInputBuffer, GenerateConsoleCtrlEvent,
+    GetConsoleMode, GetNumberOfConsoleInputEvents, HPCON, INPUT_RECORD, KEY_EVENT,
     LEFT_CTRL_PRESSED, SHIFT_PRESSED, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
     SetConsoleCtrlHandler, SetConsoleMode, SetStdHandle, WriteConsoleInputW,
 };
@@ -40,6 +41,8 @@ use windows_sys::Win32::System::Threading::{
     STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
     WaitForSingleObject,
 };
+
+pub(crate) mod modes;
 
 /// The Alt key, `VK_MENU` of winuser.h.
 const VK_MENU: u16 = 0x12;
@@ -68,6 +71,21 @@ pub(crate) fn hidden_readings_take_the_keys_typed_on_a_console() {
             !shown.contains(typed),
             "the console showed {typed:?}:\n{shown}"
         );
+    }
+}
+
+/// Key releases waiting before a character, as many as one look takes and around it: a look with no
+/// time to wait finds the character all the same, and none where none follows.
+fn looks_past_releases(keys: &mut HiddenInput, input: HANDLE) {
+    for releases in [63, 64, 65, 130] {
+        for typed in [Some('x'), None] {
+            put_keys(input, releases, typed);
+            let found = keys.key_within(Duration::ZERO).unwrap();
+            assert_eq!(found, typed.is_some(), "{releases} releases, {typed:?}");
+            if let Some(typed) = typed {
+                assert_eq!(keys.next_char().unwrap(), Some(typed));
+            }
+        }
     }
 }
 
@@ -106,30 +124,21 @@ pub(crate) fn console_keys_role() {
     assert_eq!(next(), '\u{3}');
     assert_eq!(next(), '\r');
     assert!(!keys.key_within(Duration::from_millis(200)).unwrap());
-    // Key releases waiting before a character, as many as one look takes and around it: a look
-    // with no time to wait finds the character all the same, and none where none follows.
-    for releases in [63, 64, 65, 130] {
-        for typed in [Some('x'), None] {
-            put_keys(input, releases, typed);
-            let found = keys.key_within(Duration::ZERO).unwrap();
-            assert_eq!(found, typed.is_some(), "{releases} releases, {typed:?}");
-            if let Some(typed) = typed {
-                assert_eq!(keys.next_char().unwrap(), Some(typed));
-            }
-        }
-    }
+    looks_past_releases(&mut keys, input);
     keys_that_type_otherwise(&mut keys, input);
     // Releases that keep coming while such a look runs: it looks at those waiting when it was
     // called, so it ends, and finds a character among them.
-    // A look can end within one time slice of the other thread: then no release came while it
-    // ran, and the look is tried again with a new queue, five times at most. A wrong answer fails
-    // at once.
+    // A look can end within one time slice of the other thread: then no release was seen to come
+    // while it ran, and the look is tried again with a new queue, five times at most. A wrong
+    // answer fails at once.
     for typed in [Some('y'), None] {
         let mut came = 0;
         for _ in 0..5 {
-            put_keys(input, 200, typed);
+            put_keys(input, 1000, typed);
             let found;
-            (found, came) = with_records_coming(input, || keys.key_within(Duration::ZERO).unwrap());
+            (found, came) = with_records_coming(&Input(input.addr()), || {
+                keys.key_within(Duration::ZERO).unwrap()
+            });
             assert_eq!(found, typed.is_some(), "{typed:?}");
             if let Some(typed) = typed {
                 assert_eq!(keys.next_char().unwrap(), Some(typed));
@@ -142,7 +151,7 @@ pub(crate) fn console_keys_role() {
         }
         assert!(
             came > 0,
-            "no release came while a look ran, in five tries, {typed:?}"
+            "no release was seen to come while a look ran, in five tries, {typed:?}"
         );
     }
     keys.restore().unwrap();
@@ -191,7 +200,7 @@ pub(crate) fn console_keys_role() {
         assert_ne!(read, 0);
         events
     };
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + COMING;
     while waiting() == 0 && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -215,6 +224,10 @@ pub(crate) fn console_keys_role() {
     secret_protection_core::restore_terminal_on_signal();
     let stopped = saved.restore().map_err(|error| error.kind());
     assert_eq!(stopped, Err(std::io::ErrorKind::ResourceBusy));
+    for refused in [screen.write("late words"), screen.clear()] {
+        let refused = refused.map_err(|error| error.kind());
+        assert_eq!(refused, Err(std::io::ErrorKind::Interrupted));
+    }
     screen.leave().unwrap();
     saved.restore().unwrap();
     // Ctrl+Break on the console is recorded and handed to the stop thread, and ends nothing.
@@ -227,7 +240,7 @@ pub(crate) fn console_keys_role() {
     .unwrap();
     // SAFETY: sends Ctrl+Break to the processes of this console, which this role alone is on.
     assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0) }, 0);
-    let handed = received.recv_timeout(Duration::from_secs(10)).unwrap();
+    let handed = received.recv_timeout(COMING).unwrap();
     assert_eq!(
         (handed, stop_signal()),
         (StopSignal::Interrupt, Some(StopSignal::Interrupt))
@@ -245,7 +258,7 @@ pub(crate) fn console_keys_role() {
     assert_eq!(repeated_stop_signal(), None);
     StopHandling::new().unblock_signals().install().unwrap();
     ctrl_c();
-    let handed = received.recv_timeout(Duration::from_secs(10)).unwrap();
+    let handed = received.recv_timeout(COMING).unwrap();
     assert_eq!(
         (handed, repeated_stop_signal()),
         (StopSignal::Interrupt, Some(StopSignal::Interrupt))
@@ -305,53 +318,23 @@ fn put_records(input: HANDLE, records: &[INPUT_RECORD]) {
     assert_eq!(usize::try_from(written).unwrap(), records.len());
 }
 
-/// What `look` gives while another thread puts key releases into the console's input, 64 at a
-/// time, from the moment both are ready until `look` is done, and how many puts went in while it
-/// ran. The putting stops however `look` ends, and a look not done in 10 seconds ends the role.
-fn with_records_coming<T>(input: HANDLE, look: impl FnOnce() -> T) -> (T, usize) {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    /// Stops the putting when dropped, on an unwind too.
-    struct Stop<'a>(&'a AtomicBool);
-    impl Drop for Stop<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
-        }
+/// The console's input, a handle of this role's, as a queue of records: what is put in are key
+/// releases.
+struct Input(usize);
+
+impl Queue for Input {
+    fn put(&self, count: usize) {
+        put_keys(ptr::without_provenance_mut(self.0), count, None);
     }
-    let done = AtomicBool::new(false);
-    let puts = AtomicUsize::new(0);
-    let ready = std::sync::Barrier::new(2);
-    // A handle is a number of this process's, the same on every thread.
-    let input = input.addr();
-    let (looked, finished) = std::sync::mpsc::channel::<()>();
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            if finished.recv_timeout(Duration::from_secs(10))
-                == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-            {
-                eprintln!("a look with no time to wait did not end in 10 seconds");
-                std::process::exit(5);
-            }
-        });
-        // A pause between puts, as a person's keys come, so that the console still answers the
-        // look: puts without one held the console for longer than the watchdog's time.
-        let putting = scope.spawn(|| {
-            ready.wait();
-            while !done.load(Ordering::Acquire) {
-                put_keys(ptr::without_provenance_mut(input), 64, None);
-                puts.fetch_add(1, Ordering::AcqRel);
-                std::thread::sleep(Duration::from_millis(2));
-            }
-        });
-        let stop = Stop(&done);
-        ready.wait();
-        let before = puts.load(Ordering::Acquire);
-        let answer = look();
-        let came = puts.load(Ordering::Acquire) - before;
-        drop(stop);
-        drop(looked);
-        putting.join().unwrap();
-        (answer, came)
-    })
+
+    fn waiting(&self) -> usize {
+        let mut events = 0;
+        let input = ptr::without_provenance_mut(self.0);
+        // SAFETY: asks about the console input handle of this role, writing one word.
+        let told = unsafe { GetNumberOfConsoleInputEvents(input, &mut events) };
+        assert_ne!(told, 0, "{}", std::io::Error::last_os_error());
+        usize::try_from(events).unwrap()
+    }
 }
 
 /// Both writers, and the look at the keys waiting at an opening, each once: a Ctrl+C typed
@@ -372,34 +355,49 @@ fn writers_and_look(input: usize) -> std::io::Result<()> {
     screen.leave()
 }
 
-/// A console that closes while the private screen writes to it, as a window closed by its user,
-/// once part of that write shows: the write fails and the role leaves its screen and ends with 0,
-/// or Windows ends the process for the close (`STATUS_CONTROL_C_EXIT`), within 30 seconds either
-/// way; which of the two it was is said.
+/// A console that closes while the private screen writes to it, as a window closed by its user:
+/// the write fails for the console that is gone and the role leaves its screen and ends with 0, or
+/// Windows ends the process for the close (`STATUS_CONTROL_C_EXIT`), within 30 seconds either way;
+/// which of the two it was is said. Before the close the role writes for a second more: a write
+/// that fails for another reason ends it in that time, which fails the check.
 pub(crate) fn a_console_closing_during_a_write_ends_it() {
     let mut console = OnConsole::start("console-closing");
     // A row of 100, shorter than the console is wide, which its output shows whole.
     console.type_after(&"c".repeat(100), "");
+    std::thread::sleep(Duration::from_secs(1));
     let (code, shown) = console.close_while_running();
+    let last = last_of(&shown);
+    // Of a panic before the close; after it the console shows nothing more, and the code tells.
+    assert!(!shown.contains("panicked at"), "the role failed:\n{last}");
     match code {
         Some(0) => println!("    (the write failed, and the role left its screen)"),
         Some(0xC000_013A) => println!("    (Windows ended the role for the console's close)"),
-        _ => panic!("the role ended with {code:x?}; the console showed:\n{shown}"),
+        _ => panic!("the role ended with {code:x?}; the console showed:\n{last}"),
     }
 }
 
+/// The end of what a console showed, for a message: a role that writes all the time shows a lot.
+fn last_of(shown: &str) -> &str {
+    let from = shown.char_indices().rev().nth(4000);
+    from.map_or(shown, |(at, _)| &shown[at..])
+}
+
 /// The `console-closing` role: writes through the private screen, a mebibyte of units at a time,
-/// until a write fails, then leaves the screen and ends with 0; with 3 once a minute went by.
+/// until a write fails, then leaves the screen and ends with 0; with 4 where the write failed by an
+/// error of the crate's own, not one that Windows gives nor that it took nothing, and with 3 where
+/// none does in twice the time that the close is waited for.
 pub(crate) fn console_closing_role() {
     let _input = take_the_console();
     let screen = PrivateScreen::enter().unwrap();
     let text = "c".repeat(1 << 20);
-    let until = Instant::now() + Duration::from_secs(60);
+    let until = Instant::now() + 2 * COMING;
     while Instant::now() < until {
-        if screen.write(&text).is_err() {
+        if let Err(failed) = screen.write(&text) {
             // The console is gone: the leave can write nothing, and puts back what it holds.
             let _ = screen.leave();
-            std::process::exit(0);
+            let took_nothing = failed.kind() == std::io::ErrorKind::WriteZero;
+            let by_windows = failed.raw_os_error().is_some() || took_nothing;
+            std::process::exit(if by_windows { 0 } else { 4 });
         }
     }
     std::process::exit(3);
@@ -411,7 +409,7 @@ pub(crate) fn strict_work_without_a_lock_writes_nothing() {
     let console = OnConsole::start("console-unlockable");
     let (code, shown) = console.end();
     if code == u32::try_from(crate::support::SKIPPED).unwrap() {
-        return crate::support::skip(
+        return crate::support::skip_off_ci(
             "this process may not put itself in a job that limits its working set",
         );
     }
@@ -474,7 +472,10 @@ fn in_a_small_working_set() -> bool {
 /// Ctrl+Z, and a Ctrl+C ends a reading in the middle of a line.
 pub(crate) fn a_console_is_read_whole() {
     let mut console = OnConsole::start("console-whole");
-    console.type_after("[break]", "abc\x03");
+    // The console shows what is typed once a read waits for the line: a Ctrl+C before that ends no
+    // read, and the reader need not notice it until Enter.
+    console.type_after("[break]", "abc#");
+    console.type_after("#", "\x03");
     console.type_after("[whole]", "z\u{e4}\u{1f600} \x1a\rsecond\r\x1a rest\r");
     console.type_after("[after]", "third\r");
     let (code, shown) = console.end();
@@ -508,8 +509,10 @@ pub(crate) fn console_whole_role() {
     assert_eq!(&after, b"third\r\n");
 }
 
-/// A stop that no key of the console gave, recorded while a reading waits there, comes before the
-/// line or the end typed after it, which the next readings give.
+/// A stop that no key of the console gave comes before the line or the end typed after it, which
+/// the next readings give. Whether the reading waited when the stop was recorded is not seen here:
+/// that one during the console's read ends the reading is checked in the library's
+/// `os::windows::input`.
 pub(crate) fn a_stop_comes_before_a_line_typed_after_it() {
     let mut console = OnConsole::start("console-stop");
     console.type_after("[first]", "line\r");
@@ -525,7 +528,8 @@ pub(crate) fn console_stop_role() {
     for (told, expected) in [("[first]", &b"line\r\n"[..]), ("[second]", b"")] {
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                // The reading waits by then; one that begins later ends all the same.
+                // Time for the reading to come to its wait; one that begins later ends all the
+                // same.
                 std::thread::sleep(Duration::from_millis(300));
                 secret_protection_core::record_cancel();
                 std::io::stderr().write_all(told.as_bytes()).unwrap();
@@ -544,124 +548,6 @@ pub(crate) fn console_stop_role() {
         }
         assert_eq!(rest, expected);
     }
-}
-
-/// The console's modes come back after each way this crate switches them.
-pub(crate) fn the_modes_of_a_console_come_back() {
-    let (code, shown) = OnConsole::start("console-modes").end();
-    assert_eq!(code, 0, "the role failed; the console showed:\n{shown}");
-}
-
-/// The `console-modes` role, with standard output and standard error opened apart, as two openings
-/// of the console's one screen buffer.
-pub(crate) fn console_modes_role() {
-    let input = take_the_console();
-    let output = open_console("CONOUT$");
-    // SAFETY: the handle is this process's and stays open for its life.
-    assert_ne!(unsafe { SetStdHandle(STD_ERROR_HANDLE, output) }, 0);
-    let mode = |handle: HANDLE| {
-        let mut mode = 0;
-        // SAFETY: writes the mode of a console handle of this role into `mode`.
-        assert_ne!(unsafe { GetConsoleMode(handle, &mut mode) }, 0);
-        mode
-    };
-    let set = |handle: HANDLE, mode: u32| {
-        // SAFETY: a console handle of this role, and a mode.
-        assert_ne!(unsafe { SetConsoleMode(handle, mode) }, 0);
-    };
-    set(output, mode(output) & !ENABLE_VIRTUAL_TERMINAL_PROCESSING);
-    let (keys, plain) = (mode(input), mode(output));
-    let acts = || mode(output) & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0;
-    let enabled = || {
-        let sequences = ControlSequences::enable().unwrap();
-        assert!(sequences.on_stdout() && sequences.on_stderr() && acts());
-        sequences
-    };
-    let sequences = enabled();
-    let second = ControlSequences::enable().map(drop).unwrap_err();
-    assert_eq!(second.kind(), std::io::ErrorKind::ResourceBusy);
-    sequences.restore().unwrap();
-    assert_eq!(mode(output), plain);
-    // Saved modes put back meanwhile leave the sequences on until they are let go: saved before
-    // they were asked for or after, on a buffer that carried them out already or not, with
-    // standard error an opening of its own or standard output's.
-    let on = plain | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
-    // SAFETY: asks for a standard handle of this process.
-    let shared = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
-    for error in [shared, output] {
-        // SAFETY: the handle is this process's and stays open for its life.
-        assert_ne!(unsafe { SetStdHandle(STD_ERROR_HANDLE, error) }, 0);
-        let before = TerminalState::save().unwrap();
-        for found in [plain, on] {
-            set(output, found);
-            let sequences = enabled();
-            let since = TerminalState::save().unwrap();
-            set(input, keys & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT));
-            since.restore().unwrap();
-            assert!(acts() && mode(input) == keys);
-            drop(sequences);
-            assert_eq!(mode(output), found);
-            let sequences = enabled();
-            before.restore().unwrap();
-            assert!(acts());
-            sequences.restore().unwrap();
-            assert_eq!(mode(output), plain, "found {found:#x}");
-            // Of several put back while they are on, the last counts, whichever came before it.
-            for (states, ends) in [
-                ([&before, &since], found),
-                ([&since, &before], plain),
-                ([&since, &since], found),
-            ] {
-                set(output, found);
-                let sequences = enabled();
-                for state in states {
-                    state.restore().unwrap();
-                    assert!(acts() && mode(input) == keys);
-                }
-                sequences.restore().unwrap();
-                assert_eq!(mode(output), ends, "found {found:#x}");
-                // SAFETY: asks for a standard handle of this process.
-                let error = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
-                assert_eq!(mode(error), ends, "found {found:#x}");
-            }
-            set(output, plain);
-        }
-    }
-    // Let go under a private screen, they stay on until the screen, which needs them, is left.
-    let sequences = enabled();
-    let screen = PrivateScreen::enter().unwrap();
-    drop(sequences);
-    assert!(acts());
-    screen.leave().unwrap();
-    assert_eq!(mode(output), plain);
-    // Asked for under one, they stay on after it.
-    let screen = PrivateScreen::enter().unwrap();
-    let sequences = enabled();
-    screen.leave().unwrap();
-    assert!(acts());
-    drop(sequences);
-    assert_eq!(mode(output), plain);
-    // What a command left switched comes back at the end of a hidden echo.
-    let echo = HiddenEcho::hide().unwrap();
-    assert!(HiddenInput::open(CtrlC::Key).is_err());
-    set(input, keys & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT));
-    echo.restore().unwrap();
-    assert_eq!(mode(input), keys);
-    // Before an exit everything comes back, whoever holds it, and nothing switches again.
-    let (sequences, reading) = (enabled(), HiddenInput::open(CtrlC::Key).unwrap());
-    let screen = PrivateScreen::enter().unwrap();
-    assert_ne!(mode(input), keys);
-    std::thread::spawn(restore_terminal_before_exit)
-        .join()
-        .unwrap()
-        .unwrap();
-    assert_eq!((mode(input), mode(output)), (keys, plain));
-    drop((sequences, reading, screen));
-    assert!(ControlSequences::enable().is_err());
-    assert!(HiddenEcho::hide().is_err());
-    assert!(HiddenInput::open(CtrlC::Key).is_err());
-    assert!(PrivateScreen::enter().is_err());
-    assert_eq!((mode(input), mode(output)), (keys, plain));
 }
 
 /// The console of this process, opened by its name.
@@ -751,7 +637,7 @@ impl OnConsole {
 
     /// Types `keys` once the console shows `prompt`, which a reading writes after its switch.
     fn type_after(&mut self, prompt: &str, keys: &str) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + COMING;
         let shows = || self.text().contains(prompt);
         while !shows() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
@@ -769,11 +655,19 @@ impl OnConsole {
         String::from_utf8_lossy(&self.shown.lock().unwrap()).into_owned()
     }
 
-    /// Closes the console while the role runs, then waits for the role to end and the close to
-    /// be done, 30 seconds at most for both, and returns the role's exit code, `None` where it did
-    /// not end, and what the console showed.
+    /// Closes the console while the role runs, which fails where it has ended by itself, then waits
+    /// for the role to end and the close to be done, one [`COMING`] at most for both, and returns the
+    /// role's exit code, `None` where it did not end, and what the console showed.
     fn close_while_running(self) -> (Option<u32>, String) {
-        let until = Instant::now() + Duration::from_secs(30);
+        let process = self.process.as_raw_handle();
+        // SAFETY: looks at the child's handle, which this value holds, and does not wait.
+        let runs = unsafe { WaitForSingleObject(process, 0) } == WAIT_TIMEOUT;
+        assert!(
+            runs,
+            "the role ended before the close:\n{}",
+            last_of(&self.text())
+        );
+        let until = Instant::now() + COMING;
         let console = self.console;
         let (closed, closing) = std::sync::mpsc::channel();
         // A close that waits for the console's clients, as on some Windows, waits on its own
@@ -784,7 +678,6 @@ impl OnConsole {
             let _ = closed.send(());
         });
         let left = || until.saturating_duration_since(Instant::now());
-        let process = self.process.as_raw_handle();
         let milliseconds = u32::try_from(left().as_millis()).unwrap_or(u32::MAX);
         // SAFETY: waits on the child's handle, which this value holds.
         let ended = unsafe { WaitForSingleObject(process, milliseconds) } == WAIT_OBJECT_0;

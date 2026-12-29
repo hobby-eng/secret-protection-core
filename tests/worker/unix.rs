@@ -1,6 +1,21 @@
 //! Unix worker roles: programs that start a worker from a changed state, such as closed
 //! standard streams, a descriptor left open or a terminal.
 use super::*;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::pty::{as_set, pseudo_terminal, settings};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::os::fd::AsRawFd;
+
+/// A new named pipe of this test program's own, for the use that `name` tells.
+pub(super) fn named_pipe(name: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("spc-{name}-{}", std::process::id()));
+    let text = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
+    let text = std::ffi::CString::new(text).unwrap();
+    // SAFETY: the NUL-terminated path is valid; mkfifo refuses an existing entry.
+    let made = unsafe { libc::mkfifo(text.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+    path
+}
 
 /// `serve` closes no descriptor: the start of a worker closed what it would have inherited before
 /// the program ran. A program that opened a file before it called `serve` keeps the file, and its
@@ -119,8 +134,56 @@ pub(super) fn sigpipe_default() {
     let mut worker = Worker::start(Options::new(), &required()).unwrap();
     // Past the worker's limit, which ends it after the length, and past any channel's buffer.
     let request = vec![0_u8; 8 << 20];
-    let ended = worker.call(&request, 16);
-    assert!(ended.is_err(), "a request past the limit was answered");
+    let ended = worker.call(&request, 16).map(drop);
+    // A write told it, which without the crate's care raises the signal, and not a read.
+    assert_eq!(ended.unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+}
+
+/// The key Ctrl+Z reaches every program of the terminal's foreground job, so also a worker that is
+/// just being started: the `suspended-starts` role gets it again and again during its starts.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn a_start_goes_on_through_ctrl_z() {
+    use std::os::unix::process::CommandExt;
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(ROLE, "suspended-starts")
+        .process_group(0)
+        .output()
+        .unwrap();
+    crate::support::role_ended("suspended-starts", output.status, &output.stderr);
+}
+
+/// The `suspended-starts` role: the program takes Ctrl+Z as a request, while a thread sends it to
+/// the whole job every millisecond. A worker that the key stopped would never report.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn suspended_starts() {
+    use secret_protection_core::{StopHandling, suspend_requested};
+    StopHandling::new().install().unwrap();
+    let started = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !started.load(Ordering::SeqCst) {
+                // SAFETY: sends a signal to this role's own process group.
+                assert_eq!(unsafe { libc::kill(0, libc::SIGTSTP) }, 0);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let starts = std::panic::catch_unwind(|| {
+            // The other thread may come to run only once five quick starts are over.
+            let waited = std::time::Instant::now();
+            while !suspend_requested() {
+                assert!(waited.elapsed() < COMING, "no Ctrl+Z came");
+                std::thread::yield_now();
+            }
+            for _ in 0..5 {
+                let mut worker = Worker::start_within(Options::new(), &[], COMING).unwrap();
+                assert_eq!(worker.call(b"public", 6).unwrap().as_bytes(), b"cilbup");
+                assert!(worker.end());
+            }
+        });
+        started.store(true, Ordering::SeqCst);
+        starts.unwrap();
+    });
+    assert!(suspend_requested());
 }
 
 /// TIOCSTI: of linux/ioctls.h, and of sys/ttycom.h on macOS (`_IOW('t', 114, char)`), which
@@ -145,29 +208,71 @@ pub(super) fn a_worker_on_a_terminal_cannot_type_into_it() {
     assert!(output.status.success(), "{}: {said}", output.status);
 }
 
+/// The variable that names, to the `first-terminal` role, the standard stream whose terminal its
+/// worker is to get, or `none`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const FIRST: &str = "SECRET_PROTECTION_CORE_TEST_FIRST";
+
+/// A worker on the terminal gets the first of standard input, standard error and standard output
+/// that is a terminal, and `/dev/null` where none is one: the controller of a pseudo-terminal,
+/// which `isatty` calls a terminal too, is none. The `first-terminal` role gets each set of
+/// streams, whatever runs the tests, starts such a worker and checks.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn a_worker_gets_the_first_terminal() {
+    use std::os::fd::OwnedFd;
+    let (controller, one) = pseudo_terminal().unwrap();
+    let (_other_controller, other) = pseudo_terminal().unwrap();
+    let null = || OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
+    let again = |of: &OwnedFd| of.try_clone().unwrap();
+    // Standard input, output and error, and the number of the one to be used.
+    for (input, output, error, first) in [
+        (null(), null(), null(), "none"),
+        (again(&one), null(), null(), "0"),
+        (null(), again(&one), null(), "1"),
+        (null(), null(), again(&one), "2"),
+        (again(&one), again(&other), again(&other), "0"),
+        (null(), again(&other), again(&one), "2"),
+        (again(&controller), null(), null(), "none"),
+        (again(&controller), again(&other), null(), "1"),
+        (again(&controller), again(&other), again(&one), "2"),
+    ] {
+        let shown = [&input, &output, &error].map(|stream| identity(stream.as_raw_fd()));
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(ROLE, "first-terminal")
+            .env(FIRST, first)
+            .stdin(input)
+            .stdout(output)
+            .stderr(error)
+            .status()
+            .unwrap();
+        // The role's own words went to its streams.
+        assert!(status.success(), "{first} of {shown:?}: {status}");
+    }
+}
+
+/// The `first-terminal` role.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn first_terminal() {
+    let null = std::fs::File::open("/dev/null").unwrap();
+    let expected = match std::env::var(FIRST).unwrap().as_str() {
+        "none" => null.as_raw_fd(),
+        stream => stream.parse().unwrap(),
+    };
+    let mut worker = Worker::start_on_terminal(Options::new(), &required()).unwrap();
+    // It leaves the session, so that it cannot type into the shell.
+    assert_eq!(worker.call(b"session", 10).unwrap().as_bytes(), b"true");
+    let stderr = worker.call(b"stderr", 100).unwrap();
+    assert_eq!(stderr.as_str().unwrap(), identity(expected));
+}
+
 /// The `on-a-terminal` role: its standard input is a new pseudo-terminal.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn on_a_terminal() {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    // SAFETY: posix_openpt opens a new controller, owned once below; grantpt and unlockpt take its
-    // descriptor; ptsname gives a NUL-terminated name, copied at once.
-    let (controller, name) = unsafe {
-        let controller = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
-        assert!(controller >= 0);
-        let controller = OwnedFd::from_raw_fd(controller);
-        assert_eq!(libc::grantpt(controller.as_raw_fd()), 0);
-        assert_eq!(libc::unlockpt(controller.as_raw_fd()), 0);
-        let name = libc::ptsname(controller.as_raw_fd());
-        assert!(!name.is_null());
-        (controller, std::ffi::CStr::from_ptr(name).to_owned())
-    };
-    // SAFETY: open reads the NUL-terminated name; dup2 and close take the descriptors it made.
-    unsafe {
-        let terminal = libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
-        assert!(terminal >= 0);
-        assert_eq!(libc::dup2(terminal, libc::STDIN_FILENO), libc::STDIN_FILENO);
-        libc::close(terminal);
-    }
+    let (controller, terminal) = pseudo_terminal().unwrap();
+    // SAFETY: dup2 takes descriptors that live for the call.
+    let moved = unsafe { libc::dup2(terminal.as_raw_fd(), libc::STDIN_FILENO) };
+    assert_eq!(moved, libc::STDIN_FILENO);
+    drop(terminal);
     let mut worker = Worker::start_on_terminal(Options::new(), &required()).unwrap();
     assert_eq!(worker.call(b"session", 10).unwrap().as_bytes(), b"true");
     let stderr = worker.call(b"stderr", 100).unwrap();
@@ -206,7 +311,7 @@ pub(super) fn on_a_terminal() {
             type_keys(&controller, keys);
             Some(prompt? + &read_until(&controller, "\n")?)
         });
-        let line = worker.call_within(b"hidden", 100, Duration::from_secs(20));
+        let line = worker.call_within(b"hidden", 100, COMING);
         (line.unwrap(), typist.join().unwrap())
     });
     assert_eq!(line.as_str().unwrap(), "line:sec\u{e9}t");
@@ -219,13 +324,7 @@ pub(super) fn on_a_terminal() {
         "{screen:?}"
     );
     let after = settings(libc::STDIN_FILENO);
-    // PENDIN and FLUSHO are the terminal's own state: macOS sets PENDIN when line editing comes
-    // back on.
-    let settings_only = !(libc::PENDIN | libc::FLUSHO);
-    assert_eq!(
-        (after.c_lflag & settings_only, after.c_cc),
-        (before.c_lflag & settings_only, before.c_cc)
-    );
+    assert_eq!(as_set(&after), as_set(&before));
     drop(worker);
     // A controller, whose name opens a new terminal, is no terminal: the worker gets none.
     // SAFETY: dup2 takes the controller's descriptor, which lives for the call.
@@ -237,21 +336,9 @@ pub(super) fn on_a_terminal() {
     assert_eq!(stderr.as_str().unwrap(), identity(null.as_raw_fd()));
 }
 
-/// The settings of the terminal on `descriptor`.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn settings(descriptor: i32) -> libc::termios {
-    let mut settings = std::mem::MaybeUninit::<libc::termios>::uninit();
-    // SAFETY: tcgetattr fills the termios when it succeeds, which is asserted before it is read.
-    unsafe {
-        assert_eq!(libc::tcgetattr(descriptor, settings.as_mut_ptr()), 0);
-        settings.assume_init()
-    }
-}
-
 /// Writes `keys` to the controller of a pseudo-terminal, as typed on it.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn type_keys(controller: &std::os::fd::OwnedFd, keys: &str) {
-    use std::os::fd::AsRawFd;
     // SAFETY: write reads the bytes of `keys`, which live for the call.
     let written = unsafe { libc::write(controller.as_raw_fd(), keys.as_ptr().cast(), keys.len()) };
     assert_eq!(usize::try_from(written).ok(), Some(keys.len()));
@@ -261,7 +348,6 @@ fn type_keys(controller: &std::os::fd::OwnedFd, keys: &str) {
 /// more comes for ten seconds.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn read_until(controller: &std::os::fd::OwnedFd, end: &str) -> Option<String> {
-    use std::os::fd::AsRawFd;
     let mut shown = Vec::new();
     while !String::from_utf8_lossy(&shown).contains(end) {
         let mut ready = libc::pollfd {
@@ -346,4 +432,51 @@ pub(super) fn a_workers_channel_cannot_be_opened_again() {
         assert_eq!(refused.raw_os_error(), Some(libc::ENXIO), "{path}");
     }
     assert_eq!(worker.call(b"session", 10).unwrap().as_bytes(), b"true");
+}
+
+/// The library's thread that waits for a worker lets no stop signal through, so that each goes to
+/// a thread of the program's: macOS would keep one for that thread, asleep as long as the worker
+/// lives, where the program was stopped as it came. Linux tells the mask of each thread.
+#[cfg(target_os = "linux")]
+pub(super) fn the_waiting_thread_takes_no_signal() {
+    let waiting = || crate::threads::threads_named("worker-wait");
+    // The thread of an earlier check's worker told its end, and may still be ending itself.
+    let late = std::time::Instant::now() + COMING;
+    while !waiting().is_empty() && std::time::Instant::now() < late {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(waiting().is_empty(), "a thread that waits for no worker");
+    let worker = Worker::start(Options::new(), &[]).unwrap();
+    let masks: Vec<u64> = waiting()
+        .into_iter()
+        .map(|task| {
+            let status = std::fs::read_to_string(task.join("status")).unwrap();
+            let blocked = status.lines().find_map(|line| line.strip_prefix("SigBlk:"));
+            u64::from_str_radix(blocked.unwrap().trim(), 16).unwrap()
+        })
+        .collect();
+    assert_eq!(masks.len(), 1, "one worker, one thread that waits for it");
+    for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP] {
+        assert_ne!(masks[0] & 1 << (signal - 1), 0, "signal {signal}");
+    }
+    drop(worker);
+}
+
+/// The numbers of the signals that the calling thread blocks, but the real-time ones.
+#[cfg(unix)]
+pub(super) fn blocked_signals() -> String {
+    // SAFETY: an all-zero set is valid; pthread_sigmask changes nothing without a set to read and
+    // writes the mask, and sigismember reads it.
+    unsafe {
+        let mut mask: libc::sigset_t = std::mem::zeroed();
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &raw mut mask),
+            0
+        );
+        (1..32)
+            .filter(|&signal| libc::sigismember(&raw const mask, signal) == 1)
+            .map(|signal| signal.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
 }

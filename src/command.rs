@@ -19,21 +19,20 @@ pub struct CommandEnd {
 }
 
 impl CommandEnd {
-    /// The exit code, as a shell reports it: 128 and the signal's number for a command a signal
-    /// ended without its handler; on Windows the process's own code, for a crash an `NTSTATUS`,
-    /// which is negative, as a code the program chose can be too.
+    /// The command's exit code. For a Unix signal this is 128 plus the signal number.
+    /// Windows can report a negative code for a crash or a deliberate exit.
     pub const fn code(self) -> i32 {
         self.code
     }
 
-    /// The Unix signal that ended the command before it could clean up; `None` elsewhere.
+    /// The Unix signal that ended the command, or `None` if none did or on Windows.
     pub const fn signal(self) -> Option<i32> {
         self.signal
     }
 
-    /// Whether the system ended it, so that it cleaned up nothing and its terminal is as it left
-    /// it: a signal on Unix. On Windows any negative code, as a crash gives; a program that ends
-    /// itself with a negative code reads the same.
+    /// True for a terminating signal on Unix or a negative exit code on Windows. A program
+    /// can choose a negative code. The status alone cannot tell whether cleanup ran, and the
+    /// terminal may be as the command left it.
     pub const fn killed(self) -> bool {
         self.signal.is_some() || (cfg!(windows) && self.code < 0)
     }
@@ -79,37 +78,46 @@ pub fn own_program() -> io::Result<PathBuf> {
 
 /// Starts `command` and waits for it, passing the stop signals that [`crate::StopHandling`] takes
 /// on to it meanwhile, one command at a time (`ResourceBusy` while another runs), followed by
-/// SIGCONT, so that it cleans up and ends too. On Unix a stop signal already recorded, which
-/// [`crate::stop_signal`] names, goes to it at once, and a signal goes only to the command that
-/// runs when its handler runs. The command is reaped only after the signals stop going to it, so
-/// its number reaches no other process. On Linux and Android a thread of this process passes them
-/// on through a pidfd, which names the process itself, the handler touching no descriptor; where
-/// the kernel has no `pidfd_open` (before Linux 5.3), or a filter or a security module refuses it
-/// or `pidfd_send_signal`, by the number; any other failure to hold it ends the command, reaped,
-/// and is the error, and where the system refuses to end it, as for a command that changed its
-/// user, waits for it to end by itself first; a signal the kernel refuses later is not sent another
-/// way, and [`CommandEnd::signal_refused`] tells of it. `Unsupported` where SIGCHLD is ignored or
-/// `SA_NOCLDWAIT` set, so that the system would reap the command by itself; a thread that reaps any
-/// child is the program's to avoid, as wherever the signals go by number it could let that number
-/// pass to another process. An abort on the thread starting the command, before the signals go to
-/// it, hangs it up by its number while the start holds that number: not during the spawn itself,
-/// before it, nor once a failed start has let it go. On Unix a stop of the command, which an
-/// isolated command can make only for itself, stops this job too, so that the shell takes the
-/// terminal back; once continued the program sends the command SIGCONT, as one in a group of its
-/// own needs, and waits again. That stop answers every Ctrl+Z request the program had by then, as
-/// [`crate::suspend_now`] would; one that comes after it stays, and so does every request where the
-/// command does not stop: look at [`crate::suspend_requested`] after the call. On Windows the
-/// console's events reach the command by themselves as they come, where it shares the program's
-/// console, and nothing recorded before is sent again: one started with `CREATE_NEW_CONSOLE` or
-/// `DETACHED_PROCESS` gets none of them; one with `CREATE_NEW_PROCESS_GROUP` starts with Ctrl+C
-/// ignored, which it may take again (`SetConsoleCtrlHandler(NULL, FALSE)`), and gets Ctrl+Break and
-/// the console's closing either way; whether a process ignores Ctrl+C passes on to the processes it
-/// starts, so a program that ignores it, as one started in a new process group does until it takes
-/// it again, starts its commands ignoring it too.
+/// SIGCONT, so that it cleans up and ends too. On Unix the first stop signal recorded by then,
+/// which [`crate::stop_signal`] names, goes to it once, also where it came just as the command
+/// started, but not a second one recorded before the signals go to the command; and a signal goes
+/// only to the command that runs when its handler runs. The command is reaped only after the
+/// signals stop going to it, so its number reaches no other process. On Linux and Android a thread
+/// of this process passes them on through a pidfd, which names the process itself, the handler
+/// touching no descriptor; where the kernel has no `pidfd_open` (before Linux 5.3), or a filter or
+/// a security module refuses it or `pidfd_send_signal`, by the number; any other failure to hold it
+/// ends the command, reaped, and is the error, and where the system refuses to end it, as for a
+/// command that changed its user, waits for it to end by itself first; a signal the kernel refuses
+/// later is not sent another way, and [`CommandEnd::signal_refused`] tells of it. `Unsupported`
+/// where SIGCHLD is ignored or `SA_NOCLDWAIT` set, so that the system would reap the command by
+/// itself; a thread that reaps any child is the program's to avoid, as wherever the signals go by
+/// number it could let that number pass to another process. An abort on the thread starting the
+/// command, before the signals go to it, hangs it up by its number while the start holds that
+/// number: not during the spawn itself, before it, nor once a failed start has let it go. On Unix a
+/// stop of the command, which an isolated command can make only for itself, stops this job too, so
+/// that the shell takes the terminal back; once continued the program sends the command SIGCONT, as
+/// one in a group of its own needs, and waits again. That stop answers every Ctrl+Z request the
+/// program had by then, as [`crate::suspend_now`] would; one that comes after it stays, and so does
+/// every request where the command does not stop: look at [`crate::suspend_requested`] after the
+/// call. After a Ctrl+Z that counts as Ctrl+C ([`crate::Suspend::AsInterrupt`]) no stop of the
+/// command stops this job: the command is continued instead. On Windows the console's events reach
+/// the command by themselves as they come, where it shares the program's console, and nothing
+/// recorded before is sent again: one started with `CREATE_NEW_CONSOLE` or `DETACHED_PROCESS` gets
+/// none of them; one with
+/// `CREATE_NEW_PROCESS_GROUP` starts with Ctrl+C ignored, which it may take again
+/// (`SetConsoleCtrlHandler(NULL, FALSE)`), and gets Ctrl+Break and the console's closing either
+/// way; whether a process ignores Ctrl+C passes on to the processes it starts, so a program that
+/// ignores it, as one started in a new process group does until it takes it again, starts its
+/// commands ignoring it too.
 ///
 /// A piped standard input is closed at once, so the command finds its input ended. Its output
 /// is not drained: give it inherited, null or file output, as a command that fills a pipe never
 /// ends.
+///
+/// On Unix a Ctrl+Z in the instant in which the system starts the command, before the command's own
+/// program runs, can stop the start, as it can that of any [`Command::spawn`]: the call then waits
+/// until the new process gets SIGCONT, as from `kill -CONT` in another terminal, and with
+/// [`crate::StopHandling`] installed no key ends that wait.
 pub fn run_passing_stop_signals(command: &mut Command) -> io::Result<CommandEnd> {
     // One command at a time takes the signals: a second is refused while the first runs.
     let _waiting = Waiting::take()?;
@@ -281,7 +289,7 @@ mod tests {
     }
 
     /// The stand-ins of one test on this thread, put back however it ends, and the guard that
-    /// closes the command's input after 10 seconds, should the command never end otherwise.
+    /// closes the command's input, should the command never end otherwise.
     #[cfg(unix)]
     struct StandIns {
         stop: Option<std::sync::mpsc::Sender<()>>,
@@ -297,7 +305,7 @@ mod tests {
             COLLECTED.set(None);
             let (stop, stopped) = std::sync::mpsc::channel::<()>();
             let guard = std::thread::spawn(move || {
-                let late = stopped.recv_timeout(std::time::Duration::from_secs(10))
+                let late = stopped.recv_timeout(crate::patience::COMING)
                     == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
                 late && open_gate(&gate)
             });
@@ -347,7 +355,7 @@ mod tests {
         assert_eq!(ended, Err(RELAY_REFUSED.to_owned()));
         assert_eq!(kills, 1);
         assert_eq!(collected, Some(Some(7)));
-        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+        assert!(took < crate::patience::COMING, "{took:?}");
         let next = run_passing_stop_signals(&mut crate::os::waiting_command(0));
         assert!(next.is_ok_and(|end| end.code() == 0));
     }
@@ -368,7 +376,7 @@ mod tests {
         let since = std::time::Instant::now();
         while !WAITING.load(std::sync::atomic::Ordering::SeqCst) {
             assert!(!first.is_finished(), "the first command took no signals");
-            assert!(since.elapsed() < std::time::Duration::from_secs(60));
+            assert!(since.elapsed() < crate::patience::COMING);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let second = run_passing_stop_signals(&mut waiting_command(0));

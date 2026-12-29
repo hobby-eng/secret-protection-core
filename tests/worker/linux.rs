@@ -5,29 +5,72 @@ use super::*;
 pub(super) fn a_failed_call_ends_the_worker_before_it_is_dropped() {
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
     let id = worker.call(b"pid", 16).unwrap();
-    let path = format!("/proc/{}", std::str::from_utf8(id.as_bytes()).unwrap());
-    assert!(std::path::Path::new(&path).exists());
-    assert!(worker.call(b"huge", 10).is_err());
-    assert!(
-        !std::path::Path::new(&path).exists(),
+    let id = std::str::from_utf8(id.as_bytes()).unwrap().parse().unwrap();
+    assert_eq!(observed_child(id), ChildState::Running);
+    assert!(too_long(&worker.call(b"huge", 10)));
+    assert_eq!(
+        observed_child(id),
+        ChildState::Collected,
         "worker was not collected"
     );
 }
 
-/// The `unsignalling` role: a program that isolated itself so that it signals only itself
-/// cannot kill a worker it started before. Ending the worker still returns in time, and
-/// says that the worker is left behind.
-pub(super) fn unsignalling() {
-    use secret_protection_core::Isolation;
+/// The `unsignalling` roles: a program that isolated itself after it started a worker, by which
+/// its own thread can signal the worker no more. The one that waits for the worker was there
+/// before, and still ends a worker that does not end by itself. Where `Options::all_threads` took
+/// that thread in too, ending the worker returns in time, without the wait after a signal that
+/// nobody sent, and says that the worker is left behind.
+pub(super) fn unsignalling(options: Options) {
+    use secret_protection_core::{Isolation, Protection};
+    const GRACE: Duration = Duration::from_secs(3);
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
+    worker.set_end_grace(GRACE);
     let (gate, id) = exit_gate(&mut worker);
-    let path = format!("/proc/{id}");
-    let isolation = Isolation::enter_with(Options::new().signals_to_self_only());
-    assert!(isolation.signals_to_self_only, "{isolation:?}");
-    assert!(!worker.end(), "worker should still be running");
+    let can_force = linux_pidfd(&id);
+    let number = id.parse().unwrap();
+    // Asked apart from the crate, which would else decide by itself what is checked here.
+    let abi = support::landlock_abi();
+    let isolation = Isolation::enter_with(options);
+    // SAFETY: kill with signal 0 only asks whether a signal could be sent.
+    let own = unsafe { libc::kill(id.parse().unwrap(), 0) } == 0;
+    let scoped = [
+        Protection::SignalsWithinLayer,
+        Protection::SignalsToSelfOnly,
+    ]
+    .map(|protection| isolation.outcome(protection));
+    assert_eq!(
+        own,
+        !scoped.contains(&secret_protection_core::Outcome::Confirmed),
+        "{isolation:?}"
+    );
+    if own {
+        assert!(
+            abi < 6,
+            "Landlock ABI {abi} has a signal scope: {isolation:?}"
+        );
+        support::not_checked("a worker ended by another thread: this kernel has no signal scope");
+    }
+    // The grace by the clock beside the call alone: the count's own thread starts and ends around
+    // it.
+    let ((ended, took), unpaused) = unpaused(|_| {
+        let start = std::time::Instant::now();
+        (worker.end(), start.elapsed())
+    });
+    assert_eq!(
+        ended,
+        can_force && (own || !isolation.whole_process),
+        "{isolation:?}"
+    );
+    assert!(took >= GRACE, "a worker ended before its grace: {took:?}");
+    if ended {
+        assert_eq!(observed_child(number), ChildState::Collected);
+    } else {
+        // Well before the end of the wait after a signal, which is as long as the grace.
+        assert!(unpaused < GRACE * 5 / 3, "{unpaused:?}");
+    }
     drop(gate);
-    within(Duration::from_secs(20), move || {
-        while std::path::Path::new(&path).exists() {
+    comes_back(move || {
+        while observed_child(number) != ChildState::Collected {
             std::thread::sleep(Duration::from_millis(10));
         }
     });
@@ -170,36 +213,59 @@ pub(super) fn without_listing() {
     assert!(!open.complete, "{open:?}");
 }
 
-/// Without a writable `/dev/null`, refusing an oversized request still closes the channel.
-/// Later calls on the same worker return `BrokenPipe`.
+/// Without a writable `/dev/null`, refusing an oversized request still closes the channel, while
+/// the worker is there: it ends only once its gate opens, and a call that waited for that would
+/// end the role. Later calls on the same worker return `BrokenPipe`.
 pub(super) fn without_null() {
+    const GRACE: Duration = Duration::from_millis(1500);
     refuse_read_write_opens();
-    let mut worker = Worker::start(Options::new(), &[]).unwrap();
-    assert_eq!(worker.call(b"linger", 10).unwrap().as_bytes(), b"lingers");
-    assert!(worker.call(&vec![b'x'; MOST + 1], 10).is_err());
-    assert_eq!(
-        worker.call(b"public", 10).unwrap_err().kind(),
-        std::io::ErrorKind::BrokenPipe
-    );
+    comes_back(|| {
+        let mut worker = Worker::start(Options::new(), &[]).unwrap();
+        worker.set_end_grace(GRACE);
+        let (gate, _id) = exit_gate(&mut worker);
+        let start = std::time::Instant::now();
+        assert!(broken_off(&worker.call(&vec![b'x'; MOST + 1], 10)));
+        // A worker that had ended would be given no grace.
+        let took = start.elapsed();
+        assert!(took >= GRACE, "the worker was gone: {took:?}");
+        assert_eq!(
+            worker.call(b"public", 10).unwrap_err().kind(),
+            std::io::ErrorKind::BrokenPipe
+        );
+        drop(gate);
+    });
 }
 
 /// A worker that cannot leave its parent's session says so and gets no request, on the
-/// terminal as well, where the session would let it type into the shell. One that dies before
-/// it reports is an error of the start, at once: here the kernel kills it at the same call.
+/// terminal as well, where the session would let it type into the shell: by whatever error a filter
+/// refuses it. One that dies before it reports is an error of the start, at once: here the kernel
+/// kills it at the same call. A worker that may only not ask for its session leads one all the same.
 pub(super) fn without_setsid() {
-    refuse(&[(libc::SYS_setsid, errno(libc::EPERM))]);
-    let error = Worker::start(Options::new(), &[]).unwrap_err();
-    assert!(matches!(error, WorkerError::Unclean), "{error:?}");
-    assert_eq!(error.to_string(), "the worker's start was not clean");
-    let error = Worker::start_on_terminal(Options::new(), &required()).unwrap_err();
-    assert!(matches!(error, WorkerError::Unclean), "{error:?}");
-    // The killed worker would leave a core dump where the system writes them.
-    let none = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: setrlimit reads the struct, which lives for the call.
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) }, 0);
+    refuse(&[(libc::SYS_getsid, errno(libc::EPERM))]);
+    drop(Worker::start(Options::new(), &[]).unwrap());
+    for refusal in [libc::EPERM, libc::EACCES, libc::ENOSYS, libc::ETIMEDOUT] {
+        refuse(&[(libc::SYS_setsid, errno(refusal))]);
+        let error = Worker::start(Options::new(), &[]).unwrap_err();
+        assert!(matches!(error, WorkerError::Unclean), "{error:?}");
+        assert_eq!(error.to_string(), "the worker's start was not clean");
+        let error = Worker::start_on_terminal(Options::new(), &required()).unwrap_err();
+        assert!(matches!(error, WorkerError::Unclean), "{error:?}");
+        // Nor does a deadline change that, unless it comes first: then the start is late, by
+        // whatever it failed at that moment.
+        let minute = Duration::from_secs(60);
+        let error = Worker::start_within(Options::new(), &[], minute).unwrap_err();
+        assert!(matches!(error, WorkerError::Unclean), "{error:?}");
+        for turn in 0..100 {
+            let soon = Duration::from_micros(100 + 20 * turn);
+            match Worker::start_within(Options::new(), &[], soon).unwrap_err() {
+                WorkerError::Unclean => {}
+                WorkerError::Start(late) if late.kind() == std::io::ErrorKind::TimedOut => {}
+                other => panic!("{soon:?}: {other:?}"),
+            }
+        }
+    }
+    // The killed worker would leave a core dump, or hold up its end until one is collected.
+    crate::support::keep_collectors_out();
     refuse(&[(libc::SYS_setsid, libc::SECCOMP_RET_KILL_PROCESS)]);
     let error = Worker::start(Options::new(), &[]).unwrap_err();
     let said = error.to_string();
@@ -232,7 +298,7 @@ pub(super) fn separate_table() {
         true
     });
     if !worker.join().unwrap() {
-        support::skip_role("the host denied a separate descriptor table");
+        support::skip_role_off_ci("the host denied a separate descriptor table");
     }
 }
 
@@ -259,6 +325,9 @@ pub(super) fn memory_baseline() {
 }
 
 pub(super) fn first_reply() {
+    // Asked apart from the crate, which would else decide by itself whether this is checked, and
+    // again below: other processes of this user may hold the room for a while.
+    let room = crate::secret_pages::gives(1);
     let baseline = std::process::Command::new(std::env::current_exe().unwrap())
         .env(ROLE, "memory-baseline")
         .output()
@@ -266,9 +335,14 @@ pub(super) fn first_reply() {
     assert!(baseline.status.success());
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
     let reply = worker.call(b"public", 16).unwrap();
-    assert_eq!(kernel_secret(&reply), baseline.stdout == b"true\n");
+    let lay_there = [kernel_secret(&reply), baseline.stdout == b"true\n"];
     assert!(worker.end());
-    if baseline.stdout == b"false\n" {
-        support::skip_role("kernel secret memory unavailable in the control process");
+    if lay_there != [true; 2] {
+        assert!(
+            !(room && crate::secret_pages::gives(1)),
+            "the kernel gives secret memory; whether the reply and the control process's secret \
+             lay in it: {lay_there:?}"
+        );
+        support::skip_role("the kernel gives no secret memory, or not all the time");
     }
 }

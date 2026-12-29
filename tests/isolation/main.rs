@@ -18,8 +18,38 @@
               check panics, as in a test harness"
 )]
 
+#[path = "../support/patience.rs"]
+mod patience;
+#[cfg(unix)]
+#[path = "../support/pty.rs"]
+mod pty;
+#[cfg(any(unix, windows))]
+#[path = "../support/saves.rs"]
+mod saves;
+#[cfg(unix)]
+#[path = "../support/screens.rs"]
+mod screens;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_endian = "little"
+))]
+#[path = "../support/secret_pages.rs"]
+mod secret_pages;
+#[cfg(any(windows, target_os = "linux"))]
+#[path = "../support/snapshot.rs"]
+mod snapshot;
 #[path = "../support/run.rs"]
 mod support;
+#[cfg(target_os = "linux")]
+#[path = "../support/systemd.rs"]
+mod systemd;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[path = "../support/there.rs"]
+mod there;
+#[cfg(unix)]
+#[path = "../support/waiting.rs"]
+mod waiting;
 use support::run;
 
 use std::io::{BufRead, BufReader, Read};
@@ -28,6 +58,8 @@ use std::process::{Child, Command, Stdio};
 #[cfg(not(target_arch = "wasm32"))]
 use secret_protection_core as protect;
 use secret_protection_core::Isolation;
+#[cfg(any(unix, windows))]
+use secret_protection_core::PublishError;
 
 /// The variable that gives a child process its role.
 const ROLE: &str = "SECRET_PROTECTION_CORE_TEST_ROLE";
@@ -61,8 +93,14 @@ fn main() {
     if run_filter_role(role.as_deref().unwrap_or_default()) {
         return;
     }
+    #[cfg(windows)]
+    if run_windows_role(role.as_deref().unwrap_or_default()) {
+        return;
+    }
     match role.as_deref() {
         Ok("isolated") => isolated(),
+        #[cfg(target_os = "linux")]
+        Ok("isolated-thread") => linux::isolated_thread_role(),
         #[cfg(any(
             all(
                 target_os = "linux",
@@ -83,40 +121,10 @@ fn main() {
         Ok("window") => window::window_role(),
         #[cfg(any(windows, target_os = "macos"))]
         Ok("capture") => capture::capture_role(),
-        #[cfg(windows)]
-        Ok("impersonating-sibling") => windows::an_impersonating_sibling_keeps_its_own_integrity(),
-        #[cfg(windows)]
-        Ok("limited-windows") => windows::limited_role(),
-        #[cfg(windows)]
-        Ok("census") => windows::census_role(),
-        #[cfg(windows)]
-        Ok("late-handles") => windows::late_handles_role(),
-        #[cfg(windows)]
-        Ok(role) if windows::FOLDER_ROLES.iter().any(|&(name, _)| name == role) => {
-            windows::folder_role(windows::FOLDER_ROLES.contains(&(role, true)));
-        }
-        #[cfg(windows)]
-        Ok("inherited-windows") => windows::inherited_windows_role(),
-        #[cfg(windows)]
-        Ok("limited-later-windows") => windows::limited_later_role(),
-        #[cfg(windows)]
-        Ok("wide-limited-windows") => windows::wide_limited_role(),
-        #[cfg(windows)]
-        Ok("session-end") => windows::session_end_role(),
-        #[cfg(windows)]
-        Ok("console-keys") => console::console_keys_role(),
-        #[cfg(windows)]
-        Ok("console-modes") => console::console_modes_role(),
-        #[cfg(windows)]
-        Ok("console-whole") => console::console_whole_role(),
-        #[cfg(windows)]
-        Ok("console-stop") => console::console_stop_role(),
-        #[cfg(windows)]
-        Ok("console-closing") => console::console_closing_role(),
-        #[cfg(windows)]
-        Ok("console-unlockable") => console::console_unlockable_role(),
         #[cfg(any(unix, windows))]
         Ok(role) if whole_input::ROLES.contains(&role) => whole_input::role(role),
+        #[cfg(any(unix, windows))]
+        Ok("first-failure") => saving::first_failure_role(),
         #[cfg(unix)]
         Ok(role @ ("stop-signals" | "stop-waiter" | "stop-blocked")) => stopping::role(role),
         #[cfg(unix)]
@@ -136,7 +144,19 @@ fn main() {
         #[cfg(target_os = "linux")]
         Ok("mapped-root") => linux::mapped_root_role(),
         #[cfg(target_os = "linux")]
+        Ok("mapped-to-0") => linux::mapped_to_0_role(1000),
+        #[cfg(target_os = "linux")]
+        Ok("0-mapped-to-0") => linux::mapped_to_0_role(0),
+        #[cfg(target_os = "linux")]
+        Ok("none-mapped-to-0") => linux::mapped_to_0_role(linux::of_none()),
+        #[cfg(target_os = "linux")]
         Ok("in-user-namespace") => linux::in_user_namespace_role(),
+        #[cfg(target_os = "linux")]
+        Ok("in-mapped-namespace") => linux::in_mapped_namespace_role(),
+        #[cfg(target_os = "linux")]
+        Ok(role) if role.starts_with(linux::IN_A_NAMESPACE) => {
+            linux::into_a_user_namespace_role(&role[linux::IN_A_NAMESPACE.len()..]);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         Ok("writer") => writer(),
         #[cfg(unix)]
@@ -150,6 +170,8 @@ fn main() {
         #[cfg(unix)]
         Ok("terminal-signal") => terminal::terminal_signal_role(),
         #[cfg(unix)]
+        Ok(role) if role.starts_with(background::ROLES) => background::role(role),
+        #[cfg(unix)]
         Ok("hidden-reach") => terminal::hidden_reach_role(),
         #[cfg(target_os = "linux")]
         Ok("screen-tables") => screen::screen_tables_role(),
@@ -157,6 +179,8 @@ fn main() {
         Ok("fork-guards") => terminal::fork_guards_role(),
         #[cfg(unix)]
         Ok("screen-session") => screen::screen_session_role(),
+        #[cfg(unix)]
+        Ok("screen-dumb") => screen::screen_dumb_role(),
         #[cfg(target_os = "linux")]
         Ok("screen-isolated") => screen::screen_isolated_role(),
         #[cfg(target_os = "linux")]
@@ -182,6 +206,8 @@ fn main() {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("terminal-leader") => leaving::terminal_leader_role(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Ok("terminal-none") => leaving::terminal_none_role(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok("terminal-member") => leaving::terminal_member_role(),
         #[cfg(not(target_arch = "wasm32"))]
         Ok("deep-clearing") => leaving::deep_clearing_role(),
@@ -200,6 +226,34 @@ fn main() {
     }
 }
 
+/// Dispatches the roles of Windows alone.
+#[cfg(windows)]
+fn run_windows_role(role: &str) -> bool {
+    match role {
+        "impersonating-sibling" => windows::an_impersonating_sibling_keeps_its_own_integrity(),
+        "limited-windows" => windows::limited_role(),
+        "census" => windows::census_role(),
+        "late-handles" => windows::late_handles_role(),
+        _ if windows::FOLDER_ROLES.iter().any(|&(name, _)| name == role) => {
+            windows::folder_role(windows::FOLDER_ROLES.contains(&(role, true)));
+        }
+        _ if windows::POLICY_ROLES.contains(&role) => windows::policies_role(role),
+        "inherited-windows" => windows::inherited_windows_role(),
+        "limited-later-windows" => windows::limited_later_role(),
+        "wide-limited-windows" => windows::wide_limited_role(),
+        "session-end" => windows::session_end_role(),
+        "console-keys" => console::console_keys_role(),
+        "console-modes" => console::modes::console_modes_role(),
+        "console-orders" => console::modes::console_orders_role(),
+        "console-whole" => console::console_whole_role(),
+        "console-stop" => console::console_stop_role(),
+        "console-closing" => console::console_closing_role(),
+        "console-unlockable" => console::console_unlockable_role(),
+        _ => return false,
+    }
+    true
+}
+
 /// Dispatches the Linux roles that require the generated seccomp filter.
 #[cfg(all(
     target_os = "linux",
@@ -214,20 +268,30 @@ fn run_filter_role(role: &str) -> bool {
         "forked" => linux::forked_role(),
         "unlayered" => linux::unlayered_role(),
         "unlisted" => linux::unlisted_role(),
+        "no-namespaces" => linux::no_namespaces_role(),
+        "nothing-applied" => linux::nothing_applied_role(),
         "old-marks" => linux::old_marks_role(),
         "all-threads" => linux::threads_role(true),
         "one-thread-only" => linux::threads_role(false),
         "foreign-sibling" => linux::foreign_sibling_role(),
         "repeated" => linux::repeated_role(),
+        "asked-again" => linux::asked_again_role(None),
+        "asked-again-unspeculated" | "asked-again-unlayered" | "asked-again-unfiltered" => {
+            linux::asked_again_lacking_role(role)
+        }
         "forked-threads" => linux::forked_threads_role(),
         "policed" => linux::policed_role(),
         "undumpable-refused" => linux::undumpable_refused_role(),
         "own-pids" => linux::own_pids_role(),
+        "window-secrets" => linux::window_secrets_role(),
         "relayered" => linux::relayered_role(),
         "unmasked" => linux::unmasked_role(),
         "speculating" => linux::speculation_role(true),
         "unspeculated" => linux::speculation_role(false),
         "refused" => refused_filter_role(),
+        "signal-option" => linux::the_signal_option_alone_refuses_owners_and_async(),
+        "options-filter" => linux::options_add_one_filter_at_most(),
+        "sibling-filters" => linux::sibling_threads_get_one_filter_each(),
         _ => return false,
     }
     true
@@ -250,7 +314,7 @@ fn linux_role_checks() {
     );
     run(
         "the signal option alone refuses owners and O_ASYNC and leaves locks and flags",
-        linux::the_signal_option_alone_refuses_owners_and_async,
+        || role_ends_well("signal-option"),
     );
     run(
         "a refusal by someone else's policy confirms no protection of this crate's",
@@ -281,6 +345,14 @@ fn linux_role_checks() {
         || linux::role_ends_well("repeated"),
     );
     run(
+        "a call made once the program has threads says what the first one said",
+        || {
+            for lacking in ["", "-unspeculated", "-unlayered", "-unfiltered"] {
+                linux::role_ends_well(&format!("asked-again{lacking}"));
+            }
+        },
+    );
+    run(
         "a child of fork does not take its parent's record of a filter on every thread",
         || linux::role_ends_well("forked-threads"),
     );
@@ -289,12 +361,24 @@ fn linux_role_checks() {
         || linux::role_ends_well("unmasked"),
     );
     run(
+        "a program with a window may make its first secret once it has threads",
+        || linux::role_ends_well("window-secrets"),
+    );
+    run(
         "a refused Landlock layer is not reported as a signal scope",
         || linux::role_ends_well("unlayered"),
     );
     run(
         "threads that cannot be listed leave the reading of memory unknown",
         || linux::role_ends_well("unlisted"),
+    );
+    run(
+        "where neither the filter nor the layer goes in, the report claims neither for a thread",
+        || linux::role_ends_well("nothing-applied"),
+    );
+    run(
+        "a refusal of the three namespaces in one call leaves no empty network, and is named",
+        || linux::role_ends_well("no-namespaces"),
     );
     run(
         "a filter with the marks of the 0.1 line does not keep this version's out",
@@ -309,8 +393,56 @@ fn linux_role_checks() {
     );
 }
 
-/// The roles of what 0.4.0 took into the crate: the stop signals, and the Windows census.
+/// The checks of the filter on the calling thread, beside others and with more of its own.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_endian = "little"
+))]
+fn filter_checks() {
+    run(
+        "a filter installed by someone else does not keep this crate's out",
+        a_foreign_filter_does_not_keep_this_crates_out,
+    );
+    run(
+        "a filter the system refuses is reported missing and tried again",
+        a_refused_filter_is_reported_missing,
+    );
+    run(
+        "options refuse file locks and sendmsg, with one more filter at most",
+        || role_ends_well("options-filter"),
+    );
+    run(
+        "two threads that isolate themselves get one filter each",
+        || role_ends_well("sibling-filters"),
+    );
+}
+
+/// The checks of how the checks of Windows count threads and keys, on Linux too, where they are
+/// run most.
+#[cfg(any(windows, target_os = "linux"))]
+fn the_counts_of_the_windows_checks() {
+    run(
+        "a list of the system's threads is read whole or fails",
+        snapshot::a_list_is_whole_or_an_error,
+    );
+    run(
+        "records are seen to come during a look only where it takes some before and after",
+        coming::only_a_put_within_the_look_shows_that_records_came,
+    );
+}
+
+/// The roles of what 0.4.0 took into the crate: a save, with the ways to make one that came later,
+/// the stop signals, and the Windows census.
 fn roles_of_0_4_0() {
+    #[cfg(any(unix, windows))]
+    run(
+        "a save tells the first of what goes wrong, and leaves nothing of what was written",
+        || {
+            let output = child("first-failure").wait_with_output().unwrap();
+            support::role_ended("first-failure", output.status, &output.stderr);
+        },
+    );
     #[cfg(windows)]
     run(
         "the handles a process inherited are closed, those to read kept where asked",
@@ -341,6 +473,16 @@ fn roles_of_0_4_0() {
     run(
         "no Ctrl+Z between two readings finds the terminal hidden",
         suspending::no_stop_finds_the_terminal_hidden,
+    );
+    #[cfg(unix)]
+    run(
+        "one Ctrl+Z during a command stops the job once at most",
+        suspending::one_ctrl_z_during_a_command_stops_the_job_once_at_most,
+    );
+    #[cfg(unix)]
+    run(
+        "a script stopped with its program is left to the shell",
+        suspending::a_script_stopped_with_its_program_is_left_to_the_shell,
     );
     #[cfg(windows)]
     run("the census of a process of one thread is whole", || {
@@ -378,10 +520,7 @@ fn roles_of_0_5_0() {
     #[cfg(target_os = "linux")]
     run(
         "IDs that map to root's only inside a user namespace are no root's",
-        || {
-            let output = child("mapped-root").wait_with_output().unwrap();
-            support::role_ended("mapped-root", output.status, &output.stderr);
-        },
+        linux::ids_mapped_to_roots_are_no_roots,
     );
     #[cfg(any(target_os = "linux", windows))]
     run(
@@ -395,8 +534,18 @@ fn roles_of_0_5_0() {
     );
     #[cfg(windows)]
     run(
+        "no executable page and no DLL but Microsoft's where a program asks for that",
+        windows::only_signed_code_runs_where_asked,
+    );
+    #[cfg(windows)]
+    run(
         "the console's modes come back after control sequences, a hidden echo and an exit",
-        console::the_modes_of_a_console_come_back,
+        console::modes::the_modes_of_a_console_come_back,
+    );
+    #[cfg(windows)]
+    run(
+        "every order of what this crate switches on a console leaves the mode it had",
+        console::modes::no_order_leaves_a_console_changed,
     );
     #[cfg(any(unix, windows))]
     run(
@@ -405,7 +554,7 @@ fn roles_of_0_5_0() {
     );
     #[cfg(any(unix, windows))]
     run(
-        "a stop recorded during a wait for input comes before what came after it",
+        "a stop comes before the input that came after it, which the next reading gives",
         whole_input::a_stop_comes_before_input_that_came_after_it,
     );
     #[cfg(any(unix, windows))]
@@ -420,7 +569,7 @@ fn roles_of_0_5_0() {
     );
     #[cfg(windows)]
     run(
-        "a stop recorded during a wait at a console comes before the line typed after it",
+        "a stop comes before the line typed at a console after it, which the next reading gives",
         console::a_stop_comes_before_a_line_typed_after_it,
     );
     #[cfg(windows)]
@@ -467,6 +616,11 @@ fn a_role_tells_its_parent() {
             support::a_role_tells_what_it_left_out(start, "idle");
         },
     );
+    #[cfg(target_os = "linux")]
+    run(
+        "a /proc of another PID namespace is told by the numbers it gives this process",
+        support::numbers_of_another_namespace_are_told,
+    );
     run(
         "a role that stalls is ended, and its check names the step",
         || {
@@ -481,8 +635,14 @@ fn a_role_tells_its_parent() {
 
 /// Every check, in a process that plays no role.
 fn checks() {
+    #[cfg(target_os = "linux")]
+    let limits_at_start = support::core_limits();
+    #[cfg(target_os = "linux")]
+    let dumps_off_at_start = secret_protection_core::core_dumps_off();
     #[cfg(any(unix, windows))]
     a_role_tells_its_parent();
+    #[cfg(any(windows, target_os = "linux"))]
+    the_counts_of_the_windows_checks();
     roles_of_0_4_0();
     roles_of_0_5_0();
     #[cfg(windows)]
@@ -512,19 +672,16 @@ fn checks() {
         },
     );
     #[cfg(target_os = "linux")]
-    if support::LINUX_SECCOMP {
-        run(
-            "an isolated thread is refused what the filter names and keeps what it needs",
-            linux::an_isolated_thread_is_refused_what_the_filter_names,
-        );
-    } else {
-        run(
-            "an isolated Linux thread without seccomp reports its available protections",
-            linux::a_thread_without_seccomp_reports_its_protections,
-        );
-    }
     run(
-        "a process of one thread is isolated as a whole",
+        if support::LINUX_SECCOMP {
+            "an isolated thread is refused what the filter names and keeps what it needs"
+        } else {
+            "an isolated Linux thread without seccomp reports its available protections"
+        },
+        || role_ends_well("isolated-thread"),
+    );
+    run(
+        "a process is isolated, and as a whole where its system can tell",
         a_process_of_one_thread_is_isolated_as_a_whole,
     );
     #[cfg(all(
@@ -532,36 +689,16 @@ fn checks() {
         any(target_arch = "x86_64", target_arch = "aarch64"),
         target_endian = "little"
     ))]
+    filter_checks();
+    #[cfg(target_os = "linux")]
     run(
-        "a filter installed by someone else does not keep this crate's out",
-        a_foreign_filter_does_not_keep_this_crates_out,
+        "no count of seccomp filters is told from a right one, and a wrong one refused",
+        a_count_of_filters_that_is_not_told_is_no_right_one,
     );
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_endian = "little"
-    ))]
+    #[cfg(target_os = "linux")]
     run(
-        "a filter the system refuses is reported missing and tried again",
-        a_refused_filter_is_reported_missing,
-    );
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_endian = "little"
-    ))]
-    run(
-        "options refuse file locks and sendmsg, with one more filter at most",
-        linux::options_add_one_filter_at_most,
-    );
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_endian = "little"
-    ))]
-    run(
-        "two threads that isolate themselves get one filter each",
-        linux::sibling_threads_get_one_filter_each,
+        "only a refusal of the isolation's is taken for one, no other error",
+        linux::only_a_refusal_of_the_isolation_is_one,
     );
     #[cfg(target_os = "linux")]
     run(
@@ -582,6 +719,11 @@ fn checks() {
     run(
         "a program started in a user namespace reads its memory unknown and starts no worker",
         linux::a_program_in_a_user_namespace_is_open_to_its_user,
+    );
+    #[cfg(target_os = "linux")]
+    run(
+        "a report made again in a user namespace that maps the user says the same",
+        linux::a_report_in_a_mapped_namespace_is_read_once,
     );
     #[cfg(all(
         target_os = "linux",
@@ -605,13 +747,8 @@ fn checks() {
     );
     #[cfg(target_os = "linux")]
     run(
-        "a tracer of another thread makes the whole process readable",
-        || linux::a_traced_process_is_not_reported_unreadable("traced-sibling"),
-    );
-    #[cfg(target_os = "linux")]
-    run(
-        "a process with a tracer attached is not reported unreadable",
-        || linux::a_traced_process_is_not_reported_unreadable("traced"),
+        "a process with a tracer attached to any thread is not reported unreadable",
+        linux::a_process_with_any_thread_traced_is_not_reported_unreadable,
     );
     #[cfg(not(target_arch = "wasm32"))]
     run(
@@ -629,6 +766,18 @@ fn checks() {
         the_channels_a_process_holds_are_listed_by_kind,
     );
     started_and_terminal_checks();
+    // A check that enters isolation on even one thread can change every later test.
+    #[cfg(target_os = "linux")]
+    run("no check isolates the program that runs them all", || {
+        let limits = support::core_limits();
+        assert_eq!(limits.rlim_max, limits_at_start.rlim_max);
+        assert_eq!(limits.rlim_cur, limits_at_start.rlim_cur);
+        if dumps_off_at_start {
+            support::not_checked_off_ci("core dumps were already disabled at startup");
+        } else {
+            assert!(!secret_protection_core::core_dumps_off());
+        }
+    });
     support::finish();
 }
 
@@ -657,6 +806,11 @@ fn started_and_terminal_checks() {
     );
     #[cfg(unix)]
     run(
+        "a program behind another on its terminal is ended by a signal, or goes on in front",
+        background::a_program_behind_another_is_ended_or_brought_to_the_front,
+    );
+    #[cfg(unix)]
+    run(
         "a hidden reading pselect could not wait on is refused, the terminal untouched",
         terminal::a_reading_pselect_cannot_wait_on_is_refused,
     );
@@ -669,6 +823,11 @@ fn started_and_terminal_checks() {
     run(
         "a child of fork leaves its parent's terminal and private screen alone",
         terminal::a_child_of_fork_leaves_its_parents_terminal_alone,
+    );
+    #[cfg(unix)]
+    run(
+        "a dumb terminal shows no private screen",
+        screen::a_dumb_terminal_shows_no_private_screen,
     );
     #[cfg(unix)]
     run(
@@ -737,7 +896,7 @@ fn started_and_terminal_checks() {
     );
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     run(
-        "a session leader keeps its terminal, and a member of its session gives it up",
+        "a session leader keeps the terminal it has, and a member of its session gives it up",
         leaving::a_session_leader_keeps_its_terminal_and_a_member_gives_it_up,
     );
     #[cfg(unix)]
@@ -853,12 +1012,20 @@ fn child(role: &str) -> Child {
 /// The `isolated` role: enters the isolation, on Unix while it has one thread, checks the report,
 /// says so and waits until its standard input closes, so that the test can look at it from
 /// outside. On Windows, where the isolation holds for every thread, it starts a thread before the
-/// call and one after, which wait with it, and runs Argon2id after the call.
+/// call and one after, which wait with it, and after the call fills a work area, has other threads
+/// work out sums and reads the area back.
 fn isolated() {
     #[cfg(windows)]
     waiting_thread();
     #[cfg(target_os = "macos")]
     let (_controller, other) = another_terminal();
+    // The start refused further on goes through before the isolation.
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let mut started = this_program_again().unwrap();
+        started.kill().unwrap();
+        started.wait().unwrap();
+    }
     let isolation = Isolation::enter();
     expect_whole_process(isolation);
     #[cfg(target_os = "macos")]
@@ -878,7 +1045,7 @@ fn isolated() {
     // Linux reads back the earlier setup. On Windows a repeated standalone check can lose
     // visibility of the threads needed to confirm access control and integrity.
     #[cfg(target_os = "linux")]
-    assert_eq!(Isolation::enter(), isolation);
+    linux::says_the_same(Isolation::enter(), isolation);
     #[cfg(windows)]
     {
         use secret_protection_core::{Outcome, Protection};
@@ -900,9 +1067,9 @@ fn isolated() {
     {
         let before = seccomp_filters();
         for _ in 0..20 {
-            assert_eq!(Isolation::enter(), isolation);
+            linux::says_the_same(Isolation::enter(), isolation);
         }
-        assert_eq!(seccomp_filters(), before);
+        holds_more_filters(before, 0);
     }
     #[cfg(windows)]
     {
@@ -958,11 +1125,68 @@ fn other_terminals_are_out_of_reach(name: &std::ffi::CStr) {
 /// 5.9 and later; `None` before). `/proc/self` would show the first thread of the process.
 #[cfg(target_os = "linux")]
 fn seccomp_filters() -> Option<u32> {
-    let status = crate::support::proc_text("/proc/thread-self/status").unwrap();
+    filters_in(&crate::support::proc_text("/proc/thread-self/status").unwrap())
+}
+
+/// [`seccomp_filters`] from the text of a thread's status.
+#[cfg(target_os = "linux")]
+fn filters_in(status: &str) -> Option<u32> {
     status
         .lines()
         .find_map(|line| line.strip_prefix("Seccomp_filters:"))
         .map(|count| count.trim().parse().unwrap())
+}
+
+/// Asserts that the calling thread holds `more` seccomp filters than [`seccomp_filters`] counted
+/// `before`, or says that it was not checked, where the kernel counts none.
+#[cfg(target_os = "linux")]
+#[track_caller]
+fn holds_more_filters(before: Option<u32>, more: u32) {
+    if !counts_more(before, seccomp_filters(), more).unwrap() {
+        filters_not_counted();
+    }
+}
+
+/// Says that a check of the number of seccomp filters was not made.
+#[cfg(target_os = "linux")]
+fn filters_not_counted() {
+    support::not_checked("how many seccomp filters a thread holds: this kernel counts none");
+}
+
+/// Whether the count of filters went from `before` up to `now` by `more`; `false` where neither
+/// look told one, and what was told where that is something else.
+#[cfg(target_os = "linux")]
+fn counts_more(before: Option<u32>, now: Option<u32>, more: u32) -> Result<bool, String> {
+    match (before, now) {
+        (None, None) => Ok(false),
+        (Some(before), Some(now)) if before + more == now => Ok(true),
+        _ => Err(format!("{before:?} filters, {more} more wanted: {now:?}")),
+    }
+}
+
+/// A kernel that counts no filters leaves the check of their number out by name; a count that is
+/// told must be right, and told at both looks.
+#[cfg(target_os = "linux")]
+fn a_count_of_filters_that_is_not_told_is_no_right_one() {
+    let told = "Name:\tpublic\nSeccomp:\t2\nSeccomp_filters:\t3\nThreads:\t1\n";
+    assert_eq!(filters_in(told), Some(3));
+    assert_eq!(
+        filters_in("Name:\tpublic\nSeccomp:\t2\nThreads:\t1\n"),
+        None
+    );
+    assert_eq!(counts_more(Some(3), Some(3), 0), Ok(true));
+    assert_eq!(counts_more(Some(3), Some(5), 2), Ok(true));
+    assert_eq!(counts_more(None, None, 1), Ok(false));
+    for (before, now, more) in [
+        (Some(3), Some(3), 1),
+        (Some(3), Some(4), 0),
+        (Some(3), Some(2), 0),
+        (Some(3), None, 0),
+        (None, Some(3), 0),
+    ] {
+        let wrong = counts_more(before, now, more);
+        assert!(wrong.is_err(), "{before:?} {now:?} {more}");
+    }
 }
 
 /// A process that starts under a filter of someone else's, as every Android app and many
@@ -973,12 +1197,7 @@ fn seccomp_filters() -> Option<u32> {
     target_endian = "little"
 ))]
 fn a_foreign_filter_does_not_keep_this_crates_out() {
-    let output = child("foreign").wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    role_ends_well("foreign");
 }
 
 /// The `foreign` role: installs a filter that allows every call, then enters the isolation twice.
@@ -989,15 +1208,15 @@ fn a_foreign_filter_does_not_keep_this_crates_out() {
 ))]
 fn under_a_foreign_filter() {
     linux::install_a_foreign_filter();
-    let before = seccomp_filters().map(|count| count + 1);
+    let before = seccomp_filters();
     let isolation = Isolation::enter();
     assert!(
         isolation.no_new_sockets && isolation.no_file_changes,
         "{isolation:?}"
     );
-    assert_eq!(seccomp_filters(), before);
-    assert_eq!(Isolation::enter(), isolation);
-    assert_eq!(seccomp_filters(), before);
+    holds_more_filters(before, 1);
+    linux::says_the_same(Isolation::enter(), isolation);
+    holds_more_filters(before, 1);
 }
 
 /// When the system refuses the filter, the report says so, and a further call tries again
@@ -1008,12 +1227,7 @@ fn under_a_foreign_filter() {
     target_endian = "little"
 ))]
 fn a_refused_filter_is_reported_missing() {
-    let output = child("refused").wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    role_ends_well("refused");
 }
 
 /// The `refused` role: a filter of someone else's refuses to install another one, as a stricter
@@ -1036,7 +1250,7 @@ fn refused_filter_role() {
             !isolation.no_new_sockets && !isolation.no_file_changes && !isolation.no_new_programs,
             "{isolation:?}"
         );
-        assert_eq!(seccomp_filters(), before);
+        holds_more_filters(before, 0);
     }
 }
 
@@ -1048,6 +1262,14 @@ fn waiting_thread() {
             std::thread::park();
         }
     });
+}
+
+/// Starts this program again, as a role that only waits.
+#[cfg(any(windows, target_os = "macos"))]
+fn this_program_again() -> std::io::Result<Child> {
+    Command::new(std::env::current_exe().unwrap())
+        .env(ROLE, "idle")
+        .spawn()
 }
 
 /// The `idle` role: waits until its standard input closes.
@@ -1130,8 +1352,8 @@ fn threads_and_a_work_area_still_work() {
     assert!(area.as_slice().iter().all(|&byte| byte == 7));
 }
 
-/// Whether a user ID of this process is root's: real, effective and saved, on Linux the ID each
-/// maps to outside a user namespace whose parent is the first, through its `uid_map`.
+/// Whether a real, effective or saved ID belongs to system root. Linux can give that
+/// user a different number in a nested namespace.
 #[cfg(unix)]
 fn root() -> bool {
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -1140,26 +1362,29 @@ fn root() -> bool {
         // SAFETY: getresuid writes the three IDs, which live for the call.
         let read = unsafe { libc::getresuid(&mut real, &mut effective, &mut saved) };
         assert_eq!(read, 0);
-        // A namespace that maps its IDs: the first, or one whose map names the ID outside.
-        let map = std::fs::read_to_string("/proc/self/uid_map").unwrap_or_default();
-        let outside = |id: libc::uid_t| {
-            map.lines()
-                .filter_map(|line| {
-                    let numbers: Vec<u64> = line
-                        .split_whitespace()
-                        .filter_map(|word| word.parse().ok())
-                        .collect();
-                    let &[inside, outside, count] = numbers.as_slice() else {
-                        return None;
-                    };
-                    let offset = u64::from(id).checked_sub(inside)?;
-                    (offset < count).then_some(outside + offset)
-                })
-                .next()
-        };
-        [real, effective, saved]
-            .into_iter()
-            .any(|id| outside(id).unwrap_or(u64::from(id)) == 0)
+        let ids = [real, effective, saved];
+        #[cfg(target_os = "linux")]
+        if !support::first_user_namespace() {
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+            // A map tells only the parent's IDs. Even its zero can belong to an ordinary user.
+            let file = "/proc/sys/kernel/ostype";
+            let owner = std::fs::metadata(file).unwrap().uid();
+            if !ids.contains(&owner) || owner != linux::of_none() {
+                return ids.contains(&owner);
+            }
+            // The unmapped owner and the caller may both appear as nobody. Only the real
+            // owner can open this file without updating its access time in this namespace.
+            return match std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOATIME)
+                .open(file)
+            {
+                Ok(_) => true,
+                Err(error) if error.raw_os_error() == Some(libc::EPERM) => false,
+                Err(error) => panic!("could not check the owner of {file}: {error}"),
+            };
+        }
+        ids.contains(&0)
     }
     #[cfg(target_os = "macos")]
     {
@@ -1187,15 +1412,15 @@ fn root() -> bool {
     }
 }
 
-/// `not_administrator` reads as the process started: on Unix whether a user ID was 0, as the test
-/// read them before any isolation; on Windows refused where the token is elevated, as on the CI
+/// `not_administrator` reads as the process started: on Unix whether a user ID was root's, as the
+/// test read them before any isolation; on Windows refused where the token is elevated, as on the CI
 /// runners, whose user is an administrator without UAC, or the administrators' group is enabled,
 /// as the test asks Windows itself, else confirmed; never unknown.
 pub(crate) fn expect_no_administrator(isolation: Isolation) {
     use secret_protection_core::{Outcome, Protection};
     let outcome = isolation.outcome(Protection::NotAdministrator);
-    // Where the process started in a namespace whose parent is not the first, its IDs map to
-    // nothing it can read.
+    // Where the process started in a user namespace that gives its IDs no number, or shows IDs that
+    // differ as one, nothing tells root's from another's.
     #[cfg(target_os = "linux")]
     if !support::first_user_namespace() && outcome == Outcome::Unknown {
         return;
@@ -1334,10 +1559,7 @@ fn expect_whole_process(isolation: Isolation) {
             Outcome::Confirmed,
             "{isolation:?}"
         );
-        let started = Command::new(std::env::current_exe().unwrap())
-            .env(ROLE, "idle")
-            .spawn();
-        assert!(started.is_err(), "a program started after the isolation");
+        starts_no_program();
     }
     // The sandbox answers that it allows no new program, and none starts.
     #[cfg(target_os = "macos")]
@@ -1348,11 +1570,36 @@ fn expect_whole_process(isolation: Isolation) {
             "{}",
             sandbox_answers()
         );
-        let started = Command::new(std::env::current_exe().unwrap())
-            .env(ROLE, "idle")
-            .spawn();
-        assert!(started.is_err(), "a program started after the isolation");
+        starts_no_program();
     }
+}
+
+/// No program starts after the isolation, and the system refuses it for what the isolation set: on
+/// macOS by the sandbox, on Windows by the policy on child processes or the job's limit of one
+/// process. A start that fails for another reason does not show it.
+#[cfg(any(windows, target_os = "macos"))]
+fn starts_no_program() {
+    #[cfg(target_os = "macos")]
+    let refusals = [libc::EPERM];
+    #[cfg(windows)]
+    let refusals = {
+        use windows_sys::Win32::Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_CHILD_PROCESS_BLOCKED, ERROR_NOT_ENOUGH_QUOTA,
+        };
+        [
+            ERROR_CHILD_PROCESS_BLOCKED,
+            ERROR_ACCESS_DENIED,
+            ERROR_NOT_ENOUGH_QUOTA,
+        ]
+        .map(u32::cast_signed)
+    };
+    let refused = this_program_again().map(|mut started| {
+        let _ = started.kill();
+        let _ = started.wait();
+    });
+    let refused = refused.expect_err("a program started after the isolation");
+    let number = refused.raw_os_error();
+    assert!(number.is_some_and(|it| refusals.contains(&it)), "{refused}");
 }
 
 /// What the sandbox answers to each check behind `NoNewPrograms`, with the error of a check that
@@ -1406,12 +1653,21 @@ fn sandbox_answers() -> String {
 /// Another program of the same user cannot read the memory of the isolated process.
 fn cannot_be_read_from_outside(pid: u32) {
     #[cfg(target_os = "linux")]
-    assert_eq!(
-        std::fs::File::open(format!("/proc/{pid}/mem"))
-            .err()
-            .map(|error| error.kind()),
-        Some(std::io::ErrorKind::PermissionDenied)
-    );
+    match support::proc_of(pid) {
+        _ if support::holds_capability(19) != Some(false) => support::not_checked(
+            "the memory of an isolated process, read from outside: this user holds CAP_SYS_PTRACE",
+        ),
+        Some(process) => assert_eq!(
+            std::fs::File::open(process.join("mem"))
+                .err()
+                .map(|error| error.kind()),
+            Some(std::io::ErrorKind::PermissionDenied)
+        ),
+        None => support::not_checked(
+            "the memory of an isolated process, read from outside: /proc shows the numbers of \
+             another PID namespace",
+        ),
+    }
     #[cfg(windows)]
     windows::cannot_be_opened(pid);
     #[cfg(not(any(target_os = "linux", windows)))]
@@ -1420,8 +1676,12 @@ fn cannot_be_read_from_outside(pid: u32) {
 
 #[cfg(unix)]
 mod aborting;
+#[cfg(unix)]
+mod background;
 #[cfg(any(windows, target_os = "macos"))]
 mod capture;
+#[cfg(any(windows, target_os = "linux"))]
+mod coming;
 #[cfg(windows)]
 mod console;
 #[cfg(any(
@@ -1441,6 +1701,8 @@ mod inherited;
 mod leaving;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(unix, windows))]
+mod saving;
 #[cfg(unix)]
 mod screen;
 #[cfg(unix)]

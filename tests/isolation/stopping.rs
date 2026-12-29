@@ -12,6 +12,9 @@ use secret_protection_core::{
     repeated_stop_signal, run_passing_stop_signals, stop_signal, suspend_requested,
 };
 
+use crate::patience::COMING;
+use crate::support::code_of_child;
+
 fn raise(signal: libc::c_int) {
     // SAFETY: raise takes a signal number; the handlers installed take it.
     assert_eq!(unsafe { libc::raise(signal) }, 0);
@@ -25,7 +28,7 @@ fn stop_signals_role() {
         let _ = sender.lock().unwrap().send(signal);
     })
     .unwrap();
-    let next = || received.recv_timeout(Duration::from_secs(5)).unwrap();
+    let next = || received.recv_timeout(COMING).unwrap();
     // Ctrl+Z as a request: the program is asked, nothing is recorded.
     raise(libc::SIGTSTP);
     assert!(suspend_requested());
@@ -165,35 +168,37 @@ fn refuse_sending_signals() {
     }
 }
 
-/// A child of `fork` inherits the handlers and what they wake: its signal is its own, and the
-/// parent's work does not run for it; the parent's own signal still wakes it.
+/// A child of `fork` inherits the handlers and what they wake: its signal is its own, recorded
+/// there and not in its parent, whose work does not run for it; the parent's own signal still
+/// wakes it.
 fn a_child_of_fork_wakes_nothing_of_its_parent(received: &mpsc::Receiver<StopSignal>) {
-    // SAFETY: the child calls only raise and `_exit`, which a child of `fork` may.
+    assert_eq!(repeated_stop_signal(), None);
+    // SAFETY: the child calls only raise, a look at what is recorded, an atomic, and `_exit`,
+    // which a child of `fork` may.
     let child = unsafe { libc::fork() };
     if child == 0 {
-        // SAFETY: raise takes a signal number, the handlers inherited take it; `_exit` ends the
-        // child at once.
-        unsafe {
-            libc::raise(libc::SIGHUP);
-            libc::_exit(0);
-        }
+        // SAFETY: raise takes a signal number; the handlers inherited take it before it returns.
+        let sent = unsafe { libc::raise(libc::SIGHUP) } == 0;
+        let code = match repeated_stop_signal() {
+            _ if !sent => 2,
+            Some(StopSignal::Hangup) => 0,
+            _ => 3,
+        };
+        // SAFETY: `_exit` ends the child at once.
+        unsafe { libc::_exit(code) };
     }
-    let mut status = 0;
-    // SAFETY: waits for the child just made, writing its status.
-    assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);
-    assert!(
-        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
-        "{status:#x}"
+    assert_eq!(
+        code_of_child(child),
+        0,
+        "2: the child sent no signal; 3: its handler recorded none"
     );
     assert_eq!(
         received.recv_timeout(Duration::from_millis(500)),
         Err(mpsc::RecvTimeoutError::Timeout)
     );
+    assert_eq!(repeated_stop_signal(), None, "the child's signal came here");
     raise(libc::SIGHUP);
-    assert_eq!(
-        received.recv_timeout(Duration::from_secs(5)),
-        Ok(StopSignal::Hangup)
-    );
+    assert_eq!(received.recv_timeout(COMING), Ok(StopSignal::Hangup));
 }
 
 /// The signals blocked as a launcher may leave them: an install leaves the mask as it is and

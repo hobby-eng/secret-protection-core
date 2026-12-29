@@ -43,6 +43,16 @@ static REFUSED: AtomicBool = AtomicBool::new(false);
 static STARTING: AtomicUsize = AtomicUsize::new(0);
 /// What SIGTSTP does, as `Suspend`'s index: 0 a request, 1 as SIGINT.
 static SUSPEND_MODE: AtomicU8 = AtomicU8::new(0);
+/// Whether a Ctrl+Z that counts as Ctrl+C came since the start of the command of now: no stop of
+/// that command stops this job then, neither the one the terminal gave it with the key nor its own
+/// answer to the key later.
+static KEY_AS_INTERRUPT: AtomicBool = AtomicBool::new(false);
+/// How long a stop of a command waits for the handler here of the key that may have caused it, in
+/// steps of 10 ms: the terminal tells both programs at once.
+const KEY_STEPS: u32 = 5;
+/// The waits before each SIGCONT to the job after such a key, in steps of 10 ms: 150 ms together,
+/// for which the thread that took the key is held in the handler.
+const CONTINUED_AFTER: [u32; 4] = [1, 2, 4, 8];
 /// The work of `on_stop_signal`, set once.
 static WORK: OnceLock<Box<dyn Fn(StopSignal) + Send + Sync>> = OnceLock::new();
 /// How long a SIGABRT waits for the command it hung up, in steps of 10 ms.
@@ -71,14 +81,15 @@ fn signal_of(number: libc::c_int) -> Option<StopSignal> {
 /// set its own handlers takes it; whether there was a command. Its number stays its own until
 /// this process reaps it, which it does only after it forgot it.
 fn pass_on(number: libc::c_int) -> bool {
-    pass_to(taken_then(|| {}), number)
+    pass_to(taken_then(|_| {}), number)
 }
 
 /// What the stop signals go to now, taken before `record` runs, which records a handler's
-/// signal: a signal the program saw recorded and forgot, before it started another command, then
-/// reaches only the command it came for. Safe in a handler.
+/// signal and is told whether there is anything: a signal the program saw recorded and forgot,
+/// before it started another command, then reaches only the command it came for. Safe in a
+/// handler.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn taken_then(record: impl FnOnce()) -> u32 {
+fn taken_then(record: impl FnOnce(bool)) -> u32 {
     super::relay::taken_then(record)
 }
 
@@ -92,14 +103,14 @@ fn pass_to(target: u32, number: libc::c_int) -> bool {
 /// As above, by the command's number, where a thread shares the process's one table of
 /// descriptors: the handler counts in [`PASSING`] from taking it to sending to it.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn taken_then(record: impl FnOnce()) -> libc::pid_t {
+fn taken_then(record: impl FnOnce(bool)) -> libc::pid_t {
     PASSING.fetch_add(1, Ordering::SeqCst);
     let command = if ours(&COMMAND_OWNER) {
         COMMAND.load(Ordering::SeqCst)
     } else {
         0
     };
-    record();
+    record(command > 0);
     command
 }
 
@@ -130,6 +141,8 @@ fn pass_to(command: libc::pid_t, number: libc::c_int) -> bool {
 /// leaves it unreaped. Safe in a handler.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn send(command: libc::pid_t, number: libc::c_int) {
+    #[cfg(test)]
+    tests::sending(number);
     // SAFETY: kill takes integers.
     if unsafe { libc::kill(command, number) } != 0 {
         note_refused(io::Error::last_os_error().raw_os_error());
@@ -181,9 +194,22 @@ fn wake(signal: StopSignal) {
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn wake_by_pipe(signal: StopSignal) {
+    wake_with(signal.index());
+}
+
+/// Has the thread of `on_stop_signal` take a signal that waits for it, after a stop of the process:
+/// Apple's systems keep one sent to a stopped process for the first thread that lets it through,
+/// and the SIGCONT wakes only the thread that takes that one. A signal kept for another waits until
+/// its own call comes back, which this has the library's thread's do, for a byte of no signal.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub(super) fn take_what_waits() {
+    wake_with(0);
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn wake_with(byte: u8) {
     let end = WAKE.load(Ordering::SeqCst);
     if end >= 0 && ours(&WAKE_OWNER) {
-        let byte = signal.index();
         // SAFETY: write reads one byte of this frame; the end does not block.
         unsafe { libc::write(end, (&raw const byte).cast(), 1) };
     }
@@ -202,11 +228,52 @@ extern "C" fn on_signal(number: libc::c_int) {
         } else {
             return;
         };
-        let target = taken_then(|| crate::signals::record(signal));
+        let key = number == libc::SIGTSTP;
+        if key {
+            KEY_AS_INTERRUPT.store(true, Ordering::SeqCst);
+        }
+        let target = taken_then(|sent_on| crate::signals::record(signal, sent_on));
         crate::restore_terminal_on_signal();
         pass_to(target, number_of(signal));
         wake(signal);
+        if key {
+            continue_job();
+        }
     });
+}
+
+/// Continues this process's whole job after a Ctrl+Z that counts as Ctrl+C: the terminal stopped
+/// every other program of it, such as what a command started or the next one of a pipeline, and
+/// nobody else would continue them, as the shell sees no stop of this one. Where the shell sees one
+/// ([`stops_with_its_parent`]), it continues them all by `fg`, and has the terminal until then: a
+/// job continued here would go on behind its back. Safe in a handler.
+fn continue_job() {
+    if stops_with_its_parent() {
+        return;
+    }
+    // The terminal tells one program after another, XNU tells of a stop some steps before it
+    // suspends the process, and a program can answer the key by a stop of its own a moment later:
+    // a SIGCONT that comes earlier continues nothing.
+    for steps in CONTINUED_AFTER {
+        for _ in 0..steps {
+            pause();
+        }
+        // SAFETY: kill takes integers, 0 for this process's own group.
+        unsafe { libc::kill(0, libc::SIGCONT) };
+    }
+}
+
+/// Whether this process's parent lies in the same job, as a script or `make` does: the
+/// key stopped that too, and the shell, which waits for it, takes the job for stopped. One that
+/// takes the key otherwise is not told apart. Safe in a handler: getpgid is a system call alone.
+fn stops_with_its_parent() -> bool {
+    // SAFETY: each takes nothing, or an integer, and answers.
+    unsafe {
+        let parent = libc::getppid();
+        // 0 where the parent lies outside the container of this process: getpgid would take that
+        // for this process itself.
+        parent != 0 && libc::getpgid(parent) == libc::getpgrp()
+    }
 }
 
 /// SIGABRT, which an abort raises: no drop runs after it. The terminal goes back, the private
@@ -281,8 +348,14 @@ fn command_taken() -> bool {
     COMMAND.load(Ordering::SeqCst) > 0
 }
 
+/// How often [`pause`] was called.
+#[cfg(test)]
+static PAUSES: AtomicUsize = AtomicUsize::new(0);
+
 /// Waits 10 ms; safe in a handler.
 pub(super) fn pause() {
+    #[cfg(test)]
+    PAUSES.fetch_add(1, Ordering::SeqCst);
     // SAFETY: poll with no descriptor waits out its timeout.
     unsafe { libc::poll(std::ptr::null_mut(), 0, 10) };
 }
@@ -303,6 +376,7 @@ fn wait_for_command_briefly(steps: u32) {
 /// go to it or its start failed: an abort on another thread meanwhile waits for it.
 pub(crate) fn command_starting() -> Starting {
     own(&COMMAND_OWNER);
+    KEY_AS_INTERRUPT.store(false, Ordering::SeqCst);
     STARTING.store(this_thread(), Ordering::SeqCst);
     Starting
 }
@@ -637,16 +711,22 @@ pub(crate) fn stop_job() {
         libc::pthread_sigmask(libc::SIG_SETMASK, &raw const mask, std::ptr::null_mut());
         libc::sigaction(libc::SIGTSTP, &raw const before, std::ptr::null_mut());
     }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    take_what_waits();
 }
 
-/// Passes the stop signals on to `command` from now, none after `None`; a signal that came
-/// before, which no handler could pass on, goes to it at once. On Linux and Android an error where
-/// no relay can be held for the command (see `relay`).
+/// Passes the stop signals on to `command` from now, none after `None`. The first signal recorded
+/// goes to it at once where no handler passes it on, so that it goes once either way; a second one
+/// that came before this does not. On Linux and Android an error where no relay can be held for the
+/// command (see `relay`).
 pub(crate) fn pass_stop_signals_to(command: Option<u32>) -> io::Result<()> {
     let id = command.and_then(|id| libc::pid_t::try_from(id).ok());
+    #[cfg(test)]
+    tests::meanwhile(tests::Step::GoesToNone);
     if id.is_some() {
         REFUSED.store(false, Ordering::SeqCst);
         own(&COMMAND_OWNER);
+        crate::signals::none_sent_on();
     }
     // The number before the relay, and after it at the end: a SIGABRT that finds the relay finds
     // the number too, to wait for the command.
@@ -668,15 +748,20 @@ pub(crate) fn pass_stop_signals_to(command: Option<u32>) -> io::Result<()> {
     while PASSING.load(Ordering::SeqCst) != 0 {
         std::thread::yield_now();
     }
-    if let Some(signal) = crate::signals::stop_signal() {
+    #[cfg(test)]
+    tests::meanwhile(tests::Step::GoesToIt);
+    if id.is_some()
+        && let Some(signal) = crate::signals::stop_signal_not_sent_on()
+    {
         pass_on(number_of(signal));
     }
     Ok(())
 }
 
 /// Waits until `command`, a child of this process, ends, and leaves it to be reaped; a stop of it
-/// stops this job too, as an isolated command can stop only itself. Its number stays its own the
-/// whole time, so the handlers reach no other process.
+/// stops this job too, as an isolated command can stop only itself, but not after a Ctrl+Z that
+/// counts as Ctrl+C here: it is continued instead. Its number stays its own the whole time, so the
+/// handlers reach no other process.
 pub(crate) fn wait_unreaped(command: u32) -> io::Result<()> {
     let id = libc::id_t::from(command);
     loop {
@@ -701,32 +786,53 @@ pub(crate) fn wait_unreaped(command: u32) -> io::Result<()> {
         if info.si_code != libc::CLD_STOPPED {
             return Ok(());
         }
-        // The stop is taken, so that the next wait does not see it again; the end is not.
-        // SAFETY: as above, for the stop alone.
-        unsafe {
-            let mut taken: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(
-                libc::P_PID,
-                id,
-                &raw mut taken,
-                libc::WSTOPPED | libc::WNOHANG,
-            );
+        if !stays_stopped(id) {
+            continue;
         }
-        stop_job();
+        if !KEY_AS_INTERRUPT.load(Ordering::SeqCst) {
+            stop_job();
+        }
+        // Where this job did not stop, as after a Ctrl+Z that counts as Ctrl+C, or in a group
+        // without a shell, only this gives the time for two things. A command that stops again at
+        // once, as one does that reads a terminal it is behind, would take a processor for good
+        // together with this loop. And XNU tells of a stop some steps before it suspends the
+        // process (`stop` in bsd/kern/kern_sig.c): a SIGCONT in between resumes nothing.
+        std::thread::sleep(std::time::Duration::from_millis(10));
         // Continued with this job: the command, which may lie in a group of its own, too.
         #[cfg(any(target_os = "linux", target_os = "android"))]
         super::relay::continue_command();
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
-            // XNU tells of a stop some steps before it suspends the process (`stop` in
-            // bsd/kern/kern_sig.c), and a SIGCONT in between resumes nothing. Where this job did
-            // not stop, as the system has it in a group without a shell, only this gives the time.
-            std::thread::sleep(std::time::Duration::from_millis(10));
             let command = COMMAND.load(Ordering::SeqCst);
             if command > 0 {
                 send(command, libc::SIGCONT);
             }
         }
+    }
+}
+
+/// Whether the command `id`, just seen stopped, stays so without this process's doing. One key
+/// reaches both at once: where it stopped this process too, `fg` has continued both, or is about
+/// to, and where it counts as Ctrl+C, its handler here may still be on its way. A stop that stays is
+/// taken, so that the next wait does not see it again; an end is not.
+fn stays_stopped(id: libc::id_t) -> bool {
+    let steps = if SUSPEND_MODE.load(Ordering::SeqCst) == 0 {
+        1
+    } else {
+        KEY_STEPS
+    };
+    for _ in 0..steps {
+        if KEY_AS_INTERRUPT.load(Ordering::SeqCst) {
+            break;
+        }
+        pause();
+    }
+    // SAFETY: a zeroed siginfo_t is valid to write into; waitid takes integers and writes it for the
+    // call, and leaves its process 0 where no stop is there.
+    unsafe {
+        let mut taken: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WSTOPPED | libc::WNOHANG;
+        libc::waitid(libc::P_PID, id, &raw mut taken, options) == 0 && taken.si_pid() != 0
     }
 }
 
@@ -834,8 +940,156 @@ pub(super) fn closed_on_exec_pipe() -> io::Result<(std::os::fd::OwnedFd, std::os
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// How many signals went out to a command, SIGCONT not counted.
+    static SENT: AtomicUsize = AtomicUsize::new(0);
+
+    /// Counts `number`, which goes out to a command. Safe in a handler.
+    pub(crate) fn sending(number: libc::c_int) {
+        if number != libc::SIGCONT {
+            SENT.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn sent() -> usize {
+        SENT.load(Ordering::SeqCst)
+    }
+
+    /// A moment in the start or the end of a command's taking of the signals.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Step {
+        /// They go to no command yet; at the end still to the one that ended.
+        GoesToNone,
+        /// They go to the command, and one that came before was not looked for yet.
+        GoesToIt,
+    }
+
+    type Meanwhile = Box<dyn Fn(Step)>;
+
+    thread_local! {
+        /// What a test has happen on this thread while it gives the signals to a command.
+        static MEANWHILE: std::cell::RefCell<Option<Meanwhile>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn meanwhile(now: Step) {
+        MEANWHILE.with_borrow(|happens| {
+            if let Some(happens) = happens {
+                happens(now);
+            }
+        });
+    }
+
+    #[test]
+    fn a_stop_signal_goes_once_to_a_command_that_starts_in_a_process_of_its_own() {
+        crate::os::alone(
+            module_path!(),
+            "a_stop_signal_goes_once_to_a_command_that_starts",
+        );
+    }
+
+    /// The first stop signal goes to a command once, whenever it comes in the command's start:
+    /// before the signals go to it, right after, before the start looks for one that came earlier,
+    /// though its handler sent it on already, and after that. A second one goes too once the
+    /// signals go to the command, and not where both came before. One that came under an earlier
+    /// command goes to the next once too, as does a Ctrl+C that a reading took as a key before the
+    /// start or during it. Apart from the check above, as the signals recorded are the process's.
+    #[test]
+    #[ignore = "run in a process of its own by the check above"]
+    fn a_stop_signal_goes_once_to_a_command_that_starts() {
+        use crate::signals::{forget_cancel, record_cancel, repeated_stop_signal, stop_signal};
+        if !crate::os::is_alone() {
+            return;
+        }
+        /// When a cancel comes, and as what.
+        #[derive(Clone, Copy, Debug)]
+        enum Comes {
+            Before,
+            At(Step),
+            KeyBefore,
+            KeyAt(Step),
+            After,
+        }
+        use Comes::{After, At, Before, KeyAt, KeyBefore};
+        use Step::{GoesToIt, GoesToNone};
+        // Two of one kind that wait to go out together go as one, as the system's do, so each is
+        // out before the next one comes.
+        let out = |all: usize| {
+            let start = std::time::Instant::now();
+            while sent() < all && start.elapsed() < crate::patience::COMING {
+                std::thread::yield_now();
+            }
+        };
+        // The handler, as a signal to this thread runs it.
+        let signal = move || {
+            let all = sent() + usize::from(command_taken());
+            on_signal(libc::SIGINT);
+            out(all);
+        };
+        let cases: [(&[Comes], usize); 14] = [
+            (&[], 0),
+            (&[Before], 1),
+            (&[At(GoesToNone)], 1),
+            (&[At(GoesToIt)], 1),
+            (&[After], 1),
+            (&[KeyBefore], 1),
+            (&[KeyAt(GoesToNone)], 1),
+            (&[KeyAt(GoesToIt)], 1),
+            (&[Before, At(GoesToNone)], 1),
+            (&[Before, At(GoesToIt)], 2),
+            (&[At(GoesToNone), At(GoesToIt)], 2),
+            (&[Before, After], 2),
+            (&[At(GoesToIt), After], 2),
+            (&[KeyBefore, At(GoesToIt)], 2),
+        ];
+        for (comes, times) in cases {
+            forget_cancel();
+            let mut command = crate::os::unix::waiting_command(crate::patience::ALARM.into())
+                .spawn()
+                .unwrap();
+            // Twice: the command after this one gets once what is recorded by then.
+            for (again, times) in [(false, times), (true, usize::from(times > 0))] {
+                let before = sent();
+                let now = if again { &[] } else { comes };
+                for came in now {
+                    match came {
+                        Before => signal(),
+                        KeyBefore => record_cancel(),
+                        _ => {}
+                    }
+                }
+                let during = now.to_vec();
+                MEANWHILE.set(Some(Box::new(move |step| {
+                    for came in &during {
+                        match came {
+                            At(at) if *at == step => signal(),
+                            KeyAt(at) if *at == step => record_cancel(),
+                            _ => {}
+                        }
+                    }
+                })));
+                pass_stop_signals_to(Some(command.id())).unwrap();
+                MEANWHILE.set(None);
+                if now.iter().any(|came| matches!(came, After)) {
+                    out(before + times - 1);
+                    signal();
+                }
+                // The end sends what is still marked.
+                pass_stop_signals_to(None).unwrap();
+                assert_eq!(sent() - before, times, "{comes:?} {again}");
+                // The program finds them recorded all the same, whoever sent them on.
+                let interrupt = |after| (comes.len() > after).then_some(StopSignal::Interrupt);
+                assert_eq!(stop_signal(), interrupt(0), "{comes:?} {again}");
+                if !again {
+                    assert_eq!(repeated_stop_signal(), interrupt(1), "{comes:?}");
+                }
+            }
+            command.kill().unwrap();
+            command.wait().unwrap();
+        }
+    }
 
     /// The mark that a stop is under way is read right: on a command that is stopped, not once it
     /// is continued, and never on this process, which runs.
@@ -848,7 +1102,9 @@ mod tests {
             marked_stopped(libc::pid_t::try_from(std::process::id()).unwrap()),
             Some(false)
         );
-        let mut command = crate::os::unix::waiting_command(30).spawn().unwrap();
+        let mut command = crate::os::unix::waiting_command(crate::patience::ALARM.into())
+            .spawn()
+            .unwrap();
         let id = libc::pid_t::try_from(command.id()).unwrap();
         for (signal, stopped) in [(libc::SIGSTOP, true), (libc::SIGCONT, false)] {
             // SAFETY: sends a signal to the command, which is not reaped yet.
@@ -856,7 +1112,7 @@ mod tests {
             let start = std::time::Instant::now();
             while marked_stopped(id) != Some(stopped) {
                 assert!(
-                    start.elapsed().as_secs() < 10,
+                    start.elapsed() < crate::patience::COMING,
                     "{signal}: {:?}",
                     marked_stopped(id)
                 );
@@ -867,12 +1123,25 @@ mod tests {
         command.wait().unwrap();
     }
 
+    #[test]
+    fn an_abort_on_the_thread_starting_a_command_hangs_it_up_in_a_process_of_its_own() {
+        crate::os::alone(
+            module_path!(),
+            "an_abort_on_the_thread_starting_a_command_hangs_it_up",
+        );
+    }
+
     /// An abort on the thread starting a command, before the signals go to it, hangs the command
     /// up by its number at once, rather than wait out the second for a start that cannot go on
-    /// under it; before the start has the number, it waits for nothing and sends nothing.
+    /// under it; before the start has the number, it waits for nothing and sends nothing. Apart
+    /// from the check above, as it forks.
     #[test]
+    #[ignore = "run in a process of its own by the check above"]
     fn an_abort_on_the_thread_starting_a_command_hangs_it_up() {
-        let mut command = crate::os::unix::waiting_command(30);
+        if !crate::os::is_alone() {
+            return;
+        }
+        let mut command = crate::os::unix::waiting_command(crate::patience::ALARM.into());
         // SAFETY: the child sets SIGHUP to its default and lets it through before `exec`, calls a
         // child of `fork` may make: a parent that ignores it, as under `nohup`, or blocks it would
         // pass that on.
@@ -896,7 +1165,7 @@ mod tests {
 
     /// Runs SIGABRT's handler in a child of `fork`, which has no relay, as on the thread starting
     /// a command whose number the start has stored as `command`, 0 for none yet: whether it was
-    /// done within half a second. SIGABRT is ignored there, so that the handler's raise returns.
+    /// done without a wait. SIGABRT is ignored there, so that the handler's raise returns.
     fn abort_while_starting(command: libc::pid_t) -> bool {
         // SAFETY: the child calls only what a handler may, then `_exit`.
         let child = unsafe { libc::fork() };
@@ -908,12 +1177,15 @@ mod tests {
             STARTING.store(this_thread(), Ordering::SeqCst);
             // SAFETY: SIGABRT ignored in this child alone.
             unsafe { libc::signal(libc::SIGABRT, libc::SIG_IGN) };
-            let started = std::time::Instant::now();
+            // Counted, as a time could be the system's, which held the child up.
+            let before = PAUSES.load(Ordering::SeqCst);
             on_abort(libc::SIGABRT);
-            let quick = started.elapsed() < std::time::Duration::from_millis(500);
+            let waited = PAUSES.load(Ordering::SeqCst) != before;
             // SAFETY: ends the child at once with the answer.
-            unsafe { libc::_exit(i32::from(!quick)) };
+            unsafe { libc::_exit(i32::from(waited)) };
         }
+        // A wait for -1, where `fork` made none, would be one for any child.
+        assert!(child > 0, "fork: {}", io::Error::last_os_error());
         let mut status = 0;
         // SAFETY: waits for the child just made, writing its status.
         assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);

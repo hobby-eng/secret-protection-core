@@ -8,20 +8,19 @@ use std::os::windows::ffi::OsStrExt;
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_SUCCESS, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
-    INVALID_HANDLE_VALUE, LUID, SetHandleInformation,
+    CloseHandle, ERROR_INVALID_PARAMETER, ERROR_SUCCESS, GetHandleInformation, GetLastError,
+    HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LUID, LocalFree, SetHandleInformation,
 };
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, TOKEN_ADJUST_PRIVILEGES,
     TOKEN_PRIVILEGES,
 };
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, OpenThread,
-    PROCESS_QUERY_LIMITED_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetThreadDescription, GetThreadIOPendingFlag, OpenProcess, OpenProcessToken,
+    OpenThread, PROCESS_QUERY_LIMITED_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION,
 };
+
+use crate::snapshot::{parent_of, threads_of};
 
 /// The census of a process of one thread that closed what it inherited, as a program does
 /// before it checks, is whole and tells every kind: the standard handles come as 0, 1 and 2, and a
@@ -72,9 +71,10 @@ pub(crate) fn census_role() {
 /// is named with the step.
 pub(crate) fn late_handles_role() {
     use secret_protection_core::{
-        Isolation, Keep, SaveOptions, Secret, StackProperties, StandardInput, StopHandling,
-        WritableFolder, close_inherited, hardened_signature, hibernation_possible, open_channels,
-        path_place, publish_new_file, run_on_protected_stack, swap_state, unencrypted_swap,
+        Isolation, Keep, Outcome, PathPlace, Protection, SaveOptions, Secret, StackProperties,
+        StandardInput, StopHandling, WritableFolder, close_inherited, hardened_signature,
+        hibernation_possible, open_channels, path_place, publish_new_file, run_on_protected_stack,
+        swap_state, unencrypted_swap,
     };
     // SAFETY: nothing in this role owns an inherited handle but the standard ones.
     unsafe { close_inherited(Keep::Nothing) }.unwrap();
@@ -83,6 +83,7 @@ pub(crate) fn late_handles_role() {
     StopHandling::new().install().unwrap();
     let start = open_channels().unwrap();
     let place = std::env::temp_dir().join(format!("spc-late-{}", std::process::id()));
+    // Each call must succeed: one that is refused at once opens nothing, and shows nothing here.
     let steps: [(&str, &dyn Fn()); 10] = [
         ("a second inventory", &|| {}),
         ("the text of a system error", &|| {
@@ -90,14 +91,17 @@ pub(crate) fn late_handles_role() {
             assert!(!missing.to_string().is_empty());
         }),
         ("the place of a path", &|| {
-            path_place(place.join("saved"));
+            assert_eq!(path_place(place.join("saved")), PathPlace::LocalDrive);
         }),
         ("the state of the swap", &|| {
-            let _ = (swap_state(), unencrypted_swap(), hibernation_possible());
-            hardened_signature();
+            swap_state().unwrap();
+            unencrypted_swap().unwrap();
+            hibernation_possible().unwrap();
+            // Nothing to ask here: only macOS signs a program so.
+            assert_eq!(hardened_signature(), None);
         }),
-        ("a secret", &|| drop(Secret::locked(4096))),
-        ("standard input", &|| drop(StandardInput::open())),
+        ("a secret", &|| drop(Secret::locked(4096).unwrap())),
+        ("standard input", &|| drop(StandardInput::open().unwrap())),
         ("a protected stack", &|| {
             run_on_protected_stack(1 << 16, StackProperties::default(), || ()).unwrap();
         }),
@@ -107,11 +111,17 @@ pub(crate) fn late_handles_role() {
         ("saves", &|| {
             SaveOptions::new().try_folder(&place).unwrap();
             publish_new_file(&place.join("saved"), |_| Ok(())).unwrap();
-            drop(SaveOptions::new().reserve_file(&place.join("reserved")));
+            drop(
+                SaveOptions::new()
+                    .reserve_file(&place.join("reserved"))
+                    .unwrap(),
+            );
             std::fs::remove_dir_all(&place).unwrap();
         }),
         ("the isolation", &|| {
-            Isolation::enter();
+            let isolation = Isolation::enter();
+            let low = isolation.outcome(Protection::LowIntegrity);
+            assert_eq!(low, Outcome::Confirmed, "{isolation:?}");
         }),
     ];
     let mut known = start;
@@ -202,36 +212,39 @@ fn a_handle_of_several_streams_has_the_number_of_each() {
     unsafe { CloseHandle(copy) };
 }
 
+/// How many threads of censuses wait at most, however many handles keep them.
+const ASKERS: usize = 16;
+
 /// Censuses taken again and again while reads of pipes wait, each holding every other call on its
 /// pipe's handle, are incomplete. One waiting handle keeps one thread on it, however many censuses
-/// are taken; with more, at most 16 threads wait, and an inherited pipe to read, whose kind no
-/// thread is left to ask, is closed, not kept. Once the reads end, those threads end and a census
-/// is whole again.
+/// are taken; more than [`ASKERS`] keep that many, counted while every read waits, and an inherited
+/// pipe to read, whose kind no thread is left to ask, is closed, not kept. Once the reads end, each
+/// with the byte sent to it, those threads end and a census is whole again.
 fn censuses_while_a_read_waits_leave_few_threads() {
     use secret_protection_core::{Keep, close_inherited, open_channels};
     use std::time::{Duration, Instant};
-    let own = std::process::id();
+    let held_up = |times: usize| {
+        for _ in 0..times {
+            assert!(!open_channels().unwrap().complete);
+        }
+    };
+    let before = Threads::settled(0);
     let first = WaitingRead::start();
-    let before = threads_of(own);
-    // The first census that the read holds up, once the read waits.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while open_channels().unwrap().complete {
-        assert!(Instant::now() < deadline, "the read never held a census up");
-        std::thread::sleep(Duration::from_millis(50));
+    held_up(13);
+    Threads::settled(1).others_at_most(before.others + 1);
+    // One read more than threads may wait. A census goes on past some handles that wait and leaves
+    // the rest to the next one.
+    let more: Vec<WaitingRead> = (0..ASKERS).map(|_| WaitingRead::start()).collect();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Threads::now().of_censuses < ASKERS {
+        assert!(Instant::now() < deadline, "{:?}", Threads::now());
+        held_up(1);
     }
-    for _ in 0..12 {
-        assert!(!open_channels().unwrap().complete);
+    for _ in 0..3 {
+        held_up(3);
+        Threads::settled(ASKERS).others_at_most(before.others + 1 + ASKERS);
     }
-    // One left on the pipe, and a few that Windows may start for itself.
-    let during = threads_of(own);
-    assert!(
-        during <= before + 5,
-        "{before} threads before, {during} after"
-    );
-    let more: Vec<WaitingRead> = (0..16).map(|_| WaitingRead::start()).collect();
-    for _ in 0..6 {
-        assert!(!open_channels().unwrap().complete);
-    }
+    one_thread_too_many_is_counted();
     let (inherited, other_end) = inherited_read_end();
     // SAFETY: nothing in this role owns an inherited handle but this check, which hands it over.
     let kept = unsafe { close_inherited(Keep::ReadOnly) }.unwrap();
@@ -246,7 +259,7 @@ fn censuses_while_a_read_waits_leave_few_threads() {
     unsafe { CloseHandle(other_end) };
     first.release();
     more.into_iter().for_each(WaitingRead::release);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + crate::patience::COMING;
     loop {
         let census = open_channels().unwrap();
         if census.complete {
@@ -255,10 +268,105 @@ fn censuses_while_a_read_waits_leave_few_threads() {
         let left = deadline.saturating_duration_since(Instant::now());
         assert!(
             !left.is_zero(),
-            "no whole census once the reads ended: {} threads, {before} before; {census:?}",
-            threads_of(own)
+            "no whole census once the reads ended: {:?}, {before:?} before; {census:?}",
+            Threads::now()
         );
         std::thread::sleep(left.min(Duration::from_millis(100)));
+    }
+    Threads::settled(0).others_at_most(before.others);
+}
+
+/// A thread of this check's own under the name of a census's, beside all that may wait, is one more
+/// in the count, which is as before once it has ended.
+fn one_thread_too_many_is_counted() {
+    let (let_go, held) = std::sync::mpsc::channel::<()>();
+    let extra = std::thread::Builder::new()
+        .name(Threads::OF_A_CENSUS.to_owned())
+        .spawn(move || {
+            let _ = held.recv();
+        })
+        .unwrap();
+    Threads::settled(ASKERS + 1);
+    drop(let_go);
+    extra.join().unwrap();
+    Threads::settled(ASKERS);
+}
+
+/// The threads of this process now: those of its censuses, by the name the library gives them,
+/// and all others.
+#[derive(Debug)]
+struct Threads {
+    of_censuses: usize,
+    others: usize,
+}
+
+impl Threads {
+    const OF_A_CENSUS: &str = "channel-census";
+
+    fn now() -> Self {
+        let names: Vec<String> = threads_of(std::process::id())
+            .into_iter()
+            .filter_map(name_of)
+            .collect();
+        let of_censuses = (names.iter())
+            .filter(|&name| name == Self::OF_A_CENSUS)
+            .count();
+        Self {
+            of_censuses,
+            others: names.len() - of_censuses,
+        }
+    }
+
+    /// The threads once those of censuses are `of_censuses`, no more and no fewer: one that is
+    /// through with its work is there for a moment yet. Fails where they never are.
+    fn settled(of_censuses: usize) -> Self {
+        let deadline = std::time::Instant::now() + crate::patience::COMING;
+        loop {
+            let threads = Self::now();
+            if threads.of_censuses == of_censuses {
+                return threads;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{of_censuses} threads of censuses expected: {threads:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Fails where there are more others than `most`, this program's own, and a few that Windows
+    /// may start for itself.
+    fn others_at_most(&self, most: usize) {
+        assert!(self.others <= most + 4, "{self:?}, others {most} expected");
+    }
+}
+
+/// The name of the thread numbered `id`, empty where it has none; `None` for one that has ended
+/// since it was listed.
+fn name_of(id: u32) -> Option<String> {
+    // SAFETY: opens the thread object, inheriting no handle.
+    let thread = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, id) };
+    if thread.is_null() {
+        let error = std::io::Error::last_os_error();
+        let gone = ERROR_INVALID_PARAMETER.cast_signed();
+        assert_eq!(error.raw_os_error(), Some(gone), "thread {id}: {error}");
+        return None;
+    }
+    let mut text = ptr::null_mut();
+    // SAFETY: asks about the thread just opened, which is closed right after, once, and writes
+    // where its name lies.
+    let told = unsafe {
+        let told = GetThreadDescription(thread, &mut text);
+        CloseHandle(thread);
+        told
+    };
+    assert!(told >= 0 && !text.is_null(), "thread {id}: {told:#x}");
+    // SAFETY: the name the call allocated, NUL-terminated, read up to its NUL and freed once.
+    unsafe {
+        let length = (0..).take_while(|&at| *text.add(at) != 0).count();
+        let name = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+        LocalFree(text.cast());
+        Some(name)
     }
 }
 
@@ -267,11 +375,14 @@ fn censuses_while_a_read_waits_leave_few_threads() {
 struct WaitingRead {
     reading: HANDLE,
     writing: HANDLE,
-    thread: std::thread::JoinHandle<()>,
+    /// Gives whether the read was made, how many bytes it read and the byte.
+    thread: std::thread::JoinHandle<(bool, u32, u8)>,
 }
 
 impl WaitingRead {
+    /// Comes back once Windows says that the read waits.
     fn start() -> Self {
+        use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Storage::FileSystem::ReadFile;
         use windows_sys::Win32::System::Pipes::CreatePipe;
         let (mut reading, mut writing) = (ptr::null_mut(), ptr::null_mut());
@@ -282,7 +393,7 @@ impl WaitingRead {
         let thread = std::thread::spawn(move || {
             let (mut byte, mut read) = (0_u8, 0);
             // SAFETY: reads one byte into `byte`, waiting until the other end writes it.
-            unsafe {
+            let made = unsafe {
                 ReadFile(
                     ptr::without_provenance_mut(reader),
                     (&raw mut byte).cast(),
@@ -291,7 +402,23 @@ impl WaitingRead {
                     ptr::null_mut(),
                 )
             };
+            (made != 0, read, byte)
         });
+        let deadline = std::time::Instant::now() + crate::patience::COMING;
+        loop {
+            let mut waits = 0;
+            // SAFETY: asks about the thread just started, whose handle is open, writing one word.
+            let asked = unsafe { GetThreadIOPendingFlag(thread.as_raw_handle(), &mut waits) };
+            assert_ne!(asked, 0, "{}", std::io::Error::last_os_error());
+            if waits != 0 {
+                break;
+            }
+            assert!(
+                !thread.is_finished() && std::time::Instant::now() < deadline,
+                "a read of an empty pipe does not wait"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         Self {
             reading,
             writing,
@@ -299,22 +426,23 @@ impl WaitingRead {
         }
     }
 
-    /// Writes the byte the read waits for, waits for the read to end and closes both ends.
+    /// Writes the byte the read waits for, waits for the read to end with it and closes both ends.
     fn release(self) {
         use windows_sys::Win32::Storage::FileSystem::WriteFile;
+        const BYTE: u8 = 1;
         let mut written = 0;
         // SAFETY: writes one byte of this frame to the pipe; the read takes it and ends.
         let wrote = unsafe {
             WriteFile(
                 self.writing,
-                [1_u8].as_ptr(),
+                [BYTE].as_ptr(),
                 1,
                 &mut written,
                 ptr::null_mut(),
             )
         };
         assert_ne!(wrote, 0);
-        self.thread.join().unwrap();
+        assert_eq!(self.thread.join().unwrap(), (true, 1, BYTE));
         // SAFETY: closes the two ends `start` made, once each.
         unsafe {
             CloseHandle(self.reading);
@@ -335,28 +463,6 @@ fn inherited_read_end() -> (HANDLE, HANDLE) {
     let marked = unsafe { SetHandleInformation(reading, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
     assert_ne!(marked, 0);
     (reading, writing)
-}
-
-/// How many threads the process `pid` has now.
-fn threads_of(pid: u32) -> usize {
-    // SAFETY: takes a snapshot of the threads of the system, closed below.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    assert_ne!(snapshot, INVALID_HANDLE_VALUE);
-    let mut entry = THREADENTRY32 {
-        dwSize: size_of::<THREADENTRY32>() as u32,
-        ..THREADENTRY32::default()
-    };
-    let mut threads = 0;
-    // SAFETY: fills `entry`, whose size it names, from the snapshot.
-    let mut more = unsafe { Thread32First(snapshot, &mut entry) } != 0;
-    while more {
-        threads += usize::from(entry.th32OwnerProcessID == pid);
-        // SAFETY: as above.
-        more = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
-    }
-    // SAFETY: closes the snapshot taken above, once.
-    unsafe { CloseHandle(snapshot) };
-    threads
 }
 
 /// A view of shared memory mapped for writing and then made read-only is still listed: its write
@@ -403,7 +509,7 @@ fn a_view_made_read_only_is_still_shared() {
 /// A handle that only reads shared memory is listed, as read-only, where the memory's access list
 /// lets a copy of the handle write, and not at all where it lets no copy write or change the list.
 fn shared_memory_only_read_is_listed_where_a_copy_writes() {
-    use windows_sys::Win32::Foundation::{DuplicateHandle, LocalFree};
+    use windows_sys::Win32::Foundation::DuplicateHandle;
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
@@ -529,7 +635,7 @@ fn audit_list_rights_count_as_writing() {
     // Another process, and one of its threads: the check that started this role, which waits for
     // it and starts nothing meanwhile.
     let other = parent_of(std::process::id());
-    let thread = threads_of_process(other)
+    let thread = threads_of(other)
         .into_iter()
         .next()
         .expect("a thread of the parent process");
@@ -661,33 +767,6 @@ fn whole_census(held: &[String]) -> secret_protection_core::OpenChannels {
         })
 }
 
-/// The number of the process that started the process numbered `id`, from a snapshot.
-fn parent_of(id: u32) -> u32 {
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-    };
-    // SAFETY: a snapshot of the system's processes, closed below.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    assert_ne!(snapshot, INVALID_HANDLE_VALUE);
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    let mut parent = None;
-    // SAFETY: the snapshot is open and `entry` holds its own size.
-    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
-    while more && parent.is_none() {
-        if entry.th32ProcessID == id {
-            parent = Some(entry.th32ParentProcessID);
-        }
-        // SAFETY: as above.
-        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
-    }
-    // SAFETY: closes the snapshot made above, once.
-    unsafe { CloseHandle(snapshot) };
-    parent.expect("this process in the snapshot")
-}
-
 /// Turns on the security privilege in this process's token, and whether the token holds it.
 fn security_privilege_on() -> bool {
     use windows_sys::Win32::Security::{SE_PRIVILEGE_ENABLED, SE_SECURITY_NAME};
@@ -721,28 +800,4 @@ fn security_privilege_on() -> bool {
     // SAFETY: closes the token opened above, once.
     unsafe { CloseHandle(token) };
     adjusted && error == ERROR_SUCCESS
-}
-
-/// The numbers of the threads of the process numbered `id`, from a snapshot.
-fn threads_of_process(id: u32) -> Vec<u32> {
-    // SAFETY: a snapshot of the system's threads, closed below.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    assert_ne!(snapshot, INVALID_HANDLE_VALUE);
-    let mut entry = THREADENTRY32 {
-        dwSize: size_of::<THREADENTRY32>() as u32,
-        ..Default::default()
-    };
-    let mut threads = Vec::new();
-    // SAFETY: the snapshot is open and `entry` holds its own size.
-    let mut more = unsafe { Thread32First(snapshot, &mut entry) } != 0;
-    while more {
-        if entry.th32OwnerProcessID == id {
-            threads.push(entry.th32ThreadID);
-        }
-        // SAFETY: as above.
-        more = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
-    }
-    // SAFETY: closes the snapshot made above, once.
-    unsafe { CloseHandle(snapshot) };
-    threads
 }

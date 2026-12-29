@@ -65,7 +65,16 @@ pub enum Suspend {
     /// terminal back, calls [`suspend_now`] and takes the terminal again once continued.
     #[default]
     Request,
-    /// It ends the program as Ctrl+C does, recorded as [`StopSignal::Interrupt`].
+    /// It counts as Ctrl+C: the terminal is put back, it is recorded as
+    /// [`StopSignal::Interrupt`], and the program is not stopped. It goes on until it ends by
+    /// itself, as after any other signal recorded ([`stop_signal`], [`on_stop_signal`]). The other
+    /// programs of its job, which the key stops, such as a command it waits for or the next one of a
+    /// pipeline, are continued with it, as far as the program may still signal them once isolated,
+    /// and for 150 ms after the key: one that stops itself later stays stopped until the next such
+    /// key, but the command of `run_passing_stop_signals` goes on whenever it stops. Where a program
+    /// of the same job started this one, as a script or `make` does, the key stopped
+    /// that too, and the shell shows the job as stopped: only that command goes on then, and `fg`
+    /// continues the rest.
     AsInterrupt,
     /// Left as it was: by default it stops the program with its terminal as it is.
     Unhandled,
@@ -126,10 +135,12 @@ impl StopHandling {
         self
     }
 
-    /// Takes SIGINT, SIGQUIT, SIGTERM and SIGHUP, and SIGTSTP as asked: each records the first
-    /// signal ([`stop_signal`]), puts back a terminal that a hidden reading switched, stops a
-    /// private screen's writes, passes the signal on to the command being waited for and wakes
-    /// [`on_stop_signal`]. SIGABRT, once, puts the terminal back, leaves a private screen, trying
+    /// Installs the handlers. On Unix those of SIGINT, SIGQUIT, SIGTERM and SIGHUP record the first
+    /// signal ([`stop_signal`]), put back a terminal that a hidden reading switched, stop a private
+    /// screen's writes, pass the signal on to the command being waited for and wake
+    /// [`on_stop_signal`]. SIGTSTP follows [`Suspend`]. Only [`Suspend::AsInterrupt`]
+    /// treats it as an interrupt. The default, [`Suspend::Request`], sets a flag for the
+    /// program to check. SIGABRT, once, puts the terminal back, leaves a private screen, trying
     /// for a second at most, as no code of the program runs after it, and hangs the command up
     /// before the process ends; on Windows an abort runs no handler. On Windows a console control
     /// handler takes Ctrl+C, Ctrl+Break and the console's closing: it records the first, puts the
@@ -174,12 +185,17 @@ static SUSPENDS: AtomicUsize = AtomicUsize::new(0);
 static CLEANED: AtomicBool = AtomicBool::new(false);
 
 /// The signals received, each as [`StopSignal::index`], 0 for none: the first two, and the first
-/// two of the system, which no cancel forgotten takes away.
+/// two of the system, which no cancel forgotten takes away. One that its handler sends on to the
+/// command that takes the signals now has [`SENT_ON`] beside the index.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Pending {
     any: [u8; 2],
     system: [u8; 2],
 }
+
+/// The mark of a signal that the command of now gets from its handler, so that the command's start,
+/// which looks for one that came before, does not send it a second time.
+const SENT_ON: u8 = 0x80;
 
 impl Pending {
     const fn of(word: u32) -> Self {
@@ -195,11 +211,12 @@ impl Pending {
         u32::from_le_bytes([first, second, system, again])
     }
 
-    /// With `signal`, which came after them.
-    fn and(mut self, signal: StopSignal) -> Self {
+    /// With `signal`, which came after them, `sent_on` by its handler or not.
+    fn and(mut self, signal: StopSignal, sent_on: bool) -> Self {
+        let mark = if sent_on { SENT_ON } else { 0 };
         let keep = |places: &mut [u8; 2]| {
             if let Some(free) = places.iter_mut().find(|place| **place == 0) {
-                *free = signal.index();
+                *free = signal.index() | mark;
             }
         };
         keep(&mut self.any);
@@ -216,13 +233,51 @@ impl Pending {
             ..self
         }
     }
+
+    /// The first signal, or the `second`.
+    const fn signal(self, second: bool) -> Option<StopSignal> {
+        StopSignal::of_index(self.any[second as usize] & !SENT_ON)
+    }
+
+    /// The first signal, where its handler did not send it on.
+    #[cfg(any(unix, test))]
+    const fn not_sent_on(self) -> Option<StopSignal> {
+        StopSignal::of_index(self.any[0])
+    }
+
+    /// The same signals, with none sent on.
+    #[cfg(any(unix, test))]
+    fn for_a_new_command(self) -> Self {
+        let unmarked = |places: [u8; 2]| places.map(|place| place & !SENT_ON);
+        Self {
+            any: unmarked(self.any),
+            system: unmarked(self.system),
+        }
+    }
 }
 
-/// Records `signal` after those that came before: atomics only, for a handler.
-pub(crate) fn record(signal: StopSignal) {
+/// Records `signal` after those that came before, and whether its handler has `sent_on` to do: the
+/// command that takes the signals now gets it so. Atomics only, for a handler.
+pub(crate) fn record(signal: StopSignal, sent_on: bool) {
     PENDING.update(Ordering::SeqCst, Ordering::SeqCst, |word| {
-        Pending::of(word).and(signal).word()
+        Pending::of(word).and(signal, sent_on).word()
     });
+}
+
+/// Begins the start of a command: no signal recorded by now is on its way to it. Called while no
+/// command takes the signals.
+#[cfg(unix)]
+pub(crate) fn none_sent_on() {
+    PENDING.update(Ordering::SeqCst, Ordering::SeqCst, |word| {
+        Pending::of(word).for_a_new_command().word()
+    });
+}
+
+/// What [`stop_signal`] names, where the command that takes the signals now does not get it from
+/// its handler: it came before the command took them.
+#[cfg(unix)]
+pub(crate) fn stop_signal_not_sent_on() -> Option<StopSignal> {
+    Pending::of(PENDING.load(Ordering::SeqCst)).not_sent_on()
 }
 
 #[cfg(unix)]
@@ -257,7 +312,7 @@ pub(crate) fn cleaned() -> bool {
 /// The first ending signal received since the handlers were installed; after a cancel forgotten,
 /// the first signal of the system, also one that came after the cancel. `None` for none.
 pub fn stop_signal() -> Option<StopSignal> {
-    StopSignal::of_index(Pending::of(PENDING.load(Ordering::SeqCst)).any[0])
+    Pending::of(PENDING.load(Ordering::SeqCst)).signal(false)
 }
 
 /// The signal that came next after [`stop_signal`], also the same one again: for a program whose
@@ -265,12 +320,12 @@ pub fn stop_signal() -> Option<StopSignal> {
 /// ([`crate::Worker::call_cancellable_by_repeat`]). A closing terminal may send SIGHUP twice by
 /// itself, once from the system and once from the shell. `None` for none.
 pub fn repeated_stop_signal() -> Option<StopSignal> {
-    StopSignal::of_index(Pending::of(PENDING.load(Ordering::SeqCst)).any[1])
+    Pending::of(PENDING.load(Ordering::SeqCst)).signal(true)
 }
 
 /// Records a Ctrl+C that a reading took as a key (`CtrlC::Key`), as the signal would be.
 pub fn record_cancel() {
-    record(StopSignal::Interrupt);
+    record(StopSignal::Interrupt, false);
 }
 
 /// Forgets a Ctrl+C or Ctrl+\ that was meant for a step that has ended, such as a command of a
@@ -291,7 +346,10 @@ pub fn suspend_requested() -> bool {
 }
 
 /// Stops the program's whole job, as Ctrl+Z would by default, so that the shell takes the
-/// terminal back, and returns once it is continued, SIGTSTP doing again what it did. One stop
+/// terminal back, and returns once it is continued, SIGTSTP doing again what it did. A program that
+/// isolated itself stops alone: Linux from 6.12 ([`crate::Protection::SignalsWithinLayer`]) and
+/// macOS's sandbox then keep its signal from the other programs of the job, such as those of a
+/// pipeline, which go on; the shell sees the job stopped once they have ended. One stop
 /// answers every request that came before it, however many; one that comes once the program goes on
 /// is a new one. Calls from other threads, and installs, wait their turn meanwhile, as each sets
 /// what SIGTSTP does for the whole process. A program that another thread starts just as the call
@@ -361,10 +419,10 @@ mod tests {
         let after = |signals: &[StopSignal]| {
             (signals.iter()).fold(Pending::default(), |state, &signal| {
                 assert_eq!(Pending::of(state.word()), state);
-                state.and(signal)
+                state.and(signal, false)
             })
         };
-        let both = |state: Pending| state.any.map(StopSignal::of_index);
+        let both = |state: Pending| [state.signal(false), state.signal(true)];
         let cases: [(&[StopSignal], [_; 2], [_; 2]); 8] = [
             (&[], [None, None], [None, None]),
             (&[Interrupt], [Some(Interrupt), None], [None, None]),
@@ -401,7 +459,35 @@ mod tests {
             assert_eq!(both(state.without_cancels()), forgotten, "{signals:?}");
         }
         // A signal after a cancel forgotten is the first again.
-        let next = after(&[Interrupt, Interrupt]).without_cancels().and(Quit);
+        let next = after(&[Interrupt, Interrupt])
+            .without_cancels()
+            .and(Quit, false);
         assert_eq!(both(next), [Some(Quit), None]);
+    }
+
+    /// A signal that its handler sent on is told apart until the next command, whichever place it
+    /// has, also once a cancel before it was forgotten; the signals recorded are the same.
+    #[test]
+    fn a_signal_sent_on_is_told_apart_until_the_next_command() {
+        use StopSignal::{Interrupt, Terminate};
+        let of = |signals: &[(StopSignal, bool)]| {
+            (signals.iter()).fold(Pending::default(), |state, &(signal, sent_on)| {
+                let state = state.and(signal, sent_on);
+                assert_eq!(Pending::of(state.word()), state);
+                state
+            })
+        };
+        assert_eq!(of(&[]).not_sent_on(), None);
+        for (first, second) in [(false, false), (false, true), (true, false), (true, true)] {
+            let state = of(&[(Interrupt, first), (Terminate, second)]);
+            assert_eq!(state.signal(false), Some(Interrupt));
+            assert_eq!(state.signal(true), Some(Terminate));
+            assert_eq!(state.not_sent_on(), (!first).then_some(Interrupt));
+            let forgotten = state.without_cancels();
+            assert_eq!(forgotten.signal(false), Some(Terminate));
+            assert_eq!(forgotten.not_sent_on(), (!second).then_some(Terminate));
+            let next = state.for_a_new_command();
+            assert_eq!(next, of(&[(Interrupt, false), (Terminate, false)]));
+        }
     }
 }
