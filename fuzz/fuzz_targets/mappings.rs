@@ -1,5 +1,5 @@
-//! Exercise arbitrary map records, and a known shared mapping with a user-chosen path of any
-//! bytes, as the census reads the smaps file.
+//! Read arbitrary map records. For inputs without LF, also check a shared mapping whose
+//! path includes the input bytes, even when they are invalid UTF-8.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

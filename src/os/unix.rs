@@ -3,8 +3,8 @@
 //! of its start and the secret writer. The parent's side of a worker is in `worker`.
 #![allow(
     unsafe_code,
-    reason = "mmap, mprotect, mlock, getrlimit, setrlimit, madvise, minherit, munmap, sysconf and \
-              write are foreign functions"
+    reason = "mmap, mprotect, mlock, getrlimit, setrlimit, madvise, minherit, mremap, munmap, \
+              sysconf and write are foreign functions"
 )]
 
 use std::fs::File;
@@ -22,12 +22,15 @@ mod inherited;
 mod input;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod relay;
+pub(super) mod root;
 mod screen;
 mod signals;
 mod stack;
 mod terminal;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+use crate::os::not_checked;
 pub(crate) mod wide;
 mod worker;
 
@@ -54,11 +57,17 @@ pub(crate) use terminal::{
 };
 #[cfg(test)]
 pub(crate) use test_support::{
-    ErrorTo, LetThrough, WAIT_GATE, modes_refuse, not_checked, pipe_at, pseudo_terminal,
-    relay_turn, set_nonblocking_for_test, waiting_command,
+    set_nonblocking_for_test, ErrorTo, LetThrough, WAIT_GATE, Waiter, alone, code_of_child, is_alone, modes_refuse, pipe_at,
+    pseudo_terminal, relay_turn, renames_to_new_names, set_waiting, shown, stop_writes_from_behind,
+    under_umask, waiting_command, waiting_thread, with_descriptors_left, with_no_descriptor_left,
+    with_one_descriptor_left,
 };
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use test_support::{alone, has_pidfd_spawn, is_alone, stop_output_for_test};
+pub(crate) use test_support::{
+    has_pidfd_spawn, SecondDrive, landlock_abi, no_pidfd, no_pidfd_by, stop_output_for_test, threads_named,
+};
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) use test_support::{StreamTo, for_reading, gives_keys, read_now, sized_terminal};
 pub(crate) use worker::WorkerProcess;
 
 impl Pages {
@@ -149,7 +158,7 @@ impl Pages {
         #[cfg(test)]
         let mlock = || {
             if matches!(purpose, Purpose::Stack) {
-                super::kept::stack_locks::lock(mlock)
+                super::kept::stack_locks::lock(bytes, mlock)
             } else {
                 mlock()
             }
@@ -260,6 +269,46 @@ pub(super) fn release(start: NonNull<u8>, bytes: usize) {
     let total = bytes.next_multiple_of(page) + 2 * page;
     // SAFETY: the reservation belongs to the caller alone and nothing borrows it any more.
     unsafe { libc::munmap(start.as_ptr().wrapping_sub(page).cast(), total) };
+}
+
+/// Moves `found`, a new mapping of `bytes` bytes that nothing refers to yet, between two guard
+/// pages, as [`reserve`] leaves them, and returns where it starts then. Where the system refuses,
+/// none of it stays.
+#[cfg(target_os = "linux")]
+pub(super) fn move_between_guards(found: *mut libc::c_void, bytes: usize) -> Option<NonNull<u8>> {
+    let Some(start) = reserve(bytes) else {
+        // SAFETY: the caller's mapping, which nothing refers to.
+        unsafe { libc::munmap(found, bytes) };
+        return None;
+    };
+    // SAFETY: moves the caller's mapping over the pages between the guards of the reservation just
+    // made, which nothing refers to and which it replaces there.
+    let moved = unsafe {
+        libc::mremap(
+            found,
+            bytes,
+            bytes,
+            libc::MREMAP_MAYMOVE | libc::MREMAP_FIXED,
+            start.as_ptr().cast::<libc::c_void>(),
+        )
+    };
+    if moved != libc::MAP_FAILED {
+        return Some(start);
+    }
+    // The kernel may take away what lay between the guards before it refuses the move, and another
+    // thread may have been given that place since: of the reservation only the guards are given
+    // back. Where it refused before that, the addresses between them stay taken, with no memory
+    // behind them.
+    let page = page_size();
+    let past = start.as_ptr().wrapping_add(bytes.next_multiple_of(page));
+    // SAFETY: the caller's mapping, which stays where it was when its move is refused, and the
+    // two guards of the reservation made above: nothing refers to any of them.
+    unsafe {
+        libc::munmap(found, bytes);
+        libc::munmap(start.as_ptr().wrapping_sub(page).cast(), page);
+        libc::munmap(past.cast(), page);
+    }
+    None
 }
 
 /// Raises the soft RLIMIT_MEMLOCK to the hard one, where it is lower, once in the process before
@@ -393,7 +442,7 @@ fn descriptors() -> &'static std::ffi::OsStr {
 
 /// The numbers of the open descriptors, the listing's own among them; `None` when the listing
 /// fails or holds a name that is no number.
-fn listed_descriptors() -> Option<Vec<i32>> {
+pub(crate) fn listed_descriptors() -> Option<Vec<i32>> {
     let mut numbers = Vec::new();
     for entry in std::fs::read_dir(descriptors()).ok()? {
         numbers.push(entry.ok()?.file_name().to_str()?.parse().ok()?);
@@ -628,128 +677,16 @@ pub(crate) fn core_dumps_off() -> bool {
     none
 }
 
-/// What becomes of `NotAdministrator`: whether no user ID of the process is root's, 0, the real,
-/// the effective and the saved one, through which a process could become root again (Linux,
-/// Android and macOS; elsewhere the first two). `Unknown` where they cannot be read. On Linux the
-/// IDs are those of the first user namespace: in a namespace of its own, as Flatpak, bubblewrap
-/// and rootless containers make, each maps through `/proc/self/uid_map` to its ID in the
-/// namespace above, taken for the system's; where one does not map, as in the namespace of a Linux
-/// isolation, which has no map, the reading made in the first namespace stands, if there was one,
-/// else `Unknown`.
-pub(super) fn not_root() -> crate::Outcome {
-    let outcome = root_outcome;
-    #[cfg(target_os = "linux")]
-    {
-        use crate::Outcome;
-        use std::sync::atomic::{AtomicU8, Ordering};
-        /// The last reading made in the first user namespace, as `Outcome::to_bits`, or 255 for
-        /// none yet.
-        static FIRST: AtomicU8 = AtomicU8::new(u8::MAX);
-        if super::linux::in_first_user_namespace() {
-            let read = outcome(user_ids());
-            FIRST.store(read.to_bits(), Ordering::Relaxed);
-            return read;
-        }
-        match user_ids().and_then(ids_in_parent) {
-            Some(ids) => outcome(Some(ids)),
-            None => Outcome::from_bits(FIRST.load(Ordering::Relaxed)).unwrap_or(Outcome::Unknown),
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    outcome(user_ids())
-}
-
-/// What `NotAdministrator`'s outcome says of the user IDs it read, the same on every Unix: iOS
-/// lets a program read no saved ID, and the effective one stands for it there.
-pub(super) fn root_evidence(outcome: crate::Outcome) -> Option<&'static str> {
-    #[cfg(target_os = "ios")]
-    const READ: [&str; 2] = [
-        "neither the real nor the effective user ID is 0",
-        "the real or the effective user ID is 0, root's",
-    ];
-    #[cfg(not(target_os = "ios"))]
-    const READ: [&str; 2] = [
-        "none of the real, effective and saved user IDs is 0",
-        "a real, effective or saved user ID is 0, root's",
-    ];
-    match outcome {
-        crate::Outcome::Confirmed => Some(READ[0]),
-        crate::Outcome::Refused => Some(READ[1]),
-        _ => None,
-    }
-}
-
-/// What the real, effective and saved user IDs say of root: refused where one is 0, confirmed where
-/// none is, unknown where they could not be read.
-fn root_outcome(ids: Option<[libc::uid_t; 3]>) -> crate::Outcome {
-    match ids {
-        Some(ids) if ids.contains(&0) => crate::Outcome::Refused,
-        Some(_) => crate::Outcome::Confirmed,
-        None => crate::Outcome::Unknown,
-    }
-}
-
-/// `ids`, read in this process's user namespace, as the IDs they map to in the namespace above it,
-/// through its `uid_map`: `None` where the map cannot be read or an ID does not map. The kernel
-/// shows no process the namespace above its own, so where that is not the first, as under a
-/// namespace nested in another, its IDs are taken for the system's.
-#[cfg(target_os = "linux")]
-fn ids_in_parent(ids: [libc::uid_t; 3]) -> Option<[libc::uid_t; 3]> {
-    let map = std::fs::read_to_string("/proc/self/uid_map").ok()?;
-    let mut mapped = [0; 3];
-    for (id, outside) in ids.iter().zip(&mut mapped) {
-        *outside = map_id(&map, *id)?;
-    }
-    Some(mapped)
-}
-
-/// The ID that `id` maps to through `map`, the text of a `uid_map`: lines of three numbers, the
-/// first ID inside, the first outside and how many follow.
-#[cfg(any(target_os = "linux", test))]
-pub(crate) fn map_id(map: &str, id: libc::uid_t) -> Option<libc::uid_t> {
-    map.lines().find_map(|line| {
-        let mut numbers = line.split_whitespace().map(|word| word.parse::<u64>().ok());
-        let (inside, outside, count) = (numbers.next()??, numbers.next()??, numbers.next()??);
-        let offset = u64::from(id)
-            .checked_sub(inside)
-            .filter(|&offset| offset < count)?;
-        libc::uid_t::try_from(outside.checked_add(offset)?).ok()
-    })
-}
-
-/// The real, effective and saved user IDs of the process; the saved one is the effective one where
-/// the system keeps no saved ID a program can read.
-fn user_ids() -> Option<[libc::uid_t; 3]> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        let (mut real, mut effective, mut saved) = (0, 0, 0);
-        // SAFETY: getresuid writes the three IDs, which live for the call.
-        let read = unsafe { libc::getresuid(&mut real, &mut effective, &mut saved) } == 0;
-        read.then_some([real, effective, saved])
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // SAFETY: proc_bsdinfo holds integers and arrays of them, for which zero bytes are a value.
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
-        // SAFETY: the call writes at most `size` bytes, the size of the struct given.
-        let got = unsafe {
-            libc::proc_pidinfo(
-                libc::getpid(),
-                libc::PROC_PIDTBSDINFO,
-                0,
-                (&raw mut info).cast(),
-                size,
-            )
-        };
-        (got == size).then_some([info.pbi_ruid, info.pbi_uid, info.pbi_svuid])
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
-    // SAFETY: getuid and geteuid take nothing and cannot fail.
-    unsafe {
-        let effective = libc::geteuid();
-        Some([libc::getuid(), effective, effective])
-    }
+/// What macOS tells of `process`, one of this user.
+#[cfg(target_os = "macos")]
+fn process_info(process: libc::pid_t) -> Option<libc::proc_bsdinfo> {
+    // SAFETY: proc_bsdinfo holds integers and arrays of them, for which zero bytes are a value.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+    let (kind, into) = (libc::PROC_PIDTBSDINFO, (&raw mut info).cast());
+    // SAFETY: the call writes at most `size` bytes, the size of the struct given.
+    let got = unsafe { libc::proc_pidinfo(process, kind, 0, into, size) };
+    (got == size).then_some(info)
 }
 
 /// Sets both limits of RLIMIT_CORE to 0, so that a crash writes no core file and the limit cannot
@@ -770,10 +707,10 @@ pub(super) fn forbid_core_dumps() -> bool {
     read && (limit.rlim_cur, limit.rlim_max) == (0, 0)
 }
 
-/// The soft limits of RLIMIT_DATA and RLIMIT_AS, in bytes; `None` for one without a limit or
-/// that cannot be read ([`crate::available_memory`]).
+/// The soft limits of RLIMIT_DATA, RLIMIT_AS and RLIMIT_MEMLOCK, in bytes, as they are; `None` for
+/// one without a limit or that cannot be read ([`crate::available_memory`]).
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) fn data_and_address_limits() -> [Option<u64>; 2] {
+pub(crate) fn soft_limits() -> [Option<u64>; 3] {
     let soft = |resource| {
         let mut limit = libc::rlimit {
             rlim_cur: 0,
@@ -787,7 +724,7 @@ pub(crate) fn data_and_address_limits() -> [Option<u64>; 2] {
         )]
         (read && limit.rlim_cur != libc::RLIM_INFINITY).then(|| u64::from(limit.rlim_cur))
     };
-    [soft(libc::RLIMIT_DATA), soft(libc::RLIMIT_AS)]
+    [libc::RLIMIT_DATA, libc::RLIMIT_AS, libc::RLIMIT_MEMLOCK].map(soft)
 }
 
 /// Lowers both limits of RLIMIT_DATA to `bytes`, which on Linux counts private mappings too,
@@ -1003,37 +940,4 @@ pub(super) fn copy_above_streams(end: &impl AsRawFd) -> io::Result<OwnedFd> {
     }
     // SAFETY: `copy` is a descriptor that nothing else owns.
     Ok(unsafe { OwnedFd::from_raw_fd(copy) })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{map_id, root_outcome};
-    use crate::Outcome;
-
-    /// Root's ID in any of the three refuses, whichever it is; none confirms; IDs that could not be
-    /// read leave it unknown.
-    #[test]
-    fn any_id_of_root_refuses() {
-        for ids in [[0, 1000, 1000], [1000, 0, 1000], [1000, 1000, 0], [0, 0, 0]] {
-            assert_eq!(root_outcome(Some(ids)), Outcome::Refused, "{ids:?}");
-        }
-        assert_eq!(root_outcome(Some([1000, 1001, 1002])), Outcome::Confirmed);
-        assert_eq!(root_outcome(None), Outcome::Unknown);
-    }
-
-    /// An ID maps through the line whose range holds it, at its offset there; one that no line
-    /// holds, as the overflow ID of a namespace without a map, maps to nothing, and so does a line
-    /// of another form.
-    #[test]
-    fn an_id_maps_through_the_line_that_holds_it() {
-        let map = "         0       1000          1\n      1000     100000      65536\n";
-        assert_eq!(map_id(map, 0), Some(1000));
-        assert_eq!(map_id(map, 1000), Some(100_000));
-        assert_eq!(map_id(map, 66_535), Some(165_535));
-        assert_eq!(map_id(map, 66_536), None);
-        assert_eq!(map_id(map, 1), None);
-        assert_eq!(map_id("", 65_534), None);
-        assert_eq!(map_id("0 1000", 0), None);
-        assert_eq!(map_id("0 4294967295 2", 1), None);
-    }
 }

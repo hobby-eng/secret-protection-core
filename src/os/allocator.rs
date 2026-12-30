@@ -35,6 +35,25 @@ unsafe fn wipe(pointer: *mut u8, length: usize) {
     bytes.zeroize();
 }
 
+/// `value` on the heap, or `None` where the heap has no room for it, `value` dropped: `Box::new`
+/// ends the process there.
+#[cfg(any(unix, windows))]
+pub(super) fn boxed<T>(value: T) -> Option<Box<T>> {
+    let layout = Layout::new::<T>();
+    if layout.size() == 0 {
+        // Takes nothing from the heap.
+        return Some(Box::new(value));
+    }
+    // SAFETY: a layout of some bytes.
+    let room = std::ptr::NonNull::new(unsafe { std::alloc::alloc(layout) })?.cast::<T>();
+    // SAFETY: a new block of the global allocator, with the layout of `T`, which is what a box of
+    // it holds and frees; it is written before the box is made.
+    unsafe {
+        room.write(value);
+        Some(Box::from_raw(room.as_ptr()))
+    }
+}
+
 // SAFETY: every method keeps GlobalAlloc's contract by delegating the allocation and the freeing
 // to `System` with the caller's layout; the only additions are writes inside the block it owns.
 unsafe impl GlobalAlloc for ZeroingAllocator {

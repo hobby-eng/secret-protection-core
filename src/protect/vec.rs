@@ -76,18 +76,15 @@ impl<T: Zeroize> SecretVec<T> {
         }
     }
 
-    /// The values of `values`, moved into pages of their own; the vector's allocation is wiped
-    /// before it is freed, its spare room included. Copies made before are the caller's.
+    /// The values of `values`, moved into pages of their own, none of them by way of the stack;
+    /// the vector's allocation is wiped before it is freed, its spare room included. Copies made
+    /// before are the caller's.
     pub fn from_vec(values: Vec<T>) -> Self {
         // Wiped when dropped, its spare room included, also where making the room unwinds.
         let mut values = zeroize::Zeroizing::new(values);
         let mut kept = Self::with_capacity(values.len());
-        for value in values.drain(..) {
-            // The room holds every value: none comes back.
-            if let Err(mut value) = kept.0.push(value) {
-                value.zeroize();
-            }
-        }
+        // The room is made for them all.
+        kept.0.append(&mut values);
         kept
     }
 
@@ -215,6 +212,18 @@ mod heap {
             Ok(())
         }
 
+        /// Moves `values` after the others, or leaves them all where the room lacks.
+        pub(super) fn append(&mut self, values: &mut Vec<T>) {
+            if values.is_empty() || values.len() > self.capacity - self.values.len() {
+                return;
+            }
+            if !self.used {
+                self.used = true;
+                crate::memory::count_unlocked(crate::memory::Unlocked::Buffer);
+            }
+            self.values.append(values);
+        }
+
         pub(super) fn as_slice(&self) -> &[T] {
             &self.values
         }
@@ -280,6 +289,10 @@ mod heap {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::panics::panic_of;
+
+        /// What a value says whose wipe panics.
+        const WIPE_PANICS: &str = "a value's wipe panics";
 
         /// A value that counts its wipes and drops, and whose wipe panics where told to.
         struct Stubborn<'a> {
@@ -291,7 +304,7 @@ mod heap {
             fn zeroize(&mut self) {
                 let (wipes, drops) = self.counts.get();
                 self.counts.set((wipes + 1, drops));
-                assert!(!self.wipe_panics, "a value's wipe panics");
+                assert!(!self.wipe_panics, "{WIPE_PANICS}");
             }
         }
 
@@ -315,8 +328,7 @@ mod heap {
                 };
                 assert!(values.push(value).is_ok());
             }
-            let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(values)));
-            assert!(dropped.is_err());
+            assert_eq!(panic_of(|| drop(values)).as_deref(), Some(WIPE_PANICS));
             assert_eq!(counts.get(), (3, 3));
         }
 
@@ -334,11 +346,10 @@ mod heap {
             }
             values.truncate(2);
             assert_eq!((values.len(), counts.get()), (2, (1, 1)));
-            let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| values.truncate(0)));
-            assert!(cut.is_err());
+            let cut = panic_of(|| values.truncate(0));
+            assert_eq!(cut.as_deref(), Some(WIPE_PANICS));
             assert_eq!(values.len(), 2);
-            let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(values)));
-            assert!(dropped.is_err());
+            assert_eq!(panic_of(|| drop(values)).as_deref(), Some(WIPE_PANICS));
         }
     }
 }

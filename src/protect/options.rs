@@ -77,7 +77,8 @@ impl Options {
 
     /// Linux and Android: signals go only to this process itself, by a filter rule that names its
     /// process number. It is for a process that forks no more: a child made by `fork` afterwards
-    /// inherits the rule with its parent's number, and reports the protection as missing.
+    /// inherits the rule with its parent's number, and reports the protection as missing until it
+    /// isolates itself with this option again; both rules then hold, and it can signal no process.
     ///
     /// The rule also refuses the `fcntl` owner commands and setting `O_ASYNC`, so signal-driven
     /// I/O fails, even to the process itself, and so does setting other flags with `F_SETFL` on a
@@ -92,8 +93,10 @@ impl Options {
     }
 
     /// Requests Linux or Android `mlockall` for current and future mappings. Check
-    /// [`Isolation::memory_locked`]. The lock quota can prevent success. Unlocking memory later
-    /// can leave the crate's record of an earlier successful lock in place.
+    /// [`Isolation::memory_locked`]. The lock quota can prevent success. From then on every new
+    /// mapping counts whole against that quota, `RLIMIT_MEMLOCK`: an ordinary allocation past it
+    /// fails, which ends most programs. [`crate::available_memory`] tells the room left. Unlocking
+    /// memory later can leave the crate's record of an earlier successful lock in place.
     #[must_use]
     pub const fn lock_all_memory(mut self) -> Self {
         self.lock_all = true;

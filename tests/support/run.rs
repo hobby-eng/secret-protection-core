@@ -9,6 +9,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+#[path = "child.rs"]
+mod child;
+#[cfg(unix)]
+#[allow(unused_imports, reason = "each test program uses a part of the runner")]
+pub(crate) use child::code_of_child;
+
 /// The exit status of a role that cannot make its check on this system.
 pub(crate) const SKIPPED: i32 = 77;
 
@@ -42,9 +49,48 @@ static RUNNER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 pub(crate) fn first_steps() {
     #[cfg(unix)]
     let_signals_through();
+    #[cfg(target_os = "linux")]
+    keep_collectors_out();
     // Read here, before any isolation, and kept.
     #[cfg(target_os = "linux")]
     first_user_namespace();
+}
+
+/// Read the actual limits. A window isolation can set them both to zero while
+/// leaving the process dumpable, so core_dumps_off alone cannot check them.
+#[cfg(target_os = "linux")]
+pub(crate) fn core_limits() -> libc::rlimit {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes the live, writable limit structure.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_CORE, &raw mut limit) };
+    assert_eq!(read, 0, "{}", std::io::Error::last_os_error());
+    limit
+}
+
+/// Keeps a program that collects crashes, as Ubuntu's does, out of the time that a program started
+/// from here takes to end by an abort, which it can hold up for many seconds on a busy machine: at a
+/// limit of 1 for core dumps Linux starts none, and at 0 it still does. `false` where the hard limit
+/// is 0, which lets no program set it.
+#[cfg(target_os = "linux")]
+pub(crate) fn keep_collectors_out() -> bool {
+    let mut limit = core_limits();
+    limit.rlim_cur = 1;
+    // SAFETY: setrlimit reads the live limit structure and keeps no pointer.
+    limit.rlim_max >= 1 && unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const limit) == 0 }
+}
+
+/// How long to wait for a program to end by an abort that is to take `within` at most: a minute more
+/// where a collector cannot be kept out of it.
+#[cfg(unix)]
+pub(crate) fn for_an_abort(within: Duration) -> Duration {
+    #[cfg(target_os = "linux")]
+    if !keep_collectors_out() {
+        return within + Duration::from_mins(1);
+    }
+    within
 }
 
 /// Lets every signal through on the calling thread, a test program's first and before it starts
@@ -75,11 +121,59 @@ pub(crate) fn set_mask(how: libc::c_int, signals: &[libc::c_int]) {
     }
 }
 
+/// What the terminal's functions answer once the process is ending.
+pub(crate) const ENDING: &str = "the process is ending: the terminal stays as it is";
+/// What a write to a private screen answers that a signal handler stopped, as [`refusal_in_full`] says it.
+pub(crate) const STOPPED: &str = "Interrupted: a signal handler asked for the terminal back: the \
+                                  private screen takes no more";
+
+/// `bytes` of memory, where the process is given them now, its own until they are dropped. They are
+/// looked at: a compiler leaves out an allocation that nothing looks at, and takes it for given.
+pub(crate) fn given(bytes: usize) -> Option<Vec<u8>> {
+    let mut memory = Vec::new();
+    memory.try_reserve_exact(bytes).ok()?;
+    std::hint::black_box(&mut memory);
+    Some(memory)
+}
+
+/// Asks for 512 MiB, past the memory limit that a role sets next, and gives the check to make once
+/// it is set: they are refused. Where they were not given before it either, by a limit of the
+/// launcher's or for want of memory, that shows nothing of the limit set here, and is told.
+pub(crate) fn refused_past_the_limit() -> impl FnOnce() {
+    const PAST: usize = 512 << 20;
+    let given_before = given(PAST).is_some();
+    move || {
+        assert!(
+            given(PAST).is_none(),
+            "512 MiB are given past the memory limit"
+        );
+        if !given_before {
+            not_checked_off_ci(
+                "a reservation refused past the memory limit: one like it is refused before the \
+                 limit too",
+            );
+        }
+    }
+}
+
+/// What a refused call says, `None` where it went through. A check compares it with the refusal it
+/// is about: one that takes any error takes a failure of its own set-up for it.
+pub(crate) fn refusal<T>(answer: std::io::Result<T>) -> Option<String> {
+    answer.err().map(|error| error.to_string())
+}
+
+/// As [`refusal`], with the kind before it.
+pub(crate) fn refusal_in_full<T>(answer: std::io::Result<T>) -> Option<String> {
+    answer
+        .err()
+        .map(|error| format!("{:?}: {error}", error.kind()))
+}
+
 /// Runs one check unless a `--skip <part of its name>` argument leaves it out, as the standard
 /// harness does. A sanitizer puts its own `mlock` in, which locks nothing, so the checks of
 /// locked memory have to be left out under it. A failed check does not stop the next ones, as
 /// in the standard harness: [`finish`] fails the program at the end.
-pub(crate) fn run(name: &str, check: fn()) {
+pub(crate) fn run(name: &str, check: impl FnOnce() + std::panic::UnwindSafe) {
     RUNS_CHECKS.store(true, Ordering::Relaxed);
     #[cfg(unix)]
     RUNNER.get_or_init(std::process::id);
@@ -136,6 +230,33 @@ pub(crate) fn skip(reason: &str) {
     *MARK.lock().unwrap() = Some(Mark::Whole(reason.to_owned()));
 }
 
+/// Marks the check now running as [`skip`] does, but for a reason CI must never have, such as a
+/// missing pseudo-terminal, where it fails instead.
+pub(crate) fn skip_off_ci(reason: &str) {
+    never_on_ci(reason);
+    skip(reason);
+}
+
+/// Marks a part as left out as [`not_checked`] does, but for a reason CI must never have, where the
+/// check fails instead.
+pub(crate) fn not_checked_off_ci(part: &str) {
+    never_on_ci(part);
+    not_checked(part);
+}
+
+fn never_on_ci(reason: &str) {
+    assert!(std::env::var_os("CI").is_none(), "on CI: {reason}");
+}
+
+/// Goes before a skip for want of a user namespace, or of something that one gives, for `reason`:
+/// fails where the variable says that this system gives them, as in a step of CI, which counts on
+/// it that nothing of the kind was left out.
+#[cfg(target_os = "linux")]
+pub(crate) fn never_with_namespaces(reason: &str) {
+    let given = std::env::var_os("SECRET_PROTECTION_CORE_NAMESPACES_GIVEN");
+    assert!(given.is_none(), "namespaces are given here: {reason}");
+}
+
 /// Marks the check now running as made but for `part`, which this system cannot check. A role
 /// says it on its standard error, which the check that started it reads ([`role_ended`]).
 #[allow(
@@ -176,8 +297,27 @@ pub(crate) fn skip_role(reason: &str) -> ! {
 /// Ends a role as [`skip_role`] does, but for a reason CI must never have, such as a missing
 /// pseudo-terminal, where it fails instead.
 pub(crate) fn skip_role_off_ci(reason: &str) -> ! {
-    assert!(std::env::var_os("CI").is_none(), "on CI: {reason}");
+    never_on_ci(reason);
     skip_role(reason)
+}
+
+/// The Landlock ABI of the kernel; 0 or less without Landlock.
+#[cfg(target_os = "linux")]
+pub(crate) fn landlock_abi() -> libc::c_long {
+    // SAFETY: with a null attribute and the version flag the call only returns a number.
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<u8>(),
+            0_usize,
+            1_u32,
+        )
+    };
+    let refused = std::io::Error::last_os_error();
+    // An isolation's filter lets the call through; a refusal of its own says nothing of the kernel.
+    let by_filter = abi < 0 && refused.raw_os_error() == Some(libc::EACCES);
+    assert!(!by_filter, "the Landlock ABI: {refused}");
+    abi
 }
 
 /// The prefix of a line on standard error by which a role says that a part was not checked.
@@ -328,6 +468,8 @@ pub(crate) fn a_role_that_stalls_is_ended(command: fn(&str) -> Command) {
             let number = libc::pid_t::try_from(number).unwrap();
             // SAFETY: kill takes numbers; signal 0 only asks for the process.
             assert_eq!(unsafe { libc::kill(number, 0) }, -1);
+            let gone = std::io::Error::last_os_error();
+            assert_eq!(gone.raw_os_error(), Some(libc::ESRCH), "{gone}");
         }
         #[cfg(not(unix))]
         let _ = number;
@@ -359,9 +501,12 @@ pub(crate) fn part_left_out_role() {
     PARTS.into_iter().for_each(not_checked);
 }
 
+/// What the [`FAILING`] role says.
+const FAILS: &str = "a role that fails, as asked";
+
 /// The [`FAILING`] role.
 pub(crate) fn failing_role() {
-    panic!("a role that fails, as asked");
+    panic!("{FAILS}");
 }
 
 /// What a role leaves out, by the same call as a check of the runner's own, and a failure of it
@@ -378,8 +523,10 @@ pub(crate) fn a_role_tells_what_it_left_out(start: fn(&str) -> std::process::Out
         matches!(read(PART_LEFT_OUT), Some(Mark::Part(parts)) if parts == PARTS[..2].join("; ")),
         "a role that left two parts out"
     );
-    let failing = std::panic::catch_unwind(|| read(FAILING).is_some());
-    assert!(failing.is_err(), "a role that failed");
+    let failed = std::panic::catch_unwind(|| read(FAILING).is_some())
+        .expect_err("a role that failed ends the check that started it");
+    let said = failed.downcast_ref::<String>().unwrap();
+    assert!(said.contains(FAILS), "{said}");
 }
 
 /// A file of /proc as text. A name in it, a mapped file's path or a command's, need not be UTF-8
@@ -389,17 +536,77 @@ pub(crate) fn proc_text(path: impl AsRef<std::path::Path>) -> std::io::Result<St
     std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// What `read` gave of a file of the system's; `None` where there is no such file, as on a kernel
+/// built without what it tells of. Another failure tells nothing of that, and ends the check.
+#[track_caller]
+pub(crate) fn if_there<T>(read: std::io::Result<T>) -> Option<T> {
+    match read {
+        Ok(told) => Some(told),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("a file of the system's: {error}"),
+    }
+}
+
+/// Where /proc shows the process this program knows as `id`; `None` where /proc is of another PID
+/// namespace than this program, as in a container that mounted none of its own: `id` is then no
+/// process there, or another one.
+#[cfg(target_os = "linux")]
+pub(crate) fn proc_of(id: u32) -> Option<std::path::PathBuf> {
+    let own = std::fs::read_link("/proc/self").unwrap();
+    let status = proc_text("/proc/self/status").unwrap();
+    shows_own_numbers(&own.to_string_lossy(), &status, std::process::id())
+        .then(|| format!("/proc/{id}").into())
+}
+
+/// Whether /proc names processes by the numbers of the namespace in which this one is `id`: where
+/// it does, `link`, its own entry there, is that number, and `status`, where it lists the process's
+/// numbers from /proc's namespace down to its own (since Linux 4.1), lists that one alone.
+#[cfg(target_os = "linux")]
+fn shows_own_numbers(link: &str, status: &str, id: u32) -> bool {
+    let numbers = status.lines().find_map(|line| line.strip_prefix("NSpid:"));
+    let id = id.to_string();
+    link == id && numbers.is_none_or(|numbers| numbers.split_whitespace().eq([id.as_str()]))
+}
+
+/// Numbers that agree by chance, a namespace further down, are not the same ones.
+#[cfg(target_os = "linux")]
+pub(crate) fn numbers_of_another_namespace_are_told() {
+    for (link, status, same) in [
+        ("7", "Name:\tx\nNSpid:\t7\nNSpgid:\t7\n", true),
+        ("7", "Name:\tx\n", true),
+        ("7", "NSpid:\t7\t7\n", false),
+        ("41", "NSpid:\t41\t7\n", false),
+        ("41", "Name:\tx\n", false),
+        ("", "", false),
+    ] {
+        assert_eq!(
+            shows_own_numbers(link, status, 7),
+            same,
+            "{link} {status:?}"
+        );
+    }
+}
+
+/// The number that /proc gives the calling thread among those of its process, which `gettid` does
+/// not give where /proc is of another PID namespace.
+#[cfg(target_os = "linux")]
+pub(crate) fn own_thread() -> String {
+    let own = std::fs::read_link("/proc/thread-self").unwrap();
+    own.file_name().unwrap().to_string_lossy().into_owned()
+}
+
 /// A tracer outside a nested Linux PID namespace is invisible to the process.
 #[cfg(target_os = "linux")]
 pub(crate) fn initial_pid_namespace() -> bool {
-    std::fs::read_link("/proc/self/ns/pid").is_ok_and(|link| link.as_os_str() == "pid:[4026531836]")
+    if_there(std::fs::read_link("/proc/self/ns/pid"))
+        .is_some_and(|link| link.as_os_str() == "pid:[4026531836]")
 }
 
 /// Whether Yama keeps the user's processes from attaching to processes they did not start.
 #[cfg(target_os = "linux")]
 pub(crate) fn attaching_restricted() -> bool {
-    std::fs::read("/proc/sys/kernel/yama/ptrace_scope")
-        .is_ok_and(|scope| matches!(scope.first(), Some(b'1'..=b'3')))
+    if_there(std::fs::read("/proc/sys/kernel/yama/ptrace_scope"))
+        .is_some_and(|scope| matches!(scope.first(), Some(b'1'..=b'3')))
 }
 
 /// Whether CI signed this test program with the hardened runtime, as it does in a run of its own:
@@ -416,6 +623,23 @@ pub(crate) fn hardened() -> bool {
 pub(crate) fn first_user_namespace() -> bool {
     static FIRST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FIRST.get_or_init(|| in_first_user_namespace() == Some(true))
+}
+
+/// Whether the calling thread holds the capability of this number in its user namespace; `None`
+/// where /proc does not tell.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn holds_capability(number: u32) -> Option<bool> {
+    capability_in(&proc_text("/proc/thread-self/status").ok()?, number)
+}
+
+/// The same, as this /proc status of a thread says it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn capability_in(status: &str, number: u32) -> Option<bool> {
+    let effective = status
+        .lines()
+        .find_map(|line| line.strip_prefix("CapEff:"))?;
+    let effective = u64::from_str_radix(effective.trim(), 16).ok()?;
+    Some(effective & (1 << number) != 0)
 }
 
 /// Whether the process is in the first user namespace now; `None` where /proc does not tell.

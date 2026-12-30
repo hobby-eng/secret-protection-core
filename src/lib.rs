@@ -61,7 +61,7 @@ pub use protect::WritableFolder;
 pub use protect::{
     ClosedSecret, Guarantee, Isolation, LEAST_FORK_PATIENCE, Measure, Missing, Options, Outcome,
     Protection, Reach, Secret, SecretError, SecretText, SecretVec, StrictError, WorkArea,
-    core_dumps_off, hardened_signature, raise_fork_patience, strict, strict_refused,
+    core_dumps_off, hardened_signature, raise_fork_patience, strict, strict_active, strict_refused,
     strict_required,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -83,7 +83,7 @@ pub use stack::{
     StackError, StackProperties, StackRun, Step, Step1K, Step2K, Step4K, Step8K, Step16K,
     clear_stack, clear_stack_bytes, clear_stack_steps, run_on_protected_stack,
     run_on_protected_stack_with, spawn_on_protected_stack, with_cleared_stack,
-    with_cleared_stack_steps,
+    with_cleared_stack_once, with_cleared_stack_steps,
 };
 pub use swap::{
     NoSwap, SwapError, SwapState, hibernation_possible, restart_without_swap, swap_forbidden,
@@ -93,29 +93,72 @@ pub use terminal_filter::{TerminalFilter, TerminalStream};
 pub use window::{CaptureExclusion, exclude_from_capture};
 pub use worker::{CallEnd, Worker, WorkerError, serve};
 
+#[cfg(all(test, target_os = "linux"))]
+use fixtures::fixture_in;
 #[cfg(test)]
 use fixtures::fixture_root;
 
+/// By what the tests know the panic they wait for, those of the test programs too.
+#[cfg(test)]
+#[path = "../tests/support/panics.rs"]
+mod panics;
+
+/// By what the tests know how a private screen was left, those of the test programs too.
+#[cfg(test)]
+#[cfg(unix)]
+#[path = "../tests/support/screens.rs"]
+mod screens;
+
+/// By what the tests know what a system without systemd's services says, those of the test programs
+/// too.
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+#[path = "../tests/support/systemd.rs"]
+mod systemd;
+
+/// How long the tests wait, those of the test programs too.
+#[cfg(test)]
+#[path = "../tests/support/patience.rs"]
+mod patience;
+
+/// By what the tests know that nothing lies at a path, those of the test programs too.
+#[cfg(test)]
+#[cfg(any(unix, windows))]
+#[path = "../tests/support/there.rs"]
+mod there;
+
+/// By what the tests of saves know an answer, those of the test programs too.
+#[cfg(test)]
+#[path = "../tests/support/saves.rs"]
+mod saves;
+
 #[cfg(test)]
 mod fixtures {
-    /// Make a new fixture root. A collision never authorizes using or cleaning the old tree.
+    /// Make a new fixture root. A collision never authorizes using or cleaning the old tree. No
+    /// name is given twice in a process, so that a test which looks for what is open beneath its
+    /// own, removed by then, finds nothing of another test.
     pub(super) fn fixture_root(name: &str) -> std::path::PathBuf {
-        (0..100)
-            .find_map(|attempt| {
-                let path = std::env::temp_dir()
-                    .join(format!("spc-{name}-{}-{attempt}", std::process::id()));
-                let builder = &mut std::fs::DirBuilder::new();
-                #[cfg(unix)]
-                std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
-                match builder.create(&path) {
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
-                    result => {
-                        result.unwrap();
-                        Some(path)
-                    }
-                }
-            })
-            .unwrap()
+        fixture_in(&std::env::temp_dir(), name).unwrap()
+    }
+
+    /// As [`fixture_root`], in `folder`.
+    pub(super) fn fixture_in(
+        folder: &std::path::Path,
+        name: &str,
+    ) -> std::io::Result<std::path::PathBuf> {
+        static GIVEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        for _ in 0..100 {
+            let number = GIVEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = folder.join(format!("spc-{name}-{}-{number}", std::process::id()));
+            let builder = &mut std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
+            match builder.create(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                made => return made.map(|()| path),
+            }
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
     }
 
     #[test]
@@ -129,5 +172,16 @@ mod fixtures {
         assert_eq!(std::fs::read(&sentinel).unwrap(), b"untouched");
         std::fs::remove_file(sentinel).unwrap();
         std::fs::remove_dir(first).unwrap();
+    }
+
+    /// A handle that another test opens beneath a root of the same label is not one beneath the
+    /// root that was removed before.
+    #[test]
+    fn a_fixture_root_removed_leaves_its_name_to_no_other() {
+        let first = fixture_root("given-once");
+        std::fs::remove_dir(&first).unwrap();
+        let second = fixture_root("given-once");
+        assert_ne!(first, second);
+        std::fs::remove_dir(second).unwrap();
     }
 }

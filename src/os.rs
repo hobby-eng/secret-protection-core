@@ -18,13 +18,18 @@ mod unix;
 mod wasm;
 #[cfg(windows)]
 mod windows;
+mod word;
 
 #[cfg(all(fuzzing, target_os = "linux"))]
 pub(crate) use linux::{check_stack_map, mapping_header, mappings_in};
 
+/// The count of threads in a status file, for its fuzz target.
+#[cfg(all(fuzzing, any(target_os = "linux", target_os = "android")))]
+pub(crate) use linux::threads_in;
+
 /// The reading of a `uid_map`, for its fuzz target.
 #[cfg(all(fuzzing, target_os = "linux"))]
-pub(crate) use unix::map_id;
+pub(crate) use unix::root::map_id;
 
 /// Where a clearing of the calling thread's stack in steps of `step` bytes stops, where the system
 /// names that stack. Each takes `here`, an address in the caller's frame.
@@ -51,6 +56,8 @@ pub(crate) use files::{
 pub(crate) use files::{MOUNT, Mount};
 #[cfg(any(unix, windows))]
 pub(crate) use kept::clear as give_back_kept;
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) use kept::stack_locks::NEVER_LOCKED;
 pub(crate) use registers::clear_registers;
 #[cfg(unix)]
 use unix::page_size;
@@ -109,6 +116,8 @@ const fn unread_end(here: usize) -> Option<StackEnd> {
 }
 
 pub use allocator::ZeroingAllocator;
+#[cfg(any(unix, windows))]
+use allocator::boxed;
 #[cfg(target_os = "macos")]
 pub(crate) use apple::Awake;
 #[cfg(target_vendor = "apple")]
@@ -125,26 +134,32 @@ pub(crate) use apple::{listed_access, owners_ignored};
 pub(crate) use heap::Pages;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::Awake;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) use linux::new_pages_are_locked;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{attaching_restricted, in_first_user_namespace, one_thread};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) use linux::{enter_for_window, enter_granting, evidence, shared_mappings};
 #[cfg(any(unix, windows))]
 pub(crate) use typed::Typed;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) use unix::LetThrough;
 #[cfg(unix)]
 pub(crate) use unix::above_streams;
-#[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) use unix::data_and_address_limits;
 #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 pub(crate) use unix::give_up_terminal;
 #[cfg(target_os = "linux")]
 pub(crate) use unix::keeping_sigpipe;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub(crate) use unix::lock_limit;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) use unix::soft_limits;
 #[cfg(all(test, unix))]
 pub(crate) use unix::{
-    ErrorTo, PAUSE, WAIT_GATE, modes_refuse, not_checked, pipe_at, pseudo_terminal, relay_turn,
-    set_nonblocking_for_test, waiting_command,
+    set_nonblocking_for_test, ErrorTo, PAUSE, WAIT_GATE, Waiter, alone, code_of_child, is_alone, listed_descriptors,
+    modes_refuse, pipe_at, pseudo_terminal, relay_turn, renames_to_new_names, shown,
+    stop_writes_from_behind, under_umask, waiting_command, waiting_thread, with_descriptors_left,
+    with_no_descriptor_left, with_one_descriptor_left,
 };
 #[cfg(unix)]
 pub(crate) use unix::{
@@ -156,7 +171,11 @@ pub(crate) use unix::{
     spawn_on_stack, starts_clean, terminal_size, worker_streams, write_secret,
 };
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use unix::{alone, is_alone, screen_pause, stop_output_for_test};
+pub(crate) use unix::{
+    SecondDrive, landlock_abi, screen_pause, stop_output_for_test, threads_named,
+};
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) use unix::{StreamTo, for_reading, gives_keys, sized_terminal};
 #[cfg(unix)]
 pub(crate) use unix::{
     children_kept, command_starting, handle_stop_signals, on_stop_signal, pass_stop_signals_to,
@@ -183,6 +202,7 @@ pub(crate) use windows::{
     Folder, close_inherited, enter_for_window, enter_granting, handle_stop_signals, on_stop_signal,
     pass_stop_signals_to, path_place,
 };
+pub(crate) use word::{ThreadWord, thread_word};
 
 /// The number under which [`crate::open_channels`] lists what `held` holds open.
 #[cfg(unix)]
@@ -800,6 +820,36 @@ mod heap {
             }
             assert!(Pages::try_new(usize::MAX).is_none());
         }
+    }
+}
+
+/// How a line begins that tells of a check left out on this system.
+#[cfg(test)]
+pub(crate) const NOT_CHECKED: &str = "not checked here:";
+
+/// Says on standard error that this system cannot check `what`, past `eprintln!`: libtest keeps
+/// the words of that to itself for a test that passed.
+#[cfg(test)]
+pub(crate) fn not_checked(what: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{NOT_CHECKED} {what}");
+}
+
+/// [`not_checked`] for want of a user namespace, or of something that one gives: fails where the
+/// variable says that this system gives them, as in a step of CI, which counts on it that nothing
+/// of the kind was left out.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn not_checked_without_namespaces(what: &str) {
+    let given = std::env::var_os("SECRET_PROTECTION_CORE_NAMESPACES_GIVEN");
+    assert!(given.is_none(), "namespaces are given here: {what}");
+    not_checked(what);
+}
+
+/// Says again what a test in a process of its own `said` that it left out.
+#[cfg(all(test, unix))]
+pub(crate) fn pass_on_what_was_left_out(said: &str) {
+    for (_, what) in said.lines().filter_map(|line| line.split_once(NOT_CHECKED)) {
+        not_checked(what.trim_start());
     }
 }
 

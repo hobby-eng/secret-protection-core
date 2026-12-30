@@ -31,7 +31,7 @@ pub(crate) use patience::fork_patience;
 pub use patience::{LEAST_FORK_PATIENCE, raise_fork_patience};
 #[cfg(all(test, any(unix, windows)))]
 pub(crate) use strict::refusing;
-pub use strict::{StrictError, strict, strict_refused, strict_required};
+pub use strict::{StrictError, strict, strict_active, strict_refused, strict_required};
 pub use text::SecretText;
 pub use vec::SecretVec;
 #[cfg(windows)]
@@ -122,7 +122,7 @@ pub(crate) fn io_error_of(error: SecretError) -> std::io::Error {
     }
 }
 
-/// Whether strict work on this thread may put a secret in `pages` ([`strict`]).
+/// Whether strict work on this thread may put a secret in `pages` ([`strict()`]).
 fn admit(pages: &Pages) -> Result<(), SecretError> {
     strict::admit(
         pages.is_locked(),
@@ -230,7 +230,7 @@ impl Secret {
         }
     }
 
-    /// The bytes pushed so far.
+    /// The current contents, up to the buffer's length.
     pub fn as_bytes(&self) -> &[u8] {
         &self.pages.as_slice()[..self.len]
     }
@@ -299,7 +299,7 @@ impl Secret {
         Ok(secret)
     }
 
-    /// The bytes pushed so far, to change in place; as a slice, they cannot outgrow the buffer.
+    /// The current contents as a mutable slice. Changing the bytes leaves the length unchanged.
     pub fn as_mut_bytes(&mut self) -> &mut [u8] {
         if self.len == 0 {
             return &mut [];
@@ -356,7 +356,8 @@ pub struct WorkArea {
 }
 
 impl WorkArea {
-    /// A work area of `bytes` bytes, at least one, or `None` when the system refuses the pages.
+    /// A work area of `bytes` bytes, at least one, or `None` when the system refuses the pages, and
+    /// in strict work also where they lack a guarantee it asks.
     pub fn new(bytes: usize) -> Option<Self> {
         let pages = Pages::work_area(bytes.max(1))?;
         admit(&pages).ok()?;
@@ -459,6 +460,9 @@ impl fmt::Debug for WorkArea {
 /// The fields are a copy made at entry, for reading. [`Isolation::has`], [`Isolation::require`],
 /// [`Isolation::require_process_wide`] and worker admission read the recorded outcomes instead, so
 /// changing a field changes none of their answers.
+///
+/// `Isolation::default()` is the report of no call: it holds nothing, and tells of every
+/// protection what a system that offers none would.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Isolation {
@@ -492,7 +496,8 @@ pub struct Isolation {
     /// Windows checks its side-channel mitigation policy.
     pub speculation_limited: bool,
     /// Whether the requested isolation has process scope. Full isolation on Linux
-    /// needs one thread at entry or a filter and any layer covering all threads. Android
+    /// needs one thread at this entry or an earlier one, or a filter and any layer covering all
+    /// threads. Android
     /// cannot establish process scope for full isolation.
     /// Window isolation reports only the scope of its subset. Check each measure's reach.
     pub whole_process: bool,
@@ -532,9 +537,9 @@ pub struct Isolation {
     pub low_integrity: bool,
     /// This call granted the folders `enter_with_folders` was given: new files and folders can
     /// be made, written, renamed and removed beneath them, on Linux also linked, and no file
-    /// changes anywhere else (Linux with Landlock, and macOS); on Windows the process is low and
-    /// each folder is still the private, empty one made, while other low-labelled places stay
-    /// writable.
+    /// changes anywhere else (Linux with Landlock and this crate's filter, and macOS); on Windows
+    /// the process is low and each folder is still the private, empty one made, while other
+    /// low-labelled places stay writable.
     pub folder_writes: bool,
     /// The process may use no more memory for its data than [`Options::limit_memory`] set, as it
     /// read back (Linux and Windows).
@@ -555,14 +560,14 @@ pub struct Isolation {
     /// the whole memory.
     pub no_heap_in_reports: bool,
     /// The process does not run as root or as an administrator, a refusal that a program makes by
-    /// requiring it: on Unix no user ID of its is 0, the real, the effective, and on Linux,
-    /// Android and macOS the saved one; on Linux the IDs of the first user namespace, to which a
-    /// namespace of its own, as Flatpak's, maps them through `/proc/self/uid_map`, the namespace
-    /// above taken for the first where it is another, which the kernel does not show; unknown where
-    /// they do not map, but for a reading made in the first namespace before, as at a first
-    /// isolation, which stands. On Windows the token is not elevated, and the group of
-    /// administrators is not enabled in the token the calling thread acts with, whose reach is
-    /// that thread. Capabilities of a Linux process are no user ID.
+    /// requiring it: on Unix no user ID of its is root's, the real, the effective, and on Linux,
+    /// Android and macOS the saved one. Root's is 0, but on Linux in a user namespace of its own, as
+    /// Flatpak's, whatever number the system's root has there, if any, as the owner of the kernel's
+    /// files in `/proc/sys` tells, and the kernel, asked whether such a file is the process's own.
+    /// Where that tells nothing, as in a namespace without a map, an earlier reading stands, as a
+    /// first isolation makes, and it is unknown where there was none. On Windows the token is not
+    /// elevated, and the group of administrators is not enabled in the token the calling thread
+    /// acts with, whose reach is that thread. Capabilities of a Linux process are no user ID.
     pub not_administrator: bool,
     /// The processor guards return addresses, so that a write past a buffer cannot turn a return
     /// into a jump of the attacker's choosing. On Windows on x86-64 the process's shadow stacks
@@ -803,6 +808,31 @@ impl Findings {
             (false, false) => Outcome::NotRequested,
         };
         self.set(protection, outcome, process_wide);
+    }
+
+    /// Keeps in `alone` what a call made while the process had one thread found for every thread
+    /// (`one_thread`), as [`Outcome::to_bits`] gives it. A later call that finds a protection as
+    /// little in effect as that one did finds it so for the whole process: the threads started
+    /// since are as that thread was, and one whose own policy changes the answer finds another.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn compare(
+        &mut self,
+        alone: &[std::sync::atomic::AtomicU8; Protection::COUNT],
+        one_thread: bool,
+    ) {
+        use std::sync::atomic::Ordering;
+        for (index, before) in alone.iter().enumerate() {
+            let found = self.outcomes[index];
+            if one_thread {
+                let wide = self.process_wide[index];
+                before.store(
+                    if wide { found.to_bits() } else { u8::MAX },
+                    Ordering::Relaxed,
+                );
+            } else if found != Outcome::Confirmed {
+                self.process_wide[index] |= before.load(Ordering::Relaxed) == found.to_bits();
+            }
+        }
     }
 
     /// The answer, whose fields are true exactly for the confirmed protections.
@@ -1161,10 +1191,8 @@ mod tests {
         secret.write(|bytes| bytes[0] = b'P');
         secret.truncate(6);
         assert_eq!(secret.read(<[u8]>::to_vec), b"Public");
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            secret.read(|_| panic!("a use that fails"));
-        }));
-        assert!(panicked.is_err());
+        let said = crate::panics::panic_of(|| secret.read(|_| panic!("a use that fails")));
+        assert_eq!(said.as_deref(), Some("a use that fails"));
         assert!(secret.is_closed() && permissions(address).starts_with("---"));
         assert_eq!(
             secret.push(&[0; 27]),
@@ -1258,6 +1286,23 @@ mod tests {
             .require(&[Protection::NoCoreDumps, Protection::SpeculationLimited])
             .unwrap_err();
         assert_eq!(missing.missing, [Protection::SpeculationLimited]);
+    }
+
+    /// A report that no call made tells of no folder it saw: the words for a folder on a volume
+    /// without access lists, which Windows alone has, hold where none was given too.
+    #[test]
+    fn a_report_of_no_call_tells_of_no_folder_seen() {
+        let folders = (Isolation::default().measures().into_iter())
+            .find(|measure| measure.protection == Protection::FolderWrites)
+            .unwrap();
+        assert_eq!(folders.outcome, Outcome::Unsupported);
+        let said = if cfg!(windows) {
+            "no folder was given, or one lies on a volume that keeps no access lists, such as FAT32 \
+             or exFAT"
+        } else {
+            "not offered on this system"
+        };
+        assert_eq!(folders.evidence, said);
     }
 
     #[test]

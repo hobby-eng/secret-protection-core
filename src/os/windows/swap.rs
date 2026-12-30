@@ -30,11 +30,7 @@ const MOST_UNITS: usize = 16 << 15;
 /// may not hold yet, and counts as off.
 pub(crate) fn swap_state() -> Result<SwapState, SwapError> {
     let files = || {
-        let named = match text_list("ExistingPageFiles")? {
-            Some(named) => named,
-            None => text_list("PagingFiles")?.unwrap_or_default(),
-        };
-        Ok(crate::swap::page_files(&named)
+        Ok(crate::swap::page_files_of(text_list)?
             .into_iter()
             .map(|path| PathBuf::from(OsString::from_wide(&path)))
             .collect())
