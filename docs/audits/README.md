@@ -108,8 +108,9 @@ Reports keep the paths of the day they were written: an `AUD-NNN-<date>.md` repo
 | [AUD-100](0.5.0.md#aud-100) | [0.5.0](0.5.0.md) | 2026-12-29 | `2f48c6c` + local changes | FAIL | All 19 fixed: read by AUD-101 and still to verify. |
 | [AUD-101](0.5.0.md#aud-101) | [0.5.0](0.5.0.md) | 2026-12-29 | `2f48c6c` + local changes | INCOMPLETE | All 9 fixed: read by AUD-102 and still to verify. |
 | [AUD-101-R1](0.5.0.md#aud-101-r1) | [0.5.0](0.5.0.md) | 2026-12-29 | `2f48c6c` + local changes | INCOMPLETE | All 14 further findings fixed, 7 of them verified by AUD-102; AUD-101-FUN002 corrected again. |
-| [AUD-102](0.5.0.md#aud-102) | [0.5.0](0.5.0.md) | 2026-12-29 | `aef939a` + local changes | INCOMPLETE | Nine verified; the other nine fixed and still to verify. |
-| [AUD-103](0.5.0.md#aud-103) | [0.5.0](0.5.0.md) | 2026-12-30 | `e8aec16` | FAIL | Nine verified; the other seven fixed again and still to verify. |
-| [AUD-104](0.5.0.md#aud-104) | [0.5.0](0.5.0.md) | 2026-12-30 | `1cdb561` | FAIL | All 21 and the eight reopened ones fixed; still to verify. |
+| [AUD-102](0.5.0.md#aud-102) | [0.5.0](0.5.0.md) | 2026-12-29 | `aef939a` + local changes | INCOMPLETE | 9 verified, 9 fixed. |
+| [AUD-103](0.5.0.md#aud-103) | [0.5.0](0.5.0.md) | 2026-12-30 | `e8aec16` | FAIL | 12 verified, 4 fixed again and still to verify. |
+| [AUD-104](0.5.0.md#aud-104) | [0.5.0](0.5.0.md) | 2026-12-30 | `1cdb561` | FAIL | 16 verified, 5 fixed again and still to verify. See AUD-104-R1 for the additional findings. |
+| [AUD-104-R1](0.5.0.md#aud-104-r1) | [0.5.0](0.5.0.md) | 2026-12-30 | `ac6b85d` | FAIL | 20 of 29 verified, 9 reopened. One adjacent check reopened. Nine new findings, two blocking. All 19 fixed; still to verify. |
 
 Each record's register gives finding IDs, fix commits and verification; the 0.1.0 and 0.2.0 records also list corrections to older reports. The [native CI run of 0.1.1](https://github.com/hobby-eng/secret-protection-core/actions/runs/43745920704) covered Linux x86-64, Linux ARM64, macOS and Windows. The [native CI run of 0.2.0](https://github.com/hobby-eng/secret-protection-core/actions/runs/45691047894) covered them at `ccec213`, after the fixes of what the first native runs found: [Native verification of 0.2.0](0.2.0.md#native-verification-of-020). The [native CI run of 0.5.0](https://github.com/hobby-eng/secret-protection-core/actions/runs/50167303177) covered every runner of the matrix at `c22b902`, after the fixes of what the first native runs found: [Native verification of 0.5.0](0.5.0.md#native-verification-of-050).
