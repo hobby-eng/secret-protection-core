@@ -270,7 +270,7 @@ pub(crate) fn screen_abort_role(role: &str) {
             std::thread::spawn(move || screen.write("waiting words "));
             // The parent reads this terminal.
             let waits = crate::screen::a_write_waits(&at_rest);
-            assert!(waits, "no write waits within ten seconds");
+            assert!(waits, "no write waits within {COMING:?}");
         }
         // Up until the abort.
         _ => std::mem::forget(screen),

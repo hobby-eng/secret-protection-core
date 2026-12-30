@@ -344,11 +344,12 @@ fn type_keys(controller: &std::os::fd::OwnedFd, keys: &str) {
     assert_eq!(usize::try_from(written).ok(), Some(keys.len()));
 }
 
-/// What the controller of a pseudo-terminal shows until `end` appears, or `None` when nothing
-/// more comes for ten seconds.
+/// What the controller of a pseudo-terminal shows until `end` appears, or `None` where the terminal
+/// is gone, or shows nothing more within [`COMING`], before that.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn read_until(controller: &std::os::fd::OwnedFd, end: &str) -> Option<String> {
     let mut shown = Vec::new();
+    let mut late = std::time::Instant::now() + COMING;
     while !String::from_utf8_lossy(&shown).contains(end) {
         let mut ready = libc::pollfd {
             fd: controller.as_raw_fd(),
@@ -356,7 +357,14 @@ fn read_until(controller: &std::os::fd::OwnedFd, end: &str) -> Option<String> {
             revents: 0,
         };
         // SAFETY: poll reads and writes the one pollfd, which lives for the call.
-        if unsafe { libc::poll(&raw mut ready, 1, 10_000) } != 1 {
+        let polled = unsafe { libc::poll(&raw mut ready, 1, 100) };
+        if polled != 1 {
+            // Nothing yet, or a signal ended the wait, which says nothing of the terminal.
+            let interrupted = polled < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
+            if (polled == 0 || interrupted) && std::time::Instant::now() < late {
+                continue;
+            }
             return None;
         }
         let mut buffer = [0_u8; 256];
@@ -364,6 +372,7 @@ fn read_until(controller: &std::os::fd::OwnedFd, end: &str) -> Option<String> {
         let read = unsafe { libc::read(controller.as_raw_fd(), buffer.as_mut_ptr().cast(), 256) };
         let read = usize::try_from(read).ok().filter(|&read| read > 0)?;
         shown.extend_from_slice(&buffer[..read]);
+        late = std::time::Instant::now() + COMING;
     }
     Some(String::from_utf8_lossy(&shown).into_owned())
 }

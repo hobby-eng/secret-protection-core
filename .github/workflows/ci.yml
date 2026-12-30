@@ -233,16 +233,16 @@ jobs:
           done
       # Ubuntu's AppArmor lets a program make a user namespace and do nothing in it, so that the
       # tests above, run as programs meet that system, leave out what is inside one: who is root
-      # there, IDs that map to nobody's, and a PID namespace in another. Here none may be left out.
+      # there, IDs that map to nobody's, and a PID namespace in another. Here, with the variable, a test
+      # that would leave something of it out fails. One of the library makes its namespace in a process
+      # of its own, as the kernel gives none to a process with other threads, and its name says so.
       - name: Run the tests that need user namespaces
+        env:
+          SECRET_PROTECTION_CORE_NAMESPACES_GIVEN: "1"
         run: |
-          set -euo pipefail
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          {
-            cargo test --locked --lib -- --nocapture root:: 2>&1
-            cargo test --locked --test isolation 2>&1
-          } | tee "$RUNNER_TEMP/namespaces.log"
-          if grep -E 'not checked here:.*(namespace|nobody|maps? to)' "$RUNNER_TEMP/namespaces.log"; then exit 1; fi
+          cargo test --locked --lib -- in_a_process_of_its_own
+          cargo test --locked --test isolation
       # Last, as it changes the runner too: while Yama lets any process of the user attach, no worker
       # may start.
       - name: Run the worker tests with Yama's ptrace_scope at 0
@@ -323,14 +323,12 @@ jobs:
       # As in the checks job.
       - name: Run the tests that need user namespaces
         if: runner.os == 'Linux'
+        env:
+          SECRET_PROTECTION_CORE_NAMESPACES_GIVEN: "1"
         run: |
-          set -euo pipefail
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          {
-            cargo test --locked --lib -- --nocapture root:: 2>&1
-            cargo test --locked --test isolation 2>&1
-          } | tee "$RUNNER_TEMP/namespaces.log"
-          if grep -E 'not checked here:.*(namespace|nobody|maps? to)' "$RUNNER_TEMP/namespaces.log"; then exit 1; fi
+          cargo test --locked --lib -- in_a_process_of_its_own
+          cargo test --locked --test isolation
       # As in the job above, on what each system makes of FAT32 and exFAT; `drive_taken_out` has the
       # volume taken away while it saves there and brought back.
       - name: Save on FAT32 and exFAT volumes (macOS)
@@ -714,11 +712,9 @@ jobs:
           if grep -E '^warning' "$RUNNER_TEMP/build.log"; then exit 1; fi
       # As in the checks job.
       - name: Run the tests that need user namespaces
+        env:
+          SECRET_PROTECTION_CORE_NAMESPACES_GIVEN: "1"
         run: |
-          set -euo pipefail
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          {
-            cargo test --locked --target i686-unknown-linux-gnu --lib -- --nocapture root:: 2>&1
-            cargo test --locked --target i686-unknown-linux-gnu --test isolation 2>&1
-          } | tee "$RUNNER_TEMP/namespaces.log"
-          if grep -E 'not checked here:.*(namespace|nobody|maps? to)' "$RUNNER_TEMP/namespaces.log"; then exit 1; fi
+          cargo test --locked --target i686-unknown-linux-gnu --lib -- in_a_process_of_its_own
+          cargo test --locked --target i686-unknown-linux-gnu --test isolation

@@ -4,10 +4,11 @@
 //! program for Linux, and on Windows with Microsoft's tools. Elsewhere a thread's first use of one
 //! asks the system's heap, and ends the process where that refuses: on Android and on Windows with
 //! the GNU tools in the standard library, which makes them itself, and on Apple's systems in the
-//! loader, which copies into what it was given unseen. Strict work, whose thread is always a new
-//! one, would never answer on a full heap there. So there the word itself lies under a key of the
-//! system's, with no memory behind it. A library that a program for Linux loads while it runs gets
-//! its variables from the heap too, and keeps them all the same: glibc ends the process then.
+//! loader, which copies into what it was given unseen. Strict work, which runs on a new thread, all
+//! but a nested one that asks for nothing new, would never answer on a full heap there. So there the
+//! word itself lies under a key of the system's, with no memory behind it. A library that a program
+//! for Linux loads while it runs gets its variables from the heap too, and keeps them all the same:
+//! glibc ends the process then.
 #![allow(
     unsafe_code,
     reason = "the keys for thread-local values are foreign functions"

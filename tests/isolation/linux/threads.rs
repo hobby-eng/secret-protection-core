@@ -242,7 +242,7 @@ pub(crate) fn asked_again_role(
     let again = Isolation::enter_with(Options::new());
     says_the_same(again, first);
     if let Some(why) = no_network {
-        crate::support::not_checked(&format!("the empty network asked again: {why}"));
+        super::no_empty_network_checked("the empty network asked again", &why);
     } else {
         let mut required = vec![Protection::EmptyNetwork, Protection::NoNewSockets];
         required.retain(|&required| lacking.is_none_or(|(lacking, _)| lacking != required));

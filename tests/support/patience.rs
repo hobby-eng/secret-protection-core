@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 /// How long a check waits for what has to come, as a key, a signal or the end of a program: far
 /// longer than a machine has stood still, as the check fails only where it never comes. A look that
 /// shows that nothing comes is a short one, and a time that has a bound is measured [`unpaused`].
-pub(crate) const COMING: Duration = Duration::from_secs(60);
+pub(crate) const COMING: Duration = Duration::from_millis(COMING_MILLIS as u64);
+
+/// [`COMING`] for a call that takes milliseconds.
+pub(crate) const COMING_MILLIS: u32 = 60_000;
 
 /// The seconds after which a process of a check that is still there is ended by an alarm: twice
 /// [`COMING`], so that a wait of its own ends first and says what did not come.

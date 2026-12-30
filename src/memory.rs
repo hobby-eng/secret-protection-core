@@ -370,8 +370,9 @@ mod tests {
         crate::os::alone(module_path!(), "all_memory_locked_counts_alone");
     }
 
-    /// Once every new mapping is locked the figure is what the lock limit leaves, no matter who
-    /// asked for that: a mapping of more is refused, one of less is had.
+    /// Once every new mapping is locked the figure is no more than the lock limit leaves, no matter
+    /// who asked for that: a mapping of more is refused. Where no other limit leaves less, the
+    /// figure is that, and a mapping of less is had.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     #[ignore = "locks the memory of its process; run by once_all_memory_is_locked_the_lock_limit_counts"]
@@ -403,6 +404,8 @@ mod tests {
             return crate::os::not_checked("a lock of all memory, which the system refuses");
         }
         let told = crate::os::new_pages_are_locked();
+        let status = std::fs::read("/proc/self/status").unwrap_or_default();
+        let left = room(Some(hard), kib_field(&status, b"VmLck:"));
         let figure = available_memory();
         let maps = |bytes: u64| {
             let bytes = usize::try_from(bytes).unwrap();
@@ -414,20 +417,26 @@ mod tests {
                 new != libc::MAP_FAILED && libc::munmap(new, bytes) == 0
             }
         };
-        let more = figure.is_some_and(|figure| maps(figure + BETWEEN));
-        let less = figure.is_none_or(|figure| figure <= 2 * BETWEEN || maps(figure - BETWEEN));
+        let more = left.is_some_and(|left| maps(left + BETWEEN));
+        let less = left.and_then(|left| left.checked_sub(BETWEEN).filter(|less| *less > 0));
+        let less_is_had = less.map(maps);
         // Before an answer is given: Android's allocator ends the process where a mapping of its
         // own is refused past the limit, as one was that the harness needed after this check.
         // SAFETY: munlockall takes nothing.
         assert_eq!(unsafe { libc::munlockall() }, 0);
         assert!(told);
-        let figure = figure.unwrap();
-        assert!(
-            figure <= hard && figure < before,
-            "{figure}, before {before}"
-        );
-        assert!(!more, "more than {figure} was had");
-        assert!(less, "less than {figure} was refused");
+        let (left, figure) = (left.unwrap(), figure.unwrap());
+        assert!(!more, "more than {left} was had");
+        assert!(figure <= left + BETWEEN, "{figure}, and {left} to lock");
+        if before <= hard + BETWEEN {
+            // Another limit may leave less still, and refuse the mapping of less.
+            crate::os::not_checked("the lock limit as the least of all: another leaves less");
+        } else if let Some(less) = less {
+            assert!(figure >= less, "{figure}, and {left} to lock");
+            assert_eq!(less_is_had, Some(true), "less than {left} was refused");
+        } else {
+            crate::os::not_checked("a mapping of less than the lock limit leaves: it leaves none");
+        }
     }
 
     /// Every system but WebAssembly gives a figure, Linux and Android where /proc/meminfo can be

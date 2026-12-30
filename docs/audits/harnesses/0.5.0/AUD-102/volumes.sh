@@ -2,16 +2,23 @@
 # Failed saves whose copy is gone, for AUD-102-FUN001, on tmpfs, on overlay and on NTFS as both
 # drivers of ntfs-3g mount it, each in a user namespace, and in FOLDER where that is named, as on a
 # FAT32 volume mounted with `uid=`. WORK: a new folder. CRATE: a copy of the library to check instead.
-# Exit 0 where no answer names a copy that is gone, 2 where a volume could not be made.
+# Exit 0 where no answer names a copy that is gone, 1 where one does or a save did not run as it
+# should, 2 where a volume could not be made. Where a volume gives no later file the number of the
+# copy, a line says that the case of it was not shown there.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(git -C "$HERE" rev-parse --show-toplevel)
 WORK=$(realpath -m "${WORK:?a new folder}"); mkdir -p "$WORK"; wrong=0; export PATH=$PATH:/usr/sbin
 program=$(WORK=$WORK bash "$HERE/program.sh" gone "${CRATE:-$ROOT}") || exit 2
 cases() { # FOLDER
-  local case folder wrong=0
+  local case folder code wrong=0
   for case in failed later threads; do
     folder=$(mktemp -d "$1/$case-XXXX") || return 2
-    timeout -s KILL 100 "$program" $case "$folder" || wrong=1
+    timeout -s KILL 100 "$program" $case "$folder"; code=$?
+    case $code in
+      0) ;;
+      3) echo "  not shown here: a later file with the number of the copy" ;;
+      *) wrong=1 ;;
+    esac
   done
   return $wrong
 }

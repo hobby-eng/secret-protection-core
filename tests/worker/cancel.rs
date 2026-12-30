@@ -13,12 +13,12 @@ use super::patience::{COMING, counted_in, unpaused};
 use super::{snapshot::threads_of, windows};
 
 /// How long a call may go on after its cancel at most: the look for the cancel, 20 ms, the end
-/// grace of one second, a termination and as long again, and room for a loaded runner; under the
-/// three seconds the slow request takes.
+/// grace of one second, a termination and as long again, and room for a loaded runner; far under
+/// the time the slow request takes.
 const CANCELLED_WITHIN: Duration = Duration::from_millis(2900);
 
-/// A request that takes the worker [`super::SLOW`], and word from the worker that it has it, so
-/// that a cancel is known to come during the call, however late the machine starts it.
+/// A request that takes the worker [`COMING`], and word from the worker that it has it, so that a
+/// cancel is known to come during the call, however late the machine starts it or looks for the word.
 struct Slow {
     /// The worker has this named pipe open to read while it works on the request.
     #[cfg(unix)]

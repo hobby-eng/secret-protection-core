@@ -267,6 +267,15 @@ fn never_on_ci(reason: &str) {
     assert!(std::env::var_os("CI").is_none(), "on CI: {reason}");
 }
 
+/// Goes before a skip for want of a user namespace, or of something that one gives, for `reason`:
+/// fails where the variable says that this system gives them, as in a step of CI, which counts on
+/// it that nothing of the kind was left out.
+#[cfg(target_os = "linux")]
+pub(crate) fn never_with_namespaces(reason: &str) {
+    let given = std::env::var_os("SECRET_PROTECTION_CORE_NAMESPACES_GIVEN");
+    assert!(given.is_none(), "namespaces are given here: {reason}");
+}
+
 /// Marks the check now running as made but for `part`, which this system cannot check. A role
 /// says it on its standard error, which the check that started it reads ([`role_ended`]).
 #[allow(

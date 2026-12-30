@@ -735,8 +735,12 @@ fn stopped_again_and_again() {
 }
 
 /// The command's stop can be seen well before this program's own handler told of the key, as where
-/// the thread that takes it is held up: no stop of the job either.
+/// the thread that takes it is held up: no stop of the job either, also where other signals, every
+/// second time, end each wait of the thread that waits for the command.
 fn key_seen_late() {
+    let handler = own as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: signal takes a number and a handler that only counts.
+    let before = unsafe { libc::signal(libc::SIGUSR1, handler) };
     for key in 0..KEYS {
         let (mut said, output) = std::io::pipe().unwrap();
         let mut command = until_ctrl_c(output);
@@ -744,11 +748,25 @@ fn key_seen_late() {
         // For the thread that waits too, which takes the mask over, so that the key waits here.
         block(true);
         let end = std::thread::scope(|scope| {
-            let waits = scope.spawn(|| run_passing_stop_signals(&mut command).unwrap());
+            let (name, waiting) = std::sync::mpsc::channel();
+            let command = &mut command;
+            let waits = scope.spawn(move || {
+                // SAFETY: names the calling thread.
+                name.send(unsafe { libc::pthread_self() }).unwrap();
+                run_passing_stop_signals(command).unwrap()
+            });
+            let waiting = waiting.recv().unwrap();
             said.read_exact(&mut [0]).unwrap();
             // SAFETY: sends a signal to this role's own process group.
             assert_eq!(unsafe { libc::kill(0, libc::SIGTSTP) }, 0);
-            std::thread::sleep(Duration::from_millis(200));
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(200) {
+                std::thread::sleep(Duration::from_micros(500));
+                if key % 2 == 1 {
+                    // SAFETY: the thread is joined only below, so it is there.
+                    unsafe { libc::pthread_kill(waiting, libc::SIGUSR1) };
+                }
+            }
             block(false);
             waits.join().unwrap()
         });
@@ -756,6 +774,8 @@ fn key_seen_late() {
         assert_eq!((end.code(), end.killed()), (8, false), "{key}: {end:?}");
         forget_cancel();
     }
+    // SAFETY: as above, with what the signal did before.
+    unsafe { libc::signal(libc::SIGUSR1, before) };
 }
 
 /// Each request ends one wait for a key, and the next reads one that this role's parent types: a

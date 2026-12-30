@@ -191,7 +191,8 @@ fn answer(request: &[u8]) -> Secret {
             "slow".to_owned()
         }
         // As `slow`, with a sign for the parent that the worker is at it: this pipe held open to
-        // read, or on Windows threads of its own.
+        // read, or on Windows threads of its own. The parent ends it, so that a look that the
+        // machine holds up still finds the sign.
         #[cfg(unix)]
         bytes if bytes.starts_with(b"slow at ") => {
             use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
@@ -200,15 +201,15 @@ fn answer(request: &[u8]) -> Secret {
             let _sign = reading
                 .open(std::ffi::OsStr::from_bytes(&bytes[8..]))
                 .unwrap();
-            std::thread::sleep(SLOW);
+            std::thread::sleep(COMING);
             "slow".to_owned()
         }
         #[cfg(windows)]
         b"slow at threads" => {
             for _ in 0..windows::MARKS {
-                std::thread::spawn(|| std::thread::sleep(SLOW));
+                std::thread::spawn(|| std::thread::sleep(COMING));
             }
-            std::thread::sleep(SLOW);
+            std::thread::sleep(COMING);
             "slow".to_owned()
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -1237,9 +1237,10 @@ fn size_of(descriptor: std::os::fd::RawFd) -> Option<(u16, u16)> {
 
 /// Puts back the settings that a hidden terminal changed, if one has them changed, from a signal
 /// handler: atomics, getpid, getpgrp, tcgetpgrp, pthread_sigmask, fcntl, fstat, tcflush,
-/// tcgetattr, tcsetattr, poll, open, read and close only, which a handler may call; no lock and no
-/// allocation, and a wait of [`SWITCH_STEPS`] at most, for a call of the reading's own at work on
-/// the terminal. The keys waiting to be read are dropped first, as at the end of a reading.
+/// tcgetattr, tcsetattr, poll, clock_gettime, open, read and close only, which a handler may call;
+/// no lock and no allocation, and a wait of [`SWITCH_STEPS`] at most, for a call of the reading's
+/// own at work on the terminal. The keys waiting to be read are dropped first, as at the end of a
+/// reading.
 pub(crate) fn restore_on_signal() {
     // getpid may be called in a handler. Not counted, it does not act: a new claim or a release
     // would not wait for it.
@@ -1963,6 +1964,21 @@ pub(super) mod tests {
         waiting
     }
 
+    /// Waits until keys typed can be read: they reach the terminal's reader a moment later.
+    fn arrive(terminal: &OwnedFd) {
+        let late = Instant::now() + crate::patience::COMING;
+        let mut entry = libc::pollfd {
+            fd: terminal.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // Again after a signal, which ends the wait too.
+        // SAFETY: poll reads and writes the one entry, which lives for the call.
+        while unsafe { libc::poll(&raw mut entry, 1, 100) } != 1 {
+            assert!(Instant::now() < late, "the keys typed never came");
+        }
+    }
+
     /// A saved terminal comes back as it was after a step left it switched: the settings read
     /// back and what was typed and not read is dropped; while a hidden reading of the process has
     /// the terminal, the restore is refused.
@@ -2603,22 +2619,13 @@ pub(super) mod tests {
         let hidden_settings = settings(descriptor)?;
         restore_on_signal();
         assert!(same(&settings(descriptor)?, &before));
-        let arrived = || {
-            let mut entry = libc::pollfd {
-                fd: descriptor,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: poll reads and writes the one entry, which lives for the call.
-            unsafe { libc::poll(&raw mut entry, 1, 1000) };
-        };
         type_keys(&controller, b"k\r");
-        arrived();
+        arrive(&terminal);
         restore_input_finally();
         let kept = waiting(&terminal) == 2;
         set(descriptor, &hidden_settings)?;
         type_keys(&controller, b"x");
-        arrived();
+        arrive(&terminal);
         restore_on_signal();
         let still_hidden = same(&settings(descriptor)?, &hidden_settings);
         // A thread with a table of its own, where the number names nothing, says it could not.
@@ -2788,24 +2795,10 @@ pub(super) mod tests {
         let mut hidden = holding_the_slot(terminal.as_raw_fd())?;
         restore_on_signal();
         type_keys(&controller, b"k\r");
-        // The line reaches the terminal's reader a moment after it is typed.
-        let mut entry = libc::pollfd {
-            fd: terminal.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: poll reads and writes the one entry, which lives for the call.
-        unsafe { libc::poll(&raw mut entry, 1, 1000) };
+        arrive(&terminal);
         restore_on_signal();
         hidden.restore()?;
-        // The line reaches the terminal's reader a moment after it is typed.
-        let mut entry = libc::pollfd {
-            fd: terminal.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: poll reads and writes the one entry, which lives for the call.
-        unsafe { libc::poll(&raw mut entry, 1, 1000) };
+        arrive(&terminal);
         assert_eq!(waiting(&terminal), 2);
         Ok(())
     }
@@ -3239,13 +3232,7 @@ pub(super) mod tests {
         restore_on_signal();
         HANDLER.flushed.store(0, Ordering::Release);
         type_keys(&controller, b"k\r");
-        let mut entry = libc::pollfd {
-            fd: terminal.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: poll reads and writes the one entry, which lives for the call.
-        unsafe { libc::poll(&raw mut entry, 1, 1000) };
+        arrive(&terminal);
         hidden.restore()?;
         assert_eq!(waiting(&terminal), 0);
         Ok(())
@@ -3441,13 +3428,7 @@ pub(super) mod tests {
         });
         assert!(waits, "no wait for a key was seen");
         type_keys(&controller, b"k\r");
-        let mut entry = libc::pollfd {
-            fd: terminal.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: poll reads and writes the one entry, which lives for the call.
-        unsafe { libc::poll(&raw mut entry, 1, 1000) };
+        arrive(&terminal);
         assert_eq!(read, Err(io::ErrorKind::Interrupted));
         assert_eq!(waiting(&terminal), 2);
         hidden.restore()

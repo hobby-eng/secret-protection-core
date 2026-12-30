@@ -126,6 +126,7 @@ pub(crate) fn limited_role() {
 /// not 0 again, 0 there too, or the number that the system's root shows there for want of one.
 pub(crate) fn mapped_root_role() {
     let left_out = |reason: &str| {
+        crate::support::never_with_namespaces(reason);
         crate::support::not_checked(&format!("an ID that maps to 0 above it: {}", reason.trim()));
     };
     let of_none = super::of_none();
@@ -504,15 +505,14 @@ pub(crate) fn own_pids_role() {
     }
     assert!(child > 0, "{}", io::Error::last_os_error());
     let status = code_of_child(child);
+    let left_out = |refused: &str| {
+        let left_out = format!("nested lock ownership: {refused} was refused");
+        crate::support::never_with_namespaces(&left_out);
+        crate::support::not_checked(&left_out);
+    };
     match status {
-        2 => eprintln!(
-            "{}mlockall was refused; nested lock ownership was not exercised",
-            crate::support::NOT_CHECKED
-        ),
-        3 => eprintln!(
-            "{}the second PID namespace was refused; nested lock ownership was not exercised",
-            crate::support::NOT_CHECKED
-        ),
+        2 => left_out("mlockall"),
+        3 => left_out("the second PID namespace"),
         4 => panic!("the kernel locks all memory, and the crate holds no such lock"),
         code => assert_eq!(code, 0, "namespace child failed"),
     }

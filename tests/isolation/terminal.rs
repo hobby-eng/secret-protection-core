@@ -414,7 +414,11 @@ pub(crate) fn screen_ctrl_c_role() {
         libc::dup2(saved_error.as_raw_fd(), 2);
     }
     let shown = shown(&controller);
-    assert!(waits, "no write waits within ten seconds: {shown:?}");
+    assert!(
+        waits,
+        "no write waits within {:?}: {shown:?}",
+        crate::patience::COMING
+    );
     assert_ne!(hidden, original);
     assert_eq!(shown_first, Some(true), "{shown:?}");
     assert_eq!(stopped_by, (libc::SIGINT, Some(true)), "{shown:?}");

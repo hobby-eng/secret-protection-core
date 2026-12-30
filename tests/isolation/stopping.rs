@@ -12,7 +12,7 @@ use secret_protection_core::{
     repeated_stop_signal, run_passing_stop_signals, stop_signal, suspend_requested,
 };
 
-use crate::patience::COMING;
+use crate::patience::{ALARM, COMING};
 use crate::support::code_of_child;
 
 fn raise(signal: libc::c_int) {
@@ -259,6 +259,6 @@ fn stop_blocked_role() {
 
 /// Waits for a signal that ends it.
 fn stop_waiter_role() {
-    std::thread::sleep(Duration::from_secs(30));
+    std::thread::sleep(Duration::from_secs(ALARM.into()));
     std::process::exit(1);
 }

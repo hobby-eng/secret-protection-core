@@ -19,7 +19,7 @@ use secret_protection_core::{
 };
 
 use crate::coming::{Queue, with_records_coming};
-use crate::patience::COMING;
+use crate::patience::{COMING, COMING_MILLIS};
 use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
@@ -357,7 +357,7 @@ fn writers_and_look(input: usize) -> std::io::Result<()> {
 
 /// A console that closes while the private screen writes to it, as a window closed by its user:
 /// the write fails for the console that is gone and the role leaves its screen and ends with 0, or
-/// Windows ends the process for the close (`STATUS_CONTROL_C_EXIT`), within 30 seconds either way;
+/// Windows ends the process for the close (`STATUS_CONTROL_C_EXIT`), within [`COMING`] either way;
 /// which of the two it was is said. Before the close the role writes for a second more: a write
 /// that fails for another reason ends it in that time, which fails the check.
 pub(crate) fn a_console_closing_during_a_write_ends_it() {
@@ -695,7 +695,7 @@ impl OnConsole {
         // Until the close is done the console's output stays open, and the reader with it.
         assert!(
             closed_in_time,
-            "the console did not close within 30 seconds; the role ended with {code:x?}"
+            "the console did not close within {COMING:?}; the role ended with {code:x?}"
         );
         drop(self.keys);
         self.reader.join().unwrap();
@@ -708,7 +708,7 @@ impl OnConsole {
     fn end(self) -> (u32, String) {
         let process = self.process.as_raw_handle();
         // SAFETY: waits on the child's handle, which this value holds.
-        let ended = unsafe { WaitForSingleObject(process, 60_000) } == WAIT_OBJECT_0;
+        let ended = unsafe { WaitForSingleObject(process, COMING_MILLIS) } == WAIT_OBJECT_0;
         if !ended {
             // SAFETY: as above.
             unsafe { TerminateProcess(process, 1) };

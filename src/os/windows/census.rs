@@ -417,8 +417,9 @@ fn file_kind(handle: HANDLE) -> ChannelKind {
 /// opened for synchronous calls, such as a pipe inherited from a parent that reads it, waits
 /// while another reads it. The handle is listed all the same, with its rights. A thread left
 /// behind ends once its calls about that file return, its census having gone on without it; a
-/// later census tells that file unknown at once, starting no thread for it, and while [`ASKERS`]
-/// threads are out no other starts, and the kinds not yet told stay unknown.
+/// later census tells that file unknown at once and asks nothing more about it, though the thread
+/// that asks about its files comes past it; while [`ASKERS`] threads are out no other starts, and
+/// the kinds not yet told stay unknown.
 fn file_kinds(files: &[usize]) -> (HashMap<usize, ChannelKind>, bool) {
     let deadline = std::time::Instant::now() + FILE_QUERIES;
     let mut kinds = HashMap::new();

@@ -169,14 +169,14 @@ impl WritableFolder {
     ///
     /// After a failure, a stop signal that came meanwhile (`Stopped`) and a panic of `write` too,
     /// what the writer made this way is removed again, the last first, each only while its name
-    /// still leads to it, which on a volume without access rights the name alone tells; what anyone
-    /// put into the folder otherwise stays, and the folder can be filled once more. `LeftCopy`
-    /// where something of it may stay: a removal failed, also that of what was refused as it was
-    /// made, or its drive did not confirm it, the drive was taken out, something else lies at its
-    /// name, a folder it made holds what is not its own, or the folder holds it under another name:
-    /// after a rename by the writer, or as NFS and many FUSE file systems keep a removed file until
-    /// it is closed. A mount that numbers each name by itself, as sshfs does, does not tell the
-    /// last. Filled once, it is `Taken`.
+    /// still leads to it, which the name alone tells on a volume without access rights, or one that
+    /// numbers a file by its name; what anyone put into the folder otherwise stays, and the folder
+    /// can be filled once more. `LeftCopy` where something of it may stay: a removal failed, also
+    /// that of what was refused as it was made, or its drive did not confirm it, the drive was taken
+    /// out, something else lies at its name, a folder it made holds what is not its own, or the
+    /// folder holds it under another name: after a rename by the writer, or as NFS and many FUSE
+    /// file systems keep a removed file until it is closed. A mount that numbers each name by
+    /// itself, as sshfs does, does not tell the last. Filled once, it is `Taken`.
     ///
     /// The path is looked at first: where it no longer leads to the folder, `Replaced`, and the
     /// writer is not called. After the writer the first failure is the answer: its own error, a

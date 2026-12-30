@@ -511,7 +511,7 @@ fn a_namespace_without_numbers_tells_who_is_in_front() {
                 // SAFETY: takes flags; this process has one thread.
                 if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWPID) } != 0 {
                     let error = io::Error::last_os_error();
-                    crate::os::not_checked(&format!("a PID namespace: {error}"));
+                    crate::os::not_checked_without_namespaces(&format!("a PID namespace: {error}"));
                     return;
                 }
                 in_a_child(|| {

@@ -649,9 +649,9 @@ mod tests {
     #[cfg(unix)]
     const LEFT: &str = "the private screen was left";
 
-    /// Waits until `step` has come. Where it does not within ten seconds, whatever a check holds is
-    /// let go, and a write that waits at the stopped terminal, which is standard error, so that the
-    /// threads of the check end, and the check fails.
+    /// Waits until `step` has come. Where it does not within [`COMING`](crate::patience::COMING),
+    /// whatever a check holds is let go, and a write that waits at the stopped terminal, which is
+    /// standard error, so that the threads of the check end, and the check fails.
     #[cfg(unix)]
     fn until(step: &str, has_come: impl Fn() -> bool) {
         let late = Instant::now() + crate::patience::COMING;
@@ -663,7 +663,7 @@ mod tests {
                 }
                 #[cfg(target_os = "linux")]
                 crate::os::stop_output_for_test(&std::io::stderr(), false);
-                panic!("not within ten seconds: {step}");
+                panic!("not within {:?}: {step}", crate::patience::COMING);
             }
             std::thread::yield_now();
         }

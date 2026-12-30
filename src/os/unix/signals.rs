@@ -3,13 +3,14 @@
 //! waited for and wakes the thread of `on_stop_signal`, with calls that are safe in a handler.
 #![allow(
     unsafe_code,
-    reason = "sigaction, kill, raise, waitid, poll, pipe, fcntl, read and write are foreign \
-              functions"
+    reason = "sigaction, kill, raise, waitid, poll, clock_gettime, pipe, fcntl, read and write are \
+              foreign functions"
 )]
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 use crate::signals::{StopSignal, Suspend};
 
@@ -355,12 +356,42 @@ fn command_taken() -> bool {
 #[cfg(test)]
 static PAUSES: AtomicUsize = AtomicUsize::new(0);
 
-/// Waits 10 ms; safe in a handler.
+/// Waits 10 ms, whatever signals come meanwhile; safe in a handler. One whose handler runs on this
+/// thread ends `poll` early, and the rest is waited out: the waits here count these steps, and a
+/// program that takes a signal every few milliseconds, as from a timer, would cut them short. They
+/// go by steps and not by one moment of their end, as the clock goes on while this process is
+/// stopped: a stop then costs a wait one step, not all that is left of it.
 pub(super) fn pause() {
+    const STEP: Duration = Duration::from_millis(10);
     #[cfg(test)]
     PAUSES.fetch_add(1, Ordering::SeqCst);
-    // SAFETY: poll with no descriptor waits out its timeout.
-    unsafe { libc::poll(std::ptr::null_mut(), 0, 10) };
+    let start = clock();
+    let mut left = STEP;
+    while !left.is_zero() {
+        // Rounded up, as a rest below a millisecond would be a look without a wait.
+        let millis = libc::c_int::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(10);
+        // SAFETY: poll with no descriptor waits out its timeout, or until a handler ran.
+        unsafe { libc::poll(std::ptr::null_mut(), 0, millis) };
+        // Without a clock one wait has to do.
+        let passed = start.and_then(|start| clock()?.checked_sub(start));
+        left = STEP.saturating_sub(passed.unwrap_or(STEP));
+    }
+}
+
+/// What a clock shows that nobody sets, the one of [`std::time::Instant`], by a call that is safe in
+/// a handler.
+fn clock() -> Option<Duration> {
+    #[cfg(target_vendor = "apple")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+    #[cfg(not(target_vendor = "apple"))]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+    // SAFETY: a zeroed timespec is valid; the call writes it, which lives for it.
+    let now = unsafe {
+        let mut now: libc::timespec = std::mem::zeroed();
+        (libc::clock_gettime(CLOCK, &raw mut now) == 0).then_some(now)
+    }?;
+    let whole = Duration::from_secs(u64::try_from(now.tv_sec).ok()?);
+    whole.checked_add(Duration::from_nanos(u64::try_from(now.tv_nsec).ok()?))
 }
 
 /// Waits `steps` of 10 ms at most for the command to end, with calls that are safe in a handler,
@@ -529,7 +560,7 @@ fn stops_are_over() -> bool {
     let own = unsafe { libc::getpid() };
     (0..LOOKS).any(|look| {
         if look > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(1));
         }
         // Where the system does not tell, there is nothing to wait for.
         crate::os::apple::marked_stopped(own) != Some(true)
@@ -800,7 +831,7 @@ pub(crate) fn wait_unreaped(command: u32) -> io::Result<()> {
         // once, as one does that reads a terminal it is behind, would take a processor for good
         // together with this loop. And XNU tells of a stop some steps before it suspends the
         // process (`stop` in bsd/kern/kern_sig.c): a SIGCONT in between resumes nothing.
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10));
         // Continued with this job: the command, which may lie in a group of its own, too.
         #[cfg(any(target_os = "linux", target_os = "android"))]
         super::relay::continue_command();
@@ -1129,11 +1160,67 @@ pub(super) mod tests {
                     "{signal}: {:?}",
                     marked_stopped(id)
                 );
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(5));
             }
         }
         command.kill().unwrap();
         command.wait().unwrap();
+    }
+
+    #[test]
+    fn a_pause_lasts_whatever_signals_come_in_a_process_of_its_own() {
+        crate::os::alone(module_path!(), "a_pause_lasts_whatever_signals_come");
+    }
+
+    /// Signals that come to a waiting thread faster than a step of its wait lasts make no step
+    /// shorter: every wait here counts its steps. Apart from the check above, as what a signal does
+    /// is the process's.
+    #[test]
+    #[ignore = "run in a process of its own by the check above"]
+    fn a_pause_lasts_whatever_signals_come() {
+        const STEPS: u32 = 20;
+        static CAME: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn count(_: libc::c_int) {
+            CAME.fetch_add(1, Ordering::SeqCst);
+        }
+        if !crate::os::is_alone() {
+            return;
+        }
+        let handler = count as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        // SAFETY: signal takes a number and a handler that only counts; pthread_self names this
+        // thread.
+        let waiting = unsafe {
+            assert_ne!(libc::signal(libc::SIGUSR1, handler), libc::SIG_ERR);
+            libc::pthread_self()
+        };
+        let done = AtomicBool::new(false);
+        let took = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    // SAFETY: the thread waits for this one at the scope's end, so it is there.
+                    assert_eq!(unsafe { libc::pthread_kill(waiting, libc::SIGUSR1) }, 0);
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+            });
+            let start = std::time::Instant::now();
+            // The first signal is there before the first step.
+            while CAME.load(Ordering::SeqCst) == 0 && start.elapsed() < crate::patience::COMING {
+                std::thread::yield_now();
+            }
+            let start = std::time::Instant::now();
+            for _ in 0..STEPS {
+                pause();
+            }
+            let took = start.elapsed();
+            done.store(true, Ordering::SeqCst);
+            took
+        });
+        let came = CAME.load(Ordering::SeqCst);
+        assert!(came > 1, "{came} signals in {took:?}");
+        assert!(
+            took >= STEPS * Duration::from_millis(10),
+            "{took:?}, {came} signals"
+        );
     }
 
     #[test]

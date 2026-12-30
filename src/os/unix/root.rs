@@ -119,7 +119,7 @@ fn root_outcome(ids: Option<[libc::uid_t; 3]>) -> crate::Outcome {
 }
 
 /// The ID that `id` maps to through `map`, the text of a `uid_map`: lines of three numbers, the
-/// first ID inside, the first outside and how many follow.
+/// first ID inside, the first outside and how many IDs the range has, the first included.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn map_id(map: &str, id: libc::uid_t) -> Option<libc::uid_t> {
     map.lines().find_map(|line| {
@@ -196,7 +196,9 @@ mod tests {
                 let moved = unsafe { libc::unshare(libc::CLONE_NEWUSER) } == 0;
                 let map = format!("{nobody} {user} 1\n");
                 if !moved || std::fs::write("/proc/self/uid_map", map).is_err() {
-                    return crate::os::not_checked("users who show as nobody: no namespace");
+                    return crate::os::not_checked_without_namespaces(
+                        "users who show as nobody: no namespace",
+                    );
                 }
                 let ids = super::user_ids().unwrap();
                 assert_eq!(ids, [nobody; 3]);
@@ -225,6 +227,7 @@ mod tests {
         std::fs::write(&mine, b"mine").unwrap();
         assert_eq!(super::is_own(&mine), Some(true));
         assert_eq!(super::is_own(&root.join("none")), None);
+        std::fs::remove_dir_all(&root).unwrap();
         // SAFETY: takes nothing and only answers.
         let runs_as_root = unsafe { libc::geteuid() } == 0;
         let of_roots = super::is_own("/proc/sys/kernel/ostype".as_ref());

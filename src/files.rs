@@ -244,7 +244,8 @@ struct Empty {
 
 /// Records the empty file or `folder` at `path`, under a name of its own in the folder `made_in`,
 /// that could not be removed, and gives the path whole, so that a later change of directory has no
-/// say. A folder is held once, however much is left in it under one path to it.
+/// say. A folder is held once, however much is left in it under one path to it, but for entries
+/// recorded at the same moment, each of which may hold it.
 pub(crate) fn note_empty(path: PathBuf, folder: bool, made_in: Parent) -> PathBuf {
     let path = std::path::absolute(&path).unwrap_or(path);
     let known = locked(&EMPTY).clone();
@@ -270,7 +271,8 @@ pub(crate) fn note(left: Left) {
     listed(left);
 }
 
-/// [`note`], and the record.
+/// [`note`], and the record. Two saves that record at the same moment do not see each other's, and
+/// each then holds the folder.
 fn listed(left: Left) -> Arc<Listed> {
     #[cfg(unix)]
     let left = {
@@ -720,8 +722,9 @@ fn finished(
 /// copy that it may be where these tell nothing. The empty files and folders named below, which
 /// hold nothing of a save, are looked for at their own names alone.
 ///
-/// On a Unix volume that keeps no access rights the name alone tells what was staged, and whatever
-/// lies at it goes. What a save staged on a drive taken out stays: on Windows a call removes it
+/// On a Unix volume that keeps no access rights, or numbers a file by its name, as an SMB share set
+/// up for Macs does on macOS, the name alone tells what was staged, and whatever lies at it goes.
+/// What a save staged on a drive taken out stays: on Windows a call removes it
 /// once the drive is back under its letter, and one whose folder was moved meanwhile once that is
 /// back too; on Unix, where a drive put back is mounted anew, no call does. The empty files
 /// of a trial ([`SaveOptions::try_folder`], [`SaveOptions::allow_open_volume`]) that could not be
@@ -744,10 +747,11 @@ fn finished(
 /// What the server of a network file system made though it answered with a failure is not known
 /// here. Until it is gone, each private folder that stays keeps a descriptor open, or a handle on
 /// Windows; on Unix each file or folder staged beside a name, whose removal is refused, keeps one
-/// too, and each folder saved to one more, however much stays in it. It takes what saves still
-/// running on other threads staged too: call it once no save is under way. Such a save fails (`Io`),
-/// or had given its name before, and what it saved is whole then. Calls at the same time wait for
-/// each other.
+/// too, and each folder saved to one more, however much stays in it, but where saves to one folder
+/// began at the same moment, one for each of those. It takes what saves still running on other
+/// threads staged too: call it once no save is under way. Such a save gives no name and fails
+/// (`Io`), with its writer's own error where that fails, or had given its name before, and what it
+/// saved is whole then. Calls at the same time wait for each other.
 pub fn remove_left() -> Vec<PathBuf> {
     let _alone = locked(&CLEANING);
     // Each list is free meanwhile, for the saves on other threads, and keeps what is tried until

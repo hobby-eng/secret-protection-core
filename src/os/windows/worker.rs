@@ -1333,6 +1333,7 @@ fn verify_server(pipe: &File) -> io::Result<()> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::{limited_process, verify_nonce};
+    use crate::patience::COMING_MILLIS;
     use std::cell::Cell;
     use std::time::{Duration, Instant};
 
@@ -1530,7 +1531,7 @@ pub(super) mod tests {
         }
     }
 
-    /// Ends a suspended process this test made, and waits for it, 10 seconds at most.
+    /// Ends a suspended process this test made, and waits for it.
     fn end_suspended(process: &std::os::windows::io::OwnedHandle) -> std::io::Result<()> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
@@ -1541,10 +1542,10 @@ pub(super) mod tests {
             return Err(std::io::Error::last_os_error());
         }
         // SAFETY: waits on that process's handle, which lives for the call.
-        if unsafe { WaitForSingleObject(process, 10_000) } != WAIT_OBJECT_0 {
-            return Err(std::io::Error::other(
-                "the process did not end in 10 seconds",
-            ));
+        if unsafe { WaitForSingleObject(process, COMING_MILLIS) } != WAIT_OBJECT_0 {
+            return Err(std::io::Error::other(format!(
+                "the process did not end in {COMING_MILLIS} ms"
+            )));
         }
         Ok(())
     }
@@ -1864,9 +1865,10 @@ pub(super) mod tests {
         }
     }
 
-    /// This test program run again for [`waits_when_asked`] alone, waiting 30 seconds at most,
-    /// which stands in for a worker that does not answer. The test owns the very process it
-    /// ends, and the drop ends it, if it still runs, and waits for its end, on every way out.
+    /// This test program run again for [`waits_when_asked`] alone, waiting
+    /// [`ALARM`](crate::patience::ALARM) seconds at most, which stands in for a worker that does
+    /// not answer. The test owns the very process it ends, and the drop ends it, if it still runs,
+    /// and waits for its end, on every way out.
     struct Waiting(std::os::windows::io::OwnedHandle);
 
     impl Waiting {
@@ -1911,7 +1913,7 @@ pub(super) mod tests {
             // SAFETY: ends the process this guard started, through the handle it owns; one that
             // ended already is left as it is.
             unsafe { TerminateProcess(self.0.as_raw_handle().cast(), 2) };
-            self.state(10_000);
+            self.state(COMING_MILLIS);
         }
     }
 
@@ -1937,7 +1939,7 @@ pub(super) mod tests {
             let error = ended.unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
             assert_eq!(
-                worker.state(5000),
+                worker.state(COMING_MILLIS),
                 WAIT_OBJECT_0,
                 "the late worker was not ended"
             );
@@ -2004,13 +2006,11 @@ pub(super) mod tests {
                     flag.store(true, Ordering::SeqCst);
                     Some(now)
                 });
-                let cancelled =
-                    super::within(&worker.0, until, move || {
-                        let _ = begun.send(());
-                        // A pipe read that the end of the worker breaks: here a wait for that end.
-                        Ok(waited_on
-                            .state(u32::try_from(crate::patience::COMING.as_millis()).unwrap()))
-                    });
+                let cancelled = super::within(&worker.0, until, move || {
+                    let _ = begun.send(());
+                    // A pipe read that the end of the worker breaks: here a wait for that end.
+                    Ok(waited_on.state(COMING_MILLIS))
+                });
                 // As the work's result comes: the join below waits for the flag, and for a thread
                 // that may be held up after it.
                 let back = Instant::now();
@@ -2063,7 +2063,7 @@ pub(super) mod tests {
                 "{error}"
             );
             assert!(!ran, "{error}");
-            assert_eq!(worker.state(5000), WAIT_OBJECT_0);
+            assert_eq!(worker.state(COMING_MILLIS), WAIT_OBJECT_0);
             assert!(worker.ended_by_the_watchdog());
         }
         Ok(())
@@ -2079,7 +2079,7 @@ pub(super) mod tests {
         use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
         let flag = AtomicBool::new(false);
         is_late(Some(&flag), |worker, _| {
-            assert_eq!(worker.state(10_000), WAIT_OBJECT_0);
+            assert_eq!(worker.state(COMING_MILLIS), WAIT_OBJECT_0);
             flag.store(true, Ordering::SeqCst);
         })
     }

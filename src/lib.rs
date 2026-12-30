@@ -34,8 +34,9 @@ mod worker;
 
 /// The examples of docs/API.md, which a run of the documentation's tests with every feature
 /// builds, so that none shows a call that the crate does not have. Built only: they read a
-/// terminal, start programs and write files. The one marked `ignore` calls what only a fuzz build
-/// has, and is built and run by such a one, which is asked for the ignored ones.
+/// terminal, start programs and write files. None of them has a function marked `#[test]`, whose
+/// body rustdoc would leave out unchecked. The one marked `ignore` calls what only a fuzz build has,
+/// and is built and run by such a one, which is asked for the ignored ones.
 #[cfg(all(
     doctest,
     target_os = "linux",

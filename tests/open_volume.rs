@@ -58,6 +58,9 @@ impl Scratch {
             .expect("SECRET_PROTECTION_CORE_OPEN_VOLUME names a folder on the volume");
         let folder = Path::new(&volume).join(format!("{name}-{}", std::process::id()));
         fs::create_dir(&folder).unwrap();
+        // As the library names it, whatever links the path given goes through.
+        #[cfg(unix)]
+        let folder = fs::canonicalize(folder).unwrap();
         let scratch = Self(folder, turn);
         #[cfg(target_os = "linux")]
         scratch.shows_what_it_is();

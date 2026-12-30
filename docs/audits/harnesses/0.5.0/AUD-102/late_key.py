@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """A Ctrl+Z that counts as Ctrl+C and whose handler runs late, for AUD-102-FUN007: the check of
 `isolation` that sends one 200 ms late, against a copy of the library that waits 50 ms for it, as
-before, and against the library as it is. Exit 0 where the check fails on the copy and passes on the
-library. Needs Linux or macOS, Python 3, git and the toolchain. WORK: a new folder. CRATE: a copy of
-the library to check instead."""
-import os, pathlib, shutil, subprocess, sys
+before, and against the library as it is. Exit 0 where that check alone fails on the copy, for the
+lost key, and is a plain `ok` on the library, with no other failed. With `--examples` it tries only
+how it reads results, on made-up ones. Needs Linux or macOS, Python 3, git and the toolchain. WORK: a
+new folder. CRATE: a copy of the library to check instead."""
+import os, pathlib, re, shutil, subprocess, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-WORK = pathlib.Path(os.environ["WORK"]).resolve()
-CHECK = "test one Ctrl+Z during a command stops the job once at most ... "
+CHECK = "one Ctrl+Z during a command stops the job once at most"
 NOW, BEFORE = "const KEY_STEPS: u32 = 100;", "const KEY_STEPS: u32 = 5;"
 
 
@@ -34,19 +34,62 @@ def copied(crate, to):
     return to
 
 
-def passes(name, crate, target):
+def results(text):
+    return dict(re.findall(r"^test (.+?) \.\.\. (.*)$", text, re.M))
+
+
+def loses_the_key(code, text):
+    """The check alone failed, and because no Ctrl+C was told."""
+    failed = [name for name, result in results(text).items() if result == "FAILED"]
+    lost = re.search(r"CommandEnd.*\n\s*left: None\n\s*right: Some\(Interrupt\)", text)
+    return code != 0 and failed == [CHECK] and lost is not None
+
+
+def keeps_the_key(code, text):
+    """The check ran whole, and nothing failed."""
+    told = results(text)
+    return code == 0 and told.get(CHECK) == "ok" and "FAILED" not in told.values()
+
+
+def examples():
+    other = "another check"
+    reason = "failed: 0: CommandEnd { code: 7 }\n  left: None\n right: Some(Interrupt)\n"
+    lost = f"{reason}test {CHECK} ... FAILED\ntest {other} ... ok\n"
+    kept = f"test {CHECK} ... ok\ntest {other} ... ignored, a reason\n"
+    assert loses_the_key(101, lost) and keeps_the_key(0, kept)
+    for code, text in [
+        (101, f"test {CHECK} ... ok\ntest {other} ... FAILED\n"),
+        (101, f"{lost}test a third check ... FAILED\n"),
+        (101, f"no command\ntest {CHECK} ... FAILED\n"),
+        (0, lost), (101, f"test {CHECK} ... ignored, a reason\n"), (101, ""),
+    ]:
+        assert not loses_the_key(code, text), text
+    for code, text in [
+        (0, f"test {CHECK} ... ignored, a reason\n"),
+        (0, f"test {CHECK} ... ok, but not checked here: a part\n"),
+        (101, f"test {CHECK} ... ok\ntest {other} ... FAILED\n"), (101, kept), (0, ""),
+    ]:
+        assert not keeps_the_key(code, text), text
+
+
+def ran(name, crate, target):
     # A target folder of its own: cargo takes two copies of one crate for the same.
     ran = subprocess.run(["cargo", "test", "--locked", "--test", "isolation"], cwd=crate, text=True,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          env=os.environ | {"CARGO_TARGET_DIR": str(WORK / target)})
+    (WORK / f"{target}.log").write_text(ran.stdout)
     told = [line for line in ran.stdout.splitlines()
-            if CHECK in line or line.lstrip().startswith(("left:", "right:")) or "CommandEnd" in line]
+            if line.startswith(f"test {CHECK} ...") or line.endswith("... FAILED")
+            or line.lstrip().startswith(("left:", "right:")) or "CommandEnd" in line]
     print(f"{name}: exit {ran.returncode}", *told, sep="\n  ", flush=True)
-    assert any(CHECK in line for line in told), ran.stdout
-    return ran.returncode == 0
+    return ran.returncode, ran.stdout
 
 
+examples()
+if sys.argv[1:] == ["--examples"]:
+    sys.exit()
+WORK = pathlib.Path(os.environ["WORK"]).resolve()
 crate = root()
-late = copied(crate, WORK / "waits-50-ms")
-before, now = passes("waiting 50 ms", late, "before"), passes("as it is", crate, "now")
-sys.exit(0 if now and not before else 1)
+before = ran("waiting 50 ms", copied(crate, WORK / "waits-50-ms"), "before")
+now = ran("as it is", crate, "now")
+sys.exit(0 if loses_the_key(*before) and keeps_the_key(*now) else 1)

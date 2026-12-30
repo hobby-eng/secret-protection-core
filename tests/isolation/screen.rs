@@ -328,7 +328,7 @@ pub(crate) fn screen_at_rest() -> String {
 /// Returns once the screen's thread waits elsewhere than `at_rest`: a write of another thread is
 /// at the stopped terminal then. One that comes only after the screen was stopped is refused
 /// before it is asked for, and no check of a write that waits may count that. `false` where none
-/// comes within ten seconds, with the output of standard error's terminal let go again. The caller
+/// comes within [`COMING`], with the output of standard error's terminal let go again. The caller
 /// says so once standard error leads to its parent: in a panic here the words would be lost.
 #[cfg(target_os = "linux")]
 #[must_use]
@@ -397,7 +397,7 @@ pub(crate) fn screen_lent_role() {
     assert_eq!(moved, Ok(()), "{shown_other:?}");
     assert!(shown_other.contains("moved words"), "{shown_other:?}");
     assert!(!shown.contains("moved words"), "{shown:?}");
-    assert!(waited, "no write waits within ten seconds: {shown:?}");
+    assert!(waited, "no write waits within {COMING:?}: {shown:?}");
     assert_eq!(
         (stopped.as_deref(), left),
         (Some(STOPPED), Ok(())),
@@ -881,7 +881,7 @@ pub(crate) fn screen_held_role() {
     let shown = shown(&controller);
     assert_eq!(written, Ok(()), "{shown:?}");
     assert_eq!((stopped, resumed), (0, 0));
-    assert!(waited, "no write waits within ten seconds: {shown:?}");
+    assert!(waited, "no write waits within {COMING:?}: {shown:?}");
     assert!(
         up,
         "a clearing that did not go out counted the screen as left"
@@ -959,7 +959,7 @@ fn held_in_another_table(independent: &OwnedFd, terminal: &OwnedFd) -> Option<Re
                     unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOON) };
                     screen.leave().map_err(|error| error.to_string())?;
                     if !waited {
-                        return Err("no write waits within ten seconds".to_owned());
+                        return Err(format!("no write waits within {COMING:?}"));
                     }
                     if stopped.as_deref() != Some(STOPPED) {
                         return Err(format!("the write that waited: {stopped:?}"));

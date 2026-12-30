@@ -235,7 +235,7 @@ fn censuses_while_a_read_waits_leave_few_threads() {
     // One read more than threads may wait. A census goes on past some handles that wait and leaves
     // the rest to the next one.
     let more: Vec<WaitingRead> = (0..ASKERS).map(|_| WaitingRead::start()).collect();
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + crate::patience::COMING;
     while Threads::now().of_censuses < ASKERS {
         assert!(Instant::now() < deadline, "{:?}", Threads::now());
         held_up(1);

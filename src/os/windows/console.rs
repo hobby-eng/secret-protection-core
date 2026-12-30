@@ -1046,7 +1046,8 @@ pub(crate) fn screen_write(
 /// Writes `bytes` to the session's console buffer where `session` holds, in the caller's turn,
 /// and runs `cleared`, which a clearing has, there once they went out, or at once where nothing was
 /// shown that they would clear. The switch comes before every text, so that this is where a session
-/// begins to show anything.
+/// begins to show anything: from just before the write, as one that fails does not tell how much of
+/// it went out.
 fn write_in_turn(
     bytes: &[u8],
     session: &impl Fn() -> io::Result<()>,

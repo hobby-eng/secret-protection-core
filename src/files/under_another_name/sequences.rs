@@ -183,12 +183,17 @@ impl World {
             }
             (Link, Some(at)) if self.what != What::Folder && !MOUNT.get().numbers_go => {
                 let to = self.new_name();
-                if MOUNT.get().renumbers
-                    || fs::hard_link(self.place.join(&own), self.place.join(&to)).is_err()
-                {
+                if MOUNT.get().renumbers {
                     return false;
                 }
-                self.things[at].names.push(to);
+                match fs::hard_link(self.place.join(&own), self.place.join(&to)) {
+                    Ok(()) => self.things[at].names.push(to),
+                    // As Android's policy refuses second names to a program.
+                    Err(refused) if refused.kind() == io::ErrorKind::PermissionDenied => {
+                        return false;
+                    }
+                    Err(error) => panic!("a second name: {error}"),
+                }
             }
             (Remove, Some(_)) => self.remove(&own),
             (PutEmpty, None) => self.put(&own, b"", self.what == What::Folder),
@@ -253,13 +258,34 @@ impl World {
     /// What is wrong with a cleanup that was `how` and said whether something is `named`.
     fn ended(&mut self, mount: Mount, how: Step, named: bool) -> Option<String> {
         self.begin(Clean);
-        let there = names_in(&self.place);
+        self.judged(mount, how, named, &names_in(&self.place))
+    }
+
+    /// [`World::ended`], where the cleanup left the names `there`.
+    fn judged(&mut self, mount: Mount, how: Step, named: bool, there: &[String]) -> Option<String> {
         let own = self.name.clone();
+        // What nothing there may tell from the save's: a file that got the number of what is gone,
+        // where it came as soon as here; in a granted folder what was made in the same hundredth
+        // of a second, or at any time where the volume does not tell that; and all empty files
+        // where those have one number.
+        let one_number = mount.numbers_go && mount.empties == Empties::One;
+        let timeless = mount.numbers_go || mount.unknown_driver || mount.times_in.is_some();
+        let granted = self.what == What::Granted;
+        let alike = |thing: &Thing| {
+            let as_new = granted && timeless && !thing.counts;
+            as_new || thing.reused || one_number && thing.empty
+        };
         if let Some(at) = self.at(&own) {
-            self.things[at].counts |= mount.without_modes;
-            self.things[at]
-                .names
-                .retain(|name| *name != own || there.contains(name));
+            let thing = &mut self.things[at];
+            // A number that is one of the name is that of whatever lies at it.
+            thing.counts |= mount.without_modes || mount.renumbers;
+            // A cleanup takes from its name what is the save's, or may be. Someone else's stays,
+            // and so does all in a folder that nothing may be removed from.
+            if how != Unremovable && (thing.counts || alike(thing)) {
+                thing
+                    .names
+                    .retain(|name| *name != own || there.contains(name));
+            }
         }
         let mut known = Vec::from_iter(self.things.iter().flat_map(|thing| thing.names.clone()));
         known.sort();
@@ -276,16 +302,8 @@ impl World {
         if how != Unlisted {
             self.told = named && elsewhere && self.tells(mount);
         }
-        // What nothing there may tell from the save's: a file that got the number of what is gone,
-        // where it came as soon as here; in a granted folder what was made in the same hundredth
-        // of a second, or at any time where the volume does not tell that; and all empty files
-        // where those have one number.
-        let one_number = mount.numbers_go && mount.empties == Empties::One;
-        let timeless = mount.numbers_go || mount.unknown_driver || mount.times_in.is_some();
-        let alike = self.things.iter().any(|thing| {
-            let as_new = self.what == What::Granted && timeless && !thing.counts;
-            !thing.names.is_empty() && (as_new || thing.reused || one_number && thing.empty)
-        });
+        let mut lie_there = self.things.iter().filter(|thing| !thing.names.is_empty());
+        let alike = lie_there.any(alike);
         let left = left.filter(|left| !(one_number && left.empty) || left.names.contains(&own));
         match (named, left) {
             (false, Some(left)) if !untold => Some(format!("forgotten: {left:?}")),
@@ -399,22 +417,32 @@ fn goes(root: &Path, what: What, mount: Mount, steps: &[Step]) -> Result<Went, S
     went
 }
 
-/// Goes through all sequences of up to `most` steps on `mount`, a longer one only where all of the
-/// one before it could happen, and tells the first ones that end wrong.
+/// How many sequences a search tried, each once, and how far they went.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Counts {
+    tried: usize,
+    impossible: usize,
+    early: usize,
+    whole: usize,
+}
+
+/// Goes through all sequences of up to `most` steps on `mount`, each ended by a cleanup, a longer
+/// one only where all of the one before it could happen, and tells the first ones that end wrong.
 #[expect(
     clippy::print_stdout,
     reason = "how far a search went; libtest shows it with a failure or where asked"
 )]
-fn search(name: &str, what: What, mount: Mount, most: usize) {
+fn search(name: &str, what: What, mount: Mount, most: usize) -> Option<Counts> {
     if !crate::os::modes_refuse(&format!("every sequence of steps: {name}")) {
-        return;
+        return None;
     }
     let root = scratch(&format!("sequences-{name}"));
-    let (mut count, mut wrong) = (0, Vec::new());
-    let mut ways = vec![Vec::new()];
+    let (mut counts, mut wrong) = (Counts::default(), Vec::new());
+    // With how far each went when a cleanup ended it, but for the one of no steps.
+    let mut ways = vec![(Vec::new(), None)];
     for _ in 0..most {
         let mut on = Vec::new();
-        for (way, step) in ways.iter().flat_map(|way| STEPS.map(|step| (way, step))) {
+        for ((way, tried), step) in ways.iter().flat_map(|way| STEPS.map(|step| (way, step))) {
             let ended = |way: &[Step]| {
                 [Clean, Unremovable, Unlisted]
                     .iter()
@@ -424,24 +452,38 @@ fn search(name: &str, what: What, mount: Mount, most: usize) {
             if what == What::Granted && ended(way) {
                 continue;
             }
+            // Tried already, as the end that every sequence without a cleanup gets.
+            if let (Some(went), Clean, false) = (tried, step, ended(way)) {
+                if *went == Went::Whole {
+                    on.push(([way.as_slice(), &[Clean]].concat(), Some(Went::Whole)));
+                }
+                continue;
+            }
             let way = [way.as_slice(), &[step]].concat();
             let whole = if ended(&way) {
                 way.clone()
             } else {
                 [way.as_slice(), &[Clean]].concat()
             };
-            count += 1;
+            counts.tried += 1;
             match goes(&root, what, mount, &whole) {
-                Ok(Went::Whole) => on.push(way),
-                // What comes before the end of the save goes on whatever a cleanup says then.
-                Ok(Went::Early) if !ended(&way) => on.push(way),
-                Ok(_) => {}
+                Ok(went) => {
+                    *match went {
+                        Went::No => &mut counts.impossible,
+                        Went::Early => &mut counts.early,
+                        Went::Whole => &mut counts.whole,
+                    } += 1;
+                    // What comes before the end of the save goes on whatever a cleanup says then.
+                    if went == Went::Whole || went == Went::Early && !ended(&way) {
+                        on.push((way, Some(went)));
+                    }
+                }
                 Err(why) => wrong.push(format!("{whole:?}: {why}")),
             }
         }
         ways = on;
     }
-    println!("{name}: {count} sequences, {} wrong", wrong.len());
+    println!("{name}: {counts:?}, {} wrong", wrong.len());
     assert!(
         wrong.is_empty(),
         "{name}: {} wrong:\n{}",
@@ -449,6 +491,7 @@ fn search(name: &str, what: What, mount: Mount, most: usize) {
         wrong[..wrong.len().min(400)].join("\n")
     );
     fs::remove_dir_all(root).unwrap();
+    Some(counts)
 }
 
 /// On a volume that keeps access rights, where the numbers tell what the save made.
@@ -471,9 +514,9 @@ macro_rules! searches {
         $(mod $name {
             use super::*;
             const MOUNT: Mount = Mount { $($field: $is,)* ..$volume };
-            #[test] fn file() { search(concat!(stringify!($name), "-file"), What::File, MOUNT, DEPTH) }
-            #[test] fn folder() { search(concat!(stringify!($name), "-folder"), What::Folder, MOUNT, DEPTH) }
-            #[test] fn granted() { search(concat!(stringify!($name), "-granted"), What::Granted, MOUNT, DEPTH) }
+            #[test] fn file() { search(concat!(stringify!($name), "-file"), What::File, MOUNT, DEPTH); }
+            #[test] fn folder() { search(concat!(stringify!($name), "-folder"), What::Folder, MOUNT, DEPTH); }
+            #[test] fn granted() { search(concat!(stringify!($name), "-granted"), What::Granted, MOUNT, DEPTH); }
         })*
     };
 }
@@ -501,4 +544,57 @@ searches! {
     fat_one_same_time: {empties: Empties::One, same_birth: true} on FAT;
     fat_renumbered: {empties: Empties::MadeUp, renumbers: true} on FAT;
     fat_renumbered_same_time: {empties: Empties::MadeUp, renumbers: true, same_birth: true} on FAT;
+}
+
+/// The model tells that a cleanup took what is not the save's, where the volume tells the two apart,
+/// and that something went where nothing may be removed.
+#[test]
+fn what_is_someone_elses_may_not_go() {
+    let place = scratch("sequences-model");
+    let replaced = |mount: Mount, how: Step, counts: bool| {
+        let own = "own".to_owned();
+        let mut world = World {
+            held: fs::File::open(&place).unwrap(),
+            place: place.clone(),
+            what: What::File,
+            name: own.clone(),
+            things: vec![Thing {
+                names: vec![own],
+                counts,
+                empty: false,
+                reused: false,
+            }],
+            others: 0,
+            numbers: BTreeSet::new(),
+            again: false,
+            told: false,
+        };
+        world.judged(mount, how, false, &[])
+    };
+    let of_others = replaced(KEEPS_RIGHTS, Clean, false);
+    assert!(of_others.is_some_and(|wrong| wrong.contains("it left")));
+    assert!(replaced(KEEPS_RIGHTS, Unremovable, true).is_some());
+    assert_eq!(replaced(KEEPS_RIGHTS, Clean, true), None);
+    // The name alone tells there what the save made.
+    assert_eq!(replaced(OPEN, Clean, false), None);
+    fs::remove_dir_all(place).unwrap();
+}
+
+/// Counted by hand, for one step and the cleanup that ends it: nothing can come to the name that the
+/// copy has, and nothing be done to one that lies elsewhere (`PutEmpty`, `PutWords`, `Another`,
+/// `Again`, `Gone`, `Back`); the copy stays where it has another name or may not be removed
+/// (`Rename`, `Link`, `Unremovable`); nothing is left of it after the other five.
+#[test]
+fn a_search_counts_each_sequence_once() {
+    let counts = search("counting", What::File, KEEPS_RIGHTS, 1);
+    let one_step = Counts {
+        tried: 14,
+        impossible: 6,
+        early: 5,
+        whole: 3,
+    };
+    assert!(
+        counts.is_none_or(|counts| counts == one_step),
+        "{one_step:?}"
+    );
 }

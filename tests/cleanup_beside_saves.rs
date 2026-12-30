@@ -31,6 +31,11 @@ fn scratch(name: &str) -> PathBuf {
     fs::canonicalize(folder).unwrap()
 }
 
+/// Whether nothing is at `path`: another error than that tells nothing of it.
+fn is_absent(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+}
+
 /// What a cleanup took from a save while its writer was at work is given no name: neither a folder
 /// that lacks what was made before, nor a file.
 #[test]
@@ -43,8 +48,9 @@ fn what_a_cleanup_took_is_not_published() {
         let inner = staged.new_folder("inner")?;
         inner.new_file("kept")?.write_all(WORDS)?;
         let writable = |yes: bool| {
+            // The cleanup takes the folder all the same for a user whom its mode does not stop.
             #[cfg(unix)]
-            {
+            if fs::symlink_metadata(inner.path()).is_ok() {
                 use std::os::unix::fs::PermissionsExt;
                 let mode = if yes { 0o700 } else { 0o500 };
                 fs::set_permissions(inner.path(), fs::Permissions::from_mode(mode)).unwrap();
@@ -63,55 +69,112 @@ fn what_a_cleanup_took_is_not_published() {
         remove_left();
         file.write_all(WORDS)
     });
+    // A writer that fails after the cleanup has its own error told.
+    let stopped = publish_new_file(&place.join("stopped"), |file| {
+        file.write_all(WORDS)?;
+        remove_left();
+        Err::<(), _>(ErrorKind::WriteZero.into())
+    });
     assert!(folder.is_err());
+    assert!(
+        matches!(&stopped, Err(PublishError::Io(error)) if error.kind() == ErrorKind::WriteZero),
+        "{stopped:?}"
+    );
     assert!(
         matches!(&file, Err(PublishError::Io(error)) if error.kind() == ErrorKind::NotFound),
         "{file:?}"
     );
-    for name in ["folder", "file"] {
-        assert!(fs::symlink_metadata(place.join(name)).is_err(), "{name}");
+    for name in ["folder", "file", "stopped"] {
+        assert!(is_absent(&place.join(name)), "{name}");
     }
     assert!(remove_left().is_empty());
     fs::remove_dir_all(&place).unwrap();
 }
 
-/// However a cleanup falls into a save, right at the naming too: what was saved is whole, and a save
-/// that failed left nothing at the name.
+/// One save and its answer.
+#[derive(Debug)]
+struct Saved {
+    answer: Result<(), PublishError>,
+    path: PathBuf,
+    /// The files that a save that went well has, with their words.
+    files: Vec<PathBuf>,
+}
+
+impl Saved {
+    /// Whether all is there that the save says it saved, or nothing where it failed.
+    fn is_right(&self) -> bool {
+        let is_whole = |path: &PathBuf| fs::read(path).is_ok_and(|words| words == WORDS);
+        match &self.answer {
+            Ok(()) => self.files.iter().all(is_whole),
+            Err(PublishError::Io(_)) => is_absent(&self.path),
+            Err(_) => false,
+        }
+    }
+}
+
+/// However a cleanup falls into a save, right at the naming too: what was saved is whole, also after
+/// all later cleanups, and a save that failed left nothing at the name. First each way to save with
+/// no cleanup, then with a whole one on another thread while the writer is at work, and again with
+/// none; then many saves, with a cleanup at another moment of them each time, whose outcome is open.
 #[test]
 fn what_is_saved_is_whole_whenever_a_cleanup_comes() {
     const FILES: [&str; 3] = ["one", "two", "three"];
     let long = Duration::from_secs(4);
     let _alone = alone();
     let place = scratch("whole");
-    let done = AtomicBool::new(false);
-    let folder_with = |staged: &StagedFolder| {
-        FILES
-            .iter()
-            .try_for_each(|name| staged.new_file(name)?.write_all(WORDS))
-    };
-    let is_whole = |path: &Path| fs::read(path).is_ok_and(|words| words == WORDS);
-    let ways = [
+    let options = [
         SaveOptions::new(),
         SaveOptions::new().stage_beside(),
         SaveOptions::new().reserve_name(),
     ];
-    let save = |turn: usize| {
-        let way = &ways[turn / 2 % ways.len()];
+    // Each as a folder and as a file.
+    let ways = 2 * options.len();
+    let save = |turn: usize, meanwhile: fn()| {
+        let options = &options[turn / 2 % options.len()];
         let path = place.join(turn.to_string());
-        if turn.is_multiple_of(2) {
-            let saved = way.publish_folder(&path, folder_with).map(|_| ());
-            (saved, FILES.map(|name| path.join(name)).to_vec(), path)
+        let (answer, files) = if turn.is_multiple_of(2) {
+            let saved = options.publish_folder(&path, |staged: &StagedFolder| {
+                for name in FILES {
+                    staged.new_file(name)?.write_all(WORDS)?;
+                }
+                meanwhile();
+                Ok(())
+            });
+            let files = FILES.map(|name| path.join(name)).to_vec();
+            (saved.map(|_| ()), files)
         } else {
-            let saved = way.publish_file(&path, |file| file.write_all(WORDS));
-            (saved.map(|_| ()), vec![path.clone()], path)
+            let saved = options.publish_file(&path, |file| {
+                file.write_all(WORDS)?;
+                meanwhile();
+                Ok(())
+            });
+            (saved.map(|_| ()), vec![path.clone()])
+        };
+        Saved {
+            answer,
+            path,
+            files,
         }
     };
     let start = Instant::now();
-    let first = 2 * ways.len();
-    for turn in 0..first {
-        save(turn).0.unwrap();
+    let mut all: Vec<Saved> = (0..ways).map(|turn| save(turn, || ())).collect();
+    let a_save = start.elapsed() / u32::try_from(ways).unwrap();
+    let cleaned = || {
+        std::thread::spawn(remove_left).join().unwrap();
+    };
+    all.extend((ways..2 * ways).map(|turn| save(turn, cleaned)));
+    all.extend((2 * ways..3 * ways).map(|turn| save(turn, || ())));
+    for (turn, Saved { answer, .. }) in all.iter().enumerate() {
+        let taken =
+            matches!(answer, Err(PublishError::Io(error)) if error.kind() == ErrorKind::NotFound);
+        let as_arranged = if turn / ways == 1 {
+            taken
+        } else {
+            answer.is_ok()
+        };
+        assert!(as_arranged, "{turn}: {answer:?}");
     }
-    let a_save = start.elapsed() / u32::try_from(first).unwrap();
+    let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let cleanup = scope.spawn(|| {
             // At another moment of a save each time, and not in every one.
@@ -123,35 +186,19 @@ fn what_is_saved_is_whole_whenever_a_cleanup_comes() {
                 std::thread::sleep(a_save * (turn * 37 % 300) / 100);
             }
         });
-        let (mut saved, mut failed) = (0, 0);
-        let mut wrong = Vec::new();
         let start = Instant::now();
-        for turn in (first..4000).take_while(|_| start.elapsed() < long) {
-            let (answer, files, path) = save(turn);
-            let right = match &answer {
-                Ok(()) => files.iter().all(|file| is_whole(file)),
-                Err(PublishError::Io(_)) => fs::symlink_metadata(&path).is_err(),
-                Err(_) => false,
-            };
-            match answer {
-                Ok(()) => saved += 1,
-                Err(_) => failed += 1,
-            }
-            if !right {
-                wrong.push(format!("{turn}: {answer:?}"));
-            }
+        while all.len() < 4000 && start.elapsed() < long {
+            all.push(save(all.len(), || ()));
         }
         done.store(true, Ordering::Relaxed);
         cleanup.join().unwrap();
-        assert!(saved > 0 && failed > 0, "{saved} saved, {failed} failed");
-        assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
     });
     // A save ends what a cleanup began.
     assert!(remove_left().is_empty());
-    let beside = fs::read_dir(&place).unwrap().filter(|entry| {
-        let name = entry.as_ref().unwrap().file_name();
-        name.to_string_lossy().parse::<usize>().is_err()
-    });
-    assert_eq!(beside.count(), 0);
+    let wrong: Vec<_> = all.iter().filter(|saved| !saved.is_right()).collect();
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    // Nothing else lies there.
+    let saved = all.iter().filter(|saved| saved.answer.is_ok()).count();
+    assert_eq!(fs::read_dir(&place).unwrap().count(), saved);
     fs::remove_dir_all(&place).unwrap();
 }

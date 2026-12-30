@@ -898,7 +898,10 @@ const GO_ON: &str = "go on\n";
 fn started_in_a_user_namespace(role: &str, inside: Option<(libc::uid_t, libc::gid_t)>) {
     match in_a_user_namespace(role, inside) {
         Ok(output) => crate::support::role_ended(role, output.status, &output.stderr),
-        Err(reason) => crate::support::skip(&reason),
+        Err(reason) => {
+            crate::support::never_with_namespaces(&reason);
+            crate::support::skip(&reason);
+        }
     }
 }
 
@@ -980,8 +983,23 @@ fn enter_a_user_namespace() {
     if unsafe { libc::unshare(libc::CLONE_NEWUSER) } == 0 {
         return;
     }
-    let refused = no_namespace_here();
-    crate::support::skip_role(&format!("no user namespace of its own: {refused}"));
+    skip_without_namespaces(&format!(
+        "no user namespace of its own: {}",
+        no_namespace_here()
+    ));
+}
+
+/// Ends a role that `reason` keeps from a namespace, or from doing in one what it needs.
+fn skip_without_namespaces(reason: &str) -> ! {
+    crate::support::never_with_namespaces(reason);
+    crate::support::skip_role(reason)
+}
+
+/// Marks the empty network, `what` of it, as left out, with the reason that the test finds.
+pub(super) fn no_empty_network_checked(what: &str, why: &str) {
+    let left_out = format!("{what}: {why}");
+    crate::support::never_with_namespaces(&left_out);
+    crate::support::not_checked(&left_out);
 }
 
 /// Why `unshare` just now gave no namespace: any error but those of a system that has none for this
@@ -1035,10 +1053,7 @@ pub(super) fn in_mapped_namespace_role() {
         says_the_same(Isolation::enter(), first);
     }
     if !fs::read_to_string("/proc/self/uid_map").unwrap().is_empty() {
-        crate::support::not_checked(&format!(
-            "user IDs that map to nothing any more: {}",
-            no_empty_network()
-        ));
+        no_empty_network_checked("user IDs that map to nothing any more", &no_empty_network());
     }
 }
 
@@ -1205,7 +1220,7 @@ pub(super) fn expect_whole_process(isolation: Isolation) {
             parent
         );
     } else {
-        crate::support::not_checked(&format!("the empty network: {}", no_empty_network()));
+        no_empty_network_checked("the empty network", &no_empty_network());
     }
 }
 
@@ -1229,9 +1244,9 @@ pub(crate) fn enter_pid_namespace() -> libc::uid_t {
     let own = unsafe { libc::getuid() };
     // SAFETY: unshare takes flags only.
     if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWPID) } != 0 {
-        let refused = no_namespace_here();
-        crate::support::skip_role(&format!(
-            "a user and a PID namespace in one call were refused: {refused}"
+        skip_without_namespaces(&format!(
+            "a user and a PID namespace in one call were refused: {}",
+            no_namespace_here()
         ));
     }
     own
@@ -1243,7 +1258,7 @@ pub(crate) fn enter_pid_namespace_as_root() {
     let own = enter_pid_namespace();
     if let Err(refused) = fs::write("/proc/self/uid_map", format!("0 {own} 1")) {
         assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
-        crate::support::skip_role(&format!(
+        skip_without_namespaces(&format!(
             "this user could not be mapped in a user namespace: {refused}"
         ));
     }
@@ -1262,7 +1277,7 @@ pub(crate) fn cover_proc() {
     };
     if !covered {
         let refused = io::Error::last_os_error();
-        crate::support::skip_role(&format!(
+        skip_without_namespaces(&format!(
             "/proc could not be covered in a namespace: {refused}"
         ));
     }

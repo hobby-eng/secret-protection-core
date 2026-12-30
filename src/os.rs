@@ -848,6 +848,16 @@ pub(crate) fn not_checked(what: &str) {
     let _ = writeln!(std::io::stderr(), "{NOT_CHECKED} {what}");
 }
 
+/// [`not_checked`] for want of a user namespace, or of something that one gives: fails where the
+/// variable says that this system gives them, as in a step of CI, which counts on it that nothing
+/// of the kind was left out.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn not_checked_without_namespaces(what: &str) {
+    let given = std::env::var_os("SECRET_PROTECTION_CORE_NAMESPACES_GIVEN");
+    assert!(given.is_none(), "namespaces are given here: {what}");
+    not_checked(what);
+}
+
 /// Says again what a test in a process of its own `said` that it left out.
 #[cfg(all(test, unix))]
 pub(crate) fn pass_on_what_was_left_out(said: &str) {
