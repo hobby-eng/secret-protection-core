@@ -842,6 +842,7 @@ fn restrict(
     let (held, filter_synced) = if !needed && (everywhere || !sync) {
         (held, everywhere)
     } else {
+        super::unix::note_anothers_terminal();
         let (installed, synced) = seccomp::install(rules, sync, needed);
         if installed == Some(rules) && (synced || whole_process) {
             record(rules);

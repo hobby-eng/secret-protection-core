@@ -188,6 +188,22 @@ impl<'a> Until<'a> {
     }
 }
 
+/// The error of a deadline that passed.
+pub(crate) fn late() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "the worker did not answer in time")
+}
+
+/// `error`, as `TimedOut` keeping its text where `deadline` has passed: the one mapping of a
+/// failure past the deadline, of the start, the startup report and its watchdog alike.
+pub(crate) fn late_past(deadline: Option<Instant>, error: io::Error) -> io::Error {
+    let passed = deadline.is_some_and(|deadline| Instant::now() >= deadline);
+    if passed && error.kind() != io::ErrorKind::TimedOut {
+        io::Error::new(io::ErrorKind::TimedOut, format!("{}: {error}", late()))
+    } else {
+        error
+    }
+}
+
 /// The error of an exchange that a cancel ended, inside the crate: [`Worker::call_cancellable`]
 /// answers [`CallEnd::Cancelled`] for it.
 pub(crate) fn cancelled() -> io::Error {
@@ -218,14 +234,19 @@ impl Worker {
     /// worker whose start fails is shut down with it.
     pub const LEAST_END_GRACE: Duration = crate::os::GRACE;
 
-    /// Starts the current executable without a terminal, and returns the worker once its start was
-    /// clean and whole-process isolation and `required` are confirmed; no deadline. The worker gets
-    /// neither this program's arguments nor its environment: what it needs goes in a request. On
-    /// Linux it fails first with `PermissionDenied` unless Yama's `ptrace_scope` is 1 or more and
+    /// Starts the current executable without a terminal or a deadline. Returns the worker
+    /// after confirming a clean start, whole-process isolation and `required`. Pass inputs
+    /// in a request. The worker gets neither this program's arguments nor its environment, only a
+    /// variable with its setting. Windows also passes `SystemRoot`, `LOCALAPPDATA`, `TEMP` and
+    /// `TMP` when set. Unix coverage builds pass `LLVM_PROFILE_FILE` when set.
+    ///
+    /// Linux refuses startup with `PermissionDenied` unless Yama's `ptrace_scope` is at least 1 and
     /// the program is in the first user namespace: else any process of the user could take the
     /// worker (docs/API.md, "When a worker cannot be started safely"). On macOS start it before
     /// other threads start programs: one started in the moment in which the worker's pipes are made
-    /// inherits them, and could read what the two send each other.
+    /// inherits them, and could read what the two send each other. On Unix a thread of this library
+    /// waits for the worker in this program from then on: on Linux an isolation that the program
+    /// enters after the start needs [`Options::all_threads`] to reach the whole process.
     pub fn start(options: Options, required: &[Protection]) -> Result<Self, WorkerError> {
         Self::starting(options, required, false, None)
     }
@@ -240,7 +261,7 @@ impl Worker {
     /// runs.
     /// A worker launched by then is given up: its channels close, and where a stable handle exists
     /// (Windows, and Linux with a pidfd) it is terminated; elsewhere it ends when it next touches
-    /// its channels. The call returns after that shutdown, which waits up to
+    /// its channels. The start returns after that shutdown, which waits up to
     /// [`Worker::LEAST_END_GRACE`], and after a termination as long again (see [`Worker::end`]).
     /// A deadline too far ahead for the clock to hold, such as `Duration::MAX`, waits without one.
     pub fn start_within(
@@ -251,9 +272,10 @@ impl Worker {
         Self::starting(options, required, false, due(deadline))
     }
 
-    /// Starts a Linux or macOS worker whose standard error is this program's terminal, opened for
-    /// reading and writing, so that the application can read input there without routing it
-    /// through the parent; `/dev/null` when no standard stream is a terminal. The worker has no
+    /// Starts a Linux or macOS worker whose standard error is this program's terminal, the first of
+    /// standard input, standard error and standard output that is one, opened for reading and
+    /// writing, so that the application can read input there without routing it through the
+    /// parent; `/dev/null` when none of them is a terminal. The worker has no
     /// controlling terminal, so it cannot type into the shell (TIOCSTI) and `/dev/tty` does not
     /// open. There `read_hidden_line` reads with the echo off; as the worker has no job control,
     /// the program must stay the foreground job and leave the terminal alone while it reads. On
@@ -277,6 +299,10 @@ impl Worker {
                 "a worker starts no worker: main calls serve first",
             )));
         }
+        // What the system cannot do at all is no matter of time: said before any deadline counts.
+        if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
+            return Err(WorkerError::Start(io::ErrorKind::Unsupported.into()));
+        }
         // On Linux the worker is dumpable from `exec` until its isolation, and in a user namespace
         // its user owns it stays open to the user's processes after it too. Where any of them may
         // attach, it could take the worker and its channel, and nothing the worker reported could
@@ -291,7 +317,7 @@ impl Worker {
         }
         let setting = format!("{},{}", options.to_bits(), u8::from(terminal));
         let mut process = crate::os::WorkerProcess::start(&setting, terminal, deadline)
-            .map_err(WorkerError::Start)?;
+            .map_err(|error| WorkerError::Start(late_past(deadline, error)))?;
         let started = Self::report(&mut process, deadline)
             .and_then(|(isolation, clean)| admit(isolation, clean, required));
         match started {
@@ -343,11 +369,12 @@ impl Worker {
 
     /// The numbers under which [`crate::open_channels`] lists what this process holds of the
     /// worker, sorted: the two ends of its channel, and what stands for its process where the
-    /// system gave something, a handle on Windows always, a descriptor on Linux where glibc 2.39 or
-    /// later could start the worker with one. They are for [`crate::OpenChannels::only`], on
-    /// Windows [`crate::OpenChannels::only_since`], also while a call waits for the worker. Once
-    /// the worker was given up ([`Worker::given_up`]) its channel is closed, and the process's is
-    /// left until this value is dropped.
+    /// system gave something, a handle on Windows always, on Linux, where glibc 2.39 or later could
+    /// start the worker with one, a descriptor of its process and the event counter by which its
+    /// end is ordered. They are for [`crate::OpenChannels::only`], on Windows
+    /// [`crate::OpenChannels::only_since`], also while a call waits for the worker. Once the worker
+    /// was given up ([`Worker::given_up`]) its channel is closed, and what stands for the process
+    /// is left until this value is dropped.
     pub fn channels(&self) -> Vec<i32> {
         self.process.channels()
     }
@@ -368,9 +395,10 @@ impl Worker {
     /// within `deadline`, an answer that arrives past it included, and later calls fail with
     /// `BrokenPipe`.
     /// When the deadline passes, the worker is given up: its channels close, and where a stable
-    /// handle exists (Windows, and Linux with a pidfd) it is terminated; elsewhere it ends when it
-    /// next touches its channels. The call returns after that shutdown, which waits up to the end
-    /// grace, one second by default, and after a termination as long again (see [`Worker::end`]).
+    /// handle exists (Windows, and Linux with a pidfd) and the program may still use it (see
+    /// [`Worker::end`]) it is terminated; elsewhere it ends when it next touches its channels. The
+    /// call returns after that shutdown, which waits up to the end grace, one second by default,
+    /// and after a termination as long again.
     /// A deadline too far ahead for the clock to hold, such as `Duration::MAX`, waits without one.
     pub fn call_within(
         &mut self,
@@ -389,7 +417,8 @@ impl Worker {
     /// call, even before its first byte goes out, gives the worker up, as a deadline does: its
     /// channels close and later calls fail with `BrokenPipe`. On Unix it then ends by itself,
     /// wiping what it holds, or is terminated after the end grace where a stable handle exists
-    /// (Linux with a pidfd), and the call returns after that shutdown, up to twice the end grace;
+    /// (Linux with a pidfd) and the program may still use it (see [`Worker::end`]), and the call
+    /// returns after that shutdown, up to twice the end grace;
     /// on Windows, where nothing else stops a pipe call that waits on it, the worker is terminated
     /// at once, without the grace, and wipes nothing. The answer is [`CallEnd::Answered`] where the
     /// call had read it whole when the cancel was seen; on Windows the first of the two to be
@@ -413,8 +442,9 @@ impl Worker {
 
     /// As [`Worker::call_cancellable`], but the first stop signal leaves the call as it is, and the
     /// one after it ([`crate::repeated_stop_signal`]) or `cancel` ends it: for a program that asks
-    /// its worker to finish at the first Ctrl+C, and gives it up at the second. Two recorded before
-    /// the call, and not forgotten, cancel it at once.
+    /// its worker to finish at the first Ctrl+C, and gives it up at the second. In a command that
+    /// `run_passing_stop_signals` runs, on Unix one key can count as both. Two recorded before the
+    /// call, and not forgotten, cancel it at once.
     pub fn call_cancellable_by_repeat(
         &mut self,
         request: &[u8],
@@ -492,8 +522,9 @@ impl Worker {
     /// or was cancelled. On Windows a call ends the worker at its deadline or its cancel, as nothing
     /// else stops a pipe call that waits on it: the grace then only waits for that end. Less than
     /// [`Worker::LEAST_END_GRACE`] (one second) is raised to it, so that a worker gets as long as
-    /// before to wipe what it holds; a grace too long for the clock, or of 2³² − 1 ms (about 49.7
-    /// days) or more on Windows, waits without end.
+    /// before to wipe what it holds; a grace too long for the clock waits without end. Windows
+    /// rounds up to whole milliseconds, so any grace longer than 4,294,967,294 ms (about 49.7 days)
+    /// means an indefinite wait.
     pub fn set_end_grace(&mut self, grace: Duration) {
         self.grace = grace.max(Self::LEAST_END_GRACE);
     }
@@ -502,9 +533,13 @@ impl Worker {
     /// deadline or was cancelled ([`Worker::given_up`]) that shutdown is over: `end` returns what
     /// it found, without another wait, `false` even where the worker has ended since. Otherwise it
     /// closes the transport and waits up to the end grace for exit, one second unless
-    /// [`Worker::set_end_grace`] raised it. Windows and Linux with a spawn-time pidfd can request
-    /// termination, then wait as long again. On macOS and Linux without a pidfd, a worker still
-    /// running at the deadline yields false. A dedicated Unix waiter collects the worker when it
+    /// [`Worker::set_end_grace`] raised it. Windows and Linux with a spawn-time pidfd then
+    /// terminate the worker and wait as long again. On Linux the library's thread that waits for
+    /// the worker does so, which may still signal it when the program isolated itself after the
+    /// start and signals nothing outside it any more; an isolation with [`Options::all_threads`] takes that
+    /// thread in too, from Linux 7.0, and on a kernel without Landlock where it also has
+    /// [`Options::signals_to_self_only`]. There, on macOS and on Linux without a pidfd, a worker
+    /// still running at the deadline yields false. The waiting thread collects the worker when it
     /// exits. On the POSIX fallback let this library own the child's wait status.
     pub fn end(mut self) -> bool {
         self.finish()
@@ -588,8 +623,8 @@ pub(crate) fn read_roster(reader: &mut impl Read, most: usize) -> io::Result<Opt
     Ok(Some(ids))
 }
 
-/// The instant `deadline` from now. A target that starts no worker answers `Unsupported` without
-/// one, before the clock is read: `wasm32-unknown-unknown` has none, and `Instant::now` panics.
+/// The instant `deadline` from now; `None` past the clock's range, or on a target without workers,
+/// where the clock is not read: `Instant::now` panics on `wasm32-unknown-unknown`.
 fn due(deadline: Duration) -> Option<Instant> {
     if cfg!(any(unix, windows)) {
         Instant::now().checked_add(deadline)
@@ -691,8 +726,8 @@ pub(crate) fn windows_channel(terminal: bool, rest: Option<&str>) -> bool {
 /// still open above standard error, and Linux that the worker has no other thread. Windows does not
 /// enumerate handles the worker has opened. Returns true after handling a worker setting, including
 /// a failed worker startup, and false outside worker mode or on a later invocation after the worker
-/// role was claimed. The worker has neither the arguments nor the environment of the program that
-/// started it: what `answer` needs to know comes in a request.
+/// role was claimed. [`Worker::start`] lists the environment variables passed to a worker.
+/// Send any application inputs that `answer` needs in the request.
 pub fn serve(most: usize, answer: impl FnMut(&[u8]) -> Secret) -> bool {
     static SERVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let text = std::env::var(WORKER).unwrap_or_default();
@@ -801,6 +836,23 @@ mod tests {
         assert!(!Until::new(None, None).late_at(at));
     }
 
+    /// Whatever a start failed by, once its deadline has come it is late, and says by what.
+    #[test]
+    fn a_failure_past_the_deadline_is_late_and_keeps_its_words() {
+        let refused = || io::Error::new(io::ErrorKind::PermissionDenied, "refused");
+        let now = Instant::now();
+        let late = late_past(Some(now), refused());
+        assert_eq!(late.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            late.to_string(),
+            "the worker did not answer in time: refused"
+        );
+        for later in [None, now.checked_add(Duration::from_secs(3600))] {
+            let early = late_past(later, refused());
+            assert_eq!(early.kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+
     /// On a 32-bit system an answer longer than a `Secret` can hold is refused before anything is
     /// allocated, whatever the caller's limit.
     #[cfg(target_pointer_width = "32")]
@@ -890,8 +942,11 @@ mod tests {
         }
         assert_eq!(parse(&[0]).unwrap(), None);
         assert_eq!(parse(&[2, 1, u32::MAX]).unwrap(), Some(vec![1, u32::MAX]));
-        for bad in [&[2, 1][..], &[1, 0], &[2, 1, 1], &[2, 9, 8], &[65_537]] {
-            assert!(parse(bad).is_err(), "{bad:?}");
+        let refused = |words: &[u32]| parse(words).unwrap_err().kind();
+        assert_eq!(refused(&[2, 1]), io::ErrorKind::UnexpectedEof);
+        // The last is refused for its count, before what it lacks is read.
+        for bad in [&[1, 0][..], &[2, 1, 1], &[2, 9, 8], &[65_537]] {
+            assert_eq!(refused(bad), io::ErrorKind::InvalidData, "{bad:?}");
         }
     }
 

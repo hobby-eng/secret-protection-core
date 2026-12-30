@@ -2,7 +2,8 @@
 //! way, the terminal for a worker on it, reads and writes with a deadline, and the end.
 #![allow(
     unsafe_code,
-    reason = "posix_spawn, fcntl, open, ttyname_r, poll, setsid and their structures are foreign"
+    reason = "posix_spawn with what it is given, dlsym, the signal masks, fcntl, close_range, poll \
+              and send are foreign"
 )]
 
 use std::ffi::{CStr, CString};
@@ -23,7 +24,8 @@ use super::child;
 use super::child::Child;
 #[cfg(target_os = "linux")]
 use super::copy_above_streams;
-use crate::worker::Until;
+use super::terminal::SignalsBlocked;
+use crate::worker::{Until, late};
 
 /// The parent's end of a worker: the worker's standard input and output, and the process.
 pub(crate) struct WorkerProcess {
@@ -47,9 +49,6 @@ impl WorkerProcess {
         terminal: bool,
         deadline: Option<std::time::Instant>,
     ) -> io::Result<Self> {
-        if cfg!(any(target_os = "android", target_os = "ios")) {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
         if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
             return Err(late());
         }
@@ -85,7 +84,11 @@ impl WorkerProcess {
         // No buffer: the child is handed over only to a start that still takes it.
         let (ready, started) = mpsc::sync_channel(0);
         let (done, exited) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
+        // The thread takes the mask of this one, every signal blocked from its start: it sleeps as
+        // long as the worker lives, and macOS keeps a signal for the first thread that lets it
+        // through, also where another one is awake. The worker starts with none blocked.
+        let blocked = SignalsBlocked::new()?;
+        let waiter = std::thread::Builder::new()
             .name("worker-wait".into())
             .spawn(move || {
                 let tty = terminal.as_ref().map(AsRawFd::as_raw_fd);
@@ -94,7 +97,9 @@ impl WorkerProcess {
                 let child = spawn(&program, &variables, &streams, tty, false, deadline);
                 drop((streams, terminal));
                 deliver(child, &ready, &done);
-            })?;
+            });
+        drop(blocked);
+        waiter?;
         let stopped = || io::Error::other("worker launcher stopped");
         let child = match deadline {
             None => started.recv().map_err(|_| stopped())??,
@@ -113,14 +118,14 @@ impl WorkerProcess {
         })
     }
 
-    /// The descriptors of the channels still open and of the process, where Linux gave one,
-    /// sorted.
+    /// The descriptors of the channels still open and those that stand for the process, where
+    /// Linux gave any, sorted.
     pub(crate) fn channels(&self) -> Vec<i32> {
         let mut held: Vec<i32> = [&self.to, &self.from]
             .into_iter()
             .flatten()
             .map(AsRawFd::as_raw_fd)
-            .chain(self.child.descriptor())
+            .chain(self.child.descriptors())
             .collect();
         held.sort_unstable();
         held
@@ -184,8 +189,9 @@ impl WorkerProcess {
         Ok(())
     }
 
-    /// Closes the channels and waits up to `grace` for exit. A stable kernel handle permits a
-    /// termination request and a second wait as long. The waiter still owns a child that survives.
+    /// Closes the channels and waits up to `grace` for exit. Where a stable kernel handle stands
+    /// for the worker, the waiter is then asked to end it, and the wait goes on as long again, but
+    /// not where the waiter may not either. The waiter still owns a child that survives.
     pub(crate) fn finish(&mut self, grace: std::time::Duration) -> bool {
         self.close();
         let exited = self
@@ -194,7 +200,7 @@ impl WorkerProcess {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match exited.recv_timeout(grace) {
             Ok(ended) => ended,
-            Err(mpsc::RecvTimeoutError::Timeout) if self.child.terminate() => {
+            Err(mpsc::RecvTimeoutError::Timeout) if self.child.order_end() => {
                 exited.recv_timeout(grace) == Ok(true)
             }
             Err(_) => false,
@@ -322,7 +328,8 @@ fn variable(name: &str, value: &[u8]) -> io::Result<CString> {
 
 /// Hands the launched child to the start waiting on `ready`, which takes it only while it still
 /// waits; a start that gave up at its deadline no longer owns it, so it is ended here where a
-/// stable handle allows, else when it finds its channels closed. Then waits for it, for `done`.
+/// stable handle allows, else when it finds its channels closed. Then waits for it, for `done`,
+/// which hears `false` at once where the parent asked for its end and the system refused that.
 fn deliver(
     child: io::Result<Child>,
     ready: &mpsc::SyncSender<io::Result<Child>>,
@@ -335,15 +342,16 @@ fn deliver(
             #[cfg(target_os = "linux")]
             let mut child = child;
             #[cfg(target_os = "linux")]
-            if let Child::Descriptor(fd) = &mut child
-                && fd.as_raw_fd() <= 2
+            if let Child::Descriptor(handle) = &mut child
+                && let Some(handle) = std::sync::Arc::get_mut(handle)
+                && handle.process.as_raw_fd() <= 2
             {
-                match copy_above_streams(fd) {
-                    Ok(copy) => *fd = std::sync::Arc::new(copy),
+                match copy_above_streams(&handle.process) {
+                    Ok(copy) => handle.process = copy,
                     Err(error) => {
                         let _ = ready.send(Err(error));
                         child.terminate();
-                        let _ = done.send(child.wait());
+                        let _ = done.send(child.wait(|| ()));
                         return;
                     }
                 }
@@ -351,11 +359,14 @@ fn deliver(
             if ready.send(Ok(child.clone())).is_err() {
                 child.terminate();
             }
-            let ended = child.wait();
+            let ended = child.wait(|| {
+                let _ = done.try_send(false);
+            });
             // Let go first, so that the parent's end closes the last descriptor of the process.
             #[cfg(target_os = "linux")]
             drop(child);
-            let _ = done.send(ended);
+            // Nobody reads it once the parent has heard that the worker stays.
+            let _ = done.try_send(ended);
         }
         Err(error) => {
             let _ = ready.send(Err(error));
@@ -363,16 +374,11 @@ fn deliver(
     }
 }
 
-/// The error of a deadline that passed.
-pub(super) fn late() -> io::Error {
-    io::Error::new(io::ErrorKind::TimedOut, "the worker did not answer in time")
-}
-
 /// This program's terminal, opened anew by its name for reading and writing, as the standard error
-/// of a worker on the terminal; not as a controlling terminal (`O_NOCTTY`). The first standard
-/// stream that is a terminal is copied and checked, and only that terminal is opened, by its own
-/// name or, as the controlling terminal, through `/dev/tty`: refused where neither opens it. None
-/// when no standard stream is a terminal.
+/// of a worker on the terminal; not as a controlling terminal (`O_NOCTTY`). The first of standard
+/// input, standard error and standard output that is a terminal is copied and checked, and only
+/// that terminal is opened, by its own name or, as the controlling terminal, through `/dev/tty`:
+/// refused where neither opens it. None when no standard stream is a terminal.
 fn own_terminal() -> io::Result<Option<OwnedFd>> {
     for stream in [libc::STDIN_FILENO, libc::STDERR_FILENO, libc::STDOUT_FILENO] {
         // SAFETY: F_DUPFD_CLOEXEC takes a descriptor and a number and makes a new descriptor.
@@ -444,7 +450,7 @@ fn spawn(
     // SAFETY: init sets up the attributes in the space given, or fails and leaves it.
     check(unsafe { libc::posix_spawnattr_init(attributes.as_mut_ptr()) })?;
     let mut attributes = Attributes(&mut attributes);
-    attributes.reset()?;
+    attributes.reset(true)?;
     let arguments = [program.as_ptr(), ptr::null()];
     let environment: Vec<*const libc::c_char> = variables
         .iter()
@@ -454,16 +460,41 @@ fn spawn(
     if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
         return Err(late());
     }
-    child::launch(
-        program,
-        actions.0,
-        attributes.0,
-        &arguments,
-        &environment,
-        !_private_table,
-        deadline,
-    )
+    let launch = |attributes: &Attributes<'_>| {
+        child::launch(
+            program,
+            actions.0,
+            attributes.0,
+            &arguments,
+            &environment,
+            !_private_table,
+            deadline,
+        )
+    };
+    match launch(&attributes) {
+        // A filter may refuse the child its session, by whatever error. The worker, started without
+        // one, is refused it too, and says so itself (`WorkerError::Unclean`); a start that failed
+        // for another reason fails again.
+        // A system ETIMEDOUT can be a refusal too. Only our own deadline ends the attempt.
+        Err(_) if deadline.is_none_or(|limit| std::time::Instant::now() < limit) => {
+            attributes.reset(false)?;
+            launch(&attributes)
+        }
+        launched => launched,
+    }
 }
+
+/// Has the child lead a session of its own before its program runs. In the terminal's foreground
+/// job, as which it would start, Ctrl+Z would stop it before it leaves the job by itself, and the
+/// start with it, for good. The kernel stops no program whose parent lies in another session.
+#[cfg(all(
+    not(any(target_os = "android", target_os = "ios")),
+    not(target_vendor = "apple")
+))]
+const SETSID: libc::c_int = libc::POSIX_SPAWN_SETSID as libc::c_int;
+/// As above, by spawn.h of macOS 10.15 on; the kernel of an older one ignores it.
+#[cfg(target_os = "macos")]
+const SETSID: libc::c_int = 0x0400;
 
 /// Mark the temporary launcher's unshared descriptor table close-on-exec in one operation.
 /// Its parent keeps ownership of all original descriptors. The launcher exits after spawn.
@@ -575,9 +606,9 @@ struct Attributes<'a>(&'a mut MaybeUninit<libc::posix_spawnattr_t>);
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl Attributes<'_> {
-    /// No signal blocked in the worker and SIGPIPE back at its default; on Apple systems also
-    /// every descriptor that no action names closed.
-    fn reset(&mut self) -> io::Result<()> {
+    /// No signal blocked in the worker and SIGPIPE back at its default; with `session`, one of its
+    /// own ([`SETSID`]); on Apple systems also every descriptor that no action names closed.
+    fn reset(&mut self, session: bool) -> io::Result<()> {
         let mut signals = MaybeUninit::<libc::sigset_t>::uninit();
         // SAFETY: sigemptyset sets up the set in the space given, and sigaddset adds to it; the
         // attributes are set up, and each call copies the set.
@@ -601,10 +632,17 @@ impl Attributes<'_> {
         let flags = flags | libc::c_int::from(libc::POSIX_SPAWN_USEVFORK);
         #[cfg(target_vendor = "apple")]
         let flags = flags | libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
-        // The flags are below 0x8000: they fit the short the call takes.
-        let flags = flags as libc::c_short;
-        // SAFETY: the attributes are set up; the call sets their flags.
-        check(unsafe { libc::posix_spawnattr_setflags(self.0.as_mut_ptr(), flags) })
+        let mut set = |flags: libc::c_int| {
+            // The flags are below 0x8000: they fit the short the call takes.
+            let flags = flags as libc::c_short;
+            // SAFETY: the attributes are set up; the call sets their flags.
+            check(unsafe { libc::posix_spawnattr_setflags(self.0.as_mut_ptr(), flags) })
+        };
+        match set(if session { flags | SETSID } else { flags }) {
+            // A glibc before 2.26 knows no such flag: the worker leaves the session by itself.
+            Err(error) if session && error.raw_os_error() == Some(libc::EINVAL) => set(flags),
+            done => done,
+        }
     }
 }
 
@@ -677,11 +715,35 @@ mod launch_tests {
         })??;
         assert!(matches!(child, Child::Number(_)));
         assert!(!child.terminate());
-        assert!(child.wait());
+        assert!(!child.order_end());
+        assert!(child.wait(|| ()));
         // SAFETY: the original remains owned by the parent and was created without CLOEXEC.
         let flags = unsafe { libc::fcntl(original.as_raw_fd(), libc::F_GETFD) };
         assert!(flags >= 0 && flags & libc::FD_CLOEXEC == 0);
         Ok(())
+    }
+
+    /// The launch that the checks ask tells a C library without the call from a system that refuses
+    /// it: neither gives a pidfd to expect. One that fails for a missing program is no refusal.
+    #[test]
+    fn no_pidfd_is_expected_of_a_call_that_is_missing_or_refused() {
+        unsafe extern "C" fn answers<const ERROR: libc::c_int>(
+            _: *mut libc::c_int,
+            _: *const libc::c_char,
+            _: *const libc::posix_spawn_file_actions_t,
+            _: *const libc::posix_spawnattr_t,
+            _: *const *mut libc::c_char,
+            _: *const *mut libc::c_char,
+        ) -> libc::c_int {
+            ERROR
+        }
+        let missing = super::super::no_pidfd_by(None).unwrap();
+        assert!(missing.contains("no pidfd_spawn"), "{missing}");
+        let refused = super::super::no_pidfd_by(Some(answers::<{ libc::ENOSYS }>)).unwrap();
+        let error = io::Error::from_raw_os_error(libc::ENOSYS).to_string();
+        assert!(refused.contains(&error), "{refused}");
+        let no_program = super::super::no_pidfd_by(Some(answers::<{ libc::ENOENT }>));
+        assert_eq!(no_program, None);
     }
 
     /// Whether the abandoned child was collected within `limit`: only the word of its waiter that
@@ -702,9 +764,9 @@ mod launch_tests {
         assert_eq!(collected(&exited, limit), Ok(()));
         done.send(false).unwrap();
         assert!(collected(&exited, limit).is_err_and(|said| said.contains("failed")));
-        assert!(collected(&exited, limit).is_err_and(|said| said.contains("not ended")));
+        assert!(collected(&exited, limit).is_err_and(|said| said.contains("timed out")));
         drop(done);
-        assert!(collected(&exited, limit).is_err());
+        assert!(collected(&exited, limit).is_err_and(|said| said.contains("closed")));
     }
 
     /// A child whose start gave up before the launch returned is ended where a stable handle
@@ -730,11 +792,12 @@ mod launch_tests {
             })?;
             drop(streams);
             let stable = matches!(child, Ok(Child::Descriptor(_)));
-            // The C library is asked itself; a private launch gives a number everywhere.
-            let asked = super::super::has_pidfd_spawn();
-            assert_eq!(stable, asked && !private, "private {private}");
-            if !asked && !private {
-                super::super::not_checked("a child ended by its pidfd: no pidfd_spawn");
+            // Another launch is asked, apart from this one; a private one gives a number
+            // everywhere.
+            let lacking = super::super::no_pidfd();
+            assert_eq!(stable, lacking.is_none() && !private, "private {private}");
+            if let (Some(why), false) = (lacking, private) {
+                crate::os::not_checked(&format!("a child ended by its pidfd: {why}"));
             }
             let mut writer = Some(writer);
             if !stable {
@@ -744,7 +807,7 @@ mod launch_tests {
             drop(started);
             let (done, exited) = mpsc::sync_channel(1);
             let launcher = std::thread::spawn(move || deliver(child, &ready, &done));
-            let ended = collected(&exited, std::time::Duration::from_secs(10));
+            let ended = collected(&exited, crate::patience::COMING);
             assert_eq!(ended, Ok(()), "private {private}, by a handle {stable}");
             launcher.join().unwrap();
             drop((writer, reader));
@@ -757,6 +820,38 @@ mod launch_tests {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// A program started as a worker leads a session of its own before it runs an instruction, so
+    /// that no key of the terminal, as Ctrl+Z, stops it before it serves, and its start with it.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn a_worker_leads_its_session_from_its_start() -> io::Result<()> {
+        let (input, writer) = io::pipe()?;
+        let (reader, output) = io::pipe()?;
+        let streams = [above_streams(input.into())?, above_streams(output.into())?];
+        let child = std::thread::scope(|scope| {
+            let launcher = scope.spawn(|| {
+                #[cfg(target_os = "linux")]
+                private_close_on_exec()?;
+                // cat waits on its input, which `writer` keeps open.
+                spawn(c"/bin/cat", &[], &streams, None, true, None)
+            });
+            launcher.join().unwrap()
+        })?;
+        drop(streams);
+        #[cfg(target_os = "linux")]
+        let Child::Number(id) = child else {
+            panic!("a private launch gives a number")
+        };
+        #[cfg(not(target_os = "linux"))]
+        let Child::Number(id) = child;
+        // SAFETY: getsid takes a number, that of a child not waited for yet.
+        let session = unsafe { libc::getsid(id) };
+        drop((writer, reader));
+        assert!(child.wait(|| ()));
+        assert_eq!(session, id);
+        Ok(())
+    }
 
     /// An exchange that ends in time keeps what it gave, an error included; one that ends past
     /// its deadline is `TimedOut`, whether it answered or failed.
@@ -835,7 +930,7 @@ mod tests {
         };
         writer.write_all(b"answer")?;
         let flag = AtomicBool::new(false);
-        let until = Until::new(Some(Instant::now() + Duration::from_secs(60)), Some(&flag));
+        let until = Until::new(Some(Instant::now() + crate::patience::COMING), Some(&flag));
         let answered = process.exchanging(until, |process, until| {
             let mut answer = [0; 6];
             process.read_exact_until(&mut answer, until)?;
@@ -856,30 +951,38 @@ mod tests {
     }
 
     /// A wait on a channel that stays silent ends once its flag turns true, with the cancel's
-    /// error, well within two seconds; a deadline ends it with `TimedOut`, also where a cancel came
-    /// too; and a ready channel is ready while the flag is unset.
+    /// error, well within two seconds, and never before; a deadline ends it with `TimedOut`, also
+    /// where a cancel came too; and a ready channel is ready while the flag is unset.
     #[test]
     fn a_wait_ends_at_a_cancel_and_not_before() -> io::Result<()> {
         use std::sync::atomic::{AtomicBool, Ordering};
         let (reader, mut writer) = io::pipe()?;
         let flag = AtomicBool::new(false);
         let started = Instant::now();
-        let waited = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(150));
-                flag.store(true, Ordering::SeqCst);
-            });
-            ready(
-                reader.as_raw_fd(),
-                libc::POLLIN,
-                Until::new(None, Some(&flag)),
-            )
+        let published = crate::patience::Event::new();
+        let ((waited, set, took, unpaused), _) = crate::patience::unpaused(|counted| {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(150));
+                    flag.store(true, Ordering::SeqCst);
+                    published.came(counted);
+                });
+                let waited = ready(
+                    reader.as_raw_fd(),
+                    libc::POLLIN,
+                    Until::new(None, Some(&flag)),
+                );
+                // As the wait returns: the scope's end waits for the thread that sets the flag.
+                let unpaused = published.since(counted);
+                let set = flag.load(Ordering::SeqCst);
+                (waited, set, started.elapsed(), unpaused)
+            })
         });
-        let took = started.elapsed();
         assert!(waited.is_err_and(|error| error.to_string() == "the call was cancelled"));
+        assert!(set, "cancelled after {took:?}, before the flag was set");
         assert!(
-            took >= Duration::from_millis(150) && took < Duration::from_secs(2),
-            "{took:?}"
+            took >= Duration::from_millis(150) && unpaused < Duration::from_secs(2),
+            "{took:?}, {unpaused:?}"
         );
         let unset = AtomicBool::new(false);
         let soon = Some(Instant::now() + Duration::from_millis(60));

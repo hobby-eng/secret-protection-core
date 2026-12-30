@@ -17,6 +17,10 @@ use std::ptr;
 
 use secret_protection_core::{Isolation, Secret};
 
+use crate::support::landlock_abi;
+
+#[path = "../support/inhibit.rs"]
+mod inhibit;
 mod roles;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -149,9 +153,19 @@ const OLDER_CALLS: &[libc::c_long] = &[
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 const OLDER_CALLS: &[libc::c_long] = &[];
 
+/// Even a single thread entering isolation lowers the hard core dump limit for the
+/// whole process. The later abort timing check needs the runner's original limit.
+pub(super) fn isolated_thread_role() {
+    if crate::support::LINUX_SECCOMP {
+        an_isolated_thread_is_refused_what_the_filter_names();
+    } else {
+        a_thread_without_seccomp_reports_its_protections();
+    }
+}
+
 /// In a thread of its own, so that the rest of the test process stays free: what the filter
 /// and Landlock refuse is refused, and what a secret command needs still works.
-pub(super) fn an_isolated_thread_is_refused_what_the_filter_names() {
+fn an_isolated_thread_is_refused_what_the_filter_names() {
     let folder = std::env::temp_dir().join(format!(
         "secret-protection-core-isolation-{}",
         std::process::id()
@@ -161,7 +175,7 @@ pub(super) fn an_isolated_thread_is_refused_what_the_filter_names() {
     let file = folder.join("file");
     fs::write(&file, "public").unwrap();
     // Opened before: /dev/ptmx opens only for reading and writing.
-    let (_controller, terminal) = pseudo_terminal();
+    let (_controller, terminal) = crate::pty::pseudo_terminal().unwrap();
     let mut idle = super::child("idle");
     let secret_memory = is_secret_memory(&Secret::with_capacity(1));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -181,6 +195,7 @@ pub(super) fn an_isolated_thread_is_refused_what_the_filter_names() {
                 "{isolation:?}"
             );
             assert!(!isolation.whole_process && !isolation.empty_network);
+            whole_process_is_not_claimed(isolation);
             // Confirmed for this thread alone: the rule for every thread refuses it, and says why.
             let wide = isolation
                 .require_process_wide(&[secret_protection_core::Protection::NoNewSockets])
@@ -196,8 +211,8 @@ pub(super) fn an_isolated_thread_is_refused_what_the_filter_names() {
             let filters = super::seccomp_filters();
             std::thread::scope(|inner| {
                 inner.spawn(|| {
-                    assert_eq!(Isolation::enter(), isolation);
-                    assert_eq!(super::seccomp_filters(), filters);
+                    says_the_same(Isolation::enter(), isolation);
+                    super::holds_more_filters(filters, 0);
                 });
             });
             // The filter's own targets: the calls exist under these numbers there.
@@ -237,7 +252,7 @@ pub(super) fn an_isolated_thread_is_refused_what_the_filter_names() {
 }
 
 /// The fallback can confirm the dump limit and may install Landlock without a seccomp filter.
-pub(super) fn a_thread_without_seccomp_reports_its_protections() {
+fn a_thread_without_seccomp_reports_its_protections() {
     let isolation = std::thread::spawn(|| {
         Isolation::enter_with(secret_protection_core::Options::new().all_threads())
     })
@@ -312,24 +327,21 @@ pub(super) fn options_add_one_filter_at_most() {
                 !plain.file_locks_refused && !plain.sendmsg_refused,
                 "{plain:?}"
             );
-            let one_more = before.map(|count| count + 1);
-            assert_eq!(super::seccomp_filters(), one_more);
+            super::holds_more_filters(before, 1);
             let options = Options::new().refuse_file_locks().refuse_sendmsg();
             let required = [Protection::FileLocksRefused, Protection::SendmsgRefused];
             let strict = Isolation::enter_requiring(options, &required).unwrap();
-            let two_more = before.map(|count| count + 2);
-            assert_eq!(super::seccomp_filters(), two_more);
-            assert_eq!(Isolation::enter_with(options), strict);
-            assert_eq!(Isolation::enter(), strict);
-            assert_eq!(super::seccomp_filters(), two_more);
+            super::holds_more_filters(before, 2);
+            says_the_same(Isolation::enter_with(options), strict);
+            says_the_same(Isolation::enter(), strict);
+            super::holds_more_filters(before, 2);
             // Signals only to the process itself, with one more filter.
             let options = options.signals_to_self_only();
-            let three_more = before.map(|count| count + 3);
             let own = Isolation::enter_with(options);
             assert!(own.signals_to_self_only, "{own:?}");
             // The Landlock scope is a claim of its own, by what the layer brought.
             assert_eq!(own.signals_within_layer, landlock_abi() >= 6, "{own:?}");
-            assert_eq!(super::seccomp_filters(), three_more);
+            super::holds_more_filters(before, 3);
             // SAFETY: kill with signal 0 only checks; getppid and getpid take nothing. A
             // signal through a descriptor of a process is refused whatever the descriptor.
             unsafe {
@@ -451,11 +463,11 @@ pub(super) fn sibling_threads_get_one_filter_each() {
                 for _ in 0..3 {
                     assert!(Isolation::enter().no_file_changes);
                 }
-                assert_eq!(super::seccomp_filters(), before.map(|count| count + 1));
+                super::holds_more_filters(before, 1);
             });
         }
     });
-    assert_eq!(super::seccomp_filters(), before);
+    super::holds_more_filters(before, 0);
 }
 
 /// Installs a filter that refuses to install another filter through prctl, with EPERM, and
@@ -607,11 +619,12 @@ fn the_terminal_takes_no_typed_input(terminal: &OwnedFd) {
     assert_eq!(error_of(typed.into()), Some(libc::EACCES));
 }
 
-/// From Linux 6.7 (Landlock's ABI 4), Landlock refuses to connect even a TCP socket opened
-/// before, which the filter cannot refuse.
+/// A TCP socket opened before connects nowhere: on little-endian x86-64 and ARM64 the filter
+/// refuses the call itself, whatever the kernel's Landlock, and elsewhere, without a filter,
+/// Landlock alone does, from Linux 6.7 (its ABI 4). Both say `EACCES`, so the answer does not tell
+/// which one it was.
 fn connecting_is_refused(socket: &OwnedFd, port: u16) {
     let abi = landlock_abi();
-    // The filter refuses connect itself, before Landlock.
     let filtered = cfg!(all(
         any(target_arch = "x86_64", target_arch = "aarch64"),
         target_endian = "little"
@@ -636,9 +649,10 @@ fn connecting_is_refused(socket: &OwnedFd, port: u16) {
     assert_eq!(error_of(result.into()), expected, "Landlock {abi}");
 }
 
-/// From Linux 6.12 (Landlock's ABI 6), Landlock refuses to connect a UNIX socket opened
-/// before to an abstract address on which a process outside the layer listens, which the
-/// filter cannot refuse.
+/// A UNIX socket opened before connects to no abstract address on which a process outside the
+/// layer listens: on little-endian x86-64 and ARM64 the filter refuses the call itself, whatever
+/// the address and the kernel's Landlock, with `EACCES`, and elsewhere, without a filter, Landlock
+/// alone does, from Linux 6.12 (its ABI 6), with `EPERM`.
 fn abstract_connecting_is_refused(socket: &OwnedFd, name: &str) {
     let abi = landlock_abi();
     // An abstract address starts with a zero byte, and its length counts only its name.
@@ -658,7 +672,6 @@ fn abstract_connecting_is_refused(socket: &OwnedFd, name: &str) {
             libc::socklen_t::try_from(length).unwrap(),
         )
     };
-    // The filter refuses connect itself, before Landlock's EPERM.
     let expected = if cfg!(all(
         any(target_arch = "x86_64", target_arch = "aarch64"),
         target_endian = "little"
@@ -670,8 +683,8 @@ fn abstract_connecting_is_refused(socket: &OwnedFd, name: &str) {
     assert_eq!(error_of(result.into()), expected, "Landlock {abi}");
 }
 
-/// A datagram with an address of its own is refused through a socket opened before, while a
-/// socket connected before still sends to its peer.
+/// A datagram with an address of its own is refused by the filter, where there is one, through a
+/// socket opened before, while a socket connected before still sends to its peer.
 fn sockets_opened_before_keep_only_their_connection(
     udp: &UdpSocket,
     to: std::net::SocketAddr,
@@ -776,14 +789,56 @@ fn speculation_is_limited_as_reported(isolation: Isolation) {
 }
 
 /// Started with a tracer attached, a process is not reported unreadable: the tracer keeps
-/// reading. The test attaches to the first thread of the child, as a debugger would, without
-/// stopping it, and lets the child enter the isolation: in the `traced` role from that thread,
-/// in the `traced-sibling` role from another one, which shares the memory.
-pub(super) fn a_traced_process_is_not_reported_unreadable(role: &str) {
-    let mut process = super::child(role);
-    let pid = libc::pid_t::try_from(process.id()).unwrap();
+/// reading. The test attaches to one thread of the child, as a debugger would, without stopping
+/// it, and lets the child enter the isolation: in the `traced` role from the first thread, in the
+/// `traced-sibling` role from another one, which shares the memory. It attaches to the first
+/// thread, and to the last one alone.
+pub(super) fn a_process_with_any_thread_traced_is_not_reported_unreadable() {
+    for (role, last) in [
+        ("traced", false),
+        ("traced-sibling", false),
+        ("traced-sibling", true),
+    ] {
+        let mut process = super::child(role);
+        let first = process.id();
+        let thread = if last {
+            crate::support::proc_of(first).map(|shown| last_thread(&shown, first))
+        } else {
+            Some(first)
+        };
+        let Some(thread) = thread else {
+            process.kill().unwrap();
+            process.wait().unwrap();
+            crate::support::not_checked(
+                "a tracer of the last thread: /proc shows the numbers of another PID namespace",
+            );
+            continue;
+        };
+        reads_as_readable_to_a_tracer_of(process, libc::pid_t::try_from(thread).unwrap());
+    }
+}
+
+/// The last thread of the process `first`, which /proc has as `shown`, once it has more than one.
+fn last_thread(shown: &std::path::Path, first: u32) -> u32 {
+    let started = std::time::Instant::now();
+    loop {
+        let listed = fs::read_dir(shown.join("task")).unwrap().flatten();
+        let threads = listed.filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok());
+        let last = threads.max().unwrap();
+        if last != first {
+            return last;
+        }
+        assert!(
+            started.elapsed() < crate::patience::COMING,
+            "no second thread"
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn reads_as_readable_to_a_tracer_of(mut process: std::process::Child, thread: libc::pid_t) {
     // SAFETY: seizing passes no memory; the child keeps running.
-    let seized = unsafe { libc::ptrace(libc::PTRACE_SEIZE, pid, 0_i64, 0_i64) };
+    let seized = unsafe { libc::ptrace(libc::PTRACE_SEIZE, thread, 0_i64, 0_i64) };
     assert_eq!(seized, 0, "{}", io::Error::last_os_error());
     process.stdin.as_mut().unwrap().write_all(b"x").unwrap();
     let mut line = String::new();
@@ -792,6 +847,12 @@ pub(super) fn a_traced_process_is_not_reported_unreadable(role: &str) {
         .unwrap();
     // A traced child would stop at a signal; SIGKILL ends it whatever its state.
     process.kill().unwrap();
+    if process.id().cast_signed() != thread {
+        // The process ends only once its tracer has taken the end of a thread that it traces.
+        // SAFETY: waits for a thread this one traces, and stores nothing.
+        let ended = unsafe { libc::waitpid(thread, std::ptr::null_mut(), libc::__WALL) };
+        assert_eq!(ended, thread, "{}", io::Error::last_os_error());
+    }
     process.wait().unwrap();
     assert_eq!(line, "readable\n");
 }
@@ -799,32 +860,223 @@ pub(super) fn a_traced_process_is_not_reported_unreadable(role: &str) {
 /// A program started in a user namespace its user owns, as `unshare -U` makes, may be attached to
 /// by any process of that user from outside, whatever its dumpable flag says.
 pub(super) fn a_program_in_a_user_namespace_is_open_to_its_user() {
-    use std::os::unix::process::CommandExt;
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command
-        .env(super::ROLE, "in-user-namespace")
-        .stdout(std::process::Stdio::null());
-    // SAFETY: between fork and exec the closure calls unshare, which takes flags only, and reads
-    // errno; it allocates nothing.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::unshare(libc::CLONE_NEWUSER) == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
-            }
-        });
+    started_in_a_user_namespace("in-user-namespace", None);
+}
+
+/// IDs that are 0 inside a user namespace alone, as `unshare -r` maps them, are no root's.
+pub(super) fn ids_mapped_to_roots_are_no_roots() {
+    // SAFETY: takes nothing and only answers.
+    if unsafe { libc::geteuid() } == 0 {
+        return crate::support::skip("the process runs as root outside the namespace too");
     }
-    match command.output() {
-        Ok(output) => {
-            crate::support::role_ended("in-user-namespace", output.status, &output.stderr)
+    started_in_a_user_namespace("mapped-root", Some((0, 0)));
+}
+
+/// Where a program starts in a user namespace that maps its IDs, its first report reads them
+/// there. The isolation's own namespace has no map, so a later report says what that one said, also
+/// once the program has threads, and where its user bears the number that stands for those without
+/// one, as that of a container's `nobody` does.
+pub(super) fn a_report_in_a_mapped_namespace_is_read_once() {
+    // SAFETY: both take nothing and cannot fail.
+    let to_themselves = Some(unsafe { (libc::geteuid(), libc::getegid()) });
+    started_in_a_user_namespace("in-mapped-namespace", to_themselves);
+    started_in_a_user_namespace("in-mapped-namespace", Some(of_none()));
+    #[cfg(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        target_endian = "little"
+    ))]
+    started_in_a_user_namespace("asked-again", to_themselves);
+}
+
+/// The prefix of a role that starts the one it names in a user namespace of its own.
+pub(crate) const IN_A_NAMESPACE: &str = "start in a user namespace: ";
+/// What that role says once it is in the namespace, and what it waits for then.
+const IN_IT: &str = "in it\n";
+const GO_ON: &str = "go on\n";
+
+/// Checks how `role` ends that is started as [`in_a_user_namespace`] says.
+fn started_in_a_user_namespace(role: &str, inside: Option<(libc::uid_t, libc::gid_t)>) {
+    match in_a_user_namespace(role, inside) {
+        Ok(output) => crate::support::role_ended(role, output.status, &output.stderr),
+        Err(reason) => {
+            crate::support::never_with_namespaces(&reason);
+            crate::support::skip(&reason);
         }
-        Err(error) => crate::support::skip(&format!("no user namespace of its own: {error}")),
+    }
+}
+
+/// Starts `role` in a user namespace of its own, and tells how it ended. No ID maps outside it, or
+/// this user's and its group's alone, which are `inside` there: both, as the kernel gives a program
+/// whose user or group does not map no namespace inside that one. The maps are written from here,
+/// as a system may take the right to do that from a program in such a namespace. Only a map that
+/// the system refuses is an error; where it refuses the namespace, the role says so.
+fn in_a_user_namespace(
+    role: &str,
+    inside: Option<(libc::uid_t, libc::gid_t)>,
+) -> Result<std::process::Output, String> {
+    let mut child = super::child(&format!("{IN_A_NAMESPACE}{role}"));
+    let mut said = String::new();
+    BufReader::new(child.stdout.as_mut().unwrap())
+        .read_line(&mut said)
+        .unwrap();
+    if said == IN_IT {
+        let mapped = match (crate::support::proc_of(child.id()), inside) {
+            (None, _) => Err("/proc shows the numbers of another PID namespace".to_owned()),
+            (Some(_), None) => Ok(()),
+            (Some(process), Some(inside)) => match map_this_user(&process, inside) {
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Err(format!(
+                    "this user could not be mapped in a user namespace: {error}"
+                )),
+                written => {
+                    written.unwrap();
+                    Ok(())
+                }
+            },
+        };
+        if let Err(reason) = mapped {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            return Err(reason);
+        }
+        let stdin = child.stdin.as_mut().unwrap();
+        stdin.write_all(GO_ON.as_bytes()).unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success() || said == IN_IT, "{said:?}");
+    Ok(output)
+}
+
+/// Maps this user and its group, which are `inside` there, into the user namespace of the process
+/// at `process` in /proc, which has no map yet. A user without rights may map its group only once the namespace gives up
+/// `setgroups`.
+fn map_this_user(process: &Path, inside: (libc::uid_t, libc::gid_t)) -> io::Result<()> {
+    // SAFETY: both take nothing and cannot fail.
+    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let write = |name: &str, text: String| fs::write(process.join(name), text);
+    write("setgroups", "deny".to_owned())?;
+    write("gid_map", format!("{} {group} 1", inside.1))?;
+    write("uid_map", format!("{} {user} 1", inside.0))
+}
+
+/// The roles that begin with [`IN_A_NAMESPACE`]: this program goes into a user namespace of its
+/// own and starts there anew as the role `next`.
+pub(super) fn into_a_user_namespace_role(next: &str) {
+    use std::os::unix::process::CommandExt;
+    let program = std::env::current_exe().unwrap();
+    enter_a_user_namespace();
+    print!("{IN_IT}");
+    io::stdout().flush().unwrap();
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer).unwrap();
+    assert_eq!(answer, GO_ON);
+    let failed = std::process::Command::new(program)
+        .env(super::ROLE, next)
+        .exec();
+    panic!("{next} did not start: {failed}");
+}
+
+/// Puts a role's process, which has one thread, in a user namespace of its own. Where the system
+/// gives none, by its policy, its limits or its kernel, the role ends as skipped; another failure
+/// fails it.
+fn enter_a_user_namespace() {
+    // SAFETY: unshare takes flags only.
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER) } == 0 {
+        return;
+    }
+    skip_without_namespaces(&format!(
+        "no user namespace of its own: {}",
+        no_namespace_here()
+    ));
+}
+
+/// Ends a role that `reason` keeps from a namespace, or from doing in one what it needs.
+fn skip_without_namespaces(reason: &str) -> ! {
+    crate::support::never_with_namespaces(reason);
+    crate::support::skip_role(reason)
+}
+
+/// Marks the empty network, `what` of it, as left out, with the reason that the test finds.
+pub(super) fn no_empty_network_checked(what: &str, why: &str) {
+    let left_out = format!("{what}: {why}");
+    crate::support::never_with_namespaces(&left_out);
+    crate::support::not_checked(&left_out);
+}
+
+/// Why `unshare` just now gave no namespace: any error but those of a system that has none for this
+/// process ends the role as failed.
+fn no_namespace_here() -> io::Error {
+    let refused = io::Error::last_os_error();
+    let none_here = [
+        // As AppArmor refuses it to the programs it confines.
+        libc::EACCES,
+        libc::EPERM,
+        libc::EINVAL,
+        libc::ENOSYS,
+        libc::ENOSPC,
+        libc::EUSERS,
+    ];
+    assert!(
+        (refused.raw_os_error()).is_some_and(|code| none_here.contains(&code)),
+        "unshare: {refused}"
+    );
+    refused
+}
+
+/// Checks that a report made `again` says all that the one `before` it said, how far each
+/// protection reaches and on what evidence included.
+pub(crate) fn says_the_same(again: Isolation, before: Isolation) {
+    assert_eq!(again, before);
+}
+
+/// The numbers that a user and a group without one in a user namespace show there, which the system
+/// may set apart from each other.
+pub(super) fn of_none() -> (libc::uid_t, libc::gid_t) {
+    told_of_none(|which| fs::read_to_string(format!("/proc/sys/kernel/{which}")).unwrap())
+}
+
+/// [`of_none`] by what `read` gives of each setting.
+fn told_of_none(read: impl Fn(&str) -> String) -> (libc::uid_t, libc::gid_t) {
+    let number = |which| read(which).trim().parse().unwrap();
+    (number("overflowuid"), number("overflowgid"))
+}
+
+/// Neither is taken for the other, nor for the number that most systems have for both.
+pub(super) fn two_numbers_of_none() {
+    let read = |which: &str| match which {
+        "overflowuid" => "65533\n".to_owned(),
+        "overflowgid" => "65531\n".to_owned(),
+        _ => panic!("{which}"),
+    };
+    assert_eq!(told_of_none(read), (65533, 65531));
+    assert_eq!(told_of_none(|_| "65534\n".to_owned()), (65534, 65534));
+}
+
+/// The `in-mapped-namespace` role: started in a user namespace that maps its user and its group.
+/// Without either map the kernel would refuse the isolation a namespace in this one,
+/// and the check would pass with nothing shown.
+pub(super) fn in_mapped_namespace_role() {
+    use secret_protection_core::{Outcome, Protection};
+    assert!(!crate::support::first_user_namespace());
+    for map in ["/proc/self/uid_map", "/proc/self/gid_map"] {
+        assert!(!fs::read_to_string(map).unwrap().is_empty(), "{map}");
+    }
+    let first = Isolation::enter();
+    super::expect_no_administrator(first);
+    assert_ne!(
+        first.outcome(Protection::NotAdministrator),
+        Outcome::Unknown
+    );
+    for _ in 0..2 {
+        says_the_same(Isolation::enter(), first);
+    }
+    if !fs::read_to_string("/proc/self/uid_map").unwrap().is_empty() {
+        no_empty_network_checked("user IDs that map to nothing any more", &no_empty_network());
     }
 }
 
 /// The `in-user-namespace` role: started in a namespace of its own, its memory reads unknown
-/// after isolation, and no worker starts.
+/// after isolation, and no worker starts. The namespace has no map, so that the user's three IDs
+/// show as one there whatever they are, and nothing says that none is root's.
 pub(super) fn in_user_namespace_role() {
     use secret_protection_core::{Options, Outcome, Protection, Worker, WorkerError};
     // Before the isolation, whose filter would refuse the worker's sockets on its own.
@@ -838,6 +1090,8 @@ pub(super) fn in_user_namespace_role() {
         isolation.outcome(Protection::NoMemoryReading),
         Outcome::Unknown
     );
+    let of_root = isolation.outcome(Protection::NotAdministrator);
+    assert_ne!(of_root, Outcome::Confirmed);
 }
 
 /// In a child process, which may lock all its memory: the answer agrees with the kernel's
@@ -868,19 +1122,6 @@ pub(super) fn the_memory_limit_and_the_terminal_are_reported() {
 pub(super) fn role_ends_well(role: &str) {
     let output = super::child(role).wait_with_output().unwrap();
     crate::support::role_ended(role, output.status, &output.stderr);
-}
-
-/// The Landlock ABI of the kernel; 0 or less without Landlock.
-fn landlock_abi() -> libc::c_long {
-    // SAFETY: with a null attribute and the version flag the call only returns a number.
-    unsafe {
-        libc::syscall(
-            libc::SYS_landlock_create_ruleset,
-            ptr::null::<u8>(),
-            0_usize,
-            1_u32,
-        )
-    }
 }
 
 /// A listener on an abstract UNIX address, made outside every Landlock layer.
@@ -987,15 +1228,10 @@ pub(super) fn expect_whole_process(isolation: Isolation) {
     if isolation.empty_network {
         // No ID map is written in the new user namespace.
         // SAFETY: getuid and getgid only read.
-        assert_eq!(unsafe { (libc::getuid(), libc::getgid()) }, (65534, 65534));
-        let devices = crate::support::proc_text("/proc/self/net/dev").unwrap();
-        let interfaces: Vec<&str> = devices
-            .lines()
-            .skip(2)
-            .filter_map(|line| line.split(':').next())
-            .map(str::trim)
-            .collect();
-        assert_eq!(interfaces, ["lo"]);
+        let (user, group) = unsafe { (libc::getuid(), libc::getgid()) };
+        let of_none = std::env::var(super::OF_NONE).unwrap();
+        assert_eq!(format!("{user} {group}"), of_none);
+        assert_eq!(interfaces().unwrap(), ["lo"]);
         // System V objects and POSIX queues of its own.
         let parent = std::env::var_os(super::PARENT_IPC).unwrap();
         assert_ne!(
@@ -1003,13 +1239,110 @@ pub(super) fn expect_whole_process(isolation: Isolation) {
             parent
         );
     } else {
+        no_empty_network_checked("the empty network", &no_empty_network());
+    }
+}
+
+/// The reason that a report gives for a process not covered whole claims no more than that: whether
+/// the filter and the layer are on the calling thread is for the other measures to say.
+pub(crate) fn whole_process_is_not_claimed(isolation: Isolation) {
+    let whole = secret_protection_core::Protection::WholeProcess;
+    let measures = isolation.measures();
+    let measure = measures.iter().find(|measure| measure.protection == whole);
+    assert_eq!(
+        measure.unwrap().evidence,
+        "the process had other threads, or could not be shown to have one, and not every thread \
+         was shown to be isolated; each measure says how far it goes"
+    );
+}
+
+/// Gives the process a user namespace of its own, and its children a PID namespace. A role ends
+/// here, with the system's reason, where the two in one call are refused. The user's number outside.
+pub(crate) fn enter_pid_namespace() -> libc::uid_t {
+    // SAFETY: getuid only answers.
+    let own = unsafe { libc::getuid() };
+    // SAFETY: unshare takes flags only.
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWPID) } != 0 {
+        skip_without_namespaces(&format!(
+            "a user and a PID namespace in one call were refused: {}",
+            no_namespace_here()
+        ));
+    }
+    own
+}
+
+/// The same, as root there. Where the system gives the namespaces and lets nothing be done in them,
+/// as Ubuntu's AppArmor, the role ends too.
+pub(crate) fn enter_pid_namespace_as_root() {
+    let own = enter_pid_namespace();
+    if let Err(refused) = fs::write("/proc/self/uid_map", format!("0 {own} 1")) {
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+        skip_without_namespaces(&format!(
+            "this user could not be mapped in a user namespace: {refused}"
+        ));
+    }
+}
+
+/// Covers /proc for this process, root of a user namespace, and for those it starts.
+pub(crate) fn cover_proc() {
+    let (none, root, proc) = (c"none".as_ptr(), c"/".as_ptr(), c"/proc".as_ptr());
+    // SAFETY: unshare takes flags, and mount names that end in a zero byte and live for the calls.
+    let covered = unsafe {
+        let apart = libc::MS_REC | libc::MS_PRIVATE;
+        let nothing = std::ptr::null();
+        libc::unshare(libc::CLONE_NEWNS) == 0
+            && libc::mount(none, root, nothing, apart, nothing.cast()) == 0
+            && libc::mount(none, proc, c"tmpfs".as_ptr(), 0, nothing.cast()) == 0
+    };
+    if !covered {
+        let refused = io::Error::last_os_error();
+        skip_without_namespaces(&format!(
+            "/proc could not be covered in a namespace: {refused}"
+        ));
+    }
+}
+
+/// The network interfaces the process sees, by their names: two heading lines, then "name: ...".
+fn interfaces() -> io::Result<Vec<String>> {
+    let devices = crate::support::proc_text("/proc/self/net/dev")?;
+    let names = devices
+        .lines()
+        .skip(2)
+        .filter_map(|line| line.split(':').next());
+    Ok(names.map(|name| name.trim().to_owned()).collect())
+}
+
+/// Why this process has no empty network of its own, as the test finds it with the same three
+/// namespaces in one call and the same two tables; a system that gives one after all fails the
+/// check.
+pub(super) fn no_empty_network() -> String {
+    let own = || fs::read_link("/proc/self/ns/ipc").unwrap().into_os_string();
+    let mut made = "the namespaces were made";
+    if Some(own()) == std::env::var_os(super::PARENT_IPC) {
+        let namespaces = libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWIPC;
         // SAFETY: unshare takes flags only.
-        let allowed = unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } == 0;
-        assert!(
-            !allowed,
-            "the system allows the empty network, which enter left out"
-        );
-        crate::support::not_checked("the empty network: this system allows no user namespace");
+        if unsafe { libc::unshare(namespaces) } != 0 {
+            let refused = io::Error::last_os_error();
+            return format!(
+                "a user, a network and an IPC namespace in one call were refused: {refused}"
+            );
+        }
+        made = "the namespaces are given to the test alone";
+    }
+    let routes = crate::support::proc_text("/proc/self/net/route");
+    match (interfaces(), routes) {
+        (Err(unread), _) | (_, Err(unread)) => {
+            format!("{made}, and a table of their network cannot be read: {unread}")
+        }
+        // As where the kernel gives each network its tunnels.
+        (Ok(found), _) if found != ["lo"] => {
+            format!("{made}, and their network has more than the loopback: {found:?}")
+        }
+        // A heading at most.
+        (_, Ok(routes)) if routes.lines().count() > 1 => {
+            format!("{made}, and their network has routes: {routes:?}")
+        }
+        _ => panic!("{made}, and their network is empty: the report left that out"),
     }
 }
 
@@ -1018,28 +1351,35 @@ fn error_of(result: libc::c_long) -> Option<i32> {
     (result == -1).then(|| io::Error::last_os_error().raw_os_error().unwrap_or(0))
 }
 
-/// A pseudo-terminal: its controller and the terminal a secret command reads from.
-fn pseudo_terminal() -> (OwnedFd, OwnedFd) {
-    let (mut controller, mut terminal) = (-1, -1);
-    // SAFETY: openpty writes the two descriptors it opens; no name, settings or size is
-    // given.
-    let opened = unsafe {
-        libc::openpty(
-            &mut controller,
-            &mut terminal,
-            ptr::null_mut(),
-            ptr::null(),
-            ptr::null(),
-        )
-    };
-    assert_eq!(opened, 0);
-    // SAFETY: both descriptors were just opened, and nothing else owns them.
-    unsafe {
-        (
-            OwnedFd::from_raw_fd(controller),
-            OwnedFd::from_raw_fd(terminal),
-        )
+/// Whether this thread was given what it asked for: it was not only where the filter or the
+/// Landlock layer refused it, both with `EACCES`. Another error, as of a system with no descriptor
+/// left, says nothing of them and comes back.
+fn given<T>(answer: io::Result<T>) -> io::Result<bool> {
+    match answer {
+        Ok(_) => Ok(true),
+        Err(refused) if refused.raw_os_error() == Some(libc::EACCES) => Ok(false),
+        Err(failed) => Err(failed),
     }
+}
+
+/// Whether this thread may still make a new socket: one that needs no network of the system's, nor
+/// an address there.
+pub(crate) fn makes_a_socket() -> bool {
+    given(UnixDatagram::unbound()).unwrap_or_else(|error| panic!("a new socket: {error}"))
+}
+
+/// Only what the isolation refuses with counts as its refusal; a process that cannot open one more
+/// descriptor is told as what it is.
+pub(crate) fn only_a_refusal_of_the_isolation_is_one() {
+    let failed = |code| Err::<(), _>(io::Error::from_raw_os_error(code));
+    let answered = |answer| given(answer).map_err(|error| error.raw_os_error());
+    assert_eq!(answered(Ok(())), Ok(true));
+    assert_eq!(answered(failed(libc::EACCES)), Ok(false));
+    for other in [libc::EPERM, libc::EMFILE, libc::EADDRNOTAVAIL, libc::EEXIST] {
+        assert_eq!(answered(failed(other)), Err(Some(other)));
+    }
+    // This process has not isolated itself.
+    assert!(makes_a_socket());
 }
 
 /// Whether the pages of `secret` are secret memory, as /proc/self/maps names them.

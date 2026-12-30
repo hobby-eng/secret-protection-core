@@ -8,10 +8,13 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use secret_protection_core::{
-    Isolation, Options, PublishError, SaveOptions, StagedFolder, WritableFolder, open_channels,
-    publish_new_file, publish_new_folder,
+    Isolation, Options, SaveOptions, StagedFolder, WritableFolder, open_channels, publish_new_file,
+    publish_new_folder,
 };
 
+use super::saves::{
+    NO_NAMES, failed_by_its_writer, moves_no_name_between_folders, names_in, writer_fails,
+};
 use super::{ROLE, run, support};
 
 /// The folder of the test a role works in, which the test removes after it.
@@ -46,8 +49,8 @@ pub(crate) fn checks() {
                 let filled = place.join("filled");
                 assert_eq!(fs::read(filled.join("words")).unwrap(), b"public words");
                 assert_eq!(fs::read(filled.join("sub/more")).unwrap(), b"more words");
-                assert_eq!(fs::read_dir(&filled).unwrap().count(), 2);
-                assert_eq!(fs::read_dir(place.join("empty")).unwrap().count(), 0);
+                assert_eq!(names_in(&filled), ["sub", "words"]);
+                assert_eq!(names_in(&place.join("empty")), NO_NAMES);
             });
         },
     );
@@ -130,14 +133,10 @@ fn reserved_file_role() {
     assert!(saved.is_private());
     let failed = again.fill(|file| {
         file.write_all(b"half of other words")?;
-        Err(io::Error::other("the disk is full"))
+        Err(writer_fails())
     });
-    match failed {
-        Err(PublishError::Io(_)) => {
-            again.fill(|file| file.write_all(b"public words")).unwrap();
-        }
-        other => panic!("{other:?}"),
-    }
+    assert!(failed_by_its_writer(&failed), "{failed:?}");
+    again.fill(|file| file.write_all(b"public words")).unwrap();
 }
 
 /// The `filled-folder` role: a granted folder takes a whole folder's files after isolation, once a
@@ -160,10 +159,10 @@ fn filled_folder_role() {
     };
     let failed = folder.fill(|folder| {
         write(folder)?;
-        Err::<(), _>(io::Error::other("the disk is full"))
+        Err::<(), _>(writer_fails())
     });
-    assert!(matches!(failed, Err(PublishError::Io(_))), "{failed:?}");
-    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+    assert!(failed_by_its_writer(&failed), "{failed:?}");
+    assert_eq!(names_in(folder.path()), NO_NAMES);
     folder.fill(write).unwrap();
     folder.remove().unwrap();
     refused(empty.remove(), "the removal of a granted folder");
@@ -182,8 +181,21 @@ fn new_file(path: &Path) -> io::Result<fs::File> {
         .open(path)
 }
 
+/// Asserts that the isolation refused `what`, for want of permission: another error, as for a name
+/// that is taken or missing, is the test's own and shows nothing of the isolation.
 fn refused<T: std::fmt::Debug>(result: io::Result<T>, what: &str) {
-    assert!(result.is_err(), "{what} was not refused: {result:?}");
+    let denied =
+        (result.as_ref()).is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
+    assert!(denied, "{what} was not refused: {result:?}");
+}
+
+/// [`refused`] for a move or a link from one folder into another, which Landlock may also answer
+/// as one between file systems.
+fn refused_between_folders(result: io::Result<()>, what: &str) {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
+        result => refused(result, what),
+    }
 }
 
 /// The `folders` role.
@@ -223,6 +235,10 @@ fn folders_role() {
     let outside = place.join("outside");
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("before"), b"made before isolation").unwrap();
+    #[cfg(target_os = "linux")]
+    let reading = fs::File::open(outside.join("before")).unwrap();
+    #[cfg(target_os = "linux")]
+    drop(opened_again(&reading).unwrap());
     let isolation = Isolation::enter_with_folders(Options::new(), &[&granted, &spare]);
     #[cfg(target_os = "linux")]
     if !landlock() {
@@ -260,11 +276,11 @@ fn folders_role() {
         "a folder outside",
     );
     refused(fs::remove_file(outside.join("before")), "a removal outside");
-    refused(
+    refused_between_folders(
         fs::rename(inside.join("file"), outside.join("taken-out")),
         "a move out of the folder",
     );
-    refused(
+    refused_between_folders(
         fs::rename(outside.join("before"), inside.join("taken-in")),
         "a move into the folder",
     );
@@ -282,32 +298,18 @@ fn folders_role() {
         std::os::unix::fs::symlink("/etc", inside.join("symlink")),
         "a symbolic link",
     );
-    refused(
+    refused_between_folders(
         fs::hard_link(outside.join("before"), inside.join("pulled-in")),
         "a link to a file outside",
     );
     #[cfg(target_os = "linux")]
-    linux_forms(inside);
+    linux_forms(inside, &reading);
 }
 
 /// Whether the kernel has Landlock.
 #[cfg(target_os = "linux")]
 fn landlock() -> bool {
-    landlock_abi() >= 1
-}
-
-/// The Landlock ABI of the kernel, below 1 for none.
-#[cfg(target_os = "linux")]
-fn landlock_abi() -> libc::c_long {
-    // SAFETY: with a null attribute and the version flag the call only returns a number.
-    unsafe {
-        libc::syscall(
-            libc::SYS_landlock_create_ruleset,
-            std::ptr::null::<u8>(),
-            0_usize,
-            1_u32,
-        )
-    }
+    support::landlock_abi() >= 1
 }
 
 /// A file and a folder saved in the granted folder: each is staged in a private folder of the
@@ -321,7 +323,7 @@ fn saves(inside: &Path) {
             .and_then(|mut file| file.write_all(b"inner"))
     });
     #[cfg(target_os = "linux")]
-    let moves = landlock_abi() >= 2;
+    let moves = support::landlock_abi() >= 2;
     #[cfg(not(target_os = "linux"))]
     let moves = true;
     if moves {
@@ -335,19 +337,19 @@ fn saves(inside: &Path) {
     } else {
         for saved in [file, folder] {
             assert!(
-                matches!(
-                    saved,
-                    Err(PublishError::Io(ref error)) if error.kind() == io::ErrorKind::Unsupported
-                ),
+                saved.as_ref().is_err_and(moves_no_name_between_folders),
                 "{saved:?}"
             );
         }
-        assert!(!inside.join("saved").exists() && !inside.join("saved-folder").exists());
+        assert!(
+            !crate::there::is_there(inside.join("saved"))
+                && !crate::there::is_there(inside.join("saved-folder"))
+        );
     }
     // Nothing of either save stays beside them.
     let staged = fs::read_dir(inside)
         .unwrap()
-        .filter_map(Result::ok)
+        .map(|entry| entry.unwrap_or_else(|error| panic!("{}: {error}", inside.display())))
         .filter(|entry| entry.file_name().to_string_lossy().starts_with(".staging-"))
         .count();
     assert_eq!(staged, 0, "a private folder of a save stays");
@@ -364,9 +366,10 @@ fn filtered(answer: libc::c_long, what: &str) {
     );
 }
 
-/// What the filter lets through on Linux beyond the place: only the granted forms.
+/// What the filter lets through on Linux beyond the place: only the granted forms. `before` is a
+/// file opened for reading before the isolation, which could then be opened again for writing.
 #[cfg(target_os = "linux")]
-fn linux_forms(inside: &Path) {
+fn linux_forms(inside: &Path, before: &fs::File) {
     use std::ffi::CString;
     use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
@@ -445,10 +448,20 @@ fn linux_forms(inside: &Path) {
     };
     filtered(by_descriptor.into(), "a link by descriptor");
     // A descriptor opened for reading cannot be opened again for writing through /proc.
+    refused(opened_again(&reading), "a reopening through /proc");
     refused(
-        new_file(Path::new(&format!("/proc/self/fd/{}", reading.as_raw_fd()))),
-        "a reopening through /proc",
+        opened_again(before),
+        "a reopening of a file opened before the isolation",
     );
+}
+
+/// The file `reading` has open, opened again for writing through /proc.
+#[cfg(target_os = "linux")]
+fn opened_again(reading: &fs::File) -> io::Result<fs::File> {
+    use std::os::fd::AsRawFd;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(format!("/proc/self/fd/{}", reading.as_raw_fd()))
 }
 
 /// The `stale-folder` role: a file put into the folder before isolation keeps it from being
@@ -565,8 +578,7 @@ pub(crate) fn sibling_then_folders_role() {
     let (answer, answers) = mpsc::channel::<bool>();
     let sibling = std::thread::spawn(move || {
         while asked.recv().is_ok() {
-            let socket = std::net::UdpSocket::bind("127.0.0.1:0").is_ok();
-            answer.send(socket).unwrap();
+            answer.send(crate::linux::makes_a_socket()).unwrap();
         }
     });
     let granted = WritableFolder::create(place().join("granted")).unwrap();

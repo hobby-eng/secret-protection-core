@@ -710,19 +710,3 @@ fn the_kernel_refuses_a_work_area_under_a_limit_of_nothing() {
         }
     }
 }
-
-/// Makes reads of `file` not wait, for a test that takes what a terminal showed.
-pub(crate) fn set_nonblocking_for_test(file: &impl std::os::fd::AsRawFd) {
-    // SAFETY: fcntl takes a descriptor the caller holds, and integers.
-    unsafe {
-        let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
-        libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
-    }
-}
-
-/// Whether the C library starts a program with a pidfd of it, asked of the library itself.
-#[cfg(target_os = "linux")]
-pub(crate) fn has_pidfd_spawn() -> bool {
-    // SAFETY: dlsym reads the name, a C string, and only looks it up.
-    !unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"pidfd_spawn".as_ptr()) }.is_null()
-}

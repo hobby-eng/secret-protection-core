@@ -144,12 +144,23 @@ pub(crate) struct Console {
 
 impl Console {
     fn read(&mut self, buffer: &mut [u8], stopped: impl Fn() -> bool) -> io::Result<Option<usize>> {
+        let input = self.input.as_raw_handle();
+        self.read_by(buffer, stopped, |unit| console_unit(input, unit))
+    }
+
+    /// [`Console::read`], with the console's read of one unit given.
+    fn read_by(
+        &mut self,
+        buffer: &mut [u8],
+        stopped: impl Fn() -> bool,
+        mut read_unit: impl FnMut(&mut u16) -> io::Result<bool>,
+    ) -> io::Result<Option<usize>> {
         if self.left == 0 && !self.ended {
             // The character passes through the stack on its way: wiped after.
             let taken = crate::stack::with_cleared(
                 crate::Reading::LEAST_CLEARED_STACK_BYTES,
                 crate::STACK_END_MARGIN_BYTES,
-                || self.take_char(&stopped),
+                || self.take_char(&stopped, &mut read_unit),
             );
             match taken {
                 Ok(true) => {}
@@ -176,13 +187,17 @@ impl Console {
 
     /// Takes the next character into `rest`; `false` where the input has ended, also by a line
     /// that begins with Ctrl+Z.
-    fn take_char(&mut self, stopped: impl Fn() -> bool) -> io::Result<bool> {
-        let Some(character) = self.next_char(stopped)? else {
+    fn take_char(
+        &mut self,
+        stopped: impl Fn() -> bool,
+        read_unit: &mut impl FnMut(&mut u16) -> io::Result<bool>,
+    ) -> io::Result<bool> {
+        let Some(character) = next_char(stopped, read_unit)? else {
             return Ok(false);
         };
         if self.line_begins && character == '\u{1a}' {
             // The rest of the line goes with it, whose end is there already.
-            while !matches!(self.next_char(|| false)?, Some('\n') | None) {}
+            while !matches!(next_char(|| false, read_unit)?, Some('\n') | None) {}
             return Ok(false);
         }
         self.line_begins = character == '\n';
@@ -190,33 +205,111 @@ impl Console {
         character.encode_utf8(&mut self.rest[4 - self.left..]);
         Ok(true)
     }
+}
 
-    /// The next character, `None` where the console gives no more; `Interrupted` once `stopped`
-    /// says so before its first unit, as the other is there already. A Ctrl+C or Ctrl+Break ends
-    /// the console's read, and its handler records it a moment later; one that a handler of the
-    /// program's own took ends nothing.
-    fn next_char(&self, stopped: impl Fn() -> bool) -> io::Result<Option<char>> {
-        let mut first = true;
-        crate::input::utf16_char(|unit| {
-            loop {
-                if first && stopped() {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
-                match console_unit(self.input.as_raw_handle(), unit) {
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                        for _ in 0..LOOKS_AFTER_BREAK {
-                            if first && stopped() {
-                                return Err(error);
-                            }
-                            std::thread::sleep(LOOK);
+/// The next character, `None` where the console gives no more; `Interrupted` once `stopped` says
+/// so before its first unit, as the other is there already. A Ctrl+C or Ctrl+Break ends the
+/// console's read, and its handler records it a moment later; one that a handler of the program's
+/// own took ends nothing.
+fn next_char(
+    stopped: impl Fn() -> bool,
+    read_unit: &mut impl FnMut(&mut u16) -> io::Result<bool>,
+) -> io::Result<Option<char>> {
+    let mut first = true;
+    crate::input::utf16_char(|unit| {
+        loop {
+            if first && stopped() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            match read_unit(unit) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    for _ in 0..LOOKS_AFTER_BREAK {
+                        if first && stopped() {
+                            return Err(error);
                         }
+                        std::thread::sleep(LOOK);
                     }
-                    read => {
-                        first = false;
-                        return read;
-                    }
+                }
+                read => {
+                    first = false;
+                    return read;
                 }
             }
-        })
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::io::Write;
+
+    /// A stop that comes while a reading waits at an empty pipe ends it, and what came just then,
+    /// a byte or the end of the input, stays for the next read; one that came before ends it with
+    /// no wait. The reading asks for a stop at its start and after each look at the pipe, so that
+    /// its second question comes once a look found the pipe empty, before a wait, and its third
+    /// after that wait.
+    #[test]
+    fn a_stop_during_a_wait_leaves_what_came_to_the_pipe() {
+        for (sent, left) in [(&b"x"[..], &b"x"[..]), (b"", b"")] {
+            let (reader, writer) = std::io::pipe().unwrap();
+            let reader = std::os::windows::io::OwnedHandle::from(reader);
+            let mut input = InputSource::Pipe(File::from(reader));
+            let mut buffer = [0; 8];
+            assert_eq!(input.read(&mut buffer, || true).unwrap(), None);
+            let (asked, writer) = (Cell::new(0), RefCell::new(Some(writer)));
+            let read = input.read(&mut buffer, || {
+                asked.set(asked.get() + 1);
+                if asked.get() == 2 {
+                    // Written, or closed with nothing written, while the reading goes on to wait.
+                    writer.take().unwrap().write_all(sent).unwrap();
+                }
+                asked.get() == 3
+            });
+            assert_eq!((read.unwrap(), asked.get()), (None, 3), "{sent:?}");
+            let read = input.read(&mut buffer, || false).unwrap().unwrap();
+            assert_eq!(&buffer[..read], left);
+        }
+    }
+
+    /// A stop recorded while the console's read waits for a line ends the reading, and what the
+    /// line gave, a character or the end of the input, stays for the next one. The console's read
+    /// is this test's own, which records the stop before it gives anything; one that came before
+    /// the reading asks the console for nothing.
+    #[test]
+    fn a_stop_during_a_consoles_read_leaves_what_it_gave() {
+        for (typed, left) in [("l\r\n", &b"l"[..]), ("\u{1a}\r\n", b""), ("", b"")] {
+            let mut console = Console {
+                input: File::open("NUL").unwrap(),
+                line_begins: true,
+                rest: Zeroizing::new([0; 4]),
+                left: 0,
+                ended: false,
+            };
+            let stop = Cell::new(true);
+            let mut buffer = [0; 8];
+            let read = console.read_by(&mut buffer, || stop.get(), |_| panic!("asked"));
+            assert_eq!(read.unwrap(), None);
+            stop.set(false);
+            let mut units = typed.encode_utf16();
+            let mut asked = 0;
+            let read = console.read_by(
+                &mut buffer,
+                || stop.get(),
+                |unit| {
+                    asked += 1;
+                    stop.set(true);
+                    let next = units.next();
+                    *unit = next.unwrap_or(0);
+                    Ok(next.is_some())
+                },
+            );
+            assert_eq!(read.unwrap(), None, "{typed:?}");
+            assert_ne!(asked, 0);
+            stop.set(false);
+            let read = console.read_by(&mut buffer, || stop.get(), |_| panic!("asked again"));
+            assert_eq!(&buffer[..read.unwrap().unwrap()], left, "{typed:?}");
+        }
     }
 }

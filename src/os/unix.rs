@@ -18,8 +18,11 @@ use super::{Access, Pages, Region};
 
 mod child;
 pub(super) mod forks;
+mod front;
 mod inherited;
 mod input;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod job;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod relay;
 pub(super) mod root;
@@ -29,11 +32,11 @@ mod stack;
 mod terminal;
 #[cfg(test)]
 mod test_support;
-#[cfg(test)]
-use crate::os::not_checked;
 pub(crate) mod wide;
 mod worker;
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(in crate::os) use front::note_anothers_terminal;
 pub(crate) use inherited::close_inherited;
 pub(crate) use input::InputSource;
 #[cfg(test)]
@@ -41,8 +44,8 @@ pub(crate) use screen::PAUSE;
 #[cfg(target_os = "linux")]
 pub(crate) use screen::{Resume, screen_pause};
 pub(crate) use screen::{
-    error_on_terminal, keeping_errno, output_on_screen, screen_abort, screen_channel, screen_close,
-    screen_mode_back, screen_open, screen_prepare, screen_text, screen_write,
+    keeping_errno, on_terminal, output_on_screen, screen_abort, screen_begins, screen_channel,
+    screen_close, screen_mode_back, screen_open, screen_prepare, screen_text, screen_write,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use signals::keeping_sigpipe;
@@ -51,20 +54,22 @@ pub(crate) use signals::{
     passing_refused, stop_job, wait_unreaped,
 };
 pub(crate) use stack::{StackThread, run_on_stack, spawn_on_stack};
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) use terminal::tests::before_the_restore;
 pub(crate) use terminal::{
     HiddenTerminal, QuietTerminal, SavedTerminal, handlers_done, restore_input_finally,
     restore_on_signal as restore_input_on_signal, terminal_size,
 };
 #[cfg(test)]
 pub(crate) use test_support::{
-    set_nonblocking_for_test, ErrorTo, LetThrough, WAIT_GATE, Waiter, alone, code_of_child, is_alone, modes_refuse, pipe_at,
+    ErrorTo, LetThrough, WAIT_GATE, Waiter, alone, code_of_child, is_alone, modes_refuse, pipe_at,
     pseudo_terminal, relay_turn, renames_to_new_names, set_waiting, shown, stop_writes_from_behind,
     under_umask, waiting_command, waiting_thread, with_descriptors_left, with_no_descriptor_left,
     with_one_descriptor_left,
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use test_support::{
-    has_pidfd_spawn, SecondDrive, landlock_abi, no_pidfd, no_pidfd_by, stop_output_for_test, threads_named,
+    SecondDrive, landlock_abi, no_pidfd, no_pidfd_by, stop_output_for_test, threads_named,
 };
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) use test_support::{StreamTo, for_reading, gives_keys, read_now, sized_terminal};
@@ -480,10 +485,11 @@ pub(crate) fn starts_clean() -> bool {
 }
 
 /// Leaves the terminal the program was started on: a session of its own has no controlling
-/// terminal. The worker calls it itself, first thing, so its start needs no code after `fork`.
+/// terminal. A worker is started with one where the system can (see `worker`); otherwise it makes
+/// it here, first thing, so that its start needs no code after `fork`.
 pub(crate) fn leave_terminal() -> bool {
     // SAFETY: setsid takes nothing and touches no memory.
-    unsafe { libc::setsid() >= 0 }
+    leads_session() == Some(true) || unsafe { libc::setsid() >= 0 }
 }
 
 /// What looking at one descriptor gave.
@@ -760,11 +766,18 @@ pub(super) fn limit_data(bytes: u64) -> bool {
     read().is_some_and(|after| after.rlim_cur <= bytes && after.rlim_max <= bytes)
 }
 
-/// Whether the process leads its session; `None` where the IDs cannot be read.
+/// Whether the process leads its session; `None` where the IDs cannot be read. On Linux the
+/// kernel's own record answers where a filter refuses the call.
 pub(crate) fn leads_session() -> Option<bool> {
     // SAFETY: getsid and getpid take nothing but the process number 0, which names this process.
     let (session, pid) = unsafe { (libc::getsid(0), libc::getpid()) };
-    (session > 0 && pid > 0).then_some(session == pid)
+    if session > 0 && pid > 0 {
+        return Some(session == pid);
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    return job::Job::now().map(job::Job::leads_session);
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    None
 }
 
 /// Has the program `command` starts lead a session of its own before it runs, which has no

@@ -4,6 +4,8 @@
 mod allocator;
 #[cfg(target_vendor = "apple")]
 mod apple;
+#[cfg(any(unix, windows))]
+mod claim;
 mod files;
 #[cfg(any(unix, windows))]
 mod kept;
@@ -170,7 +172,7 @@ pub(crate) use unix::lock_limit;
 pub(crate) use unix::soft_limits;
 #[cfg(all(test, unix))]
 pub(crate) use unix::{
-    set_nonblocking_for_test, ErrorTo, PAUSE, WAIT_GATE, Waiter, alone, code_of_child, is_alone, listed_descriptors,
+    ErrorTo, PAUSE, WAIT_GATE, Waiter, alone, code_of_child, is_alone, listed_descriptors,
     modes_refuse, pipe_at, pseudo_terminal, relay_turn, renames_to_new_names, shown,
     stop_writes_from_behind, under_umask, waiting_command, waiting_thread, with_descriptors_left,
     with_no_descriptor_left, with_one_descriptor_left,
@@ -178,18 +180,18 @@ pub(crate) use unix::{
 #[cfg(unix)]
 pub(crate) use unix::{
     HiddenTerminal, InputSource, QuietTerminal, SavedTerminal, StackThread, WorkerProcess,
-    close_inherited, core_dumps_off, detach_from_terminal, error_on_terminal, handlers_done,
-    input_bytes, keeping_errno, leads_session, leave_terminal, open_channels, output_on_screen,
-    restore_input_finally, restore_input_on_signal, run_on_stack, screen_abort, screen_channel,
-    screen_close, screen_mode_back, screen_open, screen_prepare, screen_text, screen_write,
-    spawn_on_stack, starts_clean, terminal_size, worker_streams, write_secret,
+    close_inherited, core_dumps_off, detach_from_terminal, handlers_done, input_bytes,
+    keeping_errno, leads_session, leave_terminal, on_terminal, open_channels, output_on_screen,
+    restore_input_finally, restore_input_on_signal, run_on_stack, screen_abort, screen_begins,
+    screen_channel, screen_close, screen_mode_back, screen_open, screen_prepare, screen_text,
+    screen_write, spawn_on_stack, starts_clean, terminal_size, worker_streams, write_secret,
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use unix::{
     SecondDrive, landlock_abi, screen_pause, stop_output_for_test, threads_named,
 };
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-pub(crate) use unix::{StreamTo, for_reading, gives_keys, sized_terminal};
+pub(crate) use unix::{StreamTo, before_the_restore, for_reading, gives_keys, sized_terminal};
 #[cfg(unix)]
 pub(crate) use unix::{
     children_kept, command_starting, handle_stop_signals, on_stop_signal, pass_stop_signals_to,

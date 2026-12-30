@@ -6,8 +6,9 @@ use std::process::{Command, Stdio};
 
 use secret_protection_core::{self as protect, PrivateScreen};
 
-use crate::screen::{restrictions, threads};
-use crate::terminal::{pseudo_terminal, shown};
+use crate::pty::{pseudo_terminal, shown};
+use crate::screen::{held_alike, restrictions, threads};
+use crate::screens::one_screen;
 
 /// Starts the `screen-up` role and expects it to end well.
 pub(crate) fn a_screen_up_gives_way_to_isolation() {
@@ -54,8 +55,8 @@ pub(crate) fn screen_up_role() {
         crate::support::proc_text(format!("/proc/self/task/{thread}/comm"))
             .is_ok_and(|name| name.trim() == "private-screen")
     });
-    // SAFETY: getpid only reads; the main thread's number is the process's.
-    let main_thread = unsafe { libc::getpid() }.to_string();
+    // The one this runs on.
+    let main_thread = crate::support::own_thread();
     let restricted = screen_thread
         .as_deref()
         .map(|thread| (restrictions(thread), restrictions(&main_thread)));
@@ -69,12 +70,11 @@ pub(crate) fn screen_up_role() {
     assert!(isolation.whole_process, "{isolation:?}");
     assert_eq!(after, Ok(()), "{shown:?}");
     let (screen_restrictions, main_restrictions) = restricted.unwrap();
-    assert_eq!(screen_restrictions.len(), 3, "{screen_restrictions:?}");
-    assert_eq!(screen_restrictions, main_restrictions);
+    held_alike(&screen_restrictions, &main_restrictions);
     assert_eq!(left, Ok(Ok(())));
     assert_eq!(threads_left, 1);
     assert!(shown.starts_with("\x1b[?1049h"), "{shown:?}");
-    let first = shown.find("before words").unwrap();
-    assert!(shown[first..].contains(&words), "{shown:?}");
-    assert!(shown.ends_with("\x1b[2J\x1b[H\x1b[?1049l"), "{shown:?}");
+    let held = one_screen(&shown);
+    let first = held.find("before words").unwrap();
+    assert!(held[first..].contains(&words), "{shown:?}");
 }

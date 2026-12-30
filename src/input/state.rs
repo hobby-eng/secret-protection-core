@@ -17,7 +17,11 @@ use std::io;
 pub struct TerminalState(crate::os::SavedTerminal);
 
 impl TerminalState {
-    /// The settings as they are now; `NotFound` where neither stream is a terminal.
+    /// The terminal's own settings as they are now, never those that this crate has set for a while:
+    /// `ResourceBusy` while a hidden reading or a [`HiddenEcho`] of this process has the terminal,
+    /// or a restore is under way, and on Windows the output mode without the control sequences that
+    /// a private screen or a [`crate::ControlSequences`] has asked for. `NotFound` where neither
+    /// stream is a terminal.
     pub fn save() -> io::Result<Self> {
         crate::os::SavedTerminal::save().map(Self)
     }
@@ -27,9 +31,8 @@ impl TerminalState {
     /// first; it holds that claim itself until the settings read back, so that a hidden reading
     /// that starts meanwhile is refused and no restore turns the echo back on under it. On Windows
     /// also `ResourceBusy` while a private screen of this process is up, until it is left; control
-    /// sequences that a living [`crate::ControlSequences`] asked for stay on, and the saved mode,
-    /// without them where they were off before it, holds once it is let go; of several put back
-    /// meanwhile, the last.
+    /// sequences that a living [`crate::ControlSequences`] asked for stay on, and the saved mode
+    /// holds once it is let go; of several put back meanwhile, the last.
     pub fn restore(&self) -> io::Result<()> {
         self.0.restore()
     }

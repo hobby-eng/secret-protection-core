@@ -20,8 +20,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_OPERATION_ABORTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, SetLastError,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, ERROR_OPERATION_ABORTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, NO_ERROR,
+    SetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Console::{
     CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
@@ -34,6 +34,7 @@ use windows_sys::Win32::System::Console::{
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 use crate::input::CtrlC;
+use crate::os::claim::Claim;
 
 /// What a hidden line switches off: echo, the console's own line editing, and Ctrl+C as a
 /// signal, so that every way out of the reading restores the mode. A reading that leaves Ctrl+C
@@ -66,7 +67,7 @@ static SAVED_INPUT: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(ptr::null_mut(
 
 /// Whether a hidden reading has the console switched now: a second would take the first's mode
 /// for the one to restore, and leave the echo off after both. A process has one console.
-static SWITCHED: AtomicBool = AtomicBool::new(false);
+static CLAIM: Claim = Claim::new();
 
 /// The mode of the private screen's console buffer before it asked for control sequences.
 static SCREEN_MODE: AtomicU64 = AtomicU64::new(0);
@@ -83,6 +84,10 @@ static SCREEN_OUTPUT: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(ptr::null_mu
 /// The session [`SCREEN_OUTPUT`] and [`SCREEN_MODE`] were opened for, 0 for none: only that
 /// session puts the mode back and closes the handle.
 static SCREEN_OWNER: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether anything of the session may be on its console. Until then there is nothing to clear, and
+/// a clearing would take what the main screen shows.
+static SCREEN_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// The private screen's opening, writes, mode and closing take turns.
 static SCREEN_TURN: Mutex<()> = Mutex::new(());
@@ -200,14 +205,14 @@ impl HiddenTerminal {
         };
         // The console is claimed before its mode is read: another reading's hidden mode is no
         // mode to put back.
-        if SWITCHED.swap(true, Ordering::AcqRel) {
+        if !CLAIM.take() {
             return Err(io::Error::new(
                 io::ErrorKind::ResourceBusy,
                 "a hidden reading, a hidden echo or a restore has the console; nothing was read",
             ));
         }
         let Some(original) = mode(input) else {
-            SWITCHED.store(false, Ordering::Release);
+            CLAIM.give_up();
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "standard input is no console",
@@ -251,7 +256,7 @@ impl HiddenTerminal {
             Ok(claimed) => claimed,
             Err(error) => {
                 drop(turn);
-                SWITCHED.store(false, Ordering::Release);
+                CLAIM.give_up();
                 return Err(error);
             }
         };
@@ -410,9 +415,8 @@ impl HiddenTerminal {
             || cancelled(lease),
             |budget| self.key_waiting(budget),
             |slice| {
-                let milliseconds = u32::try_from(slice.as_millis().max(1)).unwrap_or(100);
                 // SAFETY: waits on the console input handle of this process.
-                match unsafe { WaitForSingleObject(input, milliseconds) } {
+                match unsafe { WaitForSingleObject(input, whole_milliseconds(slice)) } {
                     WAIT_OBJECT_0 | WAIT_TIMEOUT => Ok(()),
                     _ => Err(io::Error::last_os_error()),
                 }
@@ -478,7 +482,7 @@ impl HiddenTerminal {
             }
         }
         drop(turn);
-        SWITCHED.store(false, Ordering::Release);
+        CLAIM.give_up();
         restored
     }
 
@@ -698,6 +702,13 @@ fn stands_for_nul(key: &KEY_EVENT_RECORD) -> bool {
         && held(LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)
 }
 
+/// The time of one wait for input as Windows takes it: no more than `slice` is asked for. The wait
+/// can still end a tick of the system's timer later. A last part under a millisecond is no wait at
+/// all, and the looks that follow each other then end with it.
+fn whole_milliseconds(slice: Duration) -> u32 {
+    u32::try_from(slice.as_millis()).unwrap_or(100)
+}
+
 /// The looks of [`HiddenTerminal::key_within`], with the console's calls given: `count` tells how
 /// many records wait now, `cancelled` a console handler's restore, `look` looks at as many records
 /// as it is given at most, as `key_waiting` does, and `wait_for_input` waits up to the time it is
@@ -753,15 +764,24 @@ fn looks_within(
 /// Reads one UTF-16 unit of the console `input` into `unit`; `false` when it gave none, and
 /// `Interrupted` where a Ctrl+C or Ctrl+Break ended the read.
 pub(super) fn console_unit(input: HANDLE, unit: &mut u16) -> io::Result<bool> {
+    gives_a_unit(|read| {
+        // SAFETY: ReadConsoleW writes at most one unit, into `unit`, which lives for the call.
+        unsafe { ReadConsoleW(input, ptr::from_mut(unit).cast(), 1, read, ptr::null()) }
+    })
+}
+
+/// Whether `read_console`, a call of ReadConsoleW for one unit, gave it, as [`console_unit`] tells;
+/// the call answers as ReadConsoleW does and writes how many units it read.
+fn gives_a_unit(read_console: impl FnOnce(&mut u32) -> i32) -> io::Result<bool> {
     let mut read = 0;
-    // SAFETY: ReadConsoleW writes at most one unit, into `unit`, which lives for the call.
-    let done =
-        unsafe { ReadConsoleW(input, ptr::from_mut(unit).cast(), 1, &mut read, ptr::null()) };
-    if done == 0 {
+    // A call that succeeds leaves the error of an earlier one, such as a read ended by Ctrl+C.
+    // SAFETY: sets this thread's last error alone.
+    unsafe { SetLastError(NO_ERROR) };
+    if read_console(&mut read) == 0 {
         return Err(io::Error::last_os_error());
     }
     // A read that a signal of the console ends gives nothing and this error.
-    // SAFETY: reads this thread's last error, which ReadConsoleW set.
+    // SAFETY: reads this thread's last error, which only ReadConsoleW can have set since.
     if read == 0 && unsafe { GetLastError() } == ERROR_OPERATION_ABORTED {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -977,6 +997,7 @@ pub(crate) fn screen_open(id: usize) -> io::Result<()> {
     }
     SCREEN_MODE.store(HELD | u64::from(found), Ordering::Release);
     SCREEN_OWNER.store(id, Ordering::Release);
+    SCREEN_SHOWN.store(false, Ordering::Release);
     let old = SCREEN_OUTPUT.swap(copy, Ordering::AcqRel);
     if !old.is_null() {
         // SAFETY: a copy this module made, which nothing else holds.
@@ -991,13 +1012,13 @@ pub(crate) fn screen_open(id: usize) -> io::Result<()> {
 /// itself, and one not over by then is `TimedOut`, tried but not confirmed.
 pub(crate) fn screen_write(
     bytes: &'static [u8],
-    session: impl Fn() -> bool + Send + 'static,
-    written: impl FnOnce() + Send + 'static,
+    session: impl Fn() -> io::Result<()> + Send + 'static,
+    cleared: Option<Box<dyn FnOnce() + Send>>,
     deadline: Option<Instant>,
 ) -> io::Result<()> {
     let Some(deadline) = deadline else {
         let _turn = turn_of(&SCREEN_TURN);
-        return write_in_turn(bytes, &session, written);
+        return write_in_turn(bytes, &session, cleared);
     };
     if Instant::now() >= deadline {
         return Err(io::ErrorKind::TimedOut.into());
@@ -1008,7 +1029,7 @@ pub(crate) fn screen_write(
     std::thread::Builder::new().spawn(move || {
         let result = turn_by(&SCREEN_TURN, deadline).map_or_else(
             || Err(io::ErrorKind::TimedOut.into()),
-            |_turn| write_in_turn(bytes, &session, written),
+            |_turn| write_in_turn(bytes, &session, cleared),
         );
         let _ = sender.send(result);
     })?;
@@ -1023,27 +1044,29 @@ pub(crate) fn screen_write(
 }
 
 /// Writes `bytes` to the session's console buffer where `session` holds, in the caller's turn,
-/// and runs `written` there once they went out.
+/// and runs `cleared`, which a clearing has, there once they went out, or at once where nothing was
+/// shown that they would clear. The switch comes before every text, so that this is where a session
+/// begins to show anything: from just before the write, as one that fails does not tell how much of
+/// it went out.
 fn write_in_turn(
     bytes: &[u8],
-    session: &impl Fn() -> bool,
-    written: impl FnOnce(),
+    session: &impl Fn() -> io::Result<()>,
+    cleared: Option<Box<dyn FnOnce() + Send>>,
 ) -> io::Result<()> {
-    if !session() {
-        return Err(io::Error::other("the private screen was left"));
+    session()?;
+    if cleared.is_none() || SCREEN_SHOWN.load(Ordering::Acquire) {
+        SCREEN_SHOWN.store(true, Ordering::Release);
+        write_bytes(SCREEN_OUTPUT.load(Ordering::Acquire), bytes)?;
     }
-    write_bytes(SCREEN_OUTPUT.load(Ordering::Acquire), bytes)?;
-    written();
+    cleared.into_iter().for_each(|cleared| cleared());
     Ok(())
 }
 
 /// Writes `text` whole to the session's console buffer, as UTF-16 through a buffer on the
 /// caller's stack that is wiped ([`write_text`]).
-pub(crate) fn screen_text(text: &str, session: impl Fn() -> bool) -> io::Result<()> {
+pub(crate) fn screen_text(text: &str, session: impl Fn() -> io::Result<()>) -> io::Result<()> {
     let _turn = turn_of(&SCREEN_TURN);
-    if !session() {
-        return Err(io::Error::other("the private screen was left"));
-    }
+    session()?;
     let output = SCREEN_OUTPUT.load(Ordering::Acquire);
     if output.is_null() {
         return Err(io::ErrorKind::NotConnected.into());
@@ -1126,6 +1149,12 @@ static SEQUENCES: Mutex<[Option<Asked>; 2]> = Mutex::new([const { None }; 2]);
 /// Whether a value of [`ConsoleModes`] is there.
 static ASKING: AtomicBool = AtomicBool::new(false);
 
+/// The copy of its output handle that a [`QuietTerminal`] holds, null without one, and whether that
+/// buffer is to go on carrying out control sequences once its mode is back; both changed in
+/// [`SCREEN_TURN`].
+static QUIET_OUTPUT: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(ptr::null_mut());
+static QUIET_ACTS: AtomicBool = AtomicBool::new(false);
+
 /// What a screen buffer's mode holds while it carries out control sequences.
 const ACTS: CONSOLE_MODE = ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
 
@@ -1133,10 +1162,8 @@ const ACTS: CONSOLE_MODE = ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PRO
 /// handle.
 struct Asked {
     output: OwnedHandle,
-    /// Those of [`ACTS`] that the buffer's mode held before it was asked, whatever is put back
-    /// meanwhile.
-    before: CONSOLE_MODE,
-    /// The mode to put back; `None` where there is nothing to put back.
+    /// The mode to put back, the last one put back meanwhile where one was; `None` where there is
+    /// nothing to put back.
     end: Option<CONSOLE_MODE>,
 }
 
@@ -1150,13 +1177,9 @@ impl Asked {
         }
         let output = owned_handle(handle)?;
         let copy = output.as_raw_handle();
-        // Asked already: what it held before is what the first found, and the first puts it back.
-        if let Some(first) = first.filter(|first| one_buffer(copy, first.output.as_raw_handle())) {
-            return Ok(Some(Self {
-                output,
-                before: first.before,
-                end: None,
-            }));
+        // Asked already: the first puts back what it found.
+        if first.is_some_and(|first| one_buffer(copy, first.output.as_raw_handle())) {
+            return Ok(Some(Self { output, end: None }));
         }
         let Some(found) = mode(copy) else {
             return Ok(None);
@@ -1184,11 +1207,9 @@ impl Asked {
     /// A buffer whose mode is `found` before it is asked: one that carries out control sequences
     /// already goes on, with nothing to put back.
     fn of(output: OwnedHandle, found: CONSOLE_MODE) -> Self {
-        let before = found & ACTS;
         Self {
             output,
-            before,
-            end: (before != ACTS).then_some(found),
+            end: (found & ACTS != ACTS).then_some(found),
         }
     }
 
@@ -1209,30 +1230,64 @@ impl Asked {
     }
 }
 
-/// The mode a buffer ends with once `saved` was put back while its sequences were still asked for,
-/// where its mode held `before` of [`ACTS`] before they were. A mode saved since then has them on:
-/// they go all the same, where they were off before. Only the last mode put back counts.
-const fn ends_with(saved: CONSOLE_MODE, before: CONSOLE_MODE) -> CONSOLE_MODE {
-    if saved & ACTS == ACTS {
-        saved & (before | !ACTS)
+/// The mode `now` of a buffer without the control sequences that this crate asked it for, where it
+/// is to go back to `end`.
+const fn without_asked(now: CONSOLE_MODE, end: CONSOLE_MODE) -> CONSOLE_MODE {
+    if now & ACTS == ACTS {
+        now & (end | !ACTS)
     } else {
-        saved
+        now
     }
 }
 
+/// The mode of `output`, which reads `now`, that is its own: without what a private screen or a
+/// [`crate::ControlSequences`] of this process has asked it for and puts back at its end, whichever
+/// ends first. Asked in the turn of the private screen's writes.
+fn own_mode(output: HANDLE, now: CONSOLE_MODE) -> CONSOLE_MODE {
+    let asked = SEQUENCES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut own = screen_keeps(output).unwrap_or(now);
+    for asked in asked.iter().flatten() {
+        if let Some(end) = asked.end
+            && one_buffer(output, asked.output.as_raw_handle())
+        {
+            own = without_asked(own, end);
+        }
+    }
+    own
+}
+
 /// The mode to set on `output` now for `saved` to be back: with the control sequences left on while
-/// a [`crate::ControlSequences`] has asked this buffer for them, whose end then puts `saved` back.
-/// Asked in the turn of the private screen's writes.
+/// a [`crate::ControlSequences`] has asked this buffer for them, whose end then puts `saved` back:
+/// only the last mode put back counts. Asked in the turn of the private screen's writes.
 fn saved_beside_sequences(output: HANDLE, saved: CONSOLE_MODE) -> CONSOLE_MODE {
     let mut asked = SEQUENCES.lock().unwrap_or_else(PoisonError::into_inner);
     let mut wanted = saved;
     for asked in asked.iter_mut().flatten() {
         if one_buffer(output, asked.output.as_raw_handle()) {
-            asked.end = Some(ends_with(saved, asked.before));
+            asked.end = Some(saved);
             wanted |= ACTS;
         }
     }
     wanted
+}
+
+/// Has `output` carry out control sequences from now on, also once a private screen, a
+/// [`crate::ControlSequences`] or a [`crate::HiddenEcho`] that is there now has put its mode back.
+/// Asked in the turn of the private screen's writes.
+fn keep_acting(output: HANDLE) {
+    let quiet = QUIET_OUTPUT.load(Ordering::Acquire);
+    if !quiet.is_null() && one_buffer(output, quiet) {
+        QUIET_ACTS.store(true, Ordering::Release);
+    }
+    if let Some(kept) = screen_keeps(output) {
+        SCREEN_MODE.store(HELD | u64::from(kept | ACTS), Ordering::Release);
+    }
+    let mut asked = SEQUENCES.lock().unwrap_or_else(PoisonError::into_inner);
+    for asked in asked.iter_mut().flatten() {
+        if one_buffer(output, asked.output.as_raw_handle()) {
+            asked.end = asked.end.map(|end| end | ACTS);
+        }
+    }
 }
 
 /// The mode a private screen that is up puts back at its end, where `output` is its buffer; asked
@@ -1348,13 +1403,19 @@ pub(crate) fn sequences_back(deadline: Option<Instant>) -> bool {
 /// as it then keeps doing.
 pub(crate) fn console_acts_on_sequences() -> bool {
     let error = standard(STD_ERROR_HANDLE);
+    // In the turn in which a screen or a `ConsoleModes` changes the mode or puts it back.
+    let _turn = turn_of(&SCREEN_TURN);
     let Some(found) = mode(error).filter(|_| screen_buffer(error)) else {
         return false;
     };
-    let wanted = found | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+    let wanted = found | ACTS;
     // SAFETY: standard error's console handle, which this process keeps open, and a mode.
     let set = unsafe { SetConsoleMode(error, wanted) } != 0;
-    set && mode(error).is_some_and(|now| now & wanted == wanted)
+    let acts = set && mode(error).is_some_and(|now| now & wanted == wanted);
+    if acts {
+        keep_acting(error);
+    }
+    acts
 }
 
 /// Whether standard output and standard error are one console screen buffer: the same kernel
@@ -1404,7 +1465,17 @@ pub(crate) struct SavedTerminal {
 }
 
 impl SavedTerminal {
+    /// The modes as they are while no reading of this process has the console switched
+    /// ([`Claim::unswitched`]), refused while one or a hidden echo is there, and the output's own
+    /// ([`own_mode`]): what the crate changed for a while is nothing to put back later.
     pub(crate) fn save() -> io::Result<Self> {
+        let saved = CLAIM.unswitched(|| Self::read(&turn_of(&SCREEN_TURN)))?;
+        saved.ok_or_else(reading_busy)
+    }
+
+    /// [`SavedTerminal::save`] without its look at the claim, for who holds it, in
+    /// [`SCREEN_TURN`]'s turn.
+    fn read(_turn: &MutexGuard<'_, ()>) -> io::Result<Self> {
         let no_console = || io::Error::new(io::ErrorKind::NotFound, "standard input is no console");
         let input = owned_handle(standard(STD_INPUT_HANDLE))
             .ok()
@@ -1415,7 +1486,11 @@ impl SavedTerminal {
             .into_iter()
             .filter_map(|which| owned_handle(standard(which)).ok())
             .filter(|owned| screen_buffer(owned.as_raw_handle()))
-            .find_map(|owned| mode(owned.as_raw_handle()).map(|mode| (owned, mode)));
+            .find_map(|owned| {
+                let output = owned.as_raw_handle();
+                let own = own_mode(output, mode(output)?);
+                Some((owned, own))
+            });
         Ok(Self {
             input,
             input_mode,
@@ -1428,7 +1503,7 @@ impl SavedTerminal {
     /// the claim a hidden reading takes meanwhile: refused while one has the console switched,
     /// and no reading switches it before the modes are read back.
     pub(crate) fn restore(&self) -> io::Result<()> {
-        self.without_screen(|| claimed(|| self.put_back()))
+        self.without_screen(|| claimed(|| self.put_back(0)))
     }
 
     /// `restore` in the screen's turn, so that no session opens or puts its mode back meanwhile;
@@ -1444,28 +1519,33 @@ impl SavedTerminal {
         restore()
     }
 
-    fn put_back(&self) -> io::Result<()> {
+    /// The modes back, the output's with `more` as well: each is tried, whatever came of the ones
+    /// before and of the flush, and the first failure is the error.
+    fn put_back(&self, more: CONSOLE_MODE) -> io::Result<()> {
         let input = self.input.as_raw_handle();
         // SAFETY: a console input handle this value owns a copy of.
-        if unsafe { FlushConsoleInputBuffer(input) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let mut outcome = match unsafe { FlushConsoleInputBuffer(input) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        };
         let both = [(input, self.input_mode)]
             .into_iter()
             .chain(self.output.as_ref().map(|(output, mode)| {
                 let output = output.as_raw_handle();
-                (output, saved_beside_sequences(output, *mode))
+                (output, saved_beside_sequences(output, *mode | more))
             }));
         for (handle, wanted) in both {
             // SAFETY: a console handle this value owns a copy of, and a mode read from it.
-            if unsafe { SetConsoleMode(handle, wanted) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if mode(handle) != Some(wanted) {
-                return Err(io::Error::other("the console did not take its modes back"));
-            }
+            let set = if unsafe { SetConsoleMode(handle, wanted) } == 0 {
+                Err(io::Error::last_os_error())
+            } else if mode(handle) != Some(wanted) {
+                Err(io::Error::other("the console did not take its modes back"))
+            } else {
+                Ok(())
+            };
+            outcome = outcome.and(set);
         }
-        Ok(())
+        outcome
     }
 }
 
@@ -1478,13 +1558,21 @@ pub(crate) struct QuietTerminal {
 
 impl QuietTerminal {
     pub(crate) fn hide() -> io::Result<Self> {
-        if SWITCHED.swap(true, Ordering::AcqRel) {
+        if !CLAIM.take() {
             return Err(reading_busy());
         }
         let saved = if crate::screen::sealed() {
             Err(crate::screen::ending())
         } else {
-            SavedTerminal::save()
+            let turn = turn_of(&SCREEN_TURN);
+            let saved = SavedTerminal::read(&turn);
+            if let Ok(saved) = &saved
+                && let Some((output, _)) = &saved.output
+            {
+                QUIET_ACTS.store(false, Ordering::Release);
+                QUIET_OUTPUT.store(output.as_raw_handle(), Ordering::Release);
+            }
+            saved
         };
         match saved {
             Ok(saved) => Ok(Self {
@@ -1492,20 +1580,27 @@ impl QuietTerminal {
                 restored: false,
             }),
             Err(error) => {
-                SWITCHED.store(false, Ordering::Release);
+                CLAIM.give_up();
                 Err(error)
             }
         }
     }
 
     /// Drops the input waiting unread and puts back the modes found, whatever the command left,
-    /// once.
+    /// once; the output goes on carrying out control sequences where it was asked to for good
+    /// meanwhile ([`console_acts_on_sequences`]).
     pub(crate) fn restore(&mut self) -> io::Result<()> {
         if std::mem::replace(&mut self.restored, true) {
             return Ok(());
         }
-        let restored = self.saved.without_screen(|| self.saved.put_back());
-        SWITCHED.store(false, Ordering::Release);
+        let restored = self.saved.without_screen(|| {
+            let asked = QUIET_ACTS.load(Ordering::Acquire);
+            self.saved.put_back(if asked { ACTS } else { 0 })
+        });
+        let turn = turn_of(&SCREEN_TURN);
+        QUIET_OUTPUT.store(ptr::null_mut(), Ordering::Release);
+        drop(turn);
+        CLAIM.give_up();
         restored
     }
 }
@@ -1527,16 +1622,16 @@ fn reading_busy() -> io::Error {
 /// Runs `work` with the claim a hidden reading takes, given back on every way out; refused while
 /// a hidden reading or another restore holds it.
 fn claimed<R>(work: impl FnOnce() -> io::Result<R>) -> io::Result<R> {
-    struct Claim;
-    impl Drop for Claim {
+    struct Taken;
+    impl Drop for Taken {
         fn drop(&mut self) {
-            SWITCHED.store(false, Ordering::Release);
+            CLAIM.give_up();
         }
     }
-    if SWITCHED.swap(true, Ordering::AcqRel) {
+    if !CLAIM.take() {
         return Err(reading_busy());
     }
-    let _claim = Claim;
+    let _taken = Taken;
     work()
 }
 
@@ -1596,18 +1691,18 @@ fn write_wide(output: HANDLE, wide: &[u16]) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    /// A buffer ends with the mode put back last, whichever came before it: one saved before the
-    /// sequences were asked for as it is, one saved since without those that were off before.
+    /// The control sequences that this crate asked for are none of a buffer's own mode, but where
+    /// they were on before.
     #[test]
-    fn a_buffer_ends_with_the_mode_put_back_last() {
+    fn what_was_asked_for_is_no_mode_of_the_buffers_own() {
         const PROCESSED: CONSOLE_MODE = ENABLE_PROCESSED_OUTPUT;
         const TERMINAL: CONSOLE_MODE = ENABLE_VIRTUAL_TERMINAL_PROCESSING;
         const OTHER: CONSOLE_MODE = 0x8;
-        for (saved, before, end) in [
-            // Saved before they were asked for, and since, where both were off.
+        for (now, end, own) in [
+            // Not asked for, and asked for, where both were off.
             (OTHER, 0, OTHER),
             (OTHER | ACTS, 0, OTHER),
-            // Where one of the two was on: that one stays, whichever state is put back.
+            // Where one of the two was on: that one stays.
             (OTHER | PROCESSED, PROCESSED, OTHER | PROCESSED),
             (OTHER | ACTS, PROCESSED, OTHER | PROCESSED),
             (OTHER | TERMINAL, TERMINAL, OTHER | TERMINAL),
@@ -1615,12 +1710,43 @@ mod tests {
             // Where both were on they stay on.
             (OTHER | ACTS, ACTS, OTHER | ACTS),
             (ACTS, ACTS, ACTS),
-            // A mode of the caller's own, with neither or one, is taken as it is.
+            // A mode the program set itself meanwhile, with neither or one, is taken as it is.
             (0, ACTS, 0),
             (PROCESSED, ACTS, PROCESSED),
         ] {
-            assert_eq!(ends_with(saved, before), end, "{saved:#x} {before:#x}");
+            assert_eq!(without_asked(now, end), own, "{now:#x} {end:#x}");
         }
+    }
+
+    /// The output's mode goes back also where the input's does not, and the failure is told: here
+    /// the input is no console.
+    #[test]
+    fn each_mode_goes_back_whatever_came_of_the_other() {
+        use windows_sys::Win32::System::Console::{AllocConsole, ENABLE_WRAP_AT_EOL_OUTPUT};
+        // SAFETY: AllocConsole takes nothing; it fails where the process has a console already.
+        unsafe { AllocConsole() };
+        let open = |name| {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(name);
+            file.map(OwnedHandle::from)
+        };
+        let Ok(output) = open("CONOUT$") else {
+            crate::os::not_checked("the modes of a console: this process gets none");
+            return;
+        };
+        let console = output.as_raw_handle();
+        let before = mode(console).unwrap();
+        let saved = SavedTerminal {
+            input: open("NUL").unwrap(),
+            input_mode: 0,
+            output: Some((output, before ^ ENABLE_WRAP_AT_EOL_OUTPUT)),
+        };
+        assert!(saved.put_back(0).is_err());
+        assert_eq!(mode(console), Some(before ^ ENABLE_WRAP_AT_EOL_OUTPUT));
+        // SAFETY: a console output handle that `saved` owns, and the mode read from it.
+        assert_ne!(unsafe { SetConsoleMode(console, before) }, 0);
     }
 
     /// A press that has a character types it, and so does the release of Alt after a code typed
@@ -1832,6 +1958,50 @@ mod tests {
         assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::Interrupted);
     }
 
+    /// A wait asks Windows for no more than the time that is left, to the last part of a
+    /// millisecond, and one of less than that ends all the same, with a look at what came.
+    #[test]
+    fn no_wait_for_a_key_asks_for_more_than_is_left() {
+        for (left, asked) in [
+            (0, 0),
+            (1, 0),
+            (499, 0),
+            (500, 0),
+            (999, 0),
+            (1000, 1),
+            (1001, 1),
+            (1999, 1),
+            (100_000, 100),
+        ] {
+            assert_eq!(
+                whole_milliseconds(Duration::from_micros(left)),
+                asked,
+                "{left}"
+            );
+        }
+        for wait in [1, 700, 2300].map(Duration::from_micros) {
+            let (start, looks) = (Instant::now(), std::cell::Cell::new(0));
+            let found = looks_within(
+                wait,
+                || {
+                    looks.set(looks.get() + 1);
+                    Ok(0)
+                },
+                || false,
+                |_| Ok(Some(false)),
+                |slice| {
+                    assert!(slice <= wait);
+                    std::thread::sleep(Duration::from_millis(whole_milliseconds(slice).into()));
+                    Ok(())
+                },
+            );
+            assert!(!found.unwrap());
+            assert!(start.elapsed() >= wait);
+            // At the call and once the time was up.
+            assert_eq!(looks.get(), 2, "{wait:?}");
+        }
+    }
+
     /// A pipe is no console screen buffer and gives no size.
     #[test]
     fn a_pipe_gives_no_screen_size() {
@@ -1846,7 +2016,7 @@ mod tests {
     fn a_turn_past_its_deadline_is_refused_even_when_free() {
         let lock = Mutex::new(());
         assert!(turn_by(&lock, Instant::now()).is_none());
-        assert!(turn_by(&lock, Instant::now() + Duration::from_secs(1)).is_some());
+        assert!(turn_by(&lock, Instant::now() + crate::patience::COMING).is_some());
     }
 
     /// A restore holds the claim a hidden reading takes, from its check to the read-back: a
@@ -1857,12 +2027,13 @@ mod tests {
         let held = claimed(|| {
             let second = claimed(|| Ok(())).map_err(|error| error.kind());
             assert_eq!(second, Err(io::ErrorKind::ResourceBusy));
-            assert!(SWITCHED.load(Ordering::Acquire));
+            assert!(CLAIM.is_held());
             Ok(())
         });
         assert!(held.is_ok());
-        assert!(claimed(|| Err::<(), _>(io::Error::other("failed"))).is_err());
-        assert!(!SWITCHED.load(Ordering::Acquire));
+        let failed = claimed(|| Err::<(), _>(io::Error::other("a failed restore")));
+        assert_eq!(failed.unwrap_err().to_string(), "a failed restore");
+        assert!(!CLAIM.is_held());
     }
 
     /// Leases run from 1 to the last of 31 bits and then end: none is given twice, so a
@@ -1875,6 +2046,35 @@ mod tests {
         assert_eq!(next_lease(&counter), Some((1 << 31) - 1));
         assert_eq!(next_lease(&counter), None);
         assert_eq!(next_lease(&counter), None);
+    }
+
+    /// A read that gives nothing ends the input, whatever error an earlier call left; only one that
+    /// a Ctrl+C or Ctrl+Break ended is `Interrupted`, which ReadConsoleW tells by that error.
+    #[test]
+    fn a_read_that_gives_nothing_is_interrupted_only_by_its_own_error() {
+        let left = |error| {
+            // SAFETY: sets this thread's last error alone.
+            unsafe { SetLastError(error) };
+        };
+        let kind = |found: io::Result<bool>| found.map_err(|error| error.kind());
+        left(ERROR_OPERATION_ABORTED);
+        assert_eq!(kind(gives_a_unit(|_| 1)), Ok(false));
+        let ended = gives_a_unit(|_| {
+            left(ERROR_OPERATION_ABORTED);
+            1
+        });
+        assert_eq!(kind(ended), Err(io::ErrorKind::Interrupted));
+        left(ERROR_OPERATION_ABORTED);
+        let given = gives_a_unit(|read| {
+            *read = 1;
+            1
+        });
+        assert_eq!(kind(given), Ok(true));
+        let failed = gives_a_unit(|_| {
+            left(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED);
+            0
+        });
+        assert_eq!(kind(failed), Err(io::ErrorKind::PermissionDenied));
     }
 
     /// A session let go whose mode cannot go back, as on a handle that is no console, lets go of

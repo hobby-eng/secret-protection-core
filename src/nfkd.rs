@@ -243,11 +243,8 @@ mod tests {
             assert_eq!(nfkd(&text), text.nfkd().collect::<String>().as_bytes());
         }
         let text = format!("a{}", "\u{316}\u{301}".repeat(80_000));
-        let start = std::time::Instant::now();
-        assert_eq!(
-            Nfkd::of(&text).write().unwrap().as_bytes().len(),
-            text.len()
-        );
-        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        let (written, took) = crate::patience::unpaused(|_| Nfkd::of(&text).write().unwrap());
+        assert_eq!(written.as_bytes().len(), text.len());
+        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
     }
 }

@@ -12,8 +12,8 @@ pub enum CaptureExclusion {
     /// `WDA_EXCLUDEFROMCAPTURE`, which before Windows 10 version 2004 shows the window black in
     /// captures, as `WDA_MONITOR` does.
     Excluded,
-    /// Shown black in captures, as read back: on Windows where the newer affinity is refused,
-    /// `WDA_MONITOR`.
+    /// Shown black in captures, as read back: on Windows `WDA_MONITOR`, where the newer affinity
+    /// was not confirmed, as it was refused, could not be read back or read back as another.
     Blackened,
     /// Marked to be left out of captures, as read back, where the system does not keep every
     /// capture to the mark: on macOS the sharing type none, which from macOS 15 ScreenCaptureKit,

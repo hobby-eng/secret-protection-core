@@ -119,13 +119,13 @@ static PASSED: AtomicU32 = AtomicU32::new(0);
 /// until none is, before it looks for a signal recorded.
 static TAKING: AtomicU32 = AtomicU32::new(0);
 
-/// The generation of the command that takes the signals now, taken before `record` runs: a
-/// signal the program saw recorded and forgot, before it started another command, then reaches
-/// only the command it came for. Safe in a handler.
-pub(super) fn taken_then(record: impl FnOnce()) -> u32 {
+/// The generation of the command that takes the signals now, taken before `record` runs, which is
+/// told whether there is one: a signal the program saw recorded and forgot, before it started
+/// another command, then reaches only the command it came for. Safe in a handler.
+pub(super) fn taken_then(record: impl FnOnce(bool)) -> u32 {
     TAKING.fetch_add(1, Ordering::SeqCst);
     let generation = GENERATION.load(Ordering::SeqCst);
-    record();
+    record(generation != 0);
     TAKING.fetch_sub(1, Ordering::SeqCst);
     generation
 }
@@ -186,6 +186,8 @@ enum Target {
 
 impl Target {
     fn send(&self, number: libc::c_int) -> io::Result<()> {
+        #[cfg(test)]
+        super::signals::tests::sending(number);
         match self {
             Self::Pidfd(fd) => send_through(fd, number),
             // SAFETY: kill takes integers.
@@ -339,13 +341,20 @@ pub(super) fn start(id: libc::pid_t) -> io::Result<()> {
         (Err(error), _) => return Err(error),
     };
     GENERATION.store(generation, Ordering::SeqCst);
-    // A handler that took the generation before has recorded its signal once none is taking:
-    // the caller then finds it recorded and passes it on.
-    while TAKING.load(Ordering::SeqCst) != 0 {
-        std::thread::yield_now();
-    }
+    // A handler that took no generation has recorded its signal once none is taking: the caller
+    // then finds it recorded and passes it on.
+    wait_for_the_taking();
     *RELAY.lock().unwrap_or_else(PoisonError::into_inner) = Some(Relay { done, thread });
     Ok(())
+}
+
+/// Waits until no handler is between taking the generation and recording its signal.
+fn wait_for_the_taking() {
+    while TAKING.load(Ordering::SeqCst) != 0 {
+        #[cfg(test)]
+        tests::WAITED.fetch_add(1, Ordering::SeqCst);
+        std::thread::yield_now();
+    }
 }
 
 /// Stops passing the signals on, and waits for the thread to end: the command may be reaped then,
@@ -354,9 +363,7 @@ pub(super) fn stop() {
     GENERATION.store(0, Ordering::SeqCst);
     // A handler that took the generation before has recorded its signal once none is taking:
     // the program finds it recorded once the command has ended, before it starts another.
-    while TAKING.load(Ordering::SeqCst) != 0 {
-        std::thread::yield_now();
-    }
+    wait_for_the_taking();
     // The thread's last pass sends what is marked, or notes its refusal, before the end returns;
     // what a handler marks after it reaches no command.
     let relay = RELAY.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -413,6 +420,10 @@ fn mask_answer(answer: libc::c_int) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
+
+    /// How often a wait for the handlers has found one taking the generation.
+    pub(super) static WAITED: AtomicU32 = AtomicU32::new(0);
 
     /// Two commands one after the other never share a generation, nor take 0, where the 24 bits
     /// run over too.
@@ -428,21 +439,90 @@ mod tests {
         assert_eq!(generation_after(GENERATION_MASK), 1);
     }
 
-    /// The end of a command waits for a handler that took the generation and has not yet
-    /// recorded its signal, so that the program finds the signal once the command has ended.
+    /// Runs `call` on another thread while a handler is between taking the generation and recording
+    /// its signal: whether it came to the wait for it within `limit`, seen there round after
+    /// round, and what it gave, once the handler was through.
+    fn while_a_handler_records<T: Send>(
+        limit: Duration,
+        call: impl FnOnce() -> T + Send,
+    ) -> (bool, T) {
+        /// The handler is through when this is dropped, on a panic too.
+        struct Recording;
+        impl Drop for Recording {
+            fn drop(&mut self) {
+                TAKING.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        std::thread::scope(|scope| {
+            TAKING.fetch_add(1, Ordering::SeqCst);
+            let recording = Recording;
+            let before = WAITED.load(Ordering::SeqCst);
+            let calling = scope.spawn(call);
+            let late = Instant::now() + limit;
+            let rounds = || WAITED.load(Ordering::SeqCst).wrapping_sub(before);
+            while rounds() < 3 && !calling.is_finished() && Instant::now() < late {
+                std::thread::yield_now();
+            }
+            let waits = rounds() >= 3 && !calling.is_finished();
+            drop(recording);
+            (waits, calling.join().unwrap())
+        })
+    }
+
+    /// The start and the end of a command wait for a handler that took the generation, or found
+    /// none, and has not yet recorded its signal, so that the program finds the signal recorded:
+    /// after the start to pass it on, after the end before it starts another command.
     #[test]
-    fn the_end_of_a_command_waits_for_a_handler_recording() {
+    fn the_start_and_the_end_of_a_command_wait_for_a_handler_recording() {
         let _turn = crate::os::unix::relay_turn();
-        TAKING.fetch_add(1, Ordering::SeqCst);
-        let stopping = std::thread::spawn(stop);
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(
-            !stopping.is_finished(),
-            "the end did not wait for the handler"
-        );
-        TAKING.fetch_sub(1, Ordering::SeqCst);
-        stopping.join().unwrap();
-        assert!(!taking());
+        let long = crate::patience::COMING;
+        let mut command = crate::os::unix::waiting_command(crate::patience::ALARM.into())
+            .spawn()
+            .unwrap();
+        let id = libc::pid_t::try_from(command.id()).unwrap();
+        let (start_waits, started) = while_a_handler_records(long, || start(id));
+        let taken = taking();
+        let (end_waits, ()) = while_a_handler_records(long, stop);
+        command.kill().unwrap();
+        command.wait().unwrap();
+        started.unwrap();
+        assert!(taken && !taking());
+        assert!(start_waits, "the start did not wait for the handler");
+        assert!(end_waits, "the end did not wait for the handler");
+    }
+
+    /// An end that has not begun, its thread held up, is not taken for one that waits: the check
+    /// above says so within its limit.
+    #[test]
+    fn an_end_that_has_not_begun_is_not_seen_to_wait() {
+        let _turn = crate::os::unix::relay_turn();
+        let begun = Instant::now();
+        let (waits, ()) = while_a_handler_records(Duration::from_millis(100), || {
+            // Held up for as long as the check looks.
+            while TAKING.load(Ordering::SeqCst) != 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            stop();
+        });
+        assert!(!waits, "an end not begun was seen to wait");
+        assert!(begun.elapsed() < crate::patience::COMING);
+    }
+
+    /// Why no pidfd of the child `id` takes a signal here, asked apart from the relay, which would
+    /// else decide by itself whether it is checked; `None` where one does.
+    fn no_pidfd_takes_signals(id: libc::pid_t) -> Option<io::Error> {
+        // SAFETY: the calls take numbers and a null pointer and send no signal; the descriptor that
+        // the first one opened is owned here alone.
+        unsafe {
+            let opened = libc::syscall(libc::SYS_pidfd_open, id, 0);
+            if opened < 0 {
+                return Some(io::Error::last_os_error());
+            }
+            let pidfd = OwnedFd::from_raw_fd(libc::c_int::try_from(opened).unwrap());
+            let none = std::ptr::null::<libc::siginfo_t>();
+            let asked = libc::syscall(libc::SYS_pidfd_send_signal, pidfd.as_raw_fd(), 0, none, 0);
+            (asked != 0).then(io::Error::last_os_error)
+        }
     }
 
     /// Where a filter passes pidfd_open and refuses pidfd_send_signal, the command's number takes
@@ -455,14 +535,24 @@ mod tests {
             .spawn()
             .unwrap();
         let id = libc::pid_t::try_from(command.id()).unwrap();
-        if !matches!(target_of(id).unwrap(), Target::Pidfd(_)) {
+        let by_pidfd = matches!(target_of(id).unwrap(), Target::Pidfd(_));
+        let lacking = no_pidfd_takes_signals(id);
+        if !by_pidfd || lacking.is_some() {
             command.kill().unwrap();
             command.wait().unwrap();
-            #[expect(clippy::print_stderr, reason = "a case that cannot run says so")]
-            {
-                eprintln!("skipped: the kernel or a filter gives no pidfd here");
-            }
-            return;
+            let why = lacking.expect("a pidfd takes signals, and the relay uses the number");
+            assert!(
+                !by_pidfd,
+                "the relay uses a pidfd that takes no signal: {why}"
+            );
+            assert!(
+                matches!(
+                    why.raw_os_error(),
+                    Some(libc::ENOSYS | libc::EPERM | libc::EACCES)
+                ),
+                "{why}"
+            );
+            return crate::os::not_checked(&format!("a relay by pidfd: {why}"));
         }
         let filtered = std::thread::spawn(move || {
             refuse(&[libc::SYS_pidfd_send_signal]);

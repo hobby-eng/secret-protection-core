@@ -7,8 +7,8 @@ use std::io;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering, fence};
 
 use super::super::signals::pause;
-use super::super::terminal::{Busy, NodeCells, stat_node};
-use super::Node;
+use super::super::terminal::{Busy, NodeCells, SignalsBlocked, stat_node};
+use super::{Node, SHOWN};
 
 /// The descriptor of the session opened last.
 static OUTPUT: Output = Output {
@@ -23,7 +23,8 @@ static ABORTING: AtomicBool = AtomicBool::new(false);
 /// The writes between their look at [`ABORTING`] and their end.
 static WRITES: Busy = Busy::new();
 
-/// How many steps of 10 ms the handler waits, a second in all, as the panic hook gives up after.
+/// How many steps of 10 ms the handler waits ([`pause`]), about a second in all, as the panic hook
+/// gives up after.
 const STEPS: u32 = 100;
 
 /// A session's descriptor for a handler: its number in the table of the session's thread, and the
@@ -87,9 +88,9 @@ impl Drop for Turn {
 }
 
 /// From the handler of SIGABRT: writes `clearing` to the terminal of the session `id`, unless it
-/// had `left` by the end of the write at work. Whether the screen is left. It gives up after a
-/// second, as on a terminal whose output is stopped, and where the calling thread's table names
-/// another file by the session's number. No lock and no allocation.
+/// had `left` by the end of the write at work or shown nothing. Whether the screen is left. It gives
+/// up after [`STEPS`], as on a terminal whose output is stopped, and where the calling thread's
+/// table names another file by the session's number. No lock and no allocation.
 pub(crate) fn screen_abort(id: usize, clearing: &[u8], left: impl Fn() -> bool) -> bool {
     // The copy comes first: a leave refused from the next step on closes the descriptor.
     let Some(copy) = OUTPUT
@@ -99,13 +100,25 @@ pub(crate) fn screen_abort(id: usize, clearing: &[u8], left: impl Fn() -> bool) 
         return left();
     };
     ABORTING.store(true, Ordering::SeqCst);
+    // What the program shows goes from behind another one too: a stop here would keep it up.
+    let _unstopped = SignalsBlocked::output_stop();
     let mut steps = STEPS;
-    while WRITES.busy() && steps > 0 {
+    // One look without a write is enough: a writer counted after it was shut out, and is counted
+    // for a moment only, each time it tries again.
+    let quiet = loop {
+        if !WRITES.busy() {
+            break true;
+        }
+        if steps == 0 {
+            break false;
+        }
         pause();
         steps -= 1;
-    }
-    // A write still at work could put its text on the main screen, once left.
-    let done = !WRITES.busy() && (left() || write_out(copy, clearing, steps));
+    };
+    // A write still at work could put its text on the main screen, once left. With none at work
+    // nothing more is shown.
+    let nothing_to_clear = || left() || !SHOWN.load(Ordering::SeqCst);
+    let done = quiet && (nothing_to_clear() || write_out(copy, clearing, steps));
     // SAFETY: the copy made above, which nothing else holds.
     unsafe { libc::close(copy) };
     done
