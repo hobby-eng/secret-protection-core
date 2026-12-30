@@ -144739,6 +144739,94 @@
               "completedAt": "2026-12-30T10:21:31Z",
               "exitCode": 0,
               "logSha256": "a8335364aa0a4344f782db6a07e1b1ae185aa27c258075b112a715fc2c07f93a"
+            },
+            {
+              "name": "fix2-round",
+              "command": "the round of builds, tests, lint and documentation of AUD-098, with the third answer",
+              "startedAt": "2026-12-30T11:06:06Z",
+              "completedAt": "2026-12-30T11:13:19Z",
+              "exitCode": 0,
+              "logSha256": "9e630d0b0aa07f1934cb352165b7168d1cf2c1ffab9d3707db38ccf1034c2676"
+            },
+            {
+              "name": "fix2-lint-more",
+              "command": "cargo clippy --locked --all-targets --all-features --target aarch64-pc-windows-msvc -- -D warnings",
+              "startedAt": "2026-12-30T11:13:25Z",
+              "completedAt": "2026-12-30T11:13:25Z",
+              "exitCode": 0,
+              "logSha256": "e6439efb655cad3aa53f6659850556789c0622e606a43e9ed3e2d434e8b623d3"
+            },
+            {
+              "name": "fix2-default-release",
+              "command": "cargo test --locked --release --no-fail-fast, with the default features",
+              "startedAt": "2026-12-30T11:23:06Z",
+              "completedAt": "2026-12-30T11:26:51Z",
+              "exitCode": 0,
+              "logSha256": "d2d2d4c90507edf6a1390be87075854a9c82b17e3c700cf90381ca7383153950"
+            },
+            {
+              "name": "fix2-files-ext4",
+              "command": "TMPDIR on ext4: the library's tests of files, tests/cleanup_beside_saves.rs, tests/open_volume.rs and tests/drive_taken_out.rs",
+              "startedAt": "2026-12-30T11:13:58Z",
+              "completedAt": "2026-12-30T11:15:01Z",
+              "exitCode": 0,
+              "logSha256": "234d337c473902af339b4aa925e3825a353d8233493ab6effff1fc3d113c7cbf"
+            },
+            {
+              "name": "fix2-undated",
+              "command": "the library's tests and tests/cleanup_beside_saves.rs with a preloaded statx that tells no creation time",
+              "startedAt": "2026-12-30T11:15:01Z",
+              "completedAt": "2026-12-30T11:15:45Z",
+              "exitCode": 0,
+              "logSha256": "b25a23d3bbe789ee32f1510383062a4dccecb46912ea4d85ce8b090878fc5d90"
+            },
+            {
+              "name": "fix2-model-4-ext4",
+              "command": "cargo test --locked --all-features --lib sequences, DEPTH 4, three times at once on ext4",
+              "startedAt": "2026-12-30T11:19:47Z",
+              "completedAt": "2026-12-30T11:21:35Z",
+              "exitCode": 0,
+              "logSha256": "e1fd549f40a0f926bf230900b941ff365e07ef18882ce140700819bbfd1966bf"
+            },
+            {
+              "name": "fix2-model-5",
+              "command": "cargo test --locked --all-features --lib sequences, DEPTH 5, in memory",
+              "startedAt": "2026-12-30T11:19:47Z",
+              "completedAt": "2026-12-30T11:23:06Z",
+              "exitCode": 0,
+              "logSha256": "bd85684b2d89db3b4d30d0e44d297c96b15147684fd5915889d83ff64c7c0818"
+            },
+            {
+              "name": "fix2-every",
+              "command": "bash docs/audits/harnesses/0.5.0/AUD-104/every.sh",
+              "startedAt": "2026-12-30T11:13:25Z",
+              "completedAt": "2026-12-30T11:13:35Z",
+              "exitCode": 0,
+              "logSha256": "730d284fa79a4f70e410411185f864a17e0eafe19ebc532fca39cede447ea631"
+            },
+            {
+              "name": "fix2-pairs",
+              "command": "bash docs/audits/harnesses/0.5.0/AUD-104/every.sh pairs",
+              "startedAt": "2026-12-30T11:13:35Z",
+              "completedAt": "2026-12-30T11:15:02Z",
+              "exitCode": 0,
+              "logSha256": "66a631aad801447f4f7439fa5455ca09149d8d3db738d153c2f88616a30b3834"
+            },
+            {
+              "name": "fix2-pairs-fat",
+              "command": "the same with SPC_FAT=1",
+              "startedAt": "2026-12-30T11:15:02Z",
+              "completedAt": "2026-12-30T11:17:15Z",
+              "exitCode": 0,
+              "logSha256": "dd0ca50b79e0a759384a2031cc03ff05edb2c0cf5955c2e68f950d9cee887e8d"
+            },
+            {
+              "name": "fix2-pairs-fat-undated",
+              "command": "the same with SPC_FAT=1 and SPC_UNDATED=1",
+              "startedAt": "2026-12-30T11:17:15Z",
+              "completedAt": "2026-12-30T11:19:33Z",
+              "exitCode": 0,
+              "logSha256": "b77effd4e33b046771ba4ea35088292808b09b8e01d7d4ec4d37a84be035bfa5"
             }
           ],
           "localTestCounts": {
@@ -155310,10 +155398,11 @@
         "commitComplete": true
       },
       "fixCommits": [
-        "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
+        "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+        "faca2ba99433a1291b1501335732531e18dca97e"
       ],
       "verificationCommit": null,
-      "evidence": "A volume that does not tell its kind counts as not known. What the writer renamed is then looked for by its old number, by its present one and by the time it was made. The same rule went through the rest of the cleanup: only a clear answer of the system that nothing is there counts as one. The listing case of `controls.py` fails on the reviewed commit and passes on the repaired function. A new test asks the same of both kinds of volume. The pairs on the stand-in for a FAT volume give six wrong answers at the reviewed commit and none now."
+      "evidence": "A volume that does not tell its kind counts as not known. What the writer renamed is then looked for by its old number, by its present one and by the time it was made. A list of the folder now has a third answer beside yes and no: that nothing tells the file any more. Such a file is named as one that may be there. The same rule went through the rest of the cleanup: only a clear answer of the system that nothing is there counts as one. The listing case of `controls.py` fails on the reviewed commit and passes on the repaired function. A new test asks the same of both kinds of volume. The pairs on the stand-in for a FAT volume give six wrong answers at the reviewed commit and none now. The third answer came after the run of `7b8478c`, in which two tests failed on Android. They fail on Linux too since a volume without creation times is among those they try, and pass with the third answer."
     },
     {
       "id": "AUD-104-BLD015",
