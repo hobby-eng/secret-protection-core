@@ -39,21 +39,35 @@ pub(crate) use apple::stack_end;
 pub(crate) use linux::stack_end;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use wasm::stack_end;
-#[cfg(all(test, windows))]
-pub(crate) use windows::on_held_stack;
 #[cfg(windows)]
 pub(crate) use windows::stack_end;
 #[cfg(windows)]
-pub(crate) use windows::{hibernation_possible, memory_figures, swap_state};
+pub(crate) use windows::{hibernation_possible, memory_figures, plain, swap_state};
+#[cfg(all(test, windows))]
+pub(crate) use windows::{
+    let_trials_stay, on_held_stack, refuse_what_is_made, tell_by_name, trial_stays,
+};
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use files::REMOVED;
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 pub(crate) use files::is_empty;
 pub(crate) use files::{
-    Allowed, Given, Left, Leftover, MadeAs, Place, ReservationLeft, Staged, Within, flushed,
-    private_file, private_folder, remove_reserved, rename_new, still_at,
+    Allowed, Drive, Given, Left, LeftAtName, Leftover, MadeAs, Noted, Opened, Parent, Place,
+    Staged, Within, private_file, private_folder, remove_reserved, rename_new, still_at,
 };
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use files::{BEFORE_FLUSH, LOOKS, as_a_drive, no_drives};
 #[cfg(all(unix, test))]
-pub(crate) use files::{MOUNT, Mount};
+pub(crate) use files::{
+    Empties, FAILS_LOOK, FAILS_THEN, MOUNT, Mount, Put, REFUSES_AFTER, REMOVALS, Unanswered,
+    another_drive, flushed_from, let_trials_stay, no_numbers, refuse_what_is_made,
+    renumber_where_asked, stays_as, the_volumes_stayed, trial_stays,
+};
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) use files::{before_a_look, in_each_way, no_hard_links, while_looking};
+#[cfg(unix)]
+pub(crate) use files::{gone_with_its_folder, remove_folder};
 #[cfg(any(unix, windows))]
 pub(crate) use kept::clear as give_back_kept;
 #[cfg(all(test, any(unix, windows)))]

@@ -16,6 +16,7 @@ mod console;
 mod folder;
 mod input;
 mod memory;
+mod parent;
 mod place;
 mod registry;
 mod session;
@@ -101,9 +102,14 @@ pub(crate) use console::{
     screen_open, screen_prepare, screen_text, screen_write, sequences_back, terminal_size,
 };
 pub(crate) use folder::{Folder, path_place, private_file, private_folder, wide_path};
+#[cfg(test)]
+pub(crate) use folder::{let_trials_stay, refuse_what_is_made, tell_by_name, trial_stays};
 pub(crate) use input::{InputSource, on_a_disk};
 pub(crate) use memory::memory_figures;
-pub(crate) use place::{Left, MadeAs, Place, Staged, Within, remove_reserved, still_at};
+pub(crate) use parent::{Opened, Parent};
+pub(crate) use place::{
+    Left, MadeAs, Noted, Place, Staged, Within, plain, plain_path, remove_reserved, still_at,
+};
 pub(crate) use signals::{handle_stop_signals, on_stop_signal, pass_stop_signals_to};
 pub(crate) use swap::{hibernation_possible, swap_state};
 pub(crate) use worker::{

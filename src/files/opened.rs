@@ -166,7 +166,11 @@ mod tests {
         // Too long a name for a socket in some temporary folders, and refused on Android.
         match std::os::unix::net::UnixListener::bind(folder.join("s")) {
             Ok(_) => assert!(refused(folder.join("s"))),
-            Err(error) => crate::os::not_checked(&format!("a socket opened as a file: {error}")),
+            Err(error) => {
+                let none_here = [io::ErrorKind::InvalidInput, io::ErrorKind::PermissionDenied];
+                assert!(none_here.contains(&error.kind()), "{error:?}");
+                crate::os::not_checked(&format!("a socket opened as a file: {error}"));
+            }
         }
         assert!(refused("/dev/null"));
         std::fs::remove_dir_all(folder).unwrap();
