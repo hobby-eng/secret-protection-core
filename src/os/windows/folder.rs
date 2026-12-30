@@ -460,13 +460,15 @@ pub(super) fn identity_of(
 }
 
 /// What tells a file or folder under whatever name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Mark {
-    Number(Identity),
-    /// When it was made, in hundredths of a second, as closely as FAT and exFAT keep it, where the
-    /// volume has an index alone: that is the place of its entry in the folder, which may be
-    /// another once the file was renamed, and another file's by then, while this stays.
-    Time(u64),
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Mark {
+    /// `None` where the query told none, as on a volume that has an index alone: that is the place
+    /// of the file's entry in the folder, which may be another once the file was renamed, and
+    /// another file's by then.
+    pub(super) number: Option<Identity>,
+    /// When it was made, in hundredths of a second, as closely as FAT and exFAT keep it: a rename
+    /// leaves that.
+    pub(super) made: u64,
 }
 
 /// The [`Mark`] of what `handle` holds.
@@ -475,13 +477,14 @@ pub(super) fn mark_of(handle: std::os::windows::io::BorrowedHandle<'_>) -> io::R
     let indexed = BY_NAME.get();
     #[cfg(not(test))]
     let indexed = false;
-    if !indexed && let Some(number) = identifier_of(handle)? {
-        return Ok(Mark::Number(number));
-    }
+    let number = identifier_of(handle)?.filter(|_| !indexed);
     // In steps of 100 ns.
     let made = information_of(handle)?.ftCreationTime;
     let made = u64::from(made.dwHighDateTime) << 32 | u64::from(made.dwLowDateTime);
-    Ok(Mark::Time(made / 100_000))
+    Ok(Mark {
+        number,
+        made: made / 100_000,
+    })
 }
 
 /// The [`Identity`] of what `handle` holds by its 128-bit identifier; `None` where the volume or
@@ -493,6 +496,10 @@ fn identifier_of(handle: std::os::windows::io::BorrowedHandle<'_>) -> io::Result
     #[cfg(test)]
     if UNTOLD.get() {
         return Err(io::ErrorKind::Other.into());
+    }
+    #[cfg(test)]
+    if UNNUMBERED.get() {
+        return Ok(None);
     }
     #[cfg(test)]
     if BY_NAME.get() {
@@ -513,13 +520,15 @@ fn identifier_of(handle: std::os::windows::io::BorrowedHandle<'_>) -> io::Result
     Ok((read != 0).then_some((information.VolumeSerialNumber, id)))
 }
 
-// Set by a test: neither query tells its thread what a handle holds, or no path leads it anywhere,
-// as with the drive gone, whose handles may still answer; with BACK the drive is there again once
-// a folder on it was not found. With UNREAD it goes right after the next name on it was opened,
-// before the handle tells what it leads to. With STAYS as `refuse_what_is_made` says.
+// Set by a test: neither query tells its thread what a handle holds, with UNNUMBERED that for the
+// 128-bit identifier alone, or no path leads it anywhere, as with the drive gone, whose handles may
+// still answer; with BACK the drive is there again once a folder on it was not found. With UNREAD
+// it goes right after the next name on it was opened, before the handle tells what it leads to.
+// With STAYS as `refuse_what_is_made` says.
 #[cfg(test)]
 thread_local! {
     pub(super) static UNTOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static UNNUMBERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static AWAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static UNREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

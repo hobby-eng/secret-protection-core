@@ -2,8 +2,9 @@
 //! `failed`: saves and fills that fail, beside files made at the same moment. `later`: the copy was
 //! kept for who had it open, was closed, and a later file has its number. `threads`: eight threads
 //! that save and fail at once, half with the copy open. Exit 1 where a copy that is gone is named, 3
-//! where the volume gave no later file the number, so that `later` shows nothing of that, and 101
-//! where a save did not come to its writer or ended otherwise than its writer.
+//! where the volume gave no later file the number, so that `later` shows nothing, and 101 where a
+//! save or a fill did not come to its writer or ended otherwise than its writer. No volume may refuse
+//! a folder to fill: one without access rights gives it the modes it gives all.
 #![allow(clippy::unwrap_used)]
 use secret_protection_core::{PublishError, SaveOptions, WritableFolder, remove_left};
 use std::fs;
@@ -26,14 +27,20 @@ fn options() -> SaveOptions {
     SaveOptions::new().allow_open_volume().stage_beside().reserve_name()
 }
 
-/// Whether the answer of a save whose writer failed names a copy; any other end is no case of this.
+/// Whether the answer of a save whose writer failed names a copy; any other end is no case of this,
+/// nor is a copy that is named for another failure than the writer's.
 fn names_a_copy<T>(answer: Result<T, PublishError>) -> bool {
-    match answer {
-        Err(PublishError::LeftCopy { .. }) => true,
-        Err(PublishError::Io(error)) if error.to_string() == fails().to_string() => false,
-        Err(other) => panic!("the save ended otherwise: {other:?}"),
-        Ok(_) => panic!("the save went well"),
+    let error = answer.err().expect("the save went well");
+    let (copy, mut why) = (matches!(error, PublishError::LeftCopy { .. }), &error);
+    while let PublishError::LeftCopy { cause, .. } | PublishError::LeftReservation { cause, .. } = why {
+        why = cause;
     }
+    match why {
+        PublishError::Io(cause) if cause.to_string() == fails().to_string() => {}
+        _ => panic!("the save ended otherwise: {error:?}"),
+    }
+    assert!(copy || matches!(error, PublishError::Io(_)), "the name stays taken: {error:?}");
+    copy
 }
 
 /// How many of the failed saves and fills name a copy, none of which is there.
@@ -48,10 +55,7 @@ fn failed(folder: &Path) -> usize {
             Err::<(), _>(fails())
         });
         named += usize::from(names_a_copy(answer));
-        let mut granted = match WritableFolder::create(&folder.join(format!("granted-{turn}"))) {
-            Ok(granted) => granted,
-            Err(_) => continue, // A plain folder is refused on a volume without access rights.
-        };
+        let mut granted = WritableFolder::create(folder.join(format!("granted-{turn}"))).unwrap();
         let answer = granted.fill(|within| {
             fills += 1;
             within.new_file("words")?.write_all(b"public words")?;
@@ -59,8 +63,8 @@ fn failed(folder: &Path) -> usize {
         });
         named += usize::from(names_a_copy(answer));
     }
-    println!("  writers that ran: {saves} of {SAVES} saves, {fills} of granted folders");
-    assert_eq!(saves, SAVES);
+    println!("  writers that ran: {saves} of {SAVES} saves, {fills} of folders to fill");
+    assert_eq!((saves, fills), (SAVES, SAVES));
     named + remove_left().len()
 }
 
@@ -68,11 +72,12 @@ fn failed(folder: &Path) -> usize {
 /// got it.
 fn later(folder: &Path) -> (usize, bool) {
     let mut open = None;
-    let _ = options().publish_file(&folder.join("saved"), |file| {
+    let answer = options().publish_file(&folder.join("saved"), |file| {
         file.write_all(b"public words")?;
         open = Some(file.try_clone()?);
         Err::<(), _>(fails())
     });
+    println!("  the answer names a copy: {}", names_a_copy(answer));
     println!("  while it is open: {} named", remove_left().len());
     let number = open.as_ref().unwrap().metadata().unwrap().ino();
     drop(open);

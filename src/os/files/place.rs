@@ -93,7 +93,16 @@ pub(crate) struct Within {
 #[derive(Clone, Copy)]
 pub(crate) struct Noted {
     made: MadeAs,
-    mark: Option<usize>,
+    mark: usize,
+}
+
+/// What tells something that this process just made, read from what it holds by the one look that
+/// took it for the save's own: where that look fails, the thing is taken back, so that nothing of
+/// a save lies anywhere that no later look can tell.
+#[derive(Debug)]
+pub(super) struct Made {
+    identity: MadeAs,
+    mark: Mark,
 }
 
 /// What a save staged, for a cleanup after the save itself has ended: the place and the private
@@ -116,6 +125,10 @@ pub(crate) struct Left {
 pub(super) fn open_at(dir: libc::c_int, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     #[cfg(test)]
     super::mount::not_found(dir, name)?;
+    #[cfg(test)]
+    if flags == LOOK {
+        super::mount::look_failed()?;
+    }
     let mode: libc::c_uint = 0o600;
     // SAFETY: a C string that lives for the call; the mode is read only with O_CREAT.
     let raw = unsafe { wide::openat(dir, name.as_ptr(), flags | libc::O_CLOEXEC, mode) };
@@ -230,6 +243,8 @@ pub(super) fn is_empty_at(dir: libc::c_int, name: &CStr, folder: bool) -> io::Re
 
 /// What `name` in the folder `dir` shows of itself, a link not followed.
 pub(super) fn shown_at(dir: libc::c_int, name: &CStr) -> io::Result<wide::stat> {
+    #[cfg(test)]
+    super::mount::look_failed()?;
     let mut found = std::mem::MaybeUninit::<wide::stat>::uninit();
     let flags = libc::AT_SYMLINK_NOFOLLOW;
     // SAFETY: a C string that lives for the call, which fills the struct where it succeeds.
@@ -306,22 +321,36 @@ pub(super) fn identity_of(found: &std::fs::Metadata) -> Identity {
     (found.dev(), number)
 }
 
+impl Made {
+    /// What `found`, which a look at it showed, tells of it, but on an `open` volume its number,
+    /// which may change there.
+    fn told_by(found: &std::fs::Metadata, open: bool) -> Self {
+        Self {
+            identity: (!open).then(|| identity_of(found)),
+            mark: Mark::told_by(found),
+        }
+    }
+}
+
+/// What `made`, held, shows of itself once it was made.
+fn shown_as_made(made: &File) -> io::Result<std::fs::Metadata> {
+    #[cfg(test)]
+    super::mount::look_failed()?;
+    made.metadata()
+}
+
 /// A new private file named `name` in the folder `dir`, as `private_file` makes one: taken back
-/// and refused where it does not read back as this user's alone, but on an `open` volume, where
-/// nothing is told by its number.
-fn new_file_at(dir: libc::c_int, name: &CStr, open: bool) -> io::Result<(File, Option<Identity>)> {
+/// and refused where it does not read back, or not as this user's alone, but on an `open` volume.
+fn new_file_at(dir: libc::c_int, name: &CStr, open: bool) -> io::Result<(File, Made)> {
     let file = open_at(dir, name, NEW_FILE)?;
     #[cfg(test)]
     as_mounted(&file);
     // Also as its inode may be that of a file removed since, whose number it would show.
     #[cfg(test)]
     renumber_where_asked(dir, name);
-    if open {
-        return Ok((file, None));
-    }
-    match file.metadata() {
-        Ok(made) if own_alone(&made, 0o600) && !past_the_mode(&file) => {
-            Ok((file, Some(identity_of(&made))))
+    match shown_as_made(&file) {
+        Ok(made) if open || own_alone(&made, 0o600) && !past_the_mode(&file) => {
+            Ok((file, Made::told_by(&made, open)))
         }
         made => {
             let refused = made.err().unwrap_or_else(not_private);
@@ -330,16 +359,19 @@ fn new_file_at(dir: libc::c_int, name: &CStr, open: bool) -> io::Result<(File, O
     }
 }
 
+/// What was just `made` as `name` in the folder `dir`, held by its place alone; taken back where
+/// that fails.
+fn held_beside(dir: libc::c_int, name: &CStr, made: &Mark) -> io::Result<File> {
+    open_at(dir, name, LOOK)
+        .map_err(|error| take_back(error, dir, name, Some(made.number()), made.is_folder()))
+}
+
 /// A new private folder named `name` in the folder `dir`, held open, as `private_folder` makes
 /// one: taken only where it reads back as this user's alone, but on an `open` volume, and empty,
 /// as one just made is; else taken back, where it is empty ([`take_back`]), and refused. Where it
 /// was opened, it is held until then: a volume may number anew what nothing holds, and another
 /// could take its inode.
-pub(super) fn new_folder_at(
-    dir: libc::c_int,
-    name: &CStr,
-    open: bool,
-) -> io::Result<(File, Option<Identity>)> {
+pub(super) fn new_folder_at(dir: libc::c_int, name: &CStr, open: bool) -> io::Result<(File, Made)> {
     #[cfg(test)]
     super::mount::name_refused(dir, name)?;
     // SAFETY: a C string that lives for the call.
@@ -355,12 +387,12 @@ pub(super) fn new_folder_at(
     let taken = |folder: &File| {
         #[cfg(test)]
         as_mounted(folder);
-        let found = folder.metadata()?;
+        let found = shown_as_made(folder)?;
         let alone = found.is_dir()
             && (open || own_alone(&found, 0o700) && !past_the_mode(folder))
             && entries(folder)?.is_empty();
         if alone {
-            Ok((!open).then(|| identity_of(&found)))
+            Ok(Made::told_by(&found, open))
         } else {
             Err(not_private())
         }
@@ -499,7 +531,7 @@ impl Place {
 
     /// A new folder named `name` in the place itself, private where the volume keeps that.
     pub(crate) fn make_folder(&self, name: &OsStr) -> io::Result<MadeAs> {
-        new_folder_at(self.dir(), &c_name(name)?, self.open).map(|(_, made)| made)
+        new_folder_at(self.dir(), &c_name(name)?, self.open).map(|(_, made)| made.identity)
     }
 
     /// Removes the folder that [`Place::make_folder`] made at `name`, where it is empty and the
@@ -545,44 +577,42 @@ impl Place {
             return Ok((self.as_parent(), None, own));
         }
         let name = c_name(name)?;
-        let (holder, identity) =
+        let (holder, made) =
             new_folder_at(self.dir(), &own, self.open).map_err(|error| self.told(error, &own))?;
         let container = Container {
             name: own,
-            identity,
+            identity: made.identity,
         };
         Ok((Parent::held(holder), Some(container), name))
     }
 
-    /// Stages what `make` makes in the folder and under the name it is given, in a new private
-    /// folder of the save named `container` or beside the name. Where `make` fails the private
-    /// folder goes again, with what `make` made; what stays, that folder or beside the name what
-    /// `make` could not remove itself, is recorded, and the error tells its path.
-    fn stage<T>(
+    /// Stages the file or folder that `make` makes in the folder and under the name it is given, in
+    /// a new private folder of the save named `container` or beside the name, where it is held to
+    /// be told later. Where either fails the private folder goes again, with what `make` made; what
+    /// stays, that folder or beside the name what could not be taken back, is recorded, and the
+    /// error tells its path.
+    fn stage(
         &self,
         container: &OsStr,
         name: &OsStr,
-        make: impl FnOnce(libc::c_int, &CStr) -> io::Result<(T, Option<Identity>)>,
-    ) -> io::Result<(T, Staged)> {
+        make: impl FnOnce(libc::c_int, &CStr) -> io::Result<(File, Made)>,
+    ) -> io::Result<(File, Staged)> {
         let mut known = Known::made_on(&self.folder.drive().now());
         let (holder, container, name) = self.new_holder(container, name)?;
-        match make(holder.dir(), &name) {
-            Ok((made, identity)) => {
-                let mark = match container {
-                    Some(_) => None,
-                    None => Mark::at(holder.dir(), &name).ok(),
-                };
-                known.first = Some(Seen {
-                    drive: self.folder.drive().clone(),
-                    mark,
-                    held: match container {
-                        Some(_) => None,
-                        None => open_at(holder.dir(), &name, LOOK).ok(),
-                    },
-                });
+        let made = make(holder.dir(), &name).and_then(|(file, made)| {
+            let mut first = Seen::on(self.folder.drive().clone());
+            if container.is_none() {
+                first.held = Some(held_beside(holder.dir(), &name, &made.mark)?);
+                first.mark = Some(made.mark);
+            }
+            Ok((file, made.identity, first))
+        });
+        match made {
+            Ok((file, identity, first)) => {
+                known.first = Some(first);
                 known.apart.push(name.clone());
                 Ok((
-                    made,
+                    file,
                     Staged {
                         holder,
                         container,
@@ -915,21 +945,16 @@ impl Place {
             known.second = Some(Second {
                 name,
                 identity,
-                since: Some(Seen {
-                    drive: self.drive(),
-                    mark: None,
-                    held: None,
-                }),
+                since: Some(Seen::on(self.drive())),
             });
             return;
         }
         let holder = staged.holder.as_parent();
         let mut seconds = Known::made_on(self.folder.drive());
-        seconds.first = Some(Seen {
-            drive: self.drive(),
-            mark: Mark::at(holder.dir(), &name).ok(),
-            held: open_at(holder.dir(), &name, LOOK).ok(),
-        });
+        let mut second = Seen::on(self.drive());
+        second.mark = Mark::at(holder.dir(), &name).ok();
+        second.held = open_at(holder.dir(), &name, LOOK).ok();
+        seconds.first = Some(second);
         // A save looks how names are numbered once its own name was given.
         seconds.given = true;
         seconds.apart.clone_from(&known.apart);
@@ -1600,7 +1625,7 @@ mod tests {
         let result = place.stage(OsStr::new(".staging"), &name, |dir, name| {
             drop(new_file_at(dir, name, false).unwrap());
             let error = io::Error::from_raw_os_error(libc::ENAMETOOLONG);
-            Err::<((), _), _>(LeftAtName::by(error, false))
+            Err(LeftAtName::by(error, false))
         });
         let error = result.map(drop).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::ENAMETOOLONG));
@@ -1897,7 +1922,7 @@ mod tests {
         // It says nothing of what a save makes from then on: one that cannot make what it stages
         // leaves nothing.
         let made = place.stage(OsStr::new(".staging-3"), &name, |_, _| {
-            Err::<((), _), _>(io::ErrorKind::StorageFull.into())
+            Err(io::ErrorKind::StorageFull.into())
         });
         assert_eq!(made.err().unwrap().kind(), io::ErrorKind::StorageFull);
         assert_eq!(names_in(&folder), NO_NAMES);
@@ -2434,11 +2459,11 @@ mod tests {
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
         };
         let full = || io::Error::from(io::ErrorKind::StorageFull);
-        let failed = place.stage::<()>(OsStr::new(".staging"), &name, |_, _| Err(full()));
+        let failed = place.stage(OsStr::new(".staging"), &name, |_, _| Err(full()));
         assert_eq!(failed.map(drop).unwrap_err().kind(), full().kind());
         assert_eq!(names_in(&folder), NO_NAMES);
         if crate::os::modes_refuse("a private folder that stays after a failure") {
-            let failed = place.stage::<()>(OsStr::new(".staging"), &name, |_, _| {
+            let failed = place.stage(OsStr::new(".staging"), &name, |_, _| {
                 mode(0o500);
                 Err(full())
             });

@@ -141,7 +141,7 @@ impl StopHandling {
     /// [`on_stop_signal`]. SIGTSTP follows [`Suspend`]. Only [`Suspend::AsInterrupt`]
     /// treats it as an interrupt. The default, [`Suspend::Request`], sets a flag for the
     /// program to check. SIGABRT, once, puts the terminal back, leaves a private screen, trying
-    /// for a second at most, as no code of the program runs after it, and hangs the command up
+    /// for about a second, as no code of the program runs after it, and hangs the command up
     /// before the process ends; on Windows an abort runs no handler. On Windows a console control
     /// handler takes Ctrl+C, Ctrl+Break and the console's closing: it records the first, puts the
     /// terminal back, stops a private screen's writes and runs the work of [`on_stop_signal`], the

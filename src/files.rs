@@ -244,8 +244,8 @@ struct Empty {
 
 /// Records the empty file or `folder` at `path`, under a name of its own in the folder `made_in`,
 /// that could not be removed, and gives the path whole, so that a later change of directory has no
-/// say. A folder is held once, however much is left in it under one path to it, but for entries
-/// recorded at the same moment, each of which may hold it.
+/// say. A folder is held once here, however much is left in it under one path to it, but for entries
+/// recorded at the same moment, each of which may hold it; [`STAGED`] holds it once more.
 pub(crate) fn note_empty(path: PathBuf, folder: bool, made_in: Parent) -> PathBuf {
     let path = std::path::absolute(&path).unwrap_or(path);
     let known = locked(&EMPTY).clone();
@@ -747,11 +747,13 @@ fn finished(
 /// What the server of a network file system made though it answered with a failure is not known
 /// here. Until it is gone, each private folder that stays keeps a descriptor open, or a handle on
 /// Windows; on Unix each file or folder staged beside a name, whose removal is refused, keeps one
-/// too, and each folder saved to one more, however much stays in it, but where saves to one folder
-/// began at the same moment, one for each of those. It takes what saves still running on other
-/// threads staged too: call it once no save is under way. Such a save gives no name and fails
-/// (`Io`), with its writer's own error where that fails, or had given its name before, and what it
-/// saved is whole then. Calls at the same time wait for each other.
+/// too, and each folder saved to one more, however much stays in it, or two where an empty file or
+/// folder of a trial stays there beside what a save staged, but where saves to one folder began at
+/// the same moment, one for each of those. It takes what saves still running on other threads
+/// staged too: call it once no save is under way. Such a save gives no name and fails, with its
+/// writer's own error where that fails, as [`PublishError::Stopped`] where a stop was recorded
+/// before the naming, else with `Io`, or had given its name before, and what it saved is whole then.
+/// Calls at the same time wait for each other.
 pub fn remove_left() -> Vec<PathBuf> {
     let _alone = locked(&CLEANING);
     // Each list is free meanwhile, for the saves on other threads, and keeps what is tried until

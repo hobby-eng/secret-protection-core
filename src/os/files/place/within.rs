@@ -11,7 +11,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use super::super::c_name;
 use super::super::mark::{Going, Mark};
 use super::super::removal::{Parent, remove_found, still};
-use super::{LOOK, MadeAs, Noted, Within, keeps_rights, new_file_at, new_folder_at, open_at};
+use super::{LOOK, Made, Noted, Within, keeps_rights, new_file_at, new_folder_at, open_at};
 
 impl Within {
     /// The folder `folder`, which was there before and lies at `path`, held to be filled: on a
@@ -37,30 +37,30 @@ impl Within {
         self.marks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Notes what was just `made`, which `held` holds: each by itself, as the next one may get the
-    /// number that tells this one.
-    fn note(&self, held: &File, made: MadeAs) -> Noted {
-        let mark = Mark::held(held).ok().map(|mark| {
-            let mut marks = self.marks();
-            marks.push(mark);
-            marks.len() - 1
-        });
-        Noted { made, mark }
+    /// Notes what was just `made`: each by itself, as the next one may get the number that tells
+    /// this one.
+    fn note(&self, made: Made) -> Noted {
+        let mut marks = self.marks();
+        marks.push(made.mark);
+        let mark = marks.len() - 1;
+        Noted {
+            made: made.identity,
+            mark,
+        }
     }
 
     /// A new private file named `name` in the folder, open for writing. Where one was refused and
     /// may stay, the error is a [`LeftAtName`].
     pub(crate) fn new_file(&self, name: &OsStr) -> io::Result<(File, Noted)> {
         let (file, made) = new_file_at(self.folder.dir(), &c_name(name)?, self.open)?;
-        let noted = self.note(&file, made);
-        Ok((file, noted))
+        Ok((file, self.note(made)))
     }
 
     /// A new private folder named `name` in the folder, held open; refused as
     /// [`Within::new_file`] says.
     pub(crate) fn new_folder(&self, name: &OsStr) -> io::Result<(Self, Noted)> {
         let (folder, made) = new_folder_at(self.folder.dir(), &c_name(name)?, self.open)?;
-        let noted = self.note(&folder, made);
+        let noted = self.note(made);
         let within = Self {
             folder: Parent::held(folder),
             path: self.path.join(name),
@@ -82,8 +82,9 @@ impl Within {
             remove_found(dir, last, folder)?;
             let gone = going.removed(&found);
             let mut marks = self.marks();
-            let made = noted.mark.and_then(|place| marks.get_mut(place));
-            match made.filter(|made| made.accounted_for_by(&gone, self.folder.as_file())) {
+            match (marks.get_mut(noted.mark))
+                .filter(|made| made.accounted_for_by(&gone, self.folder.as_file()))
+            {
                 Some(made) => *made = gone,
                 None => marks.push(gone),
             }

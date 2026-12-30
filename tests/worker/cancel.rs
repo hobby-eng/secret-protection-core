@@ -17,12 +17,17 @@ use super::{snapshot::threads_of, windows};
 /// the time the slow request takes.
 const CANCELLED_WITHIN: Duration = Duration::from_millis(2900);
 
-/// A request that takes the worker [`COMING`], and word from the worker that it has it, so that a
-/// cancel is known to come during the call, however late the machine starts it or looks for the word.
+/// A request that the worker works on until it is ended or, on Unix, let go, and word from the
+/// worker that it has it, so that a cancel is known to come during the call, however late the machine
+/// starts it or looks for the word.
 struct Slow {
-    /// The worker has this named pipe open to read while it works on the request.
+    /// The worker has this named pipe open to read while it works on the request, until a byte
+    /// comes.
     #[cfg(unix)]
     pipe: std::path::PathBuf,
+    /// The worker.
+    #[cfg(unix)]
+    id: libc::id_t,
     /// The worker, which starts [`windows::MARKS`] threads then, and how many it had before.
     #[cfg(windows)]
     threads: (u32, usize),
@@ -30,16 +35,17 @@ struct Slow {
 
 impl Slow {
     fn of(worker: &mut Worker) -> Self {
+        #[cfg(any(unix, windows))]
+        let id = worker.call(b"pid", 10).unwrap();
+        #[cfg(any(unix, windows))]
+        let id = id.as_str().unwrap().parse().unwrap();
         #[cfg(unix)]
         {
-            let _ = worker;
             let pipe = super::unix::named_pipe("slow");
-            Self { pipe }
+            Self { pipe, id }
         }
         #[cfg(windows)]
         {
-            let id = worker.call(b"pid", 10).unwrap();
-            let id = id.as_str().unwrap().parse().unwrap();
             let threads = (id, threads_of(id).len());
             Self { threads }
         }
@@ -61,17 +67,24 @@ impl Slow {
         [b"slow at ", place].concat()
     }
 
-    /// Whether the worker works on the request now.
-    fn is_worked_on(&self) -> bool {
-        // Opened to write without waiting, it answers `ENXIO` while nobody has it open to read.
-        #[cfg(unix)]
-        return std::os::unix::fs::OpenOptionsExt::custom_flags(
+    /// The pipe opened to write without waiting, which answers `ENXIO` while nobody has it open to
+    /// read.
+    #[cfg(unix)]
+    fn sign(&self) -> Option<std::fs::File> {
+        let opened = std::os::unix::fs::OpenOptionsExt::custom_flags(
             std::fs::File::options().write(true),
             libc::O_NONBLOCK,
         )
-        .open(&self.pipe)
-        .map_err(|error| assert_eq!(error.raw_os_error(), Some(libc::ENXIO), "{error}"))
-        .is_ok();
+        .open(&self.pipe);
+        opened
+            .map_err(|error| assert_eq!(error.raw_os_error(), Some(libc::ENXIO), "{error}"))
+            .ok()
+    }
+
+    /// Whether the worker works on the request now.
+    fn is_worked_on(&self) -> bool {
+        #[cfg(unix)]
+        return self.sign().is_some();
         // Windows ends some threads of its own meanwhile, far fewer than the marks.
         #[cfg(windows)]
         return threads_of(self.threads.0).len() >= self.threads.1 + windows::MARKS / 2;
@@ -94,9 +107,15 @@ impl Slow {
     }
 }
 
+/// Lets the worker go on where it is still at the request, as one that was given up is where its
+/// parent has nothing to end it through. One that has the request, but not the pipe yet, finds none
+/// and ends.
 #[cfg(unix)]
 impl Drop for Slow {
     fn drop(&mut self) {
+        if let Some(mut sign) = self.sign() {
+            let _ = io::Write::write_all(&mut sign, b".");
+        }
         let _ = std::fs::remove_file(&self.pipe);
     }
 }
@@ -122,7 +141,7 @@ fn at_work(
     let slow = Slow::of(worker);
     let ended = AtomicBool::new(false);
     let counted = AtomicU32::new(0);
-    std::thread::scope(|scope| {
+    let watched = std::thread::scope(|scope| {
         let asked = Instant::now();
         let watch = scope.spawn(|| {
             let begun = slow.begun(&ended);
@@ -138,7 +157,18 @@ fn at_work(
         let begun = watch.join().unwrap();
         let begun = begun.map(|begun| begun.duration_since(asked));
         Watched { end, took, begun }
-    })
+    });
+    if worker.given_up() {
+        #[cfg(unix)]
+        {
+            let id = slow.id;
+            drop(slow);
+            super::gone(id);
+        }
+        #[cfg(windows)]
+        windows::gone(slow.threads.0);
+    }
+    watched
 }
 
 /// As [`at_work`], for a `cancel` that must come while the worker works on the request.

@@ -2049,31 +2049,33 @@ pub(super) mod tests {
         assert_eq!(busy(), Err(io::ErrorKind::ResourceBusy));
         echo.restore()?;
         assert!(same(&save()?.settings, &before));
-        let done = AtomicBool::new(false);
+        let [done, kept, refused] = [const { AtomicBool::new(false) }; 3];
         std::thread::scope(|scope| {
             let saves = scope.spawn(|| {
-                let (mut kept, mut refused) = (0, 0);
                 while !done.load(Ordering::SeqCst) {
                     match save() {
-                        Ok(saved) if same(&saved.settings, &before) => kept += 1,
+                        Ok(saved) if same(&saved.settings, &before) => &kept,
                         Ok(_) => return Err("hidden settings were kept"),
-                        Err(error) if error.kind() == io::ErrorKind::ResourceBusy => refused += 1,
+                        Err(error) if error.kind() == io::ErrorKind::ResourceBusy => &refused,
                         Err(_) => return Err("another refusal"),
                     }
+                    .store(true, Ordering::SeqCst);
                 }
-                Ok((kept, refused))
+                Ok(())
             });
+            // For a while, and until that thread met both, however late it goes on.
             let started = Instant::now();
-            let switched = (0..).take_while(|_| started.elapsed() < Duration::from_millis(300));
-            let switched = switched
-                .map(|_| quiet()?.restore())
-                .collect::<io::Result<Vec<_>>>();
+            let met = || kept.load(Ordering::SeqCst) && refused.load(Ordering::SeqCst);
+            let going = || {
+                let waited = started.elapsed();
+                waited < Duration::from_millis(300)
+                    || !met() && !saves.is_finished() && waited < COMING
+            };
+            let switched = std::iter::from_fn(|| going().then(|| quiet()?.restore()));
+            let switched = switched.collect::<io::Result<Vec<_>>>();
             done.store(true, Ordering::SeqCst);
-            let saves = saves.join().unwrap().unwrap();
-            assert!(
-                saves.0 > 0 && saves.1 > 0 && !switched?.is_empty(),
-                "{saves:?}"
-            );
+            assert_eq!(saves.join().unwrap(), Ok(()));
+            assert!(!switched?.is_empty() && met(), "kept or refused alone");
             Ok(())
         })
     }

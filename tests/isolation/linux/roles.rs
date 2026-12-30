@@ -87,6 +87,8 @@ pub(crate) fn limited_role() {
         reason = "rlim_t is u64 on 64-bit systems and u32 on 32-bit ones"
     )]
     let most = u64::from(data().rlim_max);
+    const WITHIN: usize = 64 << 20;
+    let given_before = given(WITHIN).is_some();
     let refused_past_the_limit = refused_past_the_limit();
     let (soft, hard) = data_limits_under(most);
     let limit = |bytes: u64| libc::rlim_t::try_from(bytes).unwrap();
@@ -104,11 +106,15 @@ pub(crate) fn limited_role() {
         isolation.outcome(Protection::NoControllingTerminal),
         Outcome::Confirmed
     );
-    if soft >= 128 << 20 {
-        assert!(given(64 << 20).is_some());
-    } else {
+    if soft < 128 << 20 {
         crate::support::not_checked(
             "64 MiB within the memory limit: the hard limit it started with is under 128 MiB",
+        );
+    } else if given_before {
+        assert!(given(WITHIN).is_some());
+    } else {
+        crate::support::not_checked_off_ci(
+            "64 MiB within the memory limit: they are refused before the limit too",
         );
     }
     refused_past_the_limit();
@@ -129,7 +135,7 @@ pub(crate) fn mapped_root_role() {
         crate::support::never_with_namespaces(reason);
         crate::support::not_checked(&format!("an ID that maps to 0 above it: {}", reason.trim()));
     };
-    let of_none = super::of_none();
+    let (of_none, _) = super::of_none();
     for (role, inside) in [
         ("mapped-to-0", 1000),
         ("0-mapped-to-0", 0),

@@ -18,6 +18,9 @@
               check panics, as in a test harness"
 )]
 
+#[cfg(windows)]
+#[path = "../support/estimate.rs"]
+mod estimate;
 #[path = "../support/patience.rs"]
 mod patience;
 #[cfg(unix)]
@@ -66,6 +69,10 @@ const ROLE: &str = "SECRET_PROTECTION_CORE_TEST_ROLE";
 /// The variable that gives a child process the IPC namespace of the test (Linux).
 #[cfg(target_os = "linux")]
 const PARENT_IPC: &str = "SECRET_PROTECTION_CORE_TEST_PARENT_IPC";
+/// The variable that gives a child process the numbers of a user and a group that have none in a
+/// user namespace, as it may read no file once it is in one (Linux).
+#[cfg(target_os = "linux")]
+const OF_NONE: &str = "SECRET_PROTECTION_CORE_TEST_OF_NONE";
 
 /// AddressSanitizer asks the program for its options. Its leak check needs ptrace, which an
 /// isolated process refuses, and a worker gets no environment to turn it off in.
@@ -76,7 +83,7 @@ pub extern "C" fn __asan_default_options() -> *const std::ffi::c_char {
 }
 
 /// Whether a user ID of this process was root's when it started, before any isolation could put
-/// it in a user namespace whose IDs read 65534.
+/// it in a user namespace whose IDs read as those of nobody.
 #[cfg(unix)]
 static ROOT_AT_START: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
@@ -148,7 +155,7 @@ fn main() {
         #[cfg(target_os = "linux")]
         Ok("0-mapped-to-0") => linux::mapped_to_0_role(0),
         #[cfg(target_os = "linux")]
-        Ok("none-mapped-to-0") => linux::mapped_to_0_role(linux::of_none()),
+        Ok("none-mapped-to-0") => linux::mapped_to_0_role(linux::of_none().0),
         #[cfg(target_os = "linux")]
         Ok("in-user-namespace") => linux::in_user_namespace_role(),
         #[cfg(target_os = "linux")]
@@ -502,6 +509,11 @@ fn roles_of_0_4_0() {
 /// The roles of what 0.5.0 adds: IDs in a user namespace, a memory limit past 64 GiB, a program
 /// with a window, a window left out of captures, and the end of a Windows session.
 fn roles_of_0_5_0() {
+    #[cfg(target_os = "linux")]
+    run(
+        "a user and a group without a number are each told theirs",
+        linux::two_numbers_of_none,
+    );
     #[cfg(windows)]
     run(
         "the end of the session is a stop signal the program cleans up after",
@@ -999,7 +1011,12 @@ fn the_channels_a_process_holds_are_listed_by_kind() {
 fn child(role: &str) -> Child {
     let mut command = Command::new(std::env::current_exe().unwrap());
     #[cfg(target_os = "linux")]
-    command.env(PARENT_IPC, std::fs::read_link("/proc/self/ns/ipc").unwrap());
+    {
+        let (user, group) = linux::of_none();
+        command
+            .env(PARENT_IPC, std::fs::read_link("/proc/self/ns/ipc").unwrap())
+            .env(OF_NONE, format!("{user} {group}"));
+    }
     command
         .env(ROLE, role)
         .stdin(Stdio::piped())
@@ -1369,7 +1386,7 @@ fn root() -> bool {
             // A map tells only the parent's IDs. Even its zero can belong to an ordinary user.
             let file = "/proc/sys/kernel/ostype";
             let owner = std::fs::metadata(file).unwrap().uid();
-            if !ids.contains(&owner) || owner != linux::of_none() {
+            if !ids.contains(&owner) || owner != linux::of_none().0 {
                 return ids.contains(&owner);
             }
             // The unmapped owner and the caller may both appear as nobody. Only the real

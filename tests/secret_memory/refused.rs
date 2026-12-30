@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use libc::{c_int, c_void};
@@ -15,6 +15,7 @@ use super::linux::{
     Mapping, first_in_secret_memory, in_secret_memory, lower_lock_limit, mappings,
     need_a_lock_limit,
 };
+use crate::patience::COMING;
 use crate::secret_pages::gives;
 use crate::support::{not_checked, skip_role, skip_role_off_ci};
 
@@ -219,10 +220,13 @@ fn outside(ranges: Vec<Range<usize>>, others: &[Range<usize>]) -> Vec<Range<usiz
 
 /// The `past-the-limit` role, on a kernel that refuses secret memory past the lock limit when it is
 /// mapped, as Linux does up to 7.2: one thread makes secrets that the limit does not hold, while
-/// this one is given memory, writes into it and gives it back. All of it stays its own.
+/// this one is given memory, writes into it and gives it back. All of it stays its own. For a
+/// second, and until each thread did its part a number of times beside the other.
 pub(super) fn secrets_past_the_limit_leave_other_threads_memory() {
     const BYTES: usize = 256 << 10;
+    const LEAST: u32 = 50;
     static DONE: AtomicBool = AtomicBool::new(false);
+    static MADE: AtomicU32 = AtomicU32::new(0);
     need_a_lock_limit();
     drop(Secret::with_capacity(16));
     lower_lock_limit(64 << 10);
@@ -235,15 +239,22 @@ pub(super) fn secrets_past_the_limit_leave_other_threads_memory() {
         None => skip_role("this system gives no secret memory"),
     }
     let maker = std::thread::spawn(|| {
-        let mut made = 0_u32;
         while !DONE.load(Ordering::Relaxed) {
             drop(Secret::with_capacity(BYTES));
-            made += 1;
+            MADE.fetch_add(1, Ordering::Relaxed);
         }
-        made
     });
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(1) {
+    let mut compared = 0;
+    while start.elapsed() < Duration::from_secs(1)
+        || compared < LEAST
+        || MADE.load(Ordering::Relaxed) < LEAST
+    {
+        let made = MADE.load(Ordering::Relaxed);
+        assert!(
+            start.elapsed() < COMING && !maker.is_finished(),
+            "{compared} times compared beside {made} secrets"
+        );
         // SAFETY: new memory at a place the kernel chooses, written, read and given back whole.
         unsafe {
             let access = libc::PROT_READ | libc::PROT_WRITE;
@@ -255,9 +266,11 @@ pub(super) fn secrets_past_the_limit_leave_other_threads_memory() {
             assert!(held.iter().all(|&byte| byte == THEIRS));
             assert_eq!(libc::munmap(given, BYTES), 0);
         }
+        // Not one from before the other thread began.
+        compared += u32::from(made > 0);
     }
     DONE.store(true, Ordering::Relaxed);
-    assert!(maker.join().unwrap() > 0);
+    maker.join().unwrap();
 }
 
 /// The `given` role: the first secret of a process of one thread, and those after it, lie in secret

@@ -62,7 +62,7 @@ pub(crate) use terminal::{
 };
 #[cfg(test)]
 pub(crate) use test_support::{
-    ErrorTo, LetThrough, WAIT_GATE, Waiter, alone, is_alone, modes_refuse, pipe_at,
+    ErrorTo, LetThrough, WAIT_GATE, Waiter, alone, code_of_child, is_alone, modes_refuse, pipe_at,
     pseudo_terminal, relay_turn, renames_to_new_names, set_waiting, shown, stop_writes_from_behind,
     under_umask, waiting_command, waiting_thread, with_descriptors_left, with_no_descriptor_left,
     with_one_descriptor_left,

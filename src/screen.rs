@@ -409,7 +409,7 @@ fn acts_on(stream: impl std::os::fd::AsFd, term: Option<&std::ffi::OsStr>) -> bo
 
 /// Puts back the terminal that a [`crate::HiddenInput`] or [`crate::read_hidden_line`] switched,
 /// and stops a private screen's writes. On Unix, from a signal handler: only the calls that one may
-/// make, no lock, no allocation, and a wait of 100 ms at most where another thread is at a call
+/// make, no lock, no allocation, and a wait of about 100 ms at most where another thread is at a call
 /// that switches the terminal or reads from it. On Windows, from a console control handler: it waits up to
 /// 50 ms for the console's turn and leaves the mode as it is past that. It writes nothing to the
 /// screen; only the process that entered or switched acts (docs/API.md).

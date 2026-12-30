@@ -208,6 +208,10 @@ thread_local! {
     /// tells once that a write failed.
     pub(crate) static REFUSES_AFTER: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
+    /// How many looks at what was made, by its name or held, come before the one that fails, and
+    /// that one alone, as on a drive that a moment's fault keeps from answering.
+    pub(crate) static FAILS_LOOK: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
     /// What happens once right after the drive refused a flush, before anyone else knows of it.
     pub(crate) static ONCE_REFUSED: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
@@ -264,6 +268,14 @@ pub(crate) fn as_a_drive(folders: &[&Path]) {
     });
 }
 
+/// Has this thread's test go on with another drive than that of `folder` until now, which refused
+/// nothing yet.
+pub(crate) fn another_drive(folder: &Path) {
+    let folder = super::place::identity_of(&std::fs::metadata(folder).unwrap());
+    super::drive::forget(&[drive_of(folder)]);
+    DRIVE.set(new_drive());
+}
+
 fn new_drive() -> u64 {
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(1);
@@ -304,6 +316,16 @@ pub(super) fn flush_refused() -> bool {
     let after = REFUSES_AFTER.get();
     REFUSES_AFTER.set(after.and_then(|earlier| earlier.checked_sub(1)));
     after == Some(0)
+}
+
+/// The answer of the look that [`FAILS_LOOK`] asks to fail.
+pub(super) fn look_failed() -> io::Result<()> {
+    let after = FAILS_LOOK.get();
+    FAILS_LOOK.set(after.and_then(|earlier| earlier.checked_sub(1)));
+    if after == Some(0) {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
+    Ok(())
 }
 
 /// Why the empty file of this thread's trials cannot be removed.

@@ -4,6 +4,7 @@
 //! any save of the process staged.
 #![cfg(any(unix, windows))]
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -42,6 +43,10 @@ fn is_absent(path: &Path) -> bool {
 fn what_a_cleanup_took_is_not_published() {
     let _alone = alone();
     let place = scratch("taken");
+    // How far a writer came: one that fails before the cleanup fails its save too.
+    let came_to = RefCell::new(Vec::new());
+    let note = |what: &'static str| came_to.borrow_mut().push(what);
+    let whole = ["made", "cleaned", "went on"];
     let folder = publish_new_folder(&place.join("folder"), |staged| {
         staged.new_file("first")?.write_all(WORDS)?;
         // Open, it keeps the folder there on Windows. On Unix one that may not be written does.
@@ -57,24 +62,38 @@ fn what_a_cleanup_took_is_not_published() {
             }
             let _ = yes;
         };
+        note("made");
         writable(false);
         remove_left();
+        note("cleaned");
         writable(true);
         drop(inner);
         // Where the folder is gone already the save fails here.
-        staged.new_file("last")?.write_all(WORDS)
+        let last = staged.new_file("last");
+        let last = last.and_then(|mut file| file.write_all(WORDS));
+        note("went on");
+        last
     });
+    assert_eq!(came_to.take(), whole, "{folder:?}");
     let file = publish_new_file(&place.join("file"), |file| {
         file.write_all(WORDS)?;
+        note("made");
         remove_left();
-        file.write_all(WORDS)
+        note("cleaned");
+        let more = file.write_all(WORDS);
+        note("went on");
+        more
     });
+    assert_eq!(came_to.take(), whole, "{file:?}");
     // A writer that fails after the cleanup has its own error told.
     let stopped = publish_new_file(&place.join("stopped"), |file| {
         file.write_all(WORDS)?;
+        note("made");
         remove_left();
+        note("cleaned");
         Err::<(), _>(ErrorKind::WriteZero.into())
     });
+    assert_eq!(came_to.take(), whole[..2], "{stopped:?}");
     assert!(folder.is_err());
     assert!(
         matches!(&stopped, Err(PublishError::Io(error)) if error.kind() == ErrorKind::WriteZero),

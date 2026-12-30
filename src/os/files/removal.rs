@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use super::super::unix::wide::{self, readdir};
 use super::drive::Drive;
-use super::mark::{Mark, lists_any};
+use super::mark::{Mark, listed_of, lists_any};
 use super::place::{
     FOLDER, Identity, LOOK, MadeAs, identity_at, identity_in, identity_of, is_empty_at, open_at,
     shown_at,
@@ -823,7 +823,8 @@ impl Watched<'_> {
         self.settled(&since)
     }
 
-    /// The folder is read also where its drive took nothing.
+    /// The folder is read also where its drive took nothing. One that was removed itself holds
+    /// nothing, under whatever name.
     fn settled(self, since: &Drive) -> Answer {
         let dir = self.folder.dir();
         let (mut taken, folder) = match settled(dir, c".", None, self.opened, since) {
@@ -831,16 +832,15 @@ impl Watched<'_> {
             Err(error) => (Err(error), opened_to_ask(dir, c".").ok()),
         };
         let now = since.now();
-        let lists = match folder.map(|folder| lists_any(folder, &self.removed, &self.apart)) {
-            Some(Ok(true)) => Lists::Any(now),
-            Some(Ok(false)) => Lists::None,
+        let lists = match folder.map(|folder| listed_of(folder, &self.removed, &self.apart)) {
+            Some(Ok(lists)) => Some(lists),
             Some(Err(error)) => {
                 taken = taken.and(Err(error));
-                Lists::Untold
+                None
             }
-            None => Lists::Untold,
+            None => was_removed(dir).then(|| vec![false; self.removed.len()]),
         };
-        Answer { taken, lists }
+        Answer { taken, lists, now }
     }
 
     /// Whether the folder lists nothing of what [`Watched::without`] was told, no drive asked.
@@ -857,27 +857,22 @@ impl Watched<'_> {
 pub(super) struct Answer {
     /// Whether the drive took it, also an error where the folder should tell and does not.
     pub(super) taken: io::Result<()>,
-    pub(super) lists: Lists,
-}
-
-/// Whether a folder lists what was removed from it, under another name.
-pub(super) enum Lists {
-    /// It does, on the drive as it stood before.
-    Any(Drive),
-    None,
-    /// It cannot be read.
-    Untold,
+    /// Whether the folder lists what [`Watched::without`] was told, each in its turn, under another
+    /// name; `None` where it cannot be read.
+    pub(super) lists: Option<Vec<bool>>,
+    /// The drive as it stood right before it was read.
+    pub(super) now: Drive,
 }
 
 impl Answer {
     fn gone(self) -> io::Result<()> {
         self.taken?;
-        none_there(matches!(self.lists, Lists::Any(_)))
+        none_there(self.lists.is_some_and(|lists| lists.contains(&true)))
     }
 }
 
 /// The answer to another that asks the drive of `folder`.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 pub(crate) fn flushed_from(folder: &File) -> io::Result<()> {
     Drive::of(folder).took_from(folder)
 }
@@ -1023,7 +1018,7 @@ mod tests {
         let folder = crate::fixture_root("removal-told-one");
         let (one, other) = (Parent::at(&folder).unwrap(), Parent::at(&folder).unwrap());
         let ((begin, begun), (says, said)) = (channel(), channel());
-        let (early, first) = channel();
+        let ((early, first), (holds, held)) = (channel(), channel());
         // No drive is waited for, which could take longer than the moment that the other one gets.
         let quick = super::super::Mount {
             unflushed: true,
@@ -1032,6 +1027,7 @@ mod tests {
         let asks = std::thread::spawn(super::super::mount::on_this_drive(move || {
             MOUNT.set(quick);
             let watched = other.watched();
+            holds.send(()).unwrap();
             begun.recv().unwrap();
             says.send(watched.confirmed().is_err()).unwrap();
         }));
@@ -1041,6 +1037,8 @@ mod tests {
             let waited = said.recv_timeout(std::time::Duration::from_millis(200));
             early.send((waited, said)).unwrap();
         })));
+        // The other one knows the drive as it stood before the refusal, however late it started.
+        held.recv().unwrap();
         super::super::mount::REFUSES_AFTER.set(Some(0));
         assert!(one.watched().confirmed().is_err());
         let (waited, said) = first.recv().unwrap();

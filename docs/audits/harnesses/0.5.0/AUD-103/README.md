@@ -7,7 +7,7 @@ export WORK=/absolute/path/to/a/private/scratch/directory
 run-capped -- bash docs/audits/harnesses/0.5.0/AUD-103/run.sh
 ```
 
-Use a fresh scratch location. The script keeps a directory under `WORK` with the program, Cargo build records and the three isolated forms of the guide example. It never edits the library or the guide. Run the program through the script. Its child modes are private to the test.
+Use a fresh scratch location. The script keeps a directory under `WORK` with the program, Cargo build records and the three isolated forms of the guide example. It never edits the library or the guide. Run the program through the script. Its child modes are private to the test. It lets its periodic signal through itself, whatever mask it is started with, and a run with that signal fails where none came to the thread that waited, as it would show nothing of an interrupted wait.
 
 The script prints measurements. Exit zero means it collected them. Judge the results as follows.
 

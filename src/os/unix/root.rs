@@ -211,10 +211,7 @@ mod tests {
             // SAFETY: ends the child at once.
             unsafe { libc::_exit(i32::from(done.is_err())) };
         }
-        let mut status = 0;
-        // SAFETY: waits for the child just made, writing its status.
-        assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);
-        assert_eq!(status, 0);
+        assert_eq!(crate::os::code_of_child(child), 0);
     }
 
     /// The kernel tells a file of this user's from one of root's, and nothing of one that is not

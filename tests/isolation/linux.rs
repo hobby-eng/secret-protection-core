@@ -880,7 +880,7 @@ pub(super) fn a_report_in_a_mapped_namespace_is_read_once() {
     // SAFETY: both take nothing and cannot fail.
     let to_themselves = Some(unsafe { (libc::geteuid(), libc::getegid()) });
     started_in_a_user_namespace("in-mapped-namespace", to_themselves);
-    started_in_a_user_namespace("in-mapped-namespace", Some((of_none(), of_none())));
+    started_in_a_user_namespace("in-mapped-namespace", Some(of_none()));
     #[cfg(all(
         any(target_arch = "x86_64", target_arch = "aarch64"),
         target_endian = "little"
@@ -1028,10 +1028,27 @@ pub(crate) fn says_the_same(again: Isolation, before: Isolation) {
     assert_eq!(again, before);
 }
 
-/// The number that an ID without one in a user namespace shows there.
-pub(super) fn of_none() -> libc::uid_t {
-    let number = fs::read_to_string("/proc/sys/kernel/overflowuid").unwrap();
-    number.trim().parse().unwrap()
+/// The numbers that a user and a group without one in a user namespace show there, which the system
+/// may set apart from each other.
+pub(super) fn of_none() -> (libc::uid_t, libc::gid_t) {
+    told_of_none(|which| fs::read_to_string(format!("/proc/sys/kernel/{which}")).unwrap())
+}
+
+/// [`of_none`] by what `read` gives of each setting.
+fn told_of_none(read: impl Fn(&str) -> String) -> (libc::uid_t, libc::gid_t) {
+    let number = |which| read(which).trim().parse().unwrap();
+    (number("overflowuid"), number("overflowgid"))
+}
+
+/// Neither is taken for the other, nor for the number that most systems have for both.
+pub(super) fn two_numbers_of_none() {
+    let read = |which: &str| match which {
+        "overflowuid" => "65533\n".to_owned(),
+        "overflowgid" => "65531\n".to_owned(),
+        _ => panic!("{which}"),
+    };
+    assert_eq!(told_of_none(read), (65533, 65531));
+    assert_eq!(told_of_none(|_| "65534\n".to_owned()), (65534, 65534));
 }
 
 /// The `in-mapped-namespace` role: started in a user namespace that maps its user and its group.
@@ -1211,7 +1228,9 @@ pub(super) fn expect_whole_process(isolation: Isolation) {
     if isolation.empty_network {
         // No ID map is written in the new user namespace.
         // SAFETY: getuid and getgid only read.
-        assert_eq!(unsafe { (libc::getuid(), libc::getgid()) }, (65534, 65534));
+        let (user, group) = unsafe { (libc::getuid(), libc::getgid()) };
+        let of_none = std::env::var(super::OF_NONE).unwrap();
+        assert_eq!(format!("{user} {group}"), of_none);
         assert_eq!(interfaces().unwrap(), ["lo"]);
         // System V objects and POSIX queues of its own.
         let parent = std::env::var_os(super::PARENT_IPC).unwrap();

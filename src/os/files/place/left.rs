@@ -15,8 +15,7 @@ use std::sync::{MutexGuard, PoisonError};
 
 use super::super::mark::{Going, Mark};
 use super::super::removal::{
-    Answer, Lists, Parent, Watched, gone, is_empty, none_there, remove_at, remove_made, still,
-    was_removed,
+    Answer, Parent, Watched, gone, is_empty, remove_at, remove_made, still, was_removed,
 };
 use super::known::{Known, Second, Seen, Since};
 use super::{Identity, LOOK, Left, is_folder, names_of, open_at};
@@ -26,10 +25,9 @@ fn unrefused(since: &Since) -> io::Result<()> {
     since.as_ref().map_or(Ok(()), |seen| seen.drive.unrefused())
 }
 
-/// What tells in `folder` what lay at a name, `since` it was last found there, or once the save has
-/// `given` it its own name.
-fn marked(since: &Since, given: bool, folder: &File) -> Option<Mark> {
-    let mark = since.as_ref()?.sought(folder)?;
+/// What tells in `folder` what was `seen`, or once the save has `given` it its own name.
+fn marked(seen: &Seen, given: bool, folder: &File) -> Option<Mark> {
+    let mark = seen.sought(folder)?;
     Some(if given { mark.saved() } else { mark })
 }
 
@@ -78,11 +76,7 @@ impl Left {
             Err(error) if not_found(&error) => self.holds_nothing()?,
             removed => {
                 removed?;
-                known.container = Some(Seen {
-                    drive: before.drive().clone(),
-                    mark: None,
-                    held: None,
-                });
+                known.container = Some(Seen::on(before.drive().clone()));
             }
         }
         unrefused(&known.container)?;
@@ -99,22 +93,15 @@ impl Left {
         let Known {
             apart,
             first,
-            elsewhere,
+            sought,
             given,
             second,
             untold,
-            replaced,
             ..
         } = known;
+        let known_of_it = (&mut *first, &mut *sought, &mut *untold);
         let first_goes = self
-            .unstage(
-                &self.name,
-                self.identity,
-                first,
-                replaced,
-                untold,
-                &mut before,
-            )
+            .unstage(&self.name, self.identity, known_of_it, *given, &mut before)
             .and_then(|()| if *untold { Ok(()) } else { unrefused(first) });
         let second_goes = second.as_mut().map_or(Ok(()), |second| {
             let Second {
@@ -122,64 +109,55 @@ impl Left {
                 identity,
                 since,
             } = second;
-            let replaced = &mut Vec::new();
-            self.unstage(name, *identity, since, replaced, &mut false, &mut before)?;
+            let known_of_it = (&mut *since, &mut Vec::new(), &mut false);
+            self.unstage(name, *identity, known_of_it, *given, &mut before)?;
             unrefused(since)
         });
-        let mut marks = Vec::new();
+        let folder = self.holder.as_file();
+        let mut others = Vec::new();
         if self.container.is_none() {
-            let folder = self.holder.as_file();
-            marks.extend(elsewhere.iter().flat_map(|(_, marks)| marks));
-            let others = replaced.iter().filter(|_| !*given);
-            let others = others.filter_map(|seen| seen.sought(folder));
-            for mark in others.chain(marked(first, *given, folder)) {
-                if !marks.contains(&mark) {
-                    marks.push(mark);
-                }
+            others.extend(sought.iter_mut().chain(first.as_mut()));
+        }
+        let told = others.iter().map(|seen| marked(seen, *given, folder));
+        let told = Vec::from_iter(told);
+        let marks = told.iter().copied().flatten().collect();
+        let Answer { taken, lists, now } = before.without(marks, apart).asked();
+        // Each by itself: one that is gone, or was found again, settles no other.
+        let mut lists = lists.map(Vec::into_iter);
+        let mut elsewhere = Ok(());
+        for (seen, told) in others.into_iter().zip(told) {
+            let listed = told.and_then(|_| lists.as_mut()?.next());
+            // What a list does not show is gone only once the drive took that.
+            if taken.is_ok() || listed != Some(false) {
+                elsewhere = elsewhere.and(seen.listed(listed, &now));
             }
         }
-        let Answer { taken, lists } = before.without(marks.clone(), apart).asked();
         if taken.is_ok() && first_goes.is_ok() && !*untold {
-            let last = first
-                .take()
-                .map(|seen| seen.for_seeking(self.holder.as_file()));
-            if matches!(lists, Lists::Any(_)) {
-                replaced.extend(last.filter(|seen| seen.held.is_some()));
-            }
+            let stays = |seen: &Seen| seen.elsewhere.is_some() || seen.mark.is_none();
+            let last = first.take().filter(|_| self.container.is_none());
+            let last = last.filter(stays);
+            sought.extend(last.map(|seen| seen.for_seeking(folder)));
         }
-        // Nor is it gone where it was there and the folder cannot be read now.
-        let hidden = match lists {
-            Lists::Any(drive) => {
-                // Who holds one is asked again for the number that it has by then.
-                marks.retain(|mark| !mark.is_of_now());
-                *elsewhere = Some((drive, marks));
-                none_there(true)
-            }
-            Lists::Untold => none_there(elsewhere.is_some()),
-            Lists::None => elsewhere
-                .as_ref()
-                .map_or(Ok(()), |(drive, _)| drive.unrefused()),
-        };
         if let Some(second) = second
             && taken.is_ok()
             && second_goes.is_ok()
         {
             second.since = None;
         }
-        first_goes.and(second_goes).and(taken).and(hidden)
+        first_goes.and(second_goes).and(taken).and(elsewhere)
     }
 
     /// Removes what lies at `name`, where that is still what was made: nothing is there after, or
     /// what the step made that was to make something is still `untold`. What a look finds is there,
-    /// whatever was known of it before, `since` this very look; what is not known to be the same,
-    /// where only the name leads to it, is `replaced`.
+    /// whatever was known of it before, `since` this very look, and is `sought` no more, but for
+    /// other names that it had. What is not known to be the same, where only the name leads to it,
+    /// is sought from now on, unless the save has `given` its own name to what lay there.
     fn unstage(
         &self,
         name: &CStr,
         identity: Option<Identity>,
-        since: &mut Since,
-        replaced: &mut Vec<Seen>,
-        untold: &mut bool,
+        (since, sought, untold): (&mut Since, &mut Vec<Seen>, &mut bool),
+        given: bool,
         before: &mut Watched<'_>,
     ) -> io::Result<()> {
         let dir = self.holder.dir();
@@ -193,16 +171,19 @@ impl Left {
         *untold = false;
         let Some(found) = found else { return Ok(()) };
         let going = Going::of(dir, name, &found);
-        if identity.is_none() && self.container.is_none() {
-            let folder = self.holder.as_file();
-            replaced.extend(since.take().map(|seen| seen.for_seeking(folder)));
-            replaced.retain(|seen| !seen.is(&going.mark, folder));
-        }
-        let seen = since.insert(Seen {
-            drive: before.drive().clone(),
+        let mut found_again = Seen {
             mark: Some(going.mark),
-            held: None,
-        });
+            ..Seen::on(before.drive().clone())
+        };
+        if self.container.is_none() {
+            let folder = self.holder.as_file();
+            let last = since.take().map(|seen| seen.for_seeking(folder));
+            sought.extend(last.filter(|seen| !given || seen.is(&going.mark, folder)));
+            for again in sought.extract_if(.., |seen| seen.is(&going.mark, folder)) {
+                found_again.elsewhere = again.elsewhere.or(found_again.elsewhere);
+            }
+        }
+        let seen = since.insert(found_again);
         let mut removed = remove_at(dir, name, identity, is_folder(&found));
         if removed
             .as_ref()
@@ -212,7 +193,11 @@ impl Left {
         }
         let removed = gone(removed);
         if removed.is_ok() {
-            seen.mark = Some(going.removed(&found));
+            let mark = going.removed(&found);
+            if mark.had_one_name() {
+                seen.elsewhere = None;
+            }
+            seen.mark = Some(mark);
         } else if self.container.is_none() {
             seen.held = open_at(dir, name, LOOK).ok();
         }
@@ -243,21 +228,15 @@ impl Left {
         let Known {
             apart,
             first,
+            sought,
             untold,
             given,
             ..
         } = &mut *known;
         *given = true;
         let mut before = self.holder.watched();
-        let replaced = &mut Vec::new();
-        self.unstage(
-            &self.name,
-            self.identity,
-            first,
-            replaced,
-            untold,
-            &mut before,
-        )?;
+        let known_of_it = (&mut *first, sought, untold);
+        self.unstage(&self.name, self.identity, known_of_it, true, &mut before)?;
         match &self.container {
             Some(container) => {
                 let dir = self.place.dir();
@@ -273,7 +252,9 @@ impl Left {
                 Ok(())
             }
             None => {
-                let mark = Vec::from_iter(marked(first, true, self.holder.as_file()));
+                let folder = self.holder.as_file();
+                let first = first.as_ref();
+                let mark = Vec::from_iter(first.and_then(|seen| marked(seen, true, folder)));
                 before.without(mark, apart).lists_none()
             }
         }

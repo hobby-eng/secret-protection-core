@@ -37,7 +37,7 @@ struct Refusals {
 static VOLUMES: Mutex<Vec<(u64, Arc<Refusals>)>> = Mutex::new(Vec::new());
 
 /// Drops what is known of the volumes numbered `numbers`, which a test made up.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 pub(super) fn forget(numbers: &[u64]) {
     let mut volumes = VOLUMES.lock().unwrap_or_else(PoisonError::into_inner);
     volumes.retain(|(number, _)| !numbers.contains(number));

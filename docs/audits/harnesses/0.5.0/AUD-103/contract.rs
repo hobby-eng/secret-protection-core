@@ -2,7 +2,7 @@
 use std::io::{Error, ErrorKind, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use secret_protection_core::{
@@ -12,7 +12,30 @@ use secret_protection_core::{
 
 const TICK: Duration = Duration::from_millis(2);
 
-extern "C" fn tick(_: libc::c_int) {}
+static TICKS: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn tick(_: libc::c_int) {
+    TICKS.fetch_add(1, Ordering::Relaxed);
+}
+
+// Lets the tick through on the calling thread, whatever a launcher left blocked. The calling thread.
+fn takes_ticks() -> libc::pthread_t {
+    mask(libc::SIG_UNBLOCK, libc::SIGUSR1);
+    // SAFETY: a process-local handler that only counts, plus this thread's own ID.
+    unsafe {
+        assert_ne!(
+            libc::signal(libc::SIGUSR1, tick as *const () as libc::sighandler_t),
+            libc::SIG_ERR
+        );
+        libc::pthread_self()
+    }
+}
+
+// A wait counts as interrupted only where the ticks came to the thread that waited.
+fn came(ticks: bool) {
+    let came = TICKS.load(Ordering::Relaxed);
+    assert_eq!(came > 0, ticks, "{came} ticks came");
+}
 
 // Each program is in its own job so that the shell which runs this test never stops.
 fn program(ticks: bool) {
@@ -22,14 +45,7 @@ fn program(ticks: bool) {
         .suspend(Suspend::AsInterrupt)
         .install()
         .unwrap();
-    // SAFETY: a process-local handler that does nothing, plus this thread's own ID.
-    let waiting = unsafe {
-        assert_ne!(
-            libc::signal(libc::SIGUSR1, tick as *const () as libc::sighandler_t),
-            libc::SIG_ERR
-        );
-        libc::pthread_self()
-    };
+    let waiting = takes_ticks();
     let done = AtomicBool::new(false);
     let mut command = Command::new("/bin/sh");
     command.args(["-c", "kill -STOP $$; exit 0"]);
@@ -47,6 +63,7 @@ fn program(ticks: bool) {
         done.store(true, Ordering::Relaxed);
         assert_eq!(end.unwrap().code(), 0);
     });
+    came(ticks);
 }
 
 fn when_stopped(mode: &str) -> Duration {
@@ -76,11 +93,15 @@ fn when_stopped(mode: &str) -> Duration {
 }
 
 fn block_key(how: libc::c_int) {
+    mask(how, libc::SIGTSTP);
+}
+
+fn mask(how: libc::c_int, signal: libc::c_int) {
     // SAFETY: the set is initialized before use. Only the calling thread's mask changes.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&raw mut set);
-        libc::sigaddset(&raw mut set, libc::SIGTSTP);
+        libc::sigaddset(&raw mut set, signal);
         assert_eq!(
             libc::pthread_sigmask(how, &raw const set, std::ptr::null_mut()),
             0
@@ -124,14 +145,8 @@ fn delayed(ticks: bool) {
         .install()
         .unwrap();
     block_key(libc::SIG_BLOCK);
-    // SAFETY: the handler does nothing. The main thread outlives both scoped threads.
-    let waiter = unsafe {
-        assert_ne!(
-            libc::signal(libc::SIGUSR1, tick as *const () as libc::sighandler_t),
-            libc::SIG_ERR
-        );
-        libc::pthread_self()
-    };
+    // The main thread outlives both scoped threads.
+    let waiter = takes_ticks();
     let (mut reader, writer) = std::io::pipe().unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap());
     child.arg("command").stdout(writer);
@@ -158,6 +173,7 @@ fn delayed(ticks: bool) {
             secret_protection_core::stop_signal()
         );
     });
+    came(ticks);
 }
 
 fn save_error() {

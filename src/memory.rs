@@ -370,72 +370,170 @@ mod tests {
         crate::os::alone(module_path!(), "all_memory_locked_counts_alone");
     }
 
-    /// Once every new mapping is locked the figure is no more than the lock limit leaves, no matter
-    /// who asked for that: a mapping of more is refused. Where no other limit leaves less, the
-    /// figure is that, and a mapping of less is had.
+    /// Whether `figure`, told while every new mapping is locked, is the room `left` under the lock
+    /// limit: `None` where it may not be told there. It is never more, and less only where another
+    /// limit left about as little at the looks before and after that lock, `others`: where they
+    /// tell none, as where a sandbox hides the free memory, nothing else is known that could.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn is_the_lock_room(figure: Option<u64>, left: u64, others: Option<u64>) -> Option<bool> {
+        // What other programs may take between two looks.
+        const BETWEEN: u64 = 1 << 20;
+        let figure = figure.filter(|&figure| figure <= left)?;
+        let less = || others.is_some_and(|others| others <= left + BETWEEN);
+        (figure == left || less()).then_some(figure == left)
+    }
+
+    /// The figure has to be the lock limit's room to the byte, unless another limit leaves less.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_wrong_figure_under_the_lock_limit_is_told_from_a_right_one() {
+        const KIB: u64 = 1 << 10;
+        const LEFT: u64 = 64 * KIB;
+        const AMPLE: Option<u64> = Some(1 << 30);
+        for (figure, left, others, told) in [
+            (Some(LEFT), LEFT, AMPLE, Some(true)),
+            (Some(0), 0, AMPLE, Some(true)),
+            // No figure before the lock, and one that was zero.
+            (Some(LEFT), LEFT, None, Some(true)),
+            (Some(0), LEFT, Some(0), Some(false)),
+            (Some(4 * KIB), LEFT, Some(8 * KIB), Some(false)),
+            // More than is left, by whatever little, and whatever else there is.
+            (Some(LEFT + 1), LEFT, AMPLE, None),
+            (Some(1), 0, AMPLE, None),
+            (Some(LEFT + 1), LEFT, Some(0), None),
+            (Some(LEFT + 1), LEFT, None, None),
+            // Less, with nothing that leaves less.
+            (Some(LEFT - 1), LEFT, AMPLE, None),
+            (Some(0), LEFT, AMPLE, None),
+            (Some(0), LEFT, None, None),
+            (None, LEFT, AMPLE, None),
+            (None, LEFT, None, None),
+        ] {
+            let found = is_the_lock_room(figure, left, others);
+            assert_eq!(found, told, "{figure:?} of {left}, {others:?}");
+        }
+    }
+
+    /// The bytes of a page.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[expect(unsafe_code, reason = "sysconf is a foreign function")]
+    fn page() -> u64 {
+        // SAFETY: sysconf takes a number and only reads.
+        u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap()
+    }
+
+    /// What one look at a process whose new mappings are all locked shows.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    struct Look {
+        /// Whether the library finds them locked.
+        told: bool,
+        /// What the limit leaves, by the count of the kernel.
+        left: u64,
+        figure: Option<u64>,
+        /// Whether a mapping of a page more than that was had.
+        more: bool,
+        /// Whether one of just that was; `None` where nothing is left.
+        whole: Option<bool>,
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    impl Look {
+        /// A look under a lock limit of `limit`, as the kernel counts the same use before and after;
+        /// `None` where that is not told, or never the same.
+        #[expect(unsafe_code, reason = "mmap and munmap are foreign functions")]
+        fn under(limit: u64) -> Option<Self> {
+            let page = page();
+            let maps = |bytes: u64| {
+                let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+                let kind = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+                // SAFETY: a new mapping that nothing uses, given back at once.
+                unsafe {
+                    let new = libc::mmap(std::ptr::null_mut(), bytes, libc::PROT_READ, kind, -1, 0);
+                    new != libc::MAP_FAILED && libc::munmap(new, bytes) == 0
+                }
+            };
+            let used = || kib_field(&std::fs::read("/proc/self/status").ok()?, b"VmLck:");
+            (0..100).find_map(|_| {
+                let before = used()?;
+                let left = limit.saturating_sub(before);
+                let look = Self {
+                    told: crate::os::new_pages_are_locked(),
+                    left,
+                    figure: available_memory(),
+                    more: maps(left + page),
+                    whole: (left > 0).then(|| maps(left)),
+                };
+                (used()? == before).then_some(look)
+            })
+        }
+    }
+
+    /// Once every new mapping is locked the figure is what the lock limit leaves, no matter who
+    /// asked for that, and never more: a mapping of a page more is refused. Where no other limit
+    /// leaves less, a mapping of as much is had. So it is under a limit of several megabytes, under
+    /// the few pages that many systems give, and under none.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     #[ignore = "locks the memory of its process; run by once_all_memory_is_locked_the_lock_limit_counts"]
     #[expect(
         unsafe_code,
-        reason = "mlockall, munlockall, setrlimit, mmap and munmap are foreign functions"
+        reason = "mlockall, munlockall, getrlimit and setrlimit are foreign functions"
     )]
     fn all_memory_locked_counts_alone() {
-        const MOST: u64 = 8 << 20;
-        // What the harness's own thread may take between two looks.
-        const BETWEEN: u64 = 1 << 20;
         if lock_limit_lifted() != Some(false) {
             return crate::os::not_checked("the lock limit, which does not hold here");
         }
         assert!(!crate::os::new_pages_are_locked());
-        let hard = crate::os::lock_limit().unwrap_or(MOST).min(MOST);
-        let soft = libc::rlim_t::try_from(hard).unwrap();
-        let limit = libc::rlimit {
-            rlim_cur: soft,
-            rlim_max: soft,
+        let hard = crate::os::lock_limit().unwrap_or(u64::MAX);
+        let mut limits = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
         };
-        let before = available_memory().unwrap();
-        // SAFETY: setrlimit reads the struct; mlockall takes flags.
-        let locked = unsafe {
-            assert_eq!(libc::setrlimit(libc::RLIMIT_MEMLOCK, &raw const limit), 0);
-            libc::mlockall(libc::MCL_FUTURE | libc::MCL_ONFAULT) == 0
-        };
-        if !locked {
-            return crate::os::not_checked("a lock of all memory, which the system refuses");
-        }
-        let told = crate::os::new_pages_are_locked();
-        let status = std::fs::read("/proc/self/status").unwrap_or_default();
-        let left = room(Some(hard), kib_field(&status, b"VmLck:"));
-        let figure = available_memory();
-        let maps = |bytes: u64| {
-            let bytes = usize::try_from(bytes).unwrap();
-            let kind = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
-            let read = libc::PROT_READ;
-            // SAFETY: a new mapping that nothing uses, given back at once.
+        // SAFETY: getrlimit writes the struct, which lives for the call.
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &raw mut limits) };
+        assert_eq!(read, 0);
+        let page = page();
+        for limit in [8 << 20, 64 << 10, 0].map(|limit: u64| limit.min(hard) / page * page) {
+            let lowered = libc::rlimit {
+                rlim_cur: libc::rlim_t::try_from(limit).unwrap(),
+                ..limits
+            };
+            // What the looks allocate is there once one was made, before anything is locked: no
+            // allocation of theirs asks for a new mapping then, which is refused past the limit.
+            let _ = Look::under(limit);
+            let before = available_memory();
+            // SAFETY: mlockall takes flags; setrlimit reads the struct. The limit is lowered after
+            // the lock, which the kernel refuses under a limit of zero.
+            let locked = unsafe {
+                libc::mlockall(libc::MCL_FUTURE | libc::MCL_ONFAULT) == 0
+                    && libc::setrlimit(libc::RLIMIT_MEMLOCK, &raw const lowered) == 0
+            };
+            let look = locked.then(|| Look::under(limit));
+            // Before an answer is given: Android's allocator ends the process where a mapping of
+            // its own is refused past the limit, as one was that the harness needed after this.
+            // SAFETY: setrlimit reads the struct; munlockall takes nothing.
             unsafe {
-                let new = libc::mmap(std::ptr::null_mut(), bytes, read, kind, -1, 0);
-                new != libc::MAP_FAILED && libc::munmap(new, bytes) == 0
+                assert_eq!(libc::munlockall(), 0);
+                assert_eq!(libc::setrlimit(libc::RLIMIT_MEMLOCK, &raw const limits), 0);
             }
-        };
-        let more = left.is_some_and(|left| maps(left + BETWEEN));
-        let less = left.and_then(|left| left.checked_sub(BETWEEN).filter(|less| *less > 0));
-        let less_is_had = less.map(maps);
-        // Before an answer is given: Android's allocator ends the process where a mapping of its
-        // own is refused past the limit, as one was that the harness needed after this check.
-        // SAFETY: munlockall takes nothing.
-        assert_eq!(unsafe { libc::munlockall() }, 0);
-        assert!(told);
-        let (left, figure) = (left.unwrap(), figure.unwrap());
-        assert!(!more, "more than {left} was had");
-        assert!(figure <= left + BETWEEN, "{figure}, and {left} to lock");
-        if before <= hard + BETWEEN {
-            // Another limit may leave less still, and refuse the mapping of less.
-            crate::os::not_checked("the lock limit as the least of all: another leaves less");
-        } else if let Some(less) = less {
-            assert!(figure >= less, "{figure}, and {left} to lock");
-            assert_eq!(less_is_had, Some(true), "less than {left} was refused");
-        } else {
-            crate::os::not_checked("a mapping of less than the lock limit leaves: it leaves none");
+            let Some(look) = look else {
+                return crate::os::not_checked("a lock of all memory, which the system refuses");
+            };
+            let look = look.expect("the count of what is locked never stays the same");
+            let (left, figure) = (look.left, look.figure);
+            let others = [before, available_memory()].into_iter().flatten().min();
+            assert!(look.told, "{limit}: new mappings are locked");
+            assert!(!look.more, "{limit}: a page more than {left} was had");
+            let Some(lock_is_least) = is_the_lock_room(figure, left, others) else {
+                panic!("{limit}: {figure:?} told, {left} left to lock, {others:?} beside");
+            };
+            if lock_is_least {
+                assert_ne!(look.whole, Some(false), "{limit}: {left} were refused");
+            } else {
+                crate::os::not_checked(&format!(
+                    "a lock limit of {limit} as the least of all: another leaves less"
+                ));
+            }
         }
     }
 

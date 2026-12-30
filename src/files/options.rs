@@ -2089,6 +2089,44 @@ mod tests {
         fs::remove_dir(&root).unwrap();
     }
 
+    /// What saves staged there and could not remove has a list of its own, so a folder with some of
+    /// both is held twice, as docs/API.md says: however many there are, and after each cleanup that
+    /// removes none, until the last of each went.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_with_empty_and_staged_leftovers_is_held_twice() {
+        use std::os::unix::fs::PermissionsExt;
+        if !crate::os::modes_refuse("staged files that cannot be removed beside empty ones") {
+            return;
+        }
+        let folder = fs::canonicalize(scratch("held-twice")).unwrap();
+        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        let held = || open_now().iter().filter(|held| **held == folder).count();
+        let options = SaveOptions::new().stage_beside();
+        let mut stay = Vec::from_iter((0..2).map(|_| left_by(options, &folder)));
+        assert_eq!(held(), 1);
+        for _ in 0..2 {
+            let failed = options.publish_file(&folder.join("saved"), |_| {
+                mode(0o500);
+                Err::<(), _>(io::Error::other("the writer fails"))
+            });
+            mode(0o700);
+            stay.push(staying(failed));
+            assert_eq!(held(), 2);
+        }
+        stay.sort();
+        mode(0o500);
+        for _ in 0..3 {
+            let mut left = crate::files::remove_left_in(&folder);
+            left.sort();
+            assert_eq!((left, held()), (stay.clone(), 2));
+        }
+        mode(0o700);
+        assert!(crate::files::remove_left_in(&folder).is_empty());
+        assert_eq!(held(), 0);
+        fs::remove_dir(&folder).unwrap();
+    }
+
     /// So it is where every removal went through and the drive confirmed none of them, which no
     /// look at the folder tells later: each is named until it is found again and removed.
     #[cfg(target_os = "linux")]

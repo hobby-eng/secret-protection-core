@@ -2,6 +2,8 @@
 //! the program that starts workers imports.
 use std::mem::size_of;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
 use windows_sys::Win32::Security::{
@@ -12,9 +14,21 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
 };
 
+use crate::patience::COMING;
+use crate::snapshot::threads_of;
+
 /// How many threads the worker starts as a sign that it works on a slow request: far more than
 /// Windows starts or ends in it by itself.
 pub(super) const MARKS: usize = 32;
+
+/// Waits until the worker `id`, which its parent gave up, has no thread left.
+pub(super) fn gone(id: u32) {
+    let start = Instant::now();
+    while !threads_of(id).is_empty() {
+        assert!(start.elapsed() < COMING, "the worker is still there");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
 
 /// Starts a thread and opens it by its number, as the walk of an isolation opens the threads that
 /// Windows starts in a worker: "opened", or the error Windows gave. A thread gets the token's
@@ -331,40 +345,71 @@ impl HeldTurn {
     /// mutex once more, on which the start then waits. Another process that opens it, as a second
     /// run of this program does, is not counted. A start that ends before that says nothing of the
     /// turn.
-    pub(super) fn reached_by<T>(&self, start: impl FnOnce() -> T) -> (T, bool) {
+    pub(super) fn reached_by<T>(&self, start: impl FnOnce(&Looks) -> T) -> (T, bool) {
         use std::sync::mpsc::RecvTimeoutError;
         let before = own_handles_to(&self.mutex);
-        std::thread::scope(|scope| {
+        let looks = Looks::default();
+        let answer = std::thread::scope(|scope| {
             // Dropped at the end of the start, a panic of it included.
             let (ended, ends) = std::sync::mpsc::channel::<()>();
-            let looking = scope.spawn(move || {
+            let looks = &looks;
+            scope.spawn(move || {
                 loop {
                     if own_handles_to(&self.mutex) > before {
-                        return true;
+                        return looks.came.store(true, Ordering::SeqCst);
                     }
-                    let look = std::time::Duration::from_millis(2);
+                    looks.done.fetch_add(1, Ordering::SeqCst);
+                    let look = Duration::from_millis(2);
                     if ends.recv_timeout(look) != Err(RecvTimeoutError::Timeout) {
-                        return false;
+                        return;
                     }
                 }
             });
-            let answer = start();
+            let answer = start(looks);
             drop(ended);
-            (answer, looking.join().unwrap())
-        })
+            answer
+        });
+        (answer, looks.came.into_inner())
     }
 }
 
-/// How many handles of this process lead to what `handle` holds. No handle but that one is asked
-/// anything, as another may be closed meanwhile: in one list of them all, those to the same object
-/// are of one type and tell the same number of handles that all programs have to it.
+/// The looks at the turn while a start runs.
+#[derive(Default)]
+pub(super) struct Looks {
+    /// How many showed nobody.
+    done: AtomicUsize,
+    /// Set by the one that showed this process there, the last.
+    came: AtomicBool,
+}
+
+impl Looks {
+    /// Waits for a whole look from now on.
+    fn one_more(&self) {
+        let start = Instant::now();
+        // The next to end may have begun before.
+        let enough = self.done.load(Ordering::SeqCst) + 2;
+        while !self.came.load(Ordering::SeqCst) && self.done.load(Ordering::SeqCst) < enough {
+            assert!(start.elapsed() < COMING, "nobody looks at the turn");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// How many handles of this process lead to what `handle` holds, asked of each of its type. One
+/// that is closed meanwhile leads nowhere, and its number may then stand for a new one, of which
+/// the answer is as true.
 fn own_handles_to(handle: &std::os::windows::io::OwnedHandle) -> usize {
     use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::CompareObjectHandles;
     let all = own_handles();
-    let value = handle.as_raw_handle().addr();
-    let known = all.iter().find(|entry| entry.value == value);
-    let known = known.expect("the turn's handle is not among this process's");
-    let same = |entry: &&Entry| (entry.kind, entry.handles) == (known.kind, known.handles);
+    let raw = handle.as_raw_handle();
+    let known = all.iter().find(|entry| entry.value == raw.addr());
+    let kind = known.expect("the turn's handle is not in the list").kind;
+    let same = |entry: &&Entry| {
+        let other = ptr::without_provenance_mut(entry.value);
+        // SAFETY: compares what two handles lead to; one that is closed is told from the other.
+        entry.kind == kind && unsafe { CompareObjectHandles(raw.cast(), other) } != 0
+    };
     all.iter().filter(same).count()
 }
 
@@ -373,7 +418,6 @@ fn own_handles_to(handle: &std::os::windows::io::OwnedHandle) -> usize {
 #[derive(Clone, Copy, Default)]
 struct Entry {
     value: usize,
-    /// How many handles of all programs lead to the object.
     handles: usize,
     pointers: usize,
     granted: u32,
@@ -419,44 +463,67 @@ fn own_handles() -> Vec<Entry> {
     }
 }
 
-/// Only a handle that this process opens is counted, not another process's: none was before this,
-/// one is, and none again once it is closed.
+/// Only a handle to the turn that this process opens is counted: not another process's, nor this
+/// one's to another mutex, though that is of the same type and has as many handles as the turn has
+/// before and while the other process holds one too. Each is held open for a whole look.
 pub(super) fn only_this_process_comes_to_the_turn() {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use std::io::Read;
     let held = hold_turn();
-    let ((), came) = held.reached_by(|| {
-        let run = std::process::Command::new(std::env::current_exe().unwrap())
+    let [two, three] = [2, 3].map(|handles| {
+        let first = open_mutex(ptr::null());
+        let more = (1..handles).map(|_| first.try_clone().unwrap());
+        more.chain([first.try_clone().unwrap()]).collect::<Vec<_>>()
+    });
+    let ((), came) = held.reached_by(|looks| {
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap())
             .env(super::ROLE, "turn-elsewhere")
-            .output()
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
+        let opened = run.stdout.as_mut().unwrap().read(&mut [0]);
+        looks.one_more();
+        // Closes its standard input, at which it ends.
+        let run = run.wait_with_output().unwrap();
         super::support::role_ended("turn-elsewhere", run.status, &run.stderr);
+        assert_eq!(opened.unwrap(), 1, "it said nothing of the turn");
     });
     assert!(!came, "another process's look at the turn counted");
-    let ((), came) = held.reached_by(|| {
-        let name = turn_name();
-        // SAFETY: the name ends with a NUL; the handle was just made and nothing else owns it.
-        let mutex = unsafe {
-            let mutex = CreateMutexW(ptr::null(), 0, name.as_ptr());
-            assert!(!mutex.is_null());
-            OwnedHandle::from_raw_handle(mutex.cast())
-        };
-        assert!(!mutex.as_raw_handle().is_null());
-        std::thread::sleep(std::time::Duration::from_millis(200));
+    let ((), came) = held.reached_by(|looks| {
+        let _another = two[0].try_clone().unwrap();
+        looks.one_more();
+    });
+    assert!(!came, "a handle to another mutex counted");
+    let ((), came) = held.reached_by(|looks| {
+        let _turn = open_mutex(turn_name().as_ptr());
+        looks.one_more();
     });
     assert!(came, "this process's own look at the turn did not count");
+    drop((two, three));
 }
 
-/// The `turn-elsewhere` role: opens the turn's mutex, as a second run of this program does.
+/// The `turn-elsewhere` role: opens the turn's mutex, as a second run of this program does, says so
+/// and holds it until its standard input ends.
 pub(super) fn turn_elsewhere_role() {
+    use std::io::{Read, Write};
+    let _turn = open_mutex(turn_name().as_ptr());
+    let mut output = std::io::stdout();
+    output.write_all(b".").unwrap();
+    output.flush().unwrap();
+    assert_eq!(std::io::stdin().read(&mut [0]).unwrap(), 0);
+}
+
+/// The mutex of `name`, which ends with a NUL, or a new one without a name where it is null.
+fn open_mutex(name: *const u16) -> std::os::windows::io::OwnedHandle {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows_sys::Win32::System::Threading::CreateMutexW;
-    let name = turn_name();
-    // SAFETY: the name ends with a NUL; the handle is closed once below.
-    let mutex = unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) };
-    assert!(!mutex.is_null());
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    // SAFETY: the handle opened above, closed once.
-    unsafe { CloseHandle(mutex) };
+    // SAFETY: the name is null or ends with a NUL; the handle is a new one, which the value owns.
+    unsafe {
+        let mutex = CreateMutexW(ptr::null(), 0, name);
+        assert!(!mutex.is_null(), "{}", std::io::Error::last_os_error());
+        OwnedHandle::from_raw_handle(mutex.cast())
+    }
 }
 
 /// Takes the turn of this program's starts on a thread of its own, as another process would.
@@ -516,7 +583,7 @@ pub(super) fn window_turn_role() {
     let held = hold_turn();
     for (within, comes) in [(0, false), (1500, true)] {
         let within = std::time::Duration::from_millis(within);
-        let (late, came) = held.reached_by(|| Worker::start_within(Options::new(), &[], within));
+        let (late, came) = held.reached_by(|_| Worker::start_within(Options::new(), &[], within));
         match late {
             Err(WorkerError::Start(error)) => {
                 assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");

@@ -358,8 +358,11 @@ fn job_state() -> String {
 /// in one job. Both read back, and the memory limit holds: memory within it is given, a
 /// reservation past it refused.
 pub(super) fn limited_role() {
-    use crate::support::{given, refused_past_the_limit};
+    use crate::support::{given, not_checked, not_checked_off_ci, refused_past_the_limit};
     use secret_protection_core::{Isolation, Options, Outcome, Protection};
+    const LIMIT: u64 = 256 << 20;
+    const WITHIN: usize = 64 << 20;
+    let given_before = given(WITHIN).is_some();
     let refused_past_the_limit = refused_past_the_limit();
     let before = job_state();
     let isolation = Isolation::enter_with(Options::new().limit_memory(256));
@@ -368,15 +371,34 @@ pub(super) fn limited_role() {
         "{isolation:?}\nbefore: {before}\nafter: {}",
         job_state()
     );
-    let within = given(64 << 20).expect("64 MiB are refused within the memory limit");
+    let within = given(WITHIN);
+    if given_before {
+        assert!(
+            within.is_some(),
+            "64 MiB are refused within the memory limit"
+        );
+    } else {
+        not_checked_off_ci("64 MiB within the memory limit: they are refused before the limit too");
+    }
     refused_past_the_limit();
-    // The memory free counts the job's limit, less what the process has committed.
+    // The memory free counts the job's limit, less what the process has committed: some of it,
+    // unless Windows does not tell that or has no more memory for any program.
+    let held = within.as_ref().map_or(0, Vec::capacity);
+    let most = LIMIT - u64::try_from(held).unwrap();
+    let before = system_left();
     let available = secret_protection_core::available_memory();
-    drop(within);
-    assert!(
-        available.is_some_and(|bytes| bytes > 0 && bytes <= 192 << 20),
-        "{available:?}"
+    let (used, others) = (committed(), before.into_iter().chain(system_left()).min());
+    let room = crate::estimate::room_told(
+        available.unwrap(),
+        [most, LIMIT],
+        used,
+        others,
+        crate::estimate::LITTLE,
     );
+    drop(within);
+    if !room.unwrap_or_else(|| panic!("{available:?}, {used:?} taken, {others:?} beside")) {
+        not_checked("the room the memory limit leaves: none that can be told here");
+    }
     // The default access list, which a pipe without a name made now gets, lets nobody open the
     // other end: docs/TECHNICAL.md says so, and why the entry for a window leaves the list alone.
     let refused = std::io::pipe().map(|_| ()).unwrap_err();
@@ -387,6 +409,41 @@ pub(super) fn limited_role() {
         again.outcome(Protection::MemoryLimited),
         Outcome::NotRequested
     );
+}
+
+/// The least that Windows has left for this process apart from its job: of physical memory, of what
+/// it still promises and of addresses; `None` where it does not tell.
+fn system_left() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..MEMORYSTATUSEX::default()
+    };
+    // SAFETY: the call writes the struct, whose size dwLength tells.
+    let read = unsafe { GlobalMemoryStatusEx(&raw mut status) } != 0;
+    let left = [
+        status.ullAvailPhys,
+        status.ullAvailPageFile,
+        status.ullAvailVirtual,
+    ];
+    left.into_iter().min().filter(|_| read)
+}
+
+/// The memory committed to this process; `None` where Windows does not tell.
+fn committed() -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+        cb: size,
+        ..PROCESS_MEMORY_COUNTERS_EX::default()
+    };
+    // SAFETY: the call writes the struct, which starts as the plain one and whose size it is told.
+    let read =
+        unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), size) }
+            != 0;
+    read.then(|| u64::try_from(counters.PrivateUsage).unwrap())
 }
 
 /// The `wide-limited-windows` role: limits past the 64 GiB that 16 bits of MiB held go into the

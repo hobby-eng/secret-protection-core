@@ -17,12 +17,17 @@
               check panics, as in a test harness"
 )]
 
+#[cfg(target_os = "linux")]
+#[path = "support/estimate.rs"]
+mod estimate;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "secret_memory/heap.rs"]
 mod heap;
 #[cfg(windows)]
 #[path = "support/panics.rs"]
 mod panics;
+#[path = "support/patience.rs"]
+mod patience;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -929,6 +934,7 @@ mod linux {
 
     use super::secret_pages::{SecretPages, gives};
     use super::{locks_without_limit, no_lock_limit};
+    use crate::estimate::{LITTLE, room_told};
 
     /// The variable that starts this program as the child of the lock-limit test.
     pub(super) const ROLE: &str = "SECRET_PROTECTION_CORE_TEST_LOCK_LIMITS";
@@ -1728,36 +1734,76 @@ exec "$0" "$@""#;
     const DATA: (&str, &str) = ("Max data size", "VmData:");
     const ADDRESSES: (&str, &str) = ("Max address space", "VmSize:");
 
-    /// The least that is left of the system's free memory in `meminfo` and of the process's soft
-    /// `counted` limits in `limits`, whose use `status` tells: nothing of one whose use it does
-    /// not tell. `None` where none of them is shown.
-    fn least_left([meminfo, limits, status]: [&str; 3], counted: &[(&str, &str)]) -> Option<u64> {
+    /// The settings of how much memory the system promises, and of what it then keeps back for the
+    /// administrator and for the user's other programs.
+    const OVERCOMMIT: [&str; 3] = [
+        "/proc/sys/vm/overcommit_memory",
+        "/proc/sys/vm/admin_reserve_kbytes",
+        "/proc/sys/vm/user_reserve_kbytes",
+    ];
+
+    /// What is surely left where the system promises no more memory than it has, its setting
+    /// vm.overcommit_memory at 2: its limit in `meminfo`, less what it has promised and all that
+    /// vm.admin_reserve_kbytes and vm.user_reserve_kbytes may keep back, of which it takes less
+    /// from a small process. Nothing where less than [`LITTLE`] is, which other programs take
+    /// between two looks, or where a part of it is not told; `None` in the other modes.
+    fn promises_left(meminfo: &str, [mode, admin, user]: [&str; 3]) -> Option<u64> {
+        if mode.trim() != "2" {
+            return None;
+        }
+        let kept = |text: &str| text.trim().parse::<u64>().ok()?.checked_mul(1024);
+        let left = || {
+            let promised = kib_in(meminfo, "Committed_AS:")?;
+            let taken = (promised.checked_add(kept(admin)?)?).checked_add(kept(user)?)?;
+            kib_in(meminfo, "CommitLimit:")?.checked_sub(taken)
+        };
+        Some(left().filter(|&left| left >= LITTLE).unwrap_or(0))
+    }
+
+    /// The least that is left of the system's free memory in `meminfo`, of what it still promises
+    /// under its `overcommit` settings, and of the process's soft `counted` limits in `limits`,
+    /// whose use `status` tells: nothing of one whose use it does not tell. `None` where none of
+    /// them is shown.
+    fn least_left(
+        [meminfo, limits, status]: [&str; 3],
+        overcommit: [&str; 3],
+        counted: &[(&str, &str)],
+    ) -> Option<u64> {
         let left = counted.iter().filter_map(|&(name, field)| {
             let line = limits.lines().find_map(|line| line.strip_prefix(name))?;
             // No number stands for no limit.
             let soft: u64 = line.split_ascii_whitespace().next()?.parse().ok()?;
             Some(soft.saturating_sub(kib_in(status, field).unwrap_or(soft)))
         });
-        left.chain(kib_in(meminfo, "MemAvailable:")).min()
+        let system = [
+            kib_in(meminfo, "MemAvailable:"),
+            promises_left(meminfo, overcommit),
+        ];
+        left.chain(system.into_iter().flatten()).min()
     }
 
     /// As [`least_left`], of this process now. A sandbox may hide the system's figure, as systemd's
     /// `ProcSubset=pid` does, and then the library knows none either; the process's own are read.
     fn left_now(counted: &[(&str, &str)]) -> Option<u64> {
-        let meminfo = crate::support::if_there(crate::support::proc_text("/proc/meminfo"));
-        let meminfo = meminfo.unwrap_or_default();
+        let shown = |file: &str| {
+            crate::support::if_there(crate::support::proc_text(file)).unwrap_or_default()
+        };
+        let meminfo = shown("/proc/meminfo");
+        let overcommit = OVERCOMMIT.map(shown);
+        let overcommit = overcommit.each_ref().map(String::as_str);
         let files = ["/proc/self/limits", "/proc/self/status"];
         let [limits, status] = files.map(|file| crate::support::proc_text(file).unwrap());
-        least_left([&meminfo, &limits, &status], counted)
+        least_left([&meminfo, &limits, &status], overcommit, counted)
     }
 
     /// Says how much memory `available_memory` finds in this process's groups, and what the test
-    /// itself reads just after: the least that is left of anything else that bounds the figure, the
-    /// least group's limit and its use.
+    /// itself reads: the least that is left of anything else that bounds the figure, just before
+    /// and after, the least group's limit and its use.
     pub(super) fn tells_available_memory() {
+        let others = left_now(&[DATA, ADDRESSES]);
         let under = secret_protection_core::available_memory();
         let (limit, used) = group_limit().unzip();
-        let others = left_now(&[DATA, ADDRESSES]);
+        let others = others.into_iter().chain(left_now(&[DATA, ADDRESSES])).min();
         eprintln!("{others:?} {under:?} {limit:?} {:?}", used.flatten());
     }
 
@@ -1776,8 +1822,8 @@ exec "$0" "$@""#;
     }
 
     /// Says how much memory `available_memory` finds under a soft `RLIMIT_DATA` of [`DATA_LIMIT`],
-    /// and what the test itself reads just after: the least that is left of anything else that
-    /// bounds the figure, the limit then in force and how much data the process has. Where cgroup
+    /// and what the test itself reads: the least that is left of anything else that bounds the
+    /// figure, just before and after, the limit then in force and how much data the process has. Where cgroup
     /// v1 has a part in the process's groups, which the test does not read, the library's own
     /// figure without that limit stands for them.
     pub(super) fn tells_available_memory_under_a_data_limit() {
@@ -1795,6 +1841,7 @@ exec "$0" "$@""#;
             assert_eq!(libc::getrlimit(libc::RLIMIT_DATA, &mut limit), 0);
         }
         assert!(limit.rlim_cur <= most);
+        let before = left_now(&[ADDRESSES]);
         let under = secret_protection_core::available_memory();
         let status = crate::support::proc_text("/proc/self/status").unwrap();
         let data = kib_in(&status, "VmData:");
@@ -1806,7 +1853,8 @@ exec "$0" "$@""#;
             }
             None => without,
         };
-        let others = left_now(&[ADDRESSES]).into_iter().chain(group).min();
+        let others = [before, left_now(&[ADDRESSES]), group];
+        let others = others.into_iter().flatten().min();
         eprintln!("{others:?} {under:?} {:?} {data:?}", Some(limit.rlim_cur));
     }
 
@@ -1827,16 +1875,9 @@ exec "$0" "$@""#;
         }
     }
 
-    /// Less than this left of a limit is spent by the next allocation, before or after a look.
-    const LITTLE: u64 = 1 << 20;
-
-    /// Whether a measuring role found room under the limit it tells, as it must where one can be
-    /// told: `false` where the figure is zero, as the use of the limit is not told or it is spent,
-    /// or something else that bounds the figure is. More than that limit leaves is none, but for
-    /// what may be taken `between` the library's look and the role's own. Nor is ever more than the
-    /// whole of that limit, or than `most`, the limit the role was started under: another that
-    /// leaves less may be the one it tells. What the role wrote where it failed or told another
-    /// figure.
+    /// Whether a measuring role found room under the limit it tells ([`room_told`]), as it must
+    /// where one can be told. `most` is the limit the role was started under: another that leaves
+    /// less may be the one it tells. What the role wrote where it failed or told another figure.
     fn room_under_a_limit(output: &Output, most: u64, between: u64) -> Result<bool, String> {
         let said = String::from_utf8_lossy(&output.stderr);
         let figures = || {
@@ -1859,14 +1900,7 @@ exec "$0" "$@""#;
         };
         let told = output.status.success().then(figures).flatten();
         let told = told.and_then(|[others, under, limit, used]| {
-            let limit = limit?;
-            let left = used.map(|used| limit.saturating_sub(used));
-            match under.filter(|&under| under <= most.min(limit))? {
-                0 => (left.is_none_or(|left| left < LITTLE) || others == Some(0)).then_some(false),
-                room => left
-                    .is_some_and(|left| room <= left + between)
-                    .then_some(true),
-            }
+            room_told(under?, [most, limit?], used, others, between)
         });
         told.ok_or_else(|| format!("{}: {said}", output.status))
     }
@@ -2115,12 +2149,48 @@ exec "$0" "$@""#;
             // A limit that is not asked for.
             ("32768", "unlimited", status, &both[1..], 512),
         ] {
-            let found = least_left([meminfo, &limits(data, addresses), status], counted);
+            let files = [meminfo, &limits(data, addresses), status];
+            let found = least_left(files, ["0\n", "", ""], counted);
             assert_eq!(found, Some(left << 10), "{data} {addresses} {status:?}");
         }
-        assert_eq!(least_left(["", "", status], &both), None);
+        assert_eq!(least_left(["", "", status], [""; 3], &both), None);
+        // What the system still promises, where it promises no more than it has: 64 MiB in all,
+        // of which it keeps 8 and 16 back.
+        let promises = |limit: &str, promised: &str| {
+            format!("MemAvailable: 524288 kB\nCommitLimit: {limit}\nCommitted_AS: {promised}\n")
+        };
+        let kept = ["2\n", "8192\n", "16384\n"];
+        for (promised, settings, left) in [
+            ("8192 kB", kept, 32 << 20),
+            // Spent, all but a little of it, and past the limit.
+            ("40960 kB", kept, 0),
+            ("40000 kB", kept, 0),
+            ("80000 kB", kept, 0),
+            // A part that is not told.
+            ("?", kept, 0),
+            ("8192 kB", ["2\n", "", "16384\n"], 0),
+            ("8192 kB", ["2\n", "8192\n", ""], 0),
+            // The modes that set no such limit.
+            ("80000 kB", ["0\n", "8192\n", "16384\n"], 512 << 20),
+            ("80000 kB", ["1\n", "8192\n", "16384\n"], 512 << 20),
+            ("80000 kB", ["", "", ""], 512 << 20),
+        ] {
+            let files = [&promises("65536 kB", promised), "", status];
+            let found = least_left(files, settings, &both);
+            assert_eq!(found, Some(left), "{promised} {settings:?}");
+        }
+        let untold = least_left([&promises("?", "8192 kB"), "", status], kept, &both);
+        assert_eq!(untold, Some(0));
         // The names are the kernel's own.
         let shown = crate::support::proc_text("/proc/self/limits").unwrap();
+        let system = crate::support::if_there(crate::support::proc_text("/proc/meminfo"));
+        for name in ["CommitLimit:", "Committed_AS:"] {
+            assert!(
+                system
+                    .as_ref()
+                    .is_none_or(|text| kib_in(text, name).is_some())
+            );
+        }
         for (name, _) in both {
             assert!(shown.lines().any(|line| line.starts_with(name)), "{shown}");
         }

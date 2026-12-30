@@ -197,8 +197,10 @@ impl World {
             // Also where the step failed: nothing here asks what it answered.
             _ => {
                 let make = |dir, name: &CStr| match kind.made {
-                    Made::Never => Ok(((), None)),
-                    _ => new_file_at(dir, name, false).map(|(_, made)| ((), made)),
+                    Made::Never => new_file_at(dir, c"other", false).inspect(|_| {
+                        std::fs::remove_file(private.join("other")).unwrap();
+                    }),
+                    _ => new_file_at(dir, name, false),
                 };
                 held.stage(container, name, make).unwrap().1
             }
@@ -272,7 +274,7 @@ impl World {
     }
 
     /// What tells this state from others: all that a later answer can turn on.
-    fn key(&self) -> ([Name; 3], bool, [bool; 17]) {
+    fn key(&self) -> ([Name; 3], bool, [bool; 20]) {
         let known = self.record.known.lock().unwrap();
         let second = known.second.as_ref().map(|second| &second.since);
         // Whether the drive took what went, and whether it refused anything since it was there.
@@ -285,6 +287,7 @@ impl World {
         };
         let [first, second, container] =
             [Some(&known.first), second, Some(&known.container)].map(told);
+        let others = known.sought.iter().chain(&known.first);
         let told = [
             first[0],
             first[1],
@@ -293,6 +296,11 @@ impl World {
             container[0],
             container[1],
             known.untold,
+            others.clone().next().is_some(),
+            others.clone().any(|seen| seen.elsewhere.is_some()),
+            others
+                .filter_map(|seen| seen.elsewhere.as_ref())
+                .any(Drive::has_refused),
             self.is_held(),
             self.theirs,
             self.unasked,

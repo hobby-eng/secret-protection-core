@@ -21,7 +21,7 @@
 //! lists the number twice.
 #![allow(unsafe_code, reason = "statx and clock_gettime are foreign functions")]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
@@ -68,10 +68,6 @@ enum Names {
     /// Besides that one its own, as it was saved, which someone may have renamed.
     Saved,
     /// None: the file system said that the last one went.
-    #[cfg_attr(
-        not(any(target_os = "linux", target_os = "android")),
-        expect(dead_code, reason = "none is asked elsewhere")
-    )]
     Gone,
 }
 
@@ -95,6 +91,8 @@ impl Mark {
     pub(super) fn at(dir: libc::c_int, name: &CStr) -> io::Result<Self> {
         #[cfg(test)]
         super::mount::not_found(dir, name)?;
+        #[cfg(test)]
+        super::mount::look_failed()?;
         #[cfg(target_os = "linux")]
         if let Some(mark) = told(dir, name, libc::AT_SYMLINK_NOFOLLOW)? {
             return Ok(mark);
@@ -103,22 +101,32 @@ impl Mark {
     }
 
     /// Of the file or folder held as `made`.
-    pub(super) fn held(made: &File) -> io::Result<Self> {
+    fn held(made: &File) -> io::Result<Self> {
+        #[cfg(test)]
+        super::mount::look_failed()?;
         #[cfg(target_os = "linux")]
         if let Some(mark) = told(made.as_raw_fd(), c"", libc::AT_EMPTY_PATH)? {
             return Ok(mark);
         }
-        let found = made.metadata()?;
-        Ok(Self {
-            number: identity_of(&found),
+        made.metadata().map(|found| Self::told_by(&found))
+    }
+
+    /// Of what `found` shows, which who holds it asked for.
+    pub(super) fn told_by(found: &std::fs::Metadata) -> Self {
+        let time = |told: io::Result<SystemTime>| {
+            let since = told.ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+            file_time(since.as_secs().try_into().ok()?, since.subsec_nanos())
+        };
+        Self {
+            number: identity_of(found),
             folder: found.is_dir(),
-            born: found.created().ok().filter(|_| tells_births()),
-            written: found.modified().ok(),
+            born: time(found.created()).filter(|_| tells_births()),
+            written: time(found.modified()),
             len: found.len(),
             names: Names::Any,
             now: false,
         }
-        .shown())
+        .shown()
     }
 
     /// Of the file or folder held as `made`, to be looked for at once.
@@ -126,8 +134,17 @@ impl Mark {
         Self::held(made).map(|mark| Self { now: true, ..mark })
     }
 
-    pub(super) const fn is_of_now(&self) -> bool {
-        self.now
+    pub(super) const fn number(&self) -> Identity {
+        self.number
+    }
+
+    pub(super) const fn is_folder(&self) -> bool {
+        self.folder
+    }
+
+    /// Whether the name that was removed was its last one.
+    pub(super) fn had_one_name(&self) -> bool {
+        [Names::Kept, Names::Gone].contains(&self.names)
     }
 
     /// Whether it, told by who holds it right now, is `found`, which was looked at right now. Two
@@ -506,43 +523,49 @@ pub(super) fn numbers_go(folder: &File) -> bool {
     is_fat(folder).unwrap_or(false)
 }
 
-/// Whether the folder `folder` lists one of `sought` under a name that is not `apart`. A number that
-/// the folder bears too, from a server that knows none, tells nothing. What cannot be one of them
-/// is not looked at, by its number, name and kind, and a folder that answers no look is none where
-/// the list gives it another number: someone else's may be the mount of a server that is gone.
-pub(super) fn lists_any(folder: File, sought: &[Mark], apart: &[CString]) -> io::Result<bool> {
+/// Which of `sought` the folder `folder` lists under a name that is not `apart`, each told in its
+/// turn. A number that the folder bears too, from a server that knows none, tells nothing. What
+/// cannot be one of them is not looked at, by its number, name and kind, and a folder that answers
+/// no look is none where the list gives it another number: someone else's may be the mount of a
+/// server that is gone.
+pub(super) fn listed_of(folder: File, sought: &[Mark], apart: &[CString]) -> io::Result<Vec<bool>> {
+    let mut lists = vec![false; sought.len()];
     let own = identity_of(&folder.metadata()?);
     // A folder that was removed has no other name: no file system gives it one.
-    let mut sought = Vec::from_iter(sought.iter().filter(|mark| match mark.names {
+    let sought = sought.iter().enumerate();
+    let mut sought = Vec::from_iter(sought.filter(|(_, mark)| match mark.names {
         Names::Any => mark.number != own,
         Names::Kept | Names::Saved => mark.number != own && !mark.folder,
         Names::Gone => false,
     }));
     if sought.is_empty() {
-        return Ok(false);
+        return Ok(lists);
     }
     let numbers_go = numbers_go(&folder);
     if numbers_go {
         // Those know no second names, so that nothing is left of what was removed at its own, or of
         // the copy of what was saved.
-        sought.retain(|mark| mark.names == Names::Any);
+        sought.retain(|(_, mark)| mark.names == Names::Any);
     }
-    let renamed = Vec::from_iter(sought.iter().filter(|mark| mark.names == Names::Any));
-    let files = renamed.iter().any(|mark| !mark.folder);
-    let folders = renamed.iter().any(|mark| mark.folder);
-    let by_time = (renamed.iter()).filter(|mark| numbers_go && !mark.now);
-    let by_time = by_time.filter_map(|mark| Some((mark.made_in()?, mark.folder)));
-    let by_time = BTreeSet::from_iter(by_time);
-    // Several may have borne one number, one after the other.
-    let mut by_number: BTreeMap<Identity, Vec<&Mark>> = BTreeMap::new();
-    for mark in &sought {
-        by_number.entry(mark.number).or_default().push(mark);
+    let renamed = Vec::from_iter(sought.iter().filter(|(_, mark)| mark.names == Names::Any));
+    let files = renamed.iter().any(|(_, mark)| !mark.folder);
+    let folders = renamed.iter().any(|(_, mark)| mark.folder);
+    // Several may have been made in one moment, or have borne one number, one after the other.
+    let mut by_time: BTreeMap<(u128, bool), Vec<usize>> = BTreeMap::new();
+    for (at, mark) in renamed.iter().filter(|(_, mark)| numbers_go && !mark.now) {
+        if let Some(made) = mark.made_in() {
+            by_time.entry((made, mark.folder)).or_default().push(*at);
+        }
+    }
+    let mut by_number: BTreeMap<Identity, Vec<(usize, &Mark)>> = BTreeMap::new();
+    for (at, mark) in &sought {
+        by_number.entry(mark.number).or_default().push((*at, mark));
     }
     // On these drives only a user can have given a file a name like "cifs-report".
     // Elsewhere a driver may keep a file open under a name the listing numbers differently.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let hidden_names =
-        !sought.iter().any(|mark| mark.names == Names::Saved) || !counts_names(&folder);
+        !(sought.iter()).any(|(_, mark)| mark.names == Names::Saved) || !counts_names(&folder);
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let hidden_names = true;
     let mut listing = Listing::of(folder)?;
@@ -555,7 +578,11 @@ pub(super) fn lists_any(folder: File, sought: &[Mark], apart: &[CString]) -> io:
             *times += 1;
         }
     }
+    let mut unfound = sought.len();
     for Entry { name, kind, inode } in entries {
+        if unfound == 0 {
+            break;
+        }
         let hiding = is_hiding(&name);
         let times = times.get(&inode).copied();
         let listed = times.is_some();
@@ -575,16 +602,16 @@ pub(super) fn lists_any(folder: File, sought: &[Mark], apart: &[CString]) -> io:
         let dir = listing.dir();
         match Mark::at(dir, &name) {
             Ok(found) => {
-                let mut alike = by_number.get(&found.number).into_iter().flatten();
+                let alike = by_number.get(&found.number).into_iter().flatten();
                 let stays = |mark: &Mark| {
                     (hiding && (mark.names != Names::Saved || hidden_names))
                         || mark.stays_as(&found, times.unwrap_or(0))
                 };
+                let alike = alike.filter(|(_, mark)| mark.is(&found, numbers_go) && stays(mark));
                 let made = found.made_in().map(|made| (made, found.folder));
-                if alike.any(|mark| mark.is(&found, numbers_go) && stays(mark))
-                    || made.is_some_and(|made| by_time.contains(&made))
-                {
-                    return Ok(true);
+                let made = made.and_then(|made| by_time.get(&made));
+                for at in alike.map(|(at, _)| at).chain(made.into_iter().flatten()) {
+                    unfound -= usize::from(!std::mem::replace(&mut lists[*at], true));
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -592,7 +619,12 @@ pub(super) fn lists_any(folder: File, sought: &[Mark], apart: &[CString]) -> io:
             Err(error) => return Err(error),
         }
     }
-    Ok(false)
+    Ok(lists)
+}
+
+/// Whether the folder lists any of them.
+pub(super) fn lists_any(folder: File, sought: &[Mark], apart: &[CString]) -> io::Result<bool> {
+    listed_of(folder, sought, apart).map(|lists| lists.contains(&true))
 }
 
 #[cfg(test)]

@@ -1186,6 +1186,7 @@ pub(super) mod tests {
         if !crate::os::is_alone() {
             return;
         }
+        let _through = crate::os::unix::LetThrough::new(libc::SIGUSR1);
         let handler = count as extern "C" fn(libc::c_int) as libc::sighandler_t;
         // SAFETY: signal takes a number and a handler that only counts; pthread_self names this
         // thread.
@@ -1194,7 +1195,7 @@ pub(super) mod tests {
             libc::pthread_self()
         };
         let done = AtomicBool::new(false);
-        let took = std::thread::scope(|scope| {
+        let (took, came) = std::thread::scope(|scope| {
             scope.spawn(|| {
                 while !done.load(Ordering::SeqCst) {
                     // SAFETY: the thread waits for this one at the scope's end, so it is there.
@@ -1207,16 +1208,17 @@ pub(super) mod tests {
             while CAME.load(Ordering::SeqCst) == 0 && start.elapsed() < crate::patience::COMING {
                 std::thread::yield_now();
             }
+            let before = CAME.load(Ordering::SeqCst);
             let start = std::time::Instant::now();
             for _ in 0..STEPS {
                 pause();
             }
             let took = start.elapsed();
+            let came = CAME.load(Ordering::SeqCst) - before;
             done.store(true, Ordering::SeqCst);
-            took
+            (took, came)
         });
-        let came = CAME.load(Ordering::SeqCst);
-        assert!(came > 1, "{came} signals in {took:?}");
+        assert!(came > 0, "no signal came in the {took:?} of the steps");
         assert!(
             took >= STEPS * Duration::from_millis(10),
             "{took:?}, {came} signals"
@@ -1284,11 +1286,6 @@ pub(super) mod tests {
             // SAFETY: ends the child at once with the answer.
             unsafe { libc::_exit(i32::from(waited)) };
         }
-        // A wait for -1, where `fork` made none, would be one for any child.
-        assert!(child > 0, "fork: {}", io::Error::last_os_error());
-        let mut status = 0;
-        // SAFETY: waits for the child just made, writing its status.
-        assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);
-        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0
+        crate::os::code_of_child(child) == 0
     }
 }

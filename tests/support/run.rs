@@ -9,6 +9,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+#[path = "child.rs"]
+mod child;
+#[cfg(unix)]
+#[allow(unused_imports, reason = "each test program uses a part of the runner")]
+pub(crate) use child::code_of_child;
+
 /// The exit status of a role that cannot make its check on this system.
 pub(crate) const SKIPPED: i32 = 77;
 
@@ -205,32 +212,6 @@ fn end_a_forked_child() {
         // SAFETY: _exit ends this process at once and takes no pointer.
         unsafe { libc::_exit(101) };
     }
-}
-
-/// The code that `child` ended with, which is what `fork` answered its parent. A `fork` that made
-/// no child fails the check here, before a wait for "-1", any child, could answer for one, and so
-/// does a child that a signal ended.
-#[cfg(unix)]
-pub(crate) fn code_of_child(child: libc::pid_t) -> i32 {
-    assert!(child > 0, "fork: {}", std::io::Error::last_os_error());
-    let mut status = 0;
-    loop {
-        // SAFETY: waits for one positive child PID and writes into a live status slot.
-        let waited = unsafe { libc::waitpid(child, &raw mut status, 0) };
-        if waited == child {
-            break;
-        }
-        let error = std::io::Error::last_os_error();
-        assert!(
-            waited == -1 && error.kind() == std::io::ErrorKind::Interrupted,
-            "waitpid: {error}"
-        );
-    }
-    assert!(
-        libc::WIFEXITED(status),
-        "a signal ended the child: {status:#x}"
-    );
-    libc::WEXITSTATUS(status)
 }
 
 /// Fails the program when a check failed, once every check had its turn.

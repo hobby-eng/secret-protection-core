@@ -11,6 +11,7 @@ use crate::there::is_there;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 
+mod one_fault;
 mod sequences;
 mod without_numbers;
 

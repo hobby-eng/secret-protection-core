@@ -712,7 +712,7 @@ fn stopped_again_and_again() {
     let (mut said, output) = std::io::pipe().unwrap();
     let script = format!(
         "trap '' INT; echo; read line; n=0; \
-         while [ $n -lt {STOPS} ]; do n=$((n + 1)); kill -STOP $$; done; exit 7"
+         while [ $n -lt {STOPS} ]; do kill -STOP $$; n=$((n + 1)); done; exit $n"
     );
     let mut command = Command::new("/bin/sh");
     command.args(["-c", &script]).stdin(input).stdout(output);
@@ -723,13 +723,16 @@ fn stopped_again_and_again() {
             said.read_exact(&mut [0]).unwrap();
             raise();
             assert_eq!(stop_signal(), Some(StopSignal::Interrupt));
+            // Before the command can stop for the first time, however late this thread goes on.
+            let start = Instant::now();
             drop(gate);
-            Instant::now()
+            start
         });
         let end = run_passing_stop_signals(&mut command).unwrap();
         (end, key.join().unwrap().elapsed())
     });
-    assert_eq!((end.code(), end.killed()), (7, false), "{end:?}");
+    let stops = i32::try_from(STOPS).unwrap();
+    assert_eq!((end.code(), end.killed()), (stops, false), "{end:?}");
     assert!(took >= STOPS * Duration::from_millis(10), "{took:?}");
     forget_cancel();
 }
@@ -747,6 +750,7 @@ fn key_seen_late() {
         command.arg(ALONE);
         // For the thread that waits too, which takes the mask over, so that the key waits here.
         block(true);
+        let before = OWN.load(Ordering::SeqCst);
         let end = std::thread::scope(|scope| {
             let (name, waiting) = std::sync::mpsc::channel();
             let command = &mut command;
@@ -770,7 +774,14 @@ fn key_seen_late() {
             block(false);
             waits.join().unwrap()
         });
-        assert_eq!(stop_signal(), Some(StopSignal::Interrupt), "{key}: {end:?}");
+        let came = OWN.load(Ordering::SeqCst) - before;
+        assert_eq!(came > 0, key % 2 == 1, "{key}: {came} other signals came");
+        // The harness of AUD-102 for a key that is lost knows this check by these words.
+        assert_eq!(
+            stop_signal(),
+            Some(StopSignal::Interrupt),
+            "the key seen late, {key}: {end:?}"
+        );
         assert_eq!((end.code(), end.killed()), (8, false), "{key}: {end:?}");
         forget_cancel();
     }

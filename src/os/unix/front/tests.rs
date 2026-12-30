@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::super::terminal::HiddenTerminal;
 use super::super::terminal::tests::{Read, at_each_read};
 use super::super::test_support::pty::{as_set, set, settings};
-use super::super::test_support::{alone, is_alone, pseudo_terminal};
+use super::super::test_support::{alone, code_of_child, is_alone, pseudo_terminal};
 use super::*;
 use crate::input::CtrlC;
 
@@ -33,12 +33,8 @@ fn beneath_a_shell(program: impl FnOnce(OwnedFd, OwnedFd) + std::panic::UnwindSa
         // SAFETY: ends the child at once with the answer.
         unsafe { libc::_exit(i32::from(done.is_err())) };
     }
-    assert!(child > 0, "fork: {}", io::Error::last_os_error());
     drop((controller, terminal));
-    let mut status = 0;
-    // SAFETY: waits for the child just made, writing its status.
-    assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);
-    assert_eq!(status, 0, "the program failed");
+    assert_eq!(code_of_child(child), 0, "the program failed");
 }
 
 /// Has this process, which leads none, lead a session whose terminal is `terminal`. The hang-up at
@@ -378,11 +374,7 @@ fn in_a_child(check: impl FnOnce()) {
         // SAFETY: ends the child at once with the answer.
         unsafe { libc::_exit(i32::from(done.is_err())) };
     }
-    assert!(child > 0, "fork: {}", io::Error::last_os_error());
-    let mut status = 0;
-    // SAFETY: waits for the child just made, writing its status.
-    assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);
-    assert_eq!(status, 0, "the child failed");
+    assert_eq!(code_of_child(child), 0, "the child failed");
 }
 
 #[test]

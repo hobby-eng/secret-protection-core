@@ -1996,28 +1996,28 @@ pub(super) mod tests {
                 "work that ended first ended the worker"
             );
             let (begun, begins) = std::sync::mpsc::channel();
-            let (cancelled, back, was_set, set) = std::thread::scope(|scope| {
-                let (flag, waited_on) = (&flag, &worker);
-                let set = scope.spawn(move || {
-                    // An error where the work never ran, as its end of the channel is gone then.
-                    begins.recv().ok()?;
-                    std::thread::sleep(crate::worker::CANCEL_LOOK * 8);
-                    let now = Instant::now();
-                    flag.store(true, Ordering::SeqCst);
-                    Some(now)
-                });
-                let cancelled = super::within(&worker.0, until, move || {
-                    let _ = begun.send(());
-                    // A pipe read that the end of the worker breaks: here a wait for that end.
-                    Ok(waited_on.state(COMING_MILLIS))
-                });
-                // As the work's result comes: the join below waits for the flag, and for a thread
-                // that may be held up after it.
-                let back = Instant::now();
-                (cancelled, back, flag.load(Ordering::SeqCst), set.join())
+            // The time from the flag on, without the pauses of a machine that stands still.
+            let ((cancelled, was_set, ran), took) = crate::patience::unpaused(|counted| {
+                std::thread::scope(|scope| {
+                    let (flag, waited_on) = (&flag, &worker);
+                    let set = scope.spawn(move || {
+                        // An error where the work never ran, as its end of the channel is gone
+                        // then.
+                        begins.recv().ok()?;
+                        std::thread::sleep(crate::worker::CANCEL_LOOK * 8);
+                        counted.store(0, Ordering::SeqCst);
+                        flag.store(true, Ordering::SeqCst);
+                        Some(())
+                    });
+                    let cancelled = super::within(&worker.0, until, move || {
+                        let _ = begun.send(());
+                        // A pipe read that the end of the worker breaks: here a wait for that end.
+                        Ok(waited_on.state(COMING_MILLIS))
+                    });
+                    (cancelled, flag.load(Ordering::SeqCst), set.join())
+                })
             });
-            let set = set.unwrap().expect("the work never ran");
-            let took = back.saturating_duration_since(set);
+            ran.unwrap().expect("the work never ran");
             let error = cancelled.unwrap_err();
             assert!(was_set, "{far:?}: ended before the flag was set: {error}");
             assert_eq!(error.to_string(), "the call was cancelled", "{far:?}");

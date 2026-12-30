@@ -59,11 +59,12 @@ pub(crate) use files::{
     Staged, Within, private_file, private_folder, remove_reserved, rename_new, still_at,
 };
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use files::{BEFORE_FLUSH, LOOKS, as_a_drive, flushed_from, no_drives};
+pub(crate) use files::{BEFORE_FLUSH, LOOKS, as_a_drive, no_drives};
 #[cfg(all(unix, test))]
 pub(crate) use files::{
-    Empties, MOUNT, Mount, Put, REFUSES_AFTER, REMOVALS, Unanswered, let_trials_stay, no_numbers,
-    refuse_what_is_made, renumber_where_asked, stays_as, the_volumes_stayed, trial_stays,
+    Empties, FAILS_LOOK, MOUNT, Mount, Put, REFUSES_AFTER, REMOVALS, Unanswered, another_drive,
+    flushed_from, let_trials_stay, no_numbers, refuse_what_is_made, renumber_where_asked, stays_as,
+    the_volumes_stayed, trial_stays,
 };
 #[cfg(all(test, any(unix, windows)))]
 pub(crate) use files::{before_a_look, in_each_way, no_hard_links, while_looking};
@@ -157,6 +158,8 @@ pub(crate) use linux::{attaching_restricted, in_first_user_namespace, one_thread
 pub(crate) use linux::{enter_for_window, enter_granting, evidence, shared_mappings};
 #[cfg(any(unix, windows))]
 pub(crate) use typed::Typed;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) use unix::LetThrough;
 #[cfg(unix)]
 pub(crate) use unix::above_streams;
 #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
@@ -169,10 +172,10 @@ pub(crate) use unix::lock_limit;
 pub(crate) use unix::soft_limits;
 #[cfg(all(test, unix))]
 pub(crate) use unix::{
-    ErrorTo, PAUSE, WAIT_GATE, Waiter, alone, is_alone, listed_descriptors, modes_refuse, pipe_at,
-    pseudo_terminal, relay_turn, renames_to_new_names, shown, stop_writes_from_behind, under_umask,
-    waiting_command, waiting_thread, with_descriptors_left, with_no_descriptor_left,
-    with_one_descriptor_left,
+    ErrorTo, PAUSE, WAIT_GATE, Waiter, alone, code_of_child, is_alone, listed_descriptors,
+    modes_refuse, pipe_at, pseudo_terminal, relay_turn, renames_to_new_names, shown,
+    stop_writes_from_behind, under_umask, waiting_command, waiting_thread, with_descriptors_left,
+    with_no_descriptor_left, with_one_descriptor_left,
 };
 #[cfg(unix)]
 pub(crate) use unix::{

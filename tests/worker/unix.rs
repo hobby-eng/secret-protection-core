@@ -158,7 +158,7 @@ pub(super) fn a_start_goes_on_through_ctrl_z() {
 pub(super) fn suspended_starts() {
     use secret_protection_core::{StopHandling, suspend_requested};
     StopHandling::new().install().unwrap();
-    let started = AtomicBool::new(false);
+    let started = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
             while !started.load(Ordering::SeqCst) {

@@ -3,7 +3,9 @@
 //! nothing stays is right, a copy is named only while something of the save, or what was found at
 //! its name, lies there, and nothing goes but what was at that name.
 use super::*;
-use crate::os::{no_numbers, renumber_where_asked};
+use crate::os::{
+    FAILS_LOOK, REFUSES_AFTER, another_drive, flushed_from, no_numbers, renumber_where_asked,
+};
 use std::collections::BTreeSet;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
@@ -29,16 +31,19 @@ enum Step {
     /// Someone makes a file elsewhere in the folder.
     Empty,
     Words,
-    /// The save fails, or a cleanup comes after that: with all it needs, where it may remove
-    /// nothing from the folder, and where it may not list it.
+    /// The drive refuses a flush to another save.
+    Refused,
+    /// The save fails, or a cleanup comes after that: with all it needs, where its first look
+    /// fails, where it may remove nothing from the folder, and where it may not list it.
     Clean,
+    Unseen,
     Unremovable,
     Unlisted,
 }
 
 use Step::*;
 
-const STEPS: [Step; 14] = [
+const STEPS: [Step; 16] = [
     Rename,
     Link,
     Remove,
@@ -50,10 +55,15 @@ const STEPS: [Step; 14] = [
     Back,
     Empty,
     Words,
+    Refused,
     Clean,
+    Unseen,
     Unremovable,
     Unlisted,
 ];
+
+/// Those that end the save, or clean up after it.
+const ENDS: [Step; 4] = [Clean, Unseen, Unremovable, Unlisted];
 
 const WORDS: &[u8] = b"public words";
 
@@ -62,6 +72,33 @@ enum What {
     File,
     Folder,
     Granted,
+}
+
+/// Whether something was seen where it may still lie on the drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seen {
+    /// Not, or the drive took since that it went.
+    No,
+    Yes,
+    /// The drive refused a flush since, which may have been of its removal: so until it is found
+    /// again.
+    Doubted,
+}
+
+impl Seen {
+    /// The drive refuses a flush.
+    fn refused(&mut self) {
+        if *self == Self::Yes {
+            *self = Self::Doubted;
+        }
+    }
+
+    /// Nothing was there, and the drive took a flush.
+    fn unfound(&mut self) {
+        if *self == Self::Yes {
+            *self = Self::No;
+        }
+    }
 }
 
 /// One file or folder that lies there, by its names.
@@ -75,6 +112,8 @@ struct Thing {
     empty: bool,
     /// Someone else's that got the number of what was there before.
     reused: bool,
+    /// Under another name than the staged one, by a cleanup that listed the folder.
+    elsewhere: Seen,
 }
 
 struct World {
@@ -90,6 +129,10 @@ struct World {
     again: bool,
     /// The last cleanup found something of the save under another name.
     told: bool,
+    /// Whether something of the save was seen at its name: from when it was made.
+    at_name: Seen,
+    /// The drive refused a flush.
+    refused: bool,
 }
 
 impl World {
@@ -138,7 +181,9 @@ impl World {
             counts: true,
             empty: false,
             reused: false,
+            elsewhere: Seen::No,
         });
+        self.at_name = Seen::Yes;
     }
 
     /// Puts something of someone else's at `name`.
@@ -157,6 +202,7 @@ impl World {
             counts: false,
             empty: words.is_empty() && !folder,
             reused,
+            elsewhere: Seen::No,
         });
     }
 
@@ -221,12 +267,21 @@ impl World {
                 let name = self.new_name();
                 self.put(&name, if step == Words { WORDS } else { b"" }, false);
             }
+            (Refused, _) => {
+                REFUSES_AFTER.set(Some(0));
+                assert!(flushed_from(&self.held).is_err());
+                self.refused = true;
+                self.at_name.refused();
+                self.things
+                    .iter_mut()
+                    .for_each(|thing| thing.elsewhere.refused());
+            }
             _ => return false,
         }
         true
     }
 
-    /// Gives the folder the rights for a cleanup that is `how`.
+    /// Gives the folder the rights, and the next look the answer, for a cleanup that is `how`.
     fn begin(&mut self, how: Step) {
         if is_there(self.place.join(&self.name)) {
             self.numbers.insert(self.number(&self.name));
@@ -237,6 +292,7 @@ impl World {
             _ => 0o700,
         };
         fs::set_permissions(&self.place, fs::Permissions::from_mode(bits)).unwrap();
+        FAILS_LOOK.set((how == Unseen).then_some(0));
     }
 
     /// Whether what the save made can be told under another name: by a number that goes with it, or,
@@ -263,20 +319,21 @@ impl World {
     fn judged(&mut self, mount: Mount, how: Step, named: bool, there: &[String]) -> Option<String> {
         let own = self.name.clone();
         // What nothing there may tell from the save's: a file that got the number of what is gone,
-        // where it came as soon as here; in a granted folder what was made in the same hundredth
-        // of a second, or at any time where the volume does not tell that; and all empty files
-        // where those have one number.
+        // where it came as soon as here; where numbers do not last, in a granted folder what was
+        // made in the same hundredth of a second, or at any time where the volume does not tell
+        // that; and all empty files where those have one number.
         let one_number = mount.numbers_go && mount.empties == Empties::One;
-        let timeless = mount.numbers_go || mount.unknown_driver || mount.times_in.is_some();
         let granted = self.what == What::Granted;
         let alike = |thing: &Thing| {
-            let as_new = granted && timeless && !thing.counts;
+            let as_new = granted && mount.numbers_go && !thing.counts;
             as_new || thing.reused || one_number && thing.empty
         };
-        if let Some(at) = self.at(&own) {
+        let at = self.at(&own);
+        if let Some(at) = at {
             let thing = &mut self.things[at];
-            // A number that is one of the name is that of whatever lies at it.
-            thing.counts |= mount.without_modes || mount.renumbers;
+            // A number that is one of the name is that of whatever lies at it, once a look showed it.
+            let shown = how != Unseen || !there.contains(&own);
+            thing.counts |= shown && (mount.without_modes || mount.renumbers);
             // A cleanup takes from its name what is the save's, or may be. Someone else's stays,
             // and so does all in a folder that nothing may be removed from.
             if how != Unremovable && (thing.counts || alike(thing)) {
@@ -290,6 +347,7 @@ impl World {
         if known != there {
             return Some(format!("it left {there:?} of {known:?}"));
         }
+        let doubted = self.sees(at, how, there);
         let stays =
             |thing: &&Thing| thing.names.contains(&own) || thing.counts && !thing.names.is_empty();
         let left = self.things.iter().find(stays);
@@ -301,15 +359,64 @@ impl World {
             self.told = named && elsewhere && self.tells(mount);
         }
         let mut lie_there = self.things.iter().filter(|thing| !thing.names.is_empty());
-        let alike = lie_there.any(alike);
+        // Of two files that the writer made at one name, what lay there had the number of one: taken
+        // for that, and for someone else's in the place of the other.
+        let taken_for_one = self.again && at.is_some_and(|at| self.things[at].reused);
+        let alike = lie_there.any(alike) || taken_for_one;
         let left = left.filter(|left| !(one_number && left.empty) || left.names.contains(&own));
         match (named, left) {
             (false, Some(left)) if !untold => Some(format!("forgotten: {left:?}")),
-            (true, None) if how == Clean && !alike => {
+            // Where the volume tells the save's from what others made.
+            (false, None) if doubted && !mount.without_modes && !mount.renumbers => {
+                Some("what the drive may hold is forgotten".to_owned())
+            }
+            (true, None) if how == Clean && !alike && !doubted => {
                 Some(format!("named with nothing there: {there:?}"))
             }
             _ => None,
         }
+    }
+
+    /// Takes in what a cleanup that was `how` saw, which found the thing `at` at the save's name
+    /// and left the names `there`: whether the drive may hold something of the save still.
+    fn sees(&mut self, at: Option<usize>, how: Step, there: &[String]) -> bool {
+        let own_there = there.contains(&self.name);
+        let found = at.filter(|_| how != Unseen || !own_there);
+        // Someone else's with the number of what the save made is taken for that.
+        let taken_for_it = |at: usize| self.things[at].reused && !self.things[at].counts;
+        if found.is_some_and(|at| self.things[at].counts || taken_for_it(at)) {
+            // Whatever was seen there before, this is what the name leads to.
+            self.at_name = Seen::Yes;
+        }
+        // The one answer for a granted folder counts every refusal, but where each file that the
+        // writer made was found at the name it was made at.
+        let made = self.things.iter().enumerate().filter(|(_, it)| it.counts);
+        let unfound = made.filter(|(which, _)| at != Some(*which)).count();
+        if self.what == What::Granted {
+            return self.refused && unfound > usize::from(at.is_some_and(taken_for_it));
+        }
+        for (which, thing) in self.things.iter_mut().enumerate() {
+            let others = thing.names.iter().any(|name| *name != self.name);
+            if at == Some(which) && thing.names.is_empty() {
+                // Found, and removed with its last name.
+                thing.elsewhere = Seen::No;
+            } else if how != Unlisted && thing.counts && others {
+                thing.elsewhere = Seen::Yes;
+            } else if how != Unlisted {
+                // The look that failed was the one at the save's name: the list is whole.
+                thing.elsewhere.unfound();
+            }
+        }
+        // Without the right to open the folder nothing asks the drive: one that never refused a flush
+        // counts as having taken it.
+        let took = [Clean, Unremovable].contains(&how) || how == Unlisted && !self.refused;
+        if took && !own_there {
+            self.at_name.unfound();
+        }
+        let elsewhere = self.things.iter().map(|thing| thing.elsewhere);
+        elsewhere
+            .chain([self.at_name])
+            .any(|seen| seen == Seen::Doubted)
     }
 }
 
@@ -323,10 +430,17 @@ enum Went {
     Whole,
 }
 
+/// What a cleanup that was to be `how` was: with all it needs where it came to no look to fail.
+fn as_it_was(how: Step) -> Step {
+    let came = FAILS_LOOK.take().is_none();
+    if how == Unseen && !came { Clean } else { how }
+}
+
 /// Goes through `steps` on `mount`, and tells what was wrong.
 fn goes(root: &Path, what: What, mount: Mount, steps: &[Step]) -> Result<Went, String> {
     let place = root.join("place");
     no_numbers();
+    another_drive(root);
     let mut granted = WritableFolder::create(&place).unwrap();
     let mut world = World {
         held: fs::File::open(&place).unwrap(),
@@ -338,9 +452,10 @@ fn goes(root: &Path, what: What, mount: Mount, steps: &[Step]) -> Result<Went, S
         numbers: BTreeSet::new(),
         again: false,
         told: false,
+        at_name: Seen::No,
+        refused: false,
     };
-    let ends = |step: &&Step| [Clean, Unremovable, Unlisted].contains(step);
-    let (first, rest) = steps.split_at(steps.iter().position(|step| ends(&step)).unwrap());
+    let (first, rest) = steps.split_at(steps.iter().position(|step| ENDS.contains(step)).unwrap());
     let (how, rest) = (rest[0], &rest[1..]);
     let mut could = true;
     let mut before = |world: &mut World, granted: Option<&crate::StagedFolder>| {
@@ -371,6 +486,7 @@ fn goes(root: &Path, what: What, mount: Mount, steps: &[Step]) -> Result<Went, S
             Err::<(), _>(before(&mut world, Some(folder)))
         }),
     });
+    let how = as_it_was(how);
     let named = matches!(failed, Err(PublishError::LeftCopy { .. }));
     if !named && !failed_by_its_writer(&failed) {
         return Err(format!("{failed:?}"));
@@ -378,7 +494,9 @@ fn goes(root: &Path, what: What, mount: Mount, steps: &[Step]) -> Result<Went, S
     let clean = |world: &mut World, how| {
         world.begin(how);
         let named = !while_mounted(mount, || remove_left_in(&place)).is_empty();
-        world.ended(mount, how, named).map_or(Ok(named), Err)
+        world
+            .ended(mount, as_it_was(how), named)
+            .map_or(Ok(named), Err)
     };
     let mut on = || {
         if !could {
@@ -390,7 +508,7 @@ fn goes(root: &Path, what: What, mount: Mount, steps: &[Step]) -> Result<Went, S
             return Ok(Went::Early);
         }
         for step in rest {
-            if ends(&step) {
+            if ENDS.contains(step) {
                 if !clean(&mut world, *step)? {
                     return Ok(Went::Early);
                 }
@@ -399,12 +517,19 @@ fn goes(root: &Path, what: What, mount: Mount, steps: &[Step]) -> Result<Went, S
             }
         }
         if what != What::Granted && clean(&mut world, Clean)? {
+            let at_the_end = |wrong| format!("at the end, {wrong}");
+            // Each copy that lies elsewhere comes back and goes, whatever the drive refused.
+            while steps.contains(&Refused) && while_mounted(mount, || world.step(Back, None)) {
+                if !clean(&mut world, Clean).map_err(at_the_end)? {
+                    return Ok(Went::Whole);
+                }
+            }
             let all = world.things.iter();
             let of_it = all.filter(|thing| thing.counts || thing.names.contains(&world.name));
             for name in Vec::from_iter(of_it.flat_map(|thing| thing.names.clone())) {
                 world.remove(&name);
             }
-            clean(&mut world, Clean).map_err(|wrong| format!("at the end, {wrong}"))?;
+            clean(&mut world, Clean).map_err(at_the_end)?;
         }
         Ok(Went::Whole)
     };
@@ -441,11 +566,7 @@ fn search(name: &str, what: What, mount: Mount, most: usize) -> Option<Counts> {
     for _ in 0..most {
         let mut on = Vec::new();
         for ((way, tried), step) in ways.iter().flat_map(|way| STEPS.map(|step| (way, step))) {
-            let ended = |way: &[Step]| {
-                [Clean, Unremovable, Unlisted]
-                    .iter()
-                    .any(|end| way.contains(end))
-            };
+            let ended = |way: &[Step]| ENDS.iter().any(|end| way.contains(end));
             // A granted folder has no cleanup after the writer's failure.
             if what == What::Granted && ended(way) {
                 continue;
@@ -561,11 +682,14 @@ fn what_is_someone_elses_may_not_go() {
                 counts,
                 empty: false,
                 reused: false,
+                elsewhere: Seen::No,
             }],
             others: 0,
             numbers: BTreeSet::new(),
             again: false,
             told: false,
+            at_name: Seen::No,
+            refused: false,
         };
         world.judged(mount, how, false, &[])
     };
@@ -578,11 +702,96 @@ fn what_is_someone_elses_may_not_go() {
     fs::remove_dir_all(place).unwrap();
 }
 
+/// So it does where a writer renamed what it made and someone else took the name, also where the
+/// volume keeps whole seconds: the numbers tell the two apart by any clock.
+#[test]
+fn what_took_the_name_in_a_granted_folder_may_not_go() {
+    let place = scratch("sequences-replaced");
+    let thing = |name: &str, counts| Thing {
+        names: vec![name.to_owned()],
+        counts,
+        empty: false,
+        reused: false,
+        elsewhere: Seen::No,
+    };
+    for times_in in [None, Some(1_000_000_000)] {
+        let mount = Mount {
+            counts_names: Some(true),
+            times_in,
+            ..KEEPS_RIGHTS
+        };
+        for (there, right) in [(&["other-1", "own"][..], true), (&["other-1"], false)] {
+            let mut world = World {
+                held: fs::File::open(&place).unwrap(),
+                place: place.clone(),
+                what: What::Granted,
+                name: "own".to_owned(),
+                things: vec![thing("other-1", true), thing("own", false)],
+                others: 1,
+                numbers: BTreeSet::new(),
+                again: false,
+                told: false,
+                at_name: Seen::Yes,
+                refused: false,
+            };
+            let there = Vec::from_iter(there.iter().map(|name| (*name).to_owned()));
+            let wrong = world.judged(mount, Clean, true, &there);
+            assert_eq!(wrong.is_none(), right, "{times_in:?}: {wrong:?}");
+        }
+    }
+    fs::remove_dir_all(place).unwrap();
+}
+
+/// The model lets a cleanup name a copy that is not there only from when the drive refused a flush
+/// until the copy was found again and removed.
+#[test]
+fn a_refused_flush_excuses_no_more_than_what_it_may_have_lost() {
+    let place = scratch("sequences-doubted");
+    let mut world = World {
+        held: fs::File::open(&place).unwrap(),
+        place: place.clone(),
+        what: What::File,
+        name: "own".to_owned(),
+        things: vec![Thing {
+            names: vec!["other-1".to_owned()],
+            counts: true,
+            empty: false,
+            reused: false,
+            elsewhere: Seen::No,
+        }],
+        others: 1,
+        numbers: BTreeSet::new(),
+        again: false,
+        told: false,
+        at_name: Seen::Yes,
+        refused: false,
+    };
+    let mut named = |names: &[&str], refused: bool, there: &[&str]| {
+        let owned = |names: &[&str]| Vec::from_iter(names.iter().map(|name| (*name).to_owned()));
+        world.things[0].names = owned(names);
+        if refused {
+            assert!(world.step(Refused, None));
+        }
+        world
+            .judged(KEEPS_RIGHTS, Clean, true, &owned(there))
+            .is_none()
+    };
+    // It lies elsewhere, and is removed there, before the drive refuses anything and after.
+    assert!(named(&["other-1"], false, &["other-1"]));
+    assert!(!named(&[], false, &[]));
+    assert!(named(&["other-1"], false, &["other-1"]));
+    assert!(named(&[], true, &[]));
+    assert!(named(&[], false, &[]));
+    // It came back, and the cleanup removed it.
+    assert!(!named(&["own"], false, &[]));
+    fs::remove_dir_all(place).unwrap();
+}
+
 /// Counted by hand, for one step and the cleanup that ends it: nothing can come to the name that the
 /// copy has, and nothing be done to one that lies elsewhere (`PutEmpty`, `PutWords`, `Another`,
-/// `Again`, `Gone`, `Back`); the copy stays where it has another name or may not be removed
-/// (`Rename`, `Link`, `Unremovable`); nothing is left of it after the other five. Where no file
-/// takes a second name, `Link` cannot happen either.
+/// `Again`, `Gone`, `Back`); the copy stays where it has another name, is not seen or may not be
+/// removed (`Rename`, `Link`, `Unseen`, `Unremovable`); nothing is left of it after the other six.
+/// Where no file takes a second name, `Link` cannot happen either.
 #[test]
 fn a_search_counts_each_sequence_once() {
     let Some(counts) = search("counting", What::File, KEEPS_RIGHTS, 1) else {
@@ -590,10 +799,10 @@ fn a_search_counts_each_sequence_once() {
     };
     let linked = usize::from(takes_a_second_name());
     let by_hand = Counts {
-        tried: 14,
+        tried: 16,
         impossible: 7 - linked,
-        early: 5,
-        whole: 2 + linked,
+        early: 6,
+        whole: 3 + linked,
     };
     assert_eq!(counts, by_hand);
 }

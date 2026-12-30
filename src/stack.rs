@@ -1242,6 +1242,8 @@ mod clearing {
         }
         #[cfg(unix)]
         extern "C" fn nothing(_: libc::c_int) {}
+        #[cfg(unix)]
+        let _through = crate::os::LetThrough::new(libc::SIGWINCH);
         // Before the checks, as the call itself uses registers.
         #[cfg(unix)]
         // SAFETY: a handler that does nothing, for a signal that nothing else here uses.

@@ -220,9 +220,13 @@ fn pipe() {
 #[cfg(unix)]
 fn interrupted(input: &mut StandardInput) {
     use secret_protection_core::StopHandling;
-    extern "C" fn own(_: libc::c_int) {}
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CAME: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn own(_: libc::c_int) {
+        CAME.fetch_add(1, Ordering::SeqCst);
+    }
     let own = own as extern "C" fn(libc::c_int);
-    // SAFETY: signal takes a number and a handler that does nothing.
+    // SAFETY: signal takes a number and a handler that only counts.
     let before = unsafe { libc::signal(libc::SIGUSR1, own as libc::sighandler_t) };
     assert_ne!(before, libc::SIG_ERR);
     StopHandling::new().install().unwrap();
@@ -254,6 +258,7 @@ fn interrupted(input: &mut StandardInput) {
         reading.join().unwrap();
         assert_eq!(waited, [true; 3]);
     });
+    assert_eq!(CAME.load(Ordering::SeqCst), 2);
 }
 
 /// Ctrl+Z, which asks the program to stop, ends the reading too, with no stop signal recorded.

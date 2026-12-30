@@ -23,7 +23,8 @@ static ABORTING: AtomicBool = AtomicBool::new(false);
 /// The writes between their look at [`ABORTING`] and their end.
 static WRITES: Busy = Busy::new();
 
-/// How many steps of 10 ms the handler waits, a second in all, as the panic hook gives up after.
+/// How many steps of 10 ms the handler waits ([`pause`]), about a second in all, as the panic hook
+/// gives up after.
 const STEPS: u32 = 100;
 
 /// A session's descriptor for a handler: its number in the table of the session's thread, and the
@@ -87,9 +88,9 @@ impl Drop for Turn {
 }
 
 /// From the handler of SIGABRT: writes `clearing` to the terminal of the session `id`, unless it
-/// had `left` by the end of the write at work or shown nothing. Whether the screen is left. It gives up after a
-/// second, as on a terminal whose output is stopped, and where the calling thread's table names
-/// another file by the session's number. No lock and no allocation.
+/// had `left` by the end of the write at work or shown nothing. Whether the screen is left. It gives
+/// up after [`STEPS`], as on a terminal whose output is stopped, and where the calling thread's
+/// table names another file by the session's number. No lock and no allocation.
 pub(crate) fn screen_abort(id: usize, clearing: &[u8], left: impl Fn() -> bool) -> bool {
     // The copy comes first: a leave refused from the next step on closes the descriptor.
     let Some(copy) = OUTPUT

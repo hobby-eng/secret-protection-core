@@ -69,11 +69,7 @@ pub(super) fn unsignalling(options: Options) {
         assert!(unpaused < GRACE * 5 / 3, "{unpaused:?}");
     }
     drop(gate);
-    comes_back(move || {
-        while observed_child(number) != ChildState::Collected {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    });
+    super::gone(number);
 }
 
 pub(super) fn role(name: &str) {

@@ -39,10 +39,11 @@ def results(text):
 
 
 def loses_the_key(code, text):
-    """The check alone failed, and because no Ctrl+C was told."""
+    """The check alone failed, in the part with the late handler, and because no Ctrl+C was told."""
     failed = [name for name, result in results(text).items() if result == "FAILED"]
-    lost = re.search(r"CommandEnd.*\n\s*left: None\n\s*right: Some\(Interrupt\)", text)
-    return code != 0 and failed == [CHECK] and lost is not None
+    # What that part says of it: others of the same check compare the same answers.
+    late = r"the key seen late, \d+: CommandEnd.*\n\s*left: None\n\s*right: Some\(Interrupt\)"
+    return code != 0 and failed == [CHECK] and re.search(late, text) is not None
 
 
 def keeps_the_key(code, text):
@@ -53,14 +54,18 @@ def keeps_the_key(code, text):
 
 def examples():
     other = "another check"
-    reason = "failed: 0: CommandEnd { code: 7 }\n  left: None\n right: Some(Interrupt)\n"
-    lost = f"{reason}test {CHECK} ... FAILED\ntest {other} ... ok\n"
+    answers = "CommandEnd { code: 7 }\n  left: None\n right: Some(Interrupt)\n"
+    results = f"test {CHECK} ... FAILED\ntest {other} ... ok\n"
+    lost = f"failed: the key seen late, 0: {answers}{results}"
     kept = f"test {CHECK} ... ok\ntest {other} ... ignored, a reason\n"
     assert loses_the_key(101, lost) and keeps_the_key(0, kept)
     for code, text in [
         (101, f"test {CHECK} ... ok\ntest {other} ... FAILED\n"),
         (101, f"{lost}test a third check ... FAILED\n"),
         (101, f"no command\ntest {CHECK} ... FAILED\n"),
+        # A key whose handler ran at once was lost, or the late one in another way.
+        (101, f"failed: AsInterrupt, 0: {answers}{results}"),
+        (101, f"failed: the key seen late, 0: {answers.replace('None', 'Some(Quit)')}{results}"),
         (0, lost), (101, f"test {CHECK} ... ignored, a reason\n"), (101, ""),
     ]:
         assert not loses_the_key(code, text), text

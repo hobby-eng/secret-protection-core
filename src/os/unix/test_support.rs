@@ -12,6 +12,10 @@ pub(crate) use pty::read_now;
 pub(crate) use pty::{set_waiting, shown};
 pub(crate) use waiting::Waiter;
 
+#[path = "../../../tests/support/child.rs"]
+mod child;
+pub(crate) use child::code_of_child;
+
 /// Has `terminal` stop a program that writes to it from behind another, as `stty tostop` does.
 pub(crate) fn stop_writes_from_behind(terminal: &impl AsRawFd) {
     let mut settings = pty::settings(terminal.as_raw_fd());
@@ -624,6 +628,19 @@ pub(crate) fn alone(path: &str, name: &str) {
     );
     pass_on_what_was_left_out(&said);
     pass_on_what_was_left_out(&errors);
+}
+
+/// No answer of `fork` that names no child shows anything of one, whatever other children there are.
+#[test]
+fn a_fork_that_made_no_child_passes_no_check() {
+    let mut other = waiting_command(0).spawn().unwrap();
+    for none in [-1, 0] {
+        std::panic::catch_unwind(|| code_of_child(none)).unwrap_err();
+    }
+    let made = libc::pid_t::try_from(other.id()).unwrap();
+    assert_eq!(code_of_child(made), 0);
+    // Reaped above, and by no wait for any child.
+    other.wait().unwrap_err();
 }
 
 #[test]

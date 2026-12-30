@@ -168,15 +168,21 @@ pub(super) fn marked_or_left(error: io::Error, handle: &impl AsRawHandle) -> io:
     }
 }
 
-/// A new private folder at `path` in `parent`, held with the right to list it, and what it was made
-/// as; removed again where nothing tells that.
+/// What the file or folder that `handle` holds is, there and under whatever name.
+fn told_of(handle: &impl AsHandle) -> io::Result<(MadeAs, Mark)> {
+    let handle = handle.as_handle();
+    Ok((identity_of(handle)?, mark_of(handle)?))
+}
+
+/// A new private folder at `path` in `parent`, held with the right to list it, and what tells it;
+/// removed again where nothing does.
 fn new_identified_folder(
     path: &Path,
     open: bool,
     parent: &Parent,
-) -> io::Result<(OwnedHandle, MadeAs)> {
+) -> io::Result<(OwnedHandle, (MadeAs, Mark))> {
     let held = new_held_folder(path, FILE_LIST_DIRECTORY, open, parent)?;
-    match identity_of(held.as_handle()) {
+    match told_of(&held) {
         Ok(made) => Ok((held, made)),
         Err(error) => {
             drop(held);
@@ -185,11 +191,10 @@ fn new_identified_folder(
     }
 }
 
-/// A new private file at `path`, for writing, and what it was made as; removed again where nothing
-/// tells that.
-fn new_identified_file(path: &Path, open: bool) -> io::Result<(std::fs::File, MadeAs)> {
+/// A new private file at `path`, for writing, and what tells it; removed again where nothing does.
+fn new_identified_file(path: &Path, open: bool) -> io::Result<(std::fs::File, (MadeAs, Mark))> {
     let file = create_private_file(path, open)?;
-    match identity_of(file.as_handle()) {
+    match told_of(&file) {
         Ok(made) => Ok((file, made)),
         Err(error) => Err(marked_or_left(error, &file)),
     }
@@ -386,7 +391,7 @@ impl Place {
     /// A new folder named `name` in the place itself, private where the volume keeps that.
     pub(crate) fn make_folder(&self, name: &OsStr) -> io::Result<MadeAs> {
         new_identified_folder(&self.path.join(name), self.open, &self.as_parent())
-            .map(|(_, made)| made)
+            .map(|(_, (made, _))| made)
     }
 
     /// Removes the folder that [`Place::make_folder`] made at `name`, where it is empty and the
@@ -418,7 +423,7 @@ impl Place {
     ) -> io::Result<(std::fs::File, Staged)> {
         let held = self.new_container(container)?;
         match new_identified_file(&self.path.join(container).join(name), self.open) {
-            Ok((file, identity)) => Ok((
+            Ok((file, (identity, _))) => Ok((
                 file,
                 Staged {
                     container: Cell::new(Some(Arc::new(held))),
@@ -759,9 +764,8 @@ impl Within {
         self.all_made.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Notes what was just `made`, which `handle` holds.
-    fn note(&self, handle: &impl AsHandle, made: MadeAs) -> Noted {
-        let mark = mark_of(handle.as_handle()).unwrap_or(Mark::Number(made));
+    /// Notes what was just `made`, and what tells it under whatever name.
+    fn note(&self, (made, mark): (MadeAs, Mark)) -> Noted {
         let mut all_made = self.all_made();
         all_made.push(Some(mark));
         let place = all_made.len() - 1;
@@ -772,8 +776,7 @@ impl Within {
     /// may stay, the error is a [`LeftAtName`].
     pub(crate) fn new_file(&self, name: &OsStr) -> io::Result<(std::fs::File, Noted)> {
         let (file, made) = new_identified_file(&self.path.join(plain(name)?), self.open)?;
-        let noted = self.note(&file, made);
-        Ok((file, noted))
+        Ok((file, self.note(made)))
     }
 
     /// A new private folder named `name` in the folder, held as made: a folder, this user's
@@ -781,7 +784,7 @@ impl Within {
     pub(crate) fn new_folder(&self, name: &OsStr) -> io::Result<(Self, Noted)> {
         let path = self.path.join(plain(name)?);
         let (held, made) = new_identified_folder(&path, self.open, &Parent::of(&self.folder))?;
-        let noted = self.note(&held, made);
+        let noted = self.note(made);
         let within = Self {
             folder: held,
             path,
@@ -803,7 +806,7 @@ impl Within {
         match remove_made(&path, made) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Ok(gone) => {
-                if let Some(Mark::Number(_)) = gone
+                if gone.is_some_and(|gone| gone.number.is_some())
                     && let Some(mark) = self.all_made().get_mut(place)
                 {
                     *mark = None;
@@ -829,7 +832,8 @@ impl Within {
     /// Has `take` take things away from this folder, which are gone where the folder's own path
     /// still leads to the folder held: its handle answers no more once its drive was gone, also
     /// where that is back. An error also where one of them lies in this folder under another name,
-    /// as one that the writer renamed.
+    /// as one that the writer renamed: by its number, or by its time where a look told that alone,
+    /// of what was made or of what lies there, as on FAT32 every look does, and any may once.
     pub(crate) fn taking_away(&self, take: impl FnOnce() -> io::Result<bool>) -> io::Result<()> {
         use io::ErrorKind::{NotFound, PermissionDenied};
         let taken = take();
@@ -838,13 +842,21 @@ impl Within {
         if identity_at(&self.path)? != identity_of(self.folder.as_handle())? {
             return Err(moved());
         }
-        let left = BTreeSet::from_iter(left.into_iter().flatten());
+        let left = Vec::from_iter(left.into_iter().flatten());
         if left.is_empty() {
             return Ok(());
         }
+        let numbers = BTreeSet::from_iter(left.iter().filter_map(|mark| mark.number));
+        let unnumbered = left.iter().filter(|mark| mark.number.is_none());
+        let unnumbered = BTreeSet::from_iter(unnumbered.map(|mark| mark.made));
+        let times = BTreeSet::from_iter(left.iter().map(|mark| mark.made));
+        let is_left = |found: &Mark| match found.number {
+            Some(number) => numbers.contains(&number) || unnumbered.contains(&found.made),
+            None => times.contains(&found.made),
+        };
         for entry in listed(&self.path)? {
             match held_at(&entry?.path()).and_then(|held| mark_of(held.as_handle())) {
-                Ok(found) if left.contains(&found) => return Err(moved()),
+                Ok(found) if is_left(&found) => return Err(moved()),
                 Ok(_) => {}
                 // What refuses even this look is someone else's, or goes once it is closed.
                 Err(error) if matches!(error.kind(), NotFound | PermissionDenied) => {}
@@ -1039,7 +1051,7 @@ fn alone(handle: std::os::windows::io::RawHandle, folder: bool) -> io::Result<bo
 
 #[cfg(test)]
 mod tests {
-    use super::super::folder::{AWAY, BACK, UNREAD, UNTOLD};
+    use super::super::folder::{AWAY, BACK, UNNUMBERED, UNREAD, UNTOLD};
     use super::super::parent::{Opened, Parent};
     use super::{Place, delete, identity_at, mark_deleted, moved};
     use crate::PublishError;
@@ -1102,6 +1114,39 @@ mod tests {
         untold(staged.map(drop));
         assert!(!ran.get());
         // Empty, or this fails.
+        std::fs::remove_dir(folder).unwrap();
+    }
+
+    /// What a writer renamed in a granted folder is told also where the query for its number told
+    /// none once, when it was made or when the folder is looked through, and by none that is not it.
+    #[test]
+    fn what_a_writer_renamed_is_told_though_one_query_gave_no_number() {
+        let folder = crate::fixture_root("unnumbered");
+        let identity = identity_at(&folder).unwrap();
+        for (when_made, when_sought) in [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let told = format!("unnumbered when made: {when_made}, when sought: {when_sought}");
+            for renamed in [true, false] {
+                let within = super::Within::granted(&folder, identity).unwrap().unwrap();
+                UNNUMBERED.set(when_made);
+                let (file, _) = within.new_file(OsStr::new("words")).unwrap();
+                UNNUMBERED.set(false);
+                drop(file);
+                let (from, to) = (folder.join("words"), folder.join("renamed"));
+                if renamed {
+                    std::fs::rename(&from, &to).unwrap();
+                } else {
+                    std::fs::remove_file(&from).unwrap();
+                }
+                UNNUMBERED.set(when_sought);
+                let taken = within.taking_away(|| Ok(true));
+                UNNUMBERED.set(false);
+                assert_eq!(taken.is_err(), renamed, "{told}: {taken:?}");
+                if renamed {
+                    std::fs::remove_file(to).unwrap();
+                }
+            }
+        }
         std::fs::remove_dir(folder).unwrap();
     }
 

@@ -43,7 +43,7 @@ mod threads;
 use patience::{COMING, unpaused};
 use support::run;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use secret_protection_core::{
@@ -62,13 +62,12 @@ const ROLE: &str = "SECRET_PROTECTION_CORE_TEST_ROLE";
 #[cfg(unix)]
 const KEPT: &str = "SECRET_PROTECTION_CORE_TEST_KEPT";
 
-/// Set in a worker that was asked to stay after its pipes close.
-static LINGERS: AtomicBool = AtomicBool::new(false);
+/// Set in a worker that was asked to stay after its pipes close: on Unix until its parent closes
+/// the gate or is gone, elsewhere until it is killed.
 #[cfg(unix)]
 static EXIT_GATE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
-/// How long such a worker stays, at most: long past every wait of its parent, so that within a
-/// check it ends only when it is killed.
-const LINGER_SECONDS: u32 = 30;
+#[cfg(not(unix))]
+static LINGERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Inodes of all FIFOs found at descriptors 3 through 255 before `main`. Two words retain
 /// the full inode even when the target has no 64-bit atomics.
 #[cfg(unix)]
@@ -182,6 +181,7 @@ fn answer(request: &[u8]) -> Secret {
             assert!(EXIT_GATE.set(file).is_ok());
             std::process::id().to_string()
         }
+        #[cfg(not(unix))]
         b"linger" => {
             LINGERS.store(true, Ordering::Relaxed);
             "lingers".to_owned()
@@ -191,17 +191,23 @@ fn answer(request: &[u8]) -> Secret {
             "slow".to_owned()
         }
         // As `slow`, with a sign for the parent that the worker is at it: this pipe held open to
-        // read, or on Windows threads of its own. The parent ends it, so that a look that the
-        // machine holds up still finds the sign.
+        // read, or on Windows threads of its own. It goes on until the parent ends it, or on Unix,
+        // where not every parent can, writes a byte, so that a look that the machine holds up still
+        // finds the sign.
         #[cfg(unix)]
         bytes if bytes.starts_with(b"slow at ") => {
+            use std::io::Read;
             use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
             let mut reading = std::fs::File::options();
             reading.read(true).custom_flags(libc::O_NONBLOCK);
-            let _sign = reading
+            let mut sign = reading
                 .open(std::ffi::OsStr::from_bytes(&bytes[8..]))
                 .unwrap();
-            std::thread::sleep(COMING);
+            let start = std::time::Instant::now();
+            // Nothing is read while nobody writes, and refused while someone only has it open.
+            while start.elapsed() < COMING && sign.read(&mut [0]).unwrap_or(0) == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             "slow".to_owned()
         }
         #[cfg(windows)]
@@ -350,22 +356,17 @@ fn main() {
         if let Some(file) = early {
             std::process::exit(i32::from(file.metadata().is_err()));
         }
-        // A worker that was asked to linger does not end when its pipes close, as long as the
-        // numbers of its streams are still taken.
-        #[cfg(unix)]
-        // SAFETY: fcntl with F_GETFD takes integers and only reads.
-        let taken =
-            unsafe { libc::fcntl(0, libc::F_GETFD) != -1 && libc::fcntl(1, libc::F_GETFD) != -1 };
-        #[cfg(not(unix))]
-        let taken = true;
+        // A worker that was asked to linger does not end when its pipes close.
         #[cfg(unix)]
         if let Some(mut gate) = EXIT_GATE.get() {
             use std::io::Read;
             // EOF is the parent's release. A dead test parent also closes its writer.
             assert_eq!(gate.read(&mut [0]).unwrap(), 0);
         }
-        if taken && LINGERS.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_secs(LINGER_SECONDS.into()));
+        // Far longer than its parent waits for anything: only its parent ends it within a check.
+        #[cfg(not(unix))]
+        if LINGERS.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_secs(patience::ALARM.into()));
         }
         return;
     }
@@ -682,7 +683,7 @@ fn main() {
             // The deadline comes before the turn: the start is late.
             let within = Duration::from_secs(5);
             let ((took, late), came) =
-                held.reached_by(|| timed(&|| Worker::start_within(Options::new(), &[], within)));
+                held.reached_by(|_| timed(&|| Worker::start_within(Options::new(), &[], within)));
             assert!(came, "late before it came to the turn: {late:?}");
             match late {
                 Err(WorkerError::Start(error)) => {
@@ -1130,15 +1131,16 @@ fn a_request_beyond_the_limit_ends_the_worker() {
     );
     comes_back(move || drop(worker));
     // A worker that lives on after it stopped serving does not keep its parent waiting: its
-    // streams ended with `serve`, so the request it left unread fails at once.
+    // streams ended with `serve`, so the request it left unread fails at once, and it does not end
+    // before it is let go or killed.
     comes_back(|| {
-        let mut worker = Worker::start(Options::new(), &[]).unwrap();
-        assert_eq!(worker.call(b"linger", 10).unwrap().as_bytes(), b"lingers");
+        let (mut worker, held) = lingering();
         assert!(broken_off(&worker.call(&vec![b'x'; MOST + 1], 10)));
         assert_eq!(
             worker.call(b"public", 10).unwrap_err().kind(),
             std::io::ErrorKind::BrokenPipe
         );
+        held.let_go();
     });
 }
 
@@ -1333,7 +1335,7 @@ fn a_stray_client_does_not_stop_the_start() {
     use std::sync::atomic::AtomicUsize;
     /// Stops the thread and waits for it when dropped, on a failed assertion too.
     struct Stray(
-        std::sync::Arc<AtomicBool>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
         Option<std::thread::JoinHandle<()>>,
     );
     impl Drop for Stray {
@@ -1377,7 +1379,7 @@ fn a_stray_client_does_not_stop_the_start() {
             random()
         )),
     ];
-    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let taken = std::sync::Arc::new(AtomicUsize::new(0));
     let (stop, count) = (std::sync::Arc::clone(&done), std::sync::Arc::clone(&taken));
     let thread = std::thread::spawn(move || {
@@ -1543,9 +1545,18 @@ impl Held {
         #[cfg(unix)]
         drop(self.gate);
         #[cfg(unix)]
-        while observed_child(self.id.parse().unwrap()) != ChildState::Collected {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        gone(self.id.parse().unwrap());
+    }
+}
+
+/// Waits until the worker `id`, which is ended or let go, has ended and is collected: no check
+/// leaves one behind.
+#[cfg(unix)]
+fn gone(id: libc::id_t) {
+    let start = std::time::Instant::now();
+    while observed_child(id) != ChildState::Collected {
+        assert!(start.elapsed() < COMING, "the worker is still there");
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
