@@ -68,6 +68,15 @@ windows-sys = { version = "0.101.0", features = [
   "Win32_Graphics_Gdi",
 ] }
 
+# The grammars of Rust and of Markdown, by which a check reads the public items of the source and
+# the code in docs/API.md (tests/api_description.rs). `landlock`'s macros bring `proc-macro2`,
+# `quote` and `syn` into `Cargo.lock` as well; `pulldown-cmark` is there for that check alone.
+[dev-dependencies]
+proc-macro2 = "1.0.107"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+quote = "1.0.47"
+syn = { version = "3.0.10", default-features = false, features = ["full", "parsing", "printing"] }
+
 # The tests read the working set of the secret pages (QueryWorkingSetEx).
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.101.0", features = [
