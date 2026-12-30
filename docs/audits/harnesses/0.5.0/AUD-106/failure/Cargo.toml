@@ -1,0 +1,47 @@
+# The programs of the checks CHECK-API-006 and CHECK-API-008 of AUD-106. They use the library of
+# the repository that this folder lies in; `run.sh` builds them from a copy.
+[package]
+name = "failure-checks"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+autobins = false
+
+[dependencies]
+libc = "0.2.192"
+secret-protection-core = { path = "../../../../../..", features = ["nfkd"] }
+
+[[bin]]
+name = "whole-api"
+path = "src/whole_api.rs"
+test = false
+
+[[bin]]
+name = "refused"
+path = "src/refused.rs"
+test = false
+
+[[bin]]
+name = "prints"
+path = "src/prints.rs"
+test = false
+
+# The library's own release profile, which a consumer has to state in its own manifest.
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
+
+# The same without optimization across crates, in which more functions keep their names.
+[profile.apart]
+inherits = "release"
+lto = false
+
+# The release profile with panics that unwind: a panic then ends the program in another way than a
+# refused allocation, which `refused` has to tell apart.
+[profile.unwinding]
+inherits = "release"
+panic = "unwind"
+
+[workspace]

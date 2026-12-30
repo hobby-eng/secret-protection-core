@@ -1,0 +1,22 @@
+[package]
+name = "machine-consumer"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# A program built on the library, as its callers build it: the archive is what is read, the two
+# programs run the very same functions.
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+secret-protection-core = { path = "../../../../../../.." }
+
+# A dependency's own profile does not apply, so the library's release profile is stated here.
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
+
+[workspace]

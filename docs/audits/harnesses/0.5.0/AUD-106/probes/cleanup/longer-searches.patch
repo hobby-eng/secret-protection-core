@@ -1,0 +1,73 @@
+--- a/src/files/under_another_name/sequences.rs
++++ b/src/files/under_another_name/sequences.rs
+@@ -31,6 +31,7 @@
+     /// Someone makes a file elsewhere in the folder.
+     Empty,
+     Words,
++    Dir,
+     /// The drive refuses a flush to another save.
+     Refused,
+     /// The save fails, or a cleanup comes after that: with all it needs, where its first look
+@@ -43,7 +44,7 @@
+ 
+ use Step::*;
+ 
+-const STEPS: [Step; 16] = [
++const STEPS: [Step; 17] = [
+     Rename,
+     Link,
+     Remove,
+@@ -55,6 +56,7 @@
+     Back,
+     Empty,
+     Words,
++    Dir,
+     Refused,
+     Clean,
+     Unseen,
+@@ -267,6 +269,13 @@
+                 let name = self.new_name();
+                 self.put(&name, if step == Words { WORDS } else { b"" }, false);
+             }
++            (Dir, _) => {
++                if std::env::var_os("SPC_DIRS").is_none() {
++                    return false;
++                }
++                let name = self.new_name();
++                self.put(&name, b"", true);
++            }
+             (Refused, _) => {
+                 REFUSES_AFTER.set(Some(0));
+                 assert!(flushed_from(&self.held).is_err());
+@@ -635,14 +644,17 @@
+         $(mod $name {
+             use super::*;
+             const MOUNT: Mount = Mount { $($field: $is,)* ..$volume };
+-            #[test] fn file() { search(concat!(stringify!($name), "-file"), What::File, MOUNT, DEPTH); }
+-            #[test] fn folder() { search(concat!(stringify!($name), "-folder"), What::Folder, MOUNT, DEPTH); }
+-            #[test] fn granted() { search(concat!(stringify!($name), "-granted"), What::Granted, MOUNT, DEPTH); }
++            #[test] fn file() { search(concat!(stringify!($name), "-file"), What::File, MOUNT, depth()); }
++            #[test] fn folder() { search(concat!(stringify!($name), "-folder"), What::Folder, MOUNT, depth()); }
++            #[test] fn granted() { search(concat!(stringify!($name), "-granted"), What::Granted, MOUNT, depth()); }
+         })*
+     };
+ }
+ 
+-const DEPTH: usize = 3;
++fn depth() -> usize {
++    let asked = std::env::var("SPC_DEPTH").ok();
++    asked.and_then(|asked| asked.parse().ok()).unwrap_or(3)
++}
+ 
+ searches! {
+     counted: {counts_names: Some(true)} on KEEPS_RIGHTS;
+@@ -652,6 +664,9 @@
+     undated: {counts_names: Some(false), unknown_driver: true} on KEEPS_RIGHTS;
+     undated_open: {counts_names: Some(false), unknown_driver: true} on OPEN;
+     seconds: {counts_names: Some(true), times_in: Some(1_000_000_000)} on KEEPS_RIGHTS;
++    seconds_uncounted: {counts_names: Some(false), times_in: Some(1_000_000_000)} on KEEPS_RIGHTS;
++    seconds_open: {counts_names: Some(true), times_in: Some(1_000_000_000)} on OPEN;
++    seconds_uncounted_open: {counts_names: Some(false), times_in: Some(1_000_000_000)} on OPEN;
+     renumbered: {counts_names: Some(false), renumbers: true} on KEEPS_RIGHTS;
+     renumbered_open: {counts_names: Some(false), renumbers: true} on OPEN;
+     fat: {empties: Empties::Lasting} on FAT;

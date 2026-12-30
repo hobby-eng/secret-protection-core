@@ -1,0 +1,18 @@
+[package]
+name = "aud106-r2-probes"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Probes of AUD-106-R2: one key at a terminal, saves that are killed, sources without comments"
+
+[workspace]
+
+[dependencies]
+secret-protection-core = { path = "../../../../../.." }
+libc = "0.2"
+proc-macro2 = "1"
+
+[profile.dev]
+opt-level = 1
+debug = 0
+incremental = false
