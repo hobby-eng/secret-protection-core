@@ -92,6 +92,14 @@ fn main() {
     #[cfg(unix)]
     ROOT_AT_START.get_or_init(root);
     let role = std::env::var(ROLE);
+    #[cfg(unix)]
+    if let (Err(_), Ok(seconds)) = (&role, std::env::var("MEASURE_RACE")) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds.parse().unwrap());
+        while std::time::Instant::now() < end {
+            support::run("the race alone", suspending::no_stop_finds_the_terminal_hidden);
+        }
+        return support::finish();
+    }
     #[cfg(all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64"),

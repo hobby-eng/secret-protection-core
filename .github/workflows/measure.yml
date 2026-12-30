@@ -1,0 +1,42 @@
+name: Measure
+
+# Temporary: how macOS tells of a stop that meets the exit of a program, and the check of it.
+on:
+  push:
+    branches: [measure]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sw_vers; uname -a; sysctl -n hw.ncpu; rustup show
+      - name: Children that exit while they are stopped
+        run: |
+          cc -O1 -Wall -Wextra -o "$RUNNER_TEMP/exits" .github/measure/exits.c
+          for n in 1 2 3 4; do "$RUNNER_TEMP/exits" 40 & done; wait
+      - name: The check as it was, and as it is now
+        run: |
+          set +e -uo pipefail
+          for v in old new; do
+            cp ".github/measure/suspending-$v.rs" tests/isolation/suspending.rs
+            touch tests/isolation/suspending.rs
+            exe=$(cargo test --locked --test isolation --no-run --message-format=json 2> "$RUNNER_TEMP/build.log" | grep -o '"executable":"[^"]*isolation-[^"]*"' | cut -d'"' -f4)
+            cp "$exe" "$RUNNER_TEMP/isolation-$v"
+          done
+          for v in old new; do
+            for n in 1 2 3 4; do MEASURE_RACE=150 "$RUNNER_TEMP/isolation-$v" > "$RUNNER_TEMP/$v-$n.log" 2>&1 & done; wait
+            cat "$RUNNER_TEMP/$v"-?.log > "$RUNNER_TEMP/$v.log"
+            echo "$v: ok $(grep -ac '\.\.\. ok' "$RUNNER_TEMP/$v.log"), failed $(grep -ac '\.\.\. FAILED' "$RUNNER_TEMP/$v.log"), told at exit $(grep -ac 'TOLD AT EXIT' "$RUNNER_TEMP/$v.log")"
+            grep -aE 'suspend-race|panicked|TOLD' "$RUNNER_TEMP/$v.log" | cut -c1-120 | sort | uniq -c | sort -rn | head -12
+          done
