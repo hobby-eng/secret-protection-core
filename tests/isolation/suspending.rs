@@ -197,6 +197,16 @@ fn end_group(id: libc::pid_t) {
     unsafe { libc::kill(-id, libc::SIGKILL) };
 }
 
+/// Whether the number that a stop is told with is the status of an exit.
+///
+/// The kernel of macOS writes that status where the signal of a stop lies, and tells of the stop
+/// until the process is gone: `exit_with_reason` and `wait4_nocancel` in bsd/kern/kern_exit.c. So a
+/// stop that comes just as a process exits is told with 0, or with another status, which has no
+/// signal in its last byte. The end follows with the same status.
+fn is_of_an_exit(number: libc::c_int) -> bool {
+    cfg!(target_vendor = "apple") && number & 0xff == 0
+}
+
 /// Runs `role` on a terminal of its own, in a process group of its own, which the system lets
 /// stop, and continues it at each stop, once the terminal is seen to be as it was. Gives how it
 /// ended, how often it stopped and what it said; `None` without a terminal.
@@ -224,6 +234,7 @@ fn continued(role: &str) -> Option<(ExitStatus, usize, String)> {
     let id = libc::pid_t::try_from(child.id()).unwrap();
     let mut stops = 0;
     let mut looks = 0_u32;
+    let mut exiting = None;
     let status = loop {
         let mut status = 0;
         // SAFETY: waits for the child just made, without blocking, writing its status.
@@ -247,15 +258,23 @@ fn continued(role: &str) -> Option<(ExitStatus, usize, String)> {
         }
         assert_eq!(waited, id, "{}", std::io::Error::last_os_error());
         if !libc::WIFSTOPPED(status) {
+            assert!(
+                exiting.is_none_or(|told| told == status),
+                "{role}: {status:#x}, {exiting:x?}"
+            );
             break ExitStatus::from_raw(status);
         }
         let found = (libc::WSTOPSIG(status), kept());
+        let at_exit = exiting.is_none() && is_of_an_exit(found.0);
+        if at_exit {
+            exiting = Some(found.0);
+        }
         let whole = signals.stop_is_whole();
         // As a shell's `fg`, but where the steps continue their programs by themselves.
         let to = if role == ONE_KEY { -id } else { id };
         // SAFETY: continues the child, which is not reaped yet, or the group that it leads.
         unsafe { libc::kill(to, libc::SIGCONT) };
-        if !whole || found != (libc::SIGTSTP, before) {
+        if !whole || !(at_exit || found.0 == libc::SIGTSTP) || found.1 != before {
             end_group(id);
             child.wait().unwrap();
             panic!("{role}, stop {stops}, SIGCHLD {whole}: {found:?}, before {before:?}");
