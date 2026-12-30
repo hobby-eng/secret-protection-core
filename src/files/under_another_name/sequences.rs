@@ -189,9 +189,7 @@ impl World {
                 match fs::hard_link(self.place.join(&own), self.place.join(&to)) {
                     Ok(()) => self.things[at].names.push(to),
                     // As Android's policy refuses second names to a program.
-                    Err(refused) if refused.kind() == io::ErrorKind::PermissionDenied => {
-                        return false;
-                    }
+                    Err(refused) if crate::os::no_hard_links(&refused) => return false,
                     Err(error) => panic!("a second name: {error}"),
                 }
             }
@@ -583,18 +581,19 @@ fn what_is_someone_elses_may_not_go() {
 /// Counted by hand, for one step and the cleanup that ends it: nothing can come to the name that the
 /// copy has, and nothing be done to one that lies elsewhere (`PutEmpty`, `PutWords`, `Another`,
 /// `Again`, `Gone`, `Back`); the copy stays where it has another name or may not be removed
-/// (`Rename`, `Link`, `Unremovable`); nothing is left of it after the other five.
+/// (`Rename`, `Link`, `Unremovable`); nothing is left of it after the other five. Where no file
+/// takes a second name, `Link` cannot happen either.
 #[test]
 fn a_search_counts_each_sequence_once() {
-    let counts = search("counting", What::File, KEEPS_RIGHTS, 1);
-    let one_step = Counts {
-        tried: 14,
-        impossible: 6,
-        early: 5,
-        whole: 3,
+    let Some(counts) = search("counting", What::File, KEEPS_RIGHTS, 1) else {
+        return;
     };
-    assert!(
-        counts.is_none_or(|counts| counts == one_step),
-        "{one_step:?}"
-    );
+    let linked = usize::from(takes_a_second_name());
+    let by_hand = Counts {
+        tried: 14,
+        impossible: 7 - linked,
+        early: 5,
+        whole: 2 + linked,
+    };
+    assert_eq!(counts, by_hand);
 }
