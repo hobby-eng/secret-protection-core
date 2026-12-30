@@ -1,0 +1,18 @@
+[package]
+name = "probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+secret-protection-core = { path = "../../../../../../.." }
+libc = "0.2.192"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+panic = "abort"
+opt-level = 1

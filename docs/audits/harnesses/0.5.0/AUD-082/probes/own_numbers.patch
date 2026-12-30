@@ -1,0 +1,52 @@
+--- a/docs/audits/harnesses/0.5.0/AUD-082/path_fuse.py
++++ b/docs/audits/harnesses/0.5.0/AUD-082/path_fuse.py
+@@ -11,7 +11,9 @@
+ import errno, os, socket, stat, struct, subprocess, sys
+ 
+ shown, mount = map(os.path.abspath, sys.argv[1:3])
+-without_rights = sys.argv[3:] == ["open"]
++without_rights = "open" in sys.argv[3:]
++# Each name has a number of its own, as libfuse gives them without `use_ino`, for one in sshfs.
++by_name = "numbers" in sys.argv[3:]
+ ours, theirs = socket.socketpair()
+ subprocess.run(["fusermount3", "-o", "rw,nosuid,nodev,fsname=path_fuse,subtype=path_fuse", "--", mount],
+                env=dict(os.environ, _FUSE_COMMFD=str(theirs.fileno())), pass_fds=[theirs.fileno()], check=True)
+@@ -50,17 +52,17 @@
+         nodes[node] = None
+ 
+ 
+-def attributes(found):
++def attributes(found, node):
+     ns = lambda at: (at // 10**9, at % 10**9)
+     (a, an), (m, mn), (c, cn) = map(ns, (found.st_atime_ns, found.st_mtime_ns, found.st_ctime_ns))
+     mode = found.st_mode | 0o777 if without_rights else found.st_mode
+-    return struct.pack("<6Q10I", found.st_ino, found.st_size, found.st_blocks, a, m, c, an, mn, cn,
++    return struct.pack("<6Q10I", node if by_name else found.st_ino, found.st_size, found.st_blocks, a, m, c, an, mn, cn,
+                        mode, found.st_nlink, found.st_uid, found.st_gid, 0, 4096, 0)
+ 
+ 
+ def entry(above, name):
+     found = os.lstat(path(above, name))
+-    return struct.pack("<4Q2I", number(above, name), 0, 1, 1, 0, 0) + attributes(found)
++    return struct.pack("<4Q2I", number(above, name), 0, 1, 1, 0, 0) + attributes(found, number(above, name))
+ 
+ 
+ def names(data):
+@@ -117,7 +119,7 @@
+     if code == 1:                        # LOOKUP
+         return entry(node, *names(data))
+     if code == 3:                        # GETATTR
+-        return struct.pack("<Q2I", 1, 0, 0) + attributes(os.lstat(path(node)))
++        return struct.pack("<Q2I", 1, 0, 0) + attributes(os.lstat(path(node)), node)
+     if code == 4:                        # SETATTR
+         valid, _, handle, size = struct.unpack_from("<2I2Q", data)
+         mode = struct.unpack_from("<I", data, 68)[0]
+@@ -125,7 +127,7 @@
+             os.chmod(path(node), stat.S_IMODE(mode))
+         if valid & 8:
+             os.truncate(opened[handle][0] if valid & 64 else path(node), size)
+-        return struct.pack("<Q2I", 1, 0, 0) + attributes(os.lstat(path(node)))
++        return struct.pack("<Q2I", 1, 0, 0) + attributes(os.lstat(path(node)), node)
+     if code == 5:                        # READLINK
+         return os.readlink(path(node)).encode()
+     if code == 6:                        # SYMLINK

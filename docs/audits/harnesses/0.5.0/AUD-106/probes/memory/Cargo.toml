@@ -1,0 +1,18 @@
+[package]
+name = "aud106-memory"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+secret-protection-core = { path = "../../../../../../..", features = ["nfkd", "fault-injection"] }
+libc = "0.2.192"
+zeroize = "1.9.2"
+
+[profile.release]
+panic = "unwind"
+
+[workspace]
+
+[features]
+zeroing = []

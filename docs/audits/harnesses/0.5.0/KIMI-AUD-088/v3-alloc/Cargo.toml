@@ -1,0 +1,37 @@
+[package]
+name = "kimi-aud088-v3-alloc"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+autobins = false
+
+[dependencies]
+secret-protection-core = { path = "../../../../../.." }
+
+[[bin]]
+name = "kimi-v3-alloc"
+path = "src/alloc_main.rs"
+test = false
+bench = false
+
+# Unwinding release build: alloc_failure distinguishes exit 101 (panic) from SIGABRT (handle_alloc_error).
+[profile.release]
+panic = "unwind"
+opt-level = 3
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+too_many_lines = "deny"
+mod_module_files = "deny"
+undocumented_unsafe_blocks = "deny"
+allow_attributes_without_reason = "deny"
+
+[workspace]
