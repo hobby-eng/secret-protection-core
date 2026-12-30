@@ -385,18 +385,27 @@ pub(super) fn limited_role() {
     // unless Windows does not tell that or has no more memory for any program.
     let held = within.as_ref().map_or(0, Vec::capacity);
     let most = LIMIT - u64::try_from(held).unwrap();
-    let before = system_left();
-    let available = secret_protection_core::available_memory();
-    let (used, others) = (committed(), before.into_iter().chain(system_left()).min());
-    let room = crate::estimate::room_told(
-        available.unwrap(),
-        [most, LIMIT],
-        used,
-        others,
-        crate::estimate::LITTLE,
-    );
+    let ask = || {
+        let before = system_left();
+        let told = secret_protection_core::available_memory().unwrap();
+        let (used, others) = (committed(), before.into_iter().chain(system_left()).min());
+        let between = crate::estimate::LITTLE;
+        let room = crate::estimate::room_told(told, [most, LIMIT], used, others, between);
+        (room, told, used, others)
+    };
+    let mut asked = ask();
+    // The library's own look at the use may fail where this one does not, and takes the whole limit
+    // then: zero with room beside it is wrong only where it stays.
+    for _ in 0..4 {
+        if !matches!(asked, (None, 0, ..)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        asked = ask();
+    }
     drop(within);
-    if !room.unwrap_or_else(|| panic!("{available:?}, {used:?} taken, {others:?} beside")) {
+    let (room, told, used, others) = asked;
+    if !room.unwrap_or_else(|| panic!("{told}, {used:?} taken, {others:?} beside")) {
         not_checked("the room the memory limit leaves: none that can be told here");
     }
     // The default access list, which a pipe without a name made now gets, lets nobody open the

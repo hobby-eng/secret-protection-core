@@ -20,7 +20,7 @@ const CANCELLED_WITHIN: Duration = Duration::from_millis(2900);
 /// A request that the worker works on until it is ended or, on Unix, let go, and word from the
 /// worker that it has it, so that a cancel is known to come during the call, however late the machine
 /// starts it or looks for the word.
-struct Slow {
+pub(super) struct Slow {
     /// The worker has this named pipe open to read while it works on the request, until a byte
     /// comes.
     #[cfg(unix)]
@@ -34,7 +34,7 @@ struct Slow {
 }
 
 impl Slow {
-    fn of(worker: &mut Worker) -> Self {
+    pub(super) fn of(worker: &mut Worker) -> Self {
         #[cfg(any(unix, windows))]
         let id = worker.call(b"pid", 10).unwrap();
         #[cfg(any(unix, windows))]
@@ -57,7 +57,7 @@ impl Slow {
         }
     }
 
-    fn request(&self) -> Vec<u8> {
+    pub(super) fn request(&self) -> Vec<u8> {
         #[cfg(unix)]
         let place = std::os::unix::ffi::OsStrExt::as_bytes(self.pipe.as_os_str());
         #[cfg(windows)]
@@ -104,6 +104,18 @@ impl Slow {
             std::thread::sleep(Duration::from_millis(5));
         }
         None
+    }
+
+    /// Lets the worker, which is given up, go on, and waits until it has ended.
+    pub(super) fn over(self) {
+        #[cfg(unix)]
+        {
+            let id = self.id;
+            drop(self);
+            super::gone(id);
+        }
+        #[cfg(windows)]
+        windows::gone(self.threads.0);
     }
 }
 
@@ -159,14 +171,7 @@ fn at_work(
         Watched { end, took, begun }
     });
     if worker.given_up() {
-        #[cfg(unix)]
-        {
-            let id = slow.id;
-            drop(slow);
-            super::gone(id);
-        }
-        #[cfg(windows)]
-        windows::gone(slow.threads.0);
+        slow.over();
     }
     watched
 }

@@ -682,9 +682,9 @@ fn main() {
             let held = windows::hold_turn();
             // The deadline comes before the turn: the start is late.
             let within = Duration::from_secs(5);
-            let ((took, late), came) =
-                held.reached_by(|_| timed(&|| Worker::start_within(Options::new(), &[], within)));
-            assert!(came, "late before it came to the turn: {late:?}");
+            let (took, late) = held.waited_on_by(within, || {
+                timed(&|| Worker::start_within(Options::new(), &[], within))
+            });
             match late {
                 Err(WorkerError::Start(error)) => {
                     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
@@ -1507,7 +1507,8 @@ fn many_at_once() -> Vec<String> {
         .collect()
 }
 
-/// A call past its deadline ends the worker; it does not wait for the late answer.
+/// A call past its deadline ends the worker; it does not wait for the late answer. Where the parent
+/// has nothing to end the worker through, the check lets it go.
 fn a_call_past_its_deadline_gives_up() {
     // A start past its deadline fails, at whatever step it was.
     match Worker::start_within(Options::new(), &[], Duration::ZERO) {
@@ -1519,12 +1520,15 @@ fn a_call_past_its_deadline_gives_up() {
     let mut worker = Worker::start_within(Options::new(), &[], COMING).unwrap();
     let answer = worker.call_within(b"abc", 10, COMING).unwrap();
     assert_eq!(answer.as_bytes(), b"cba");
-    let (late, took) = unpaused(|_| worker.call_within(b"slow", 10, Duration::from_millis(300)));
+    let slow = cancel::Slow::of(&mut worker);
+    let within = Duration::from_millis(300);
+    let (late, took) = unpaused(|_| worker.call_within(&slow.request(), 10, within));
     assert_eq!(late.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
     // The deadline, and the bounded wait for the worker to end.
     assert!(took < Duration::from_millis(2900), "{took:?}");
     let after = worker.call(b"abc", 10).unwrap_err();
     assert_eq!(after.kind(), std::io::ErrorKind::BrokenPipe);
+    slow.over();
 }
 
 /// What keeps a worker of [`lingering`] from ending once its channels close.

@@ -212,7 +212,7 @@ fn nothing_stays(dir: libc::c_int, name: &CStr) -> io::Result<()> {
         Some(folder) if !folder.as_os_str().is_empty() => c_path(&folder.join("."))?,
         _ => c".".to_owned(),
     };
-    let drive = Drive::numbered(identity_at(dir, &folder).ok());
+    let drive = Drive::numbered(identity_at(dir, &folder)?);
     settled(dir, &folder, None, None, &drive).map(drop)
 }
 
@@ -263,7 +263,7 @@ pub(super) fn shown_at(dir: libc::c_int, name: &CStr) -> io::Result<wide::stat> 
 pub(super) fn identity_in(found: &wide::stat) -> Identity {
     let number = u128::from(found.st_ino);
     #[cfg(test)]
-    let number = number_shown(number);
+    let number = number_shown(number, found.st_size == 0 && !is_folder(found));
     (found.st_dev as u64, number)
 }
 
@@ -317,7 +317,7 @@ pub(super) const FOLDER: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc
 pub(super) fn identity_of(found: &std::fs::Metadata) -> Identity {
     let number = u128::from(found.ino());
     #[cfg(test)]
-    let number = number_shown(number);
+    let number = number_shown(number, found.len() == 0 && !found.is_dir());
     (found.dev(), number)
 }
 
@@ -483,7 +483,7 @@ impl Place {
         let path = std::fs::canonicalize(parent)?;
         let folder = open_at(libc::AT_FDCWD, &c_path(&path)?, LOOK | libc::O_DIRECTORY)?;
         let mut place = Self {
-            folder: Parent::held(folder),
+            folder: Parent::held(folder)?,
             path,
             open: false,
             reserve: allowed.reserved_name,
@@ -583,7 +583,8 @@ impl Place {
             name: own,
             identity: made.identity,
         };
-        Ok((Parent::held(holder), Some(container), name))
+        let holder = Parent::told(holder, made.mark.number());
+        Ok((holder, Some(container), name))
     }
 
     /// Stages the file or folder that `make` makes in the folder and under the name it is given, in
@@ -674,7 +675,7 @@ impl Place {
             path.push(OsStr::from_bytes(staged.name.to_bytes()));
         }
         Ok(Within {
-            folder: Parent::held(folder),
+            folder: Parent::told(folder, found),
             path,
             open: self.open,
             marks: Arc::default(),

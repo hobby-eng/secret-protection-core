@@ -208,9 +208,13 @@ thread_local! {
     /// tells once that a write failed.
     pub(crate) static REFUSES_AFTER: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
-    /// How many looks at what was made, by its name or held, come before the one that fails, and
-    /// that one alone, as on a drive that a moment's fault keeps from answering.
+    /// How many looks at what was made, by its name or held, at a folder held or at what volume it
+    /// lies on, come before the one that fails, and that one alone, as on a drive that a moment's
+    /// fault keeps from answering.
     pub(crate) static FAILS_LOOK: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+    /// How many come between that one and a second that fails.
+    pub(crate) static FAILS_THEN: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
     /// What happens once right after the drive refused a flush, before anyone else knows of it.
     pub(crate) static ONCE_REFUSED: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
@@ -318,10 +322,13 @@ pub(super) fn flush_refused() -> bool {
     after == Some(0)
 }
 
-/// The answer of the look that [`FAILS_LOOK`] asks to fail.
+/// The answer of the look that [`FAILS_LOOK`] asks to fail, or [`FAILS_THEN`] after it.
 pub(super) fn look_failed() -> io::Result<()> {
     let after = FAILS_LOOK.get();
-    FAILS_LOOK.set(after.and_then(|earlier| earlier.checked_sub(1)));
+    FAILS_LOOK.set(match after {
+        Some(0) => FAILS_THEN.take(),
+        after => after.map(|earlier| earlier - 1),
+    });
     if after == Some(0) {
         return Err(io::Error::from_raw_os_error(libc::EIO));
     }
@@ -365,8 +372,13 @@ pub(crate) fn refuse_what_is_made(on: bool) {
     });
 }
 
-/// The number that a test's mount shows for `inode`.
-pub(super) fn number_shown(inode: u128) -> u128 {
+/// The number that a test's mount shows for `inode`, or for an `empty` file that bears it.
+pub(super) fn number_shown(inode: u128, empty: bool) -> u128 {
+    match MOUNT.get().empties {
+        Empties::MadeUp if empty => return !inode,
+        Empties::One if empty => return 999_999_999,
+        _ => {}
+    }
     match MOUNT.get() {
         Mount {
             one_number: true, ..

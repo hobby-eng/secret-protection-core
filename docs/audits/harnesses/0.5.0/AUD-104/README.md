@@ -42,8 +42,24 @@ The version record includes the remaining compiler, memory-limit, signal-mask an
 
 ```sh
 run-capped --time 5m -- bash "$D/every.sh"
+run-capped --time 10m -- bash "$D/every.sh" pairs
 ```
 
-`every.sh` asks the question of `files.sh` for every system call instead of one, and of any revision, as it looks at the result alone. It builds the default library with `every_call.rs` and runs `every-call.sh` with that program. This one saves in six ways: a file and a folder through a private folder, both staged beside the name, a granted folder that is filled, and a reserved name. The writer works, fails, or renames what it writes and fails. A first run of each lists the file calls that the library makes while it saves and cleans up. Then each of them fails once with EIO, one per run, in a new folder and process.
+`every.sh` asks the question of `files.sh` for every system call instead of one, and of any revision, as it looks at the result alone. It builds the default library with `every_call.rs` and runs `every-call.sh` with that program, or with `pairs` the script `pairs.py`. Both save in six ways: a file and a folder through a private folder, both staged beside the name, a granted folder that is filled, and a reserved name. The writer works, fails, or renames what it writes and fails.
 
-After each run the program looks at the folder itself: whatever of the save lies there was told, a save said to be done is whole and alone, and once what the writer renamed is back at its name, a cleanup removes it and names it no more. A line names each call after which that is not so, and the last one counts them. Exit 0 means none. At the audited commit it is 5 of 1789, exit 1: three times FUN001 and twice FUN002. With the repairs it is none. It takes about 15 seconds on eight cores with the build.
+The program is `every_call WAY WRITER back|away [PHASE CALL]`. It saves in the folder `home` of the current one. After the run it looks at that folder itself: whatever of the save lies there was told, a save said to be done is whole and alone, and once what the writer renamed is back at its name, a cleanup removes it and names it no more. With `away` that file stays under its other name, and after a refused flush the cleanups must go on naming a path. The failed calls are told to the program, by its arguments or by the file that `SPC_LOG` names, so that it knows what may be wrong.
+
+Without a failure it answers for the run itself: the writer came to its end, renamed what it was to rename, its own error `WriteZero` was told, and a second save went well. Where one of these did not happen it says `NOT AS PLANNED`, and the script stops there with exit 1.
+
+- `every-call.sh` needs strace. A first run of each way and writer lists the file calls that the library makes while it saves and cleans up. Then each fails once with EIO, one per run, in a new folder and process. The trace must show that the call failed in its phase, else the run counts as wrong.
+- `pairs.py` needs a C compiler and Linux with glibc. `faults.c` is loaded before the C library and counts the same calls between the marks that the program sets. Each call fails alone, and then each two of a run. With `SPC_FAT=1` the shim says of every volume that it is a FAT one, and refuses second names there. It stands in for the library's way to handle such a volume, not for the volume.
+
+A line names each run after which something does not hold, and the last one counts them. Exit 0 means none. The numbers of calls differ a little with the file system and from run to run, as some calls wait for a clock. So the second call of a pair can be another one than the first run counted, and one run of the pairs need not find every fault: four runs with `ac6b85d` found three to six wrong answers each, and four with the repairs none.
+
+| Library | Single calls, `every-call.sh` | Single calls and pairs, `pairs.py` | The same with `SPC_FAT=1` |
+| --- | --- | --- | --- |
+| `1cdb561` | 5 of 1789, with the first form of the script | not run | not run |
+| `ac6b85d` | 0 of 1881 | 3 of 1,686 and 56,977 | 6 of 1,875 and 76,171 |
+| With the repairs of AUD-104-R1 | 0 of 1860 | 0 of 1,658 and 53,483 | 0 of 1,853 and 72,865 |
+
+The five at `1cdb561` are three times FUN001 and twice FUN002. Those at `ac6b85d` need two failures. They are what AUD-104-R1 found and the places with the same cause. On eight cores the single calls take about 10 seconds after the build, the pairs one to two minutes.

@@ -1,9 +1,12 @@
-//! One save in the current folder, private and empty, and what a program does after it, while a
-//! tracer makes one file call of the library fail. Whichever that is, whatever of a save lies there
-//! is told, a save said to be done is whole and alone, and once what a writer renamed is back at
-//! its name a cleanup removes it and names it no more.
+//! One save in the folder `home` of the current one, private and empty, and what a program does after
+//! it, while file calls of the library fail. Whichever those are, whatever of a save lies there is
+//! told, a save said to be done is whole and alone, and what a writer renamed is removed and named no
+//! more once it is `back` at its name. Taken `away` from the folder instead, it is named as long as
+//! the program runs where the drive refused a flush since. Without a failure all that the run is
+//! about has to happen: the writer comes to its end, renames, and has its own error told.
 //!
-//! `every_call WAY WRITER PHASE CALL`: the phase and the system call that fails, or `none none`.
+//! `every_call WAY WRITER back|away [PHASE CALL]`: the phase and the system call that a tracer has
+//! fail. Without them the failures are those that `faults.c` writes to the file `SPC_LOG`, if any.
 use secret_protection_core::{PublishError, SaveOptions, StagedFolder, WritableFolder, remove_left};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
@@ -11,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 const WORDS: &[u8] = b"public sample";
 
-/// Does `call`, the library's alone, between two calls that the trace shows.
+/// Does `call`, the library's alone, between two calls that the tracer and `faults.c` know.
 fn phase<T>(name: &str, call: impl FnOnce() -> T) -> T {
     let _ = fs::symlink_metadata(format!("/spc-begin-{name}"));
     let answer = call();
@@ -39,12 +42,29 @@ fn first_in(folder: &Path) -> io::Result<PathBuf> {
     first.map(|entry| entry.path())
 }
 
+/// Which calls failed, each with its phase.
+fn failures(given: &[String]) -> Vec<(String, String)> {
+    let told = std::env::var_os("SPC_LOG").map(fs::read_to_string);
+    let lines = match given {
+        [phase, call] => format!("{phase} {call}"),
+        [] => told.map_or_else(String::new, |told| told.unwrap_or_default()),
+        _ => panic!("every_call WAY WRITER back|away [PHASE CALL]"),
+    };
+    let words = |line: &str| {
+        let (phase, call) = line.split_once(' ').unwrap();
+        (phase.to_owned(), call.to_owned())
+    };
+    lines.lines().map(words).collect()
+}
+
 struct Writer<'a> {
     home: &'a Path,
     way: &'a str,
     writer: &'a str,
     /// What it renamed, from where to where.
     renamed: Option<(PathBuf, PathBuf)>,
+    /// Whether it did all that it was to do.
+    ended: bool,
 }
 
 impl Writer<'_> {
@@ -59,6 +79,7 @@ impl Writer<'_> {
             fs::rename(&from, &to)?;
             self.renamed = Some((from, to));
         }
+        self.ended = true;
         match self.writer {
             "works" => Ok(()),
             _ => Err(ErrorKind::WriteZero.into()),
@@ -78,6 +99,17 @@ impl Writer<'_> {
     }
 }
 
+/// Whether `answer` is the writer's own error, as it is or as the cause of another.
+fn is_the_writers(answer: &PublishError) -> bool {
+    match answer {
+        PublishError::Io(error) => error.kind() == ErrorKind::WriteZero,
+        PublishError::LeftCopy { cause, .. } | PublishError::LeftReservation { cause, .. } => {
+            is_the_writers(cause)
+        }
+        _ => false,
+    }
+}
+
 /// Whether `answer` says that something of the save may lie there.
 fn tells(answer: &Result<(), PublishError>) -> bool {
     match answer {
@@ -90,10 +122,15 @@ fn tells(answer: &Result<(), PublishError>) -> bool {
 }
 
 fn main() {
-    let home = std::env::current_dir().unwrap();
+    let home = std::env::current_dir().unwrap().join("home");
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [way, writer, failed_in, call] = &arguments[..] else {
-        panic!("every_call WAY WRITER PHASE CALL");
+    let [way, writer, after, given @ ..] = &arguments[..] else {
+        panic!("every_call WAY WRITER back|away [PHASE CALL]");
+    };
+    let away = match &**after {
+        "back" => false,
+        "away" => true,
+        _ => panic!("neither back nor away: {after}"),
     };
     assert!(beneath(&home).is_empty());
     let (to, second) = (home.join("final"), home.join("second"));
@@ -103,6 +140,7 @@ fn main() {
         way,
         writer,
         renamed: None,
+        ended: false,
     };
     // Held to the end, as what goes with it is no answer of the save.
     let mut granted = None;
@@ -148,7 +186,17 @@ fn main() {
             assert_eq!(fs::read(file).unwrap(), WORDS);
         }
     }
-    assert!(result.is_ok() || made == 0 || tells(&result), "FORGOTTEN");
+    // A name that could not be reserved: what may stay there is empty, as its description says.
+    let reserved = way == "reserved" && there == [to.clone()];
+    let empty = reserved && fs::metadata(&to).unwrap().len() == 0;
+    assert!(result.is_ok() || made == 0 || tells(&result) || empty, "FORGOTTEN");
+    let renamed_there = write.renamed.as_ref().is_some_and(|(_, to)| is_there(to));
+    let as_planned = write.ended
+        && renamed_there == (writer == "renames")
+        && match &result {
+            Ok(()) => writer == "works",
+            Err(error) => writer != "works" && is_the_writers(error),
+        };
 
     // What a cleanup has to name for as long as it lies there: all but what has the saved name.
     let of_a_save = |path: &&PathBuf| !path.starts_with(&to) && !path.starts_with(&second);
@@ -159,16 +207,20 @@ fn main() {
     println!("cleanup: {named:?}, {:?}", beneath(&home));
     assert!(!forgotten(&named), "FORGOTTEN by the cleanup");
 
+    if std::env::var_os("SPC_FAT").is_some() {
+        // What was made in one hundredth of a second is not told apart there, a limit accepted.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     let save = || beside.publish_file(&second, |file| file.write_all(WORDS));
     let other = phase("second", save).map(drop);
     println!("second save: {other:?}");
     assert!(other.is_ok() || !is_there(&second) || tells(&other), "FORGOTTEN by the second");
 
-    let back = write.renamed.take().filter(|_| way != "granted");
-    if let Some((from, to)) = &back {
+    let renamed = write.renamed.take().filter(|_| way != "granted");
+    if let Some((from, to)) = &renamed {
         // Its private folder may be all that is left of it.
         if is_there(to) {
-            fs::rename(to, from).unwrap();
+            fs::rename(to, if away { home.with_file_name("away") } else { from.clone() }).unwrap();
         }
     }
     let mut named = phase("return", remove_left);
@@ -179,20 +231,33 @@ fn main() {
     }
     let there = beneath(&home);
     println!("at the end: {named:?}, {there:?}");
+    let failures = failures(given);
+    assert!(as_planned && other.is_ok() || !failures.is_empty(), "NOT AS PLANNED");
+    let refused = |phase: &str| {
+        let refuses = |(at, call): &(String, String)| at.starts_with(phase) && call.contains("sync");
+        failures.iter().any(refuses)
+    };
     // A flush that failed leaves in doubt what was removed before it, and not found again since: that
     // is named, and an empty private folder stays with it, which would go in memory alone.
-    let doubted = call.contains("sync");
+    let doubted = refused("");
     let stays = there.iter().find(of_a_save);
     let named_and_empty = |path: &PathBuf| {
         named.contains(path) && fs::read_dir(path).is_ok_and(|mut held| held.next().is_none())
     };
     assert!(stays.is_none_or(|path| doubted && named_and_empty(path)), "STAYS: {stays:?}");
     assert!(named.is_empty() || doubted, "NAMED FOR EVER");
-    if let Some((from, _)) = back
-        && failed_in != "return"
-    {
+    if let Some((from, _)) = renamed {
         let own = named.iter().any(|path| from.starts_with(path));
-        assert!(!own, "NAMED FOR EVER, though it was back");
+        if away {
+            // What lay in a private folder is gone with that, whose own removal the drive takes.
+            let doubted = refused("second") && way.ends_with("-beside");
+            assert!(own || !doubted, "FORGOTTEN though the drive refused a flush");
+        } else {
+            // Found again, it is settled where the cleanup that finds it learns that nothing else is
+            // left of it: not where the drive fails that one too.
+            let failed_then = failures.iter().any(|(phase, _)| phase == "return");
+            assert!(!own || doubted && failed_then, "NAMED FOR EVER, though it was back");
+        }
     }
     drop(granted);
 }

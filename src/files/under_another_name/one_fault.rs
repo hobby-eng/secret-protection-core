@@ -1,11 +1,12 @@
-//! One fault, wherever it comes: a look that fails, or a flush that the drive refuses to another
-//! save. Whatever a save made and did not remove is told all the same, and once that came back to
-//! its name, and a cleanup removed it there, nothing names it any more.
+//! One fault, or two, wherever they come: a look that fails, or a flush that the drive refuses to
+//! another save. Whatever a save made and did not remove is told all the same, and once that came
+//! back to its name, and a cleanup removed it there, nothing names it any more.
 use super::*;
-use crate::os::{FAILS_LOOK, REFUSES_AFTER};
+use crate::os::{FAILS_LOOK, FAILS_THEN, REFUSES_AFTER};
 
-/// One that keeps access rights, one that keeps none, and one that knows no numbers either.
-const VOLUMES: [Mount; 3] = {
+/// One that keeps access rights, one that keeps none, and two that know no numbers either, the last
+/// one with another for a file once that got its first bytes.
+const VOLUMES: [Mount; 4] = {
     let private = Mount {
         unflushed: true,
         ..Mount::NONE
@@ -18,7 +19,11 @@ const VOLUMES: [Mount; 3] = {
         numbers_go: true,
         ..open
     };
-    [private, open, fat]
+    let made_up = Mount {
+        empties: Empties::MadeUp,
+        ..fat
+    };
+    [private, open, fat, made_up]
 };
 
 const WORDS: &[u8] = b"public words";
@@ -105,6 +110,39 @@ fn cleaned(place: &Path, volume: Mount) -> Vec<PathBuf> {
     while_mounted(volume, || remove_left_in(place))
 }
 
+/// Which looks fail: the one after so many, and where that asks for another the one after so many
+/// more.
+#[derive(Clone, Copy, Debug)]
+struct Failing(usize, Option<usize>);
+
+impl Failing {
+    fn begins(self) {
+        FAILS_LOOK.set(Some(self.0));
+        FAILS_THEN.set(self.1);
+    }
+
+    /// How many of them came, and none fails from here on.
+    fn ends(self) -> usize {
+        let second = FAILS_THEN.take().is_none() && self.1.is_some();
+        match FAILS_LOOK.take() {
+            None => 1 + usize::from(second),
+            Some(_) => second.into(),
+        }
+    }
+}
+
+/// Has each look fail by itself, and then each two of them, as long as `run` says how many came.
+fn with_failing_looks(mut run: impl FnMut(Failing) -> usize) {
+    for first in 0.. {
+        if run(Failing(first, None)) == 0 {
+            assert!(first > 1, "no look came");
+            return;
+        }
+        let two = |then: &usize| run(Failing(first, Some(*then))) == 2;
+        let _ = (0..).take_while(two).count();
+    }
+}
+
 /// Has the drive of `place` refuse the flush of another save, as one full of faults may at any time.
 fn refused_to_another(place: &Path, volume: Mount) {
     REFUSES_AFTER.set(Some(0));
@@ -116,44 +154,42 @@ fn refused_to_another(place: &Path, volume: Mount) {
     assert_eq!(REFUSES_AFTER.take(), None);
 }
 
-/// Whichever look at what a save made fails, once: what its writer renamed is told while it lies
-/// there, by the save and by each cleanup, and by none once it is gone.
+/// Whichever look at what a save made fails, or two of them: what its writer renamed is told while
+/// it lies there, by the save and by each cleanup, and by none once it is gone.
 #[test]
-fn what_a_writer_renamed_is_told_whichever_look_fails() {
+fn what_a_writer_renamed_is_told_whichever_looks_fail() {
     for (way, volume) in each_on_each(WAYS, VOLUMES) {
-        for look in 0.. {
-            let told = format!("{way:?}, {volume:?}, look {look}");
+        with_failing_looks(|looks| {
+            let told = format!("{way:?}, {volume:?}, {looks:?}");
             let place = scratch("failing-look");
-            FAILS_LOOK.set(Some(look));
+            looks.begins();
             let (failed, _) = way.renames(&place, volume);
-            let none_failed = FAILS_LOOK.take().is_some();
-            let stays = !files_beneath(&place).is_empty();
+            let came = looks.ends();
+            let stays = || !files_beneath(&place).is_empty();
             match failed {
                 Err(PublishError::LeftCopy { .. }) => {}
-                Err(PublishError::Io(_)) => assert!(!stays, "forgotten: {told}"),
+                Err(PublishError::Io(_)) => assert!(!stays(), "forgotten: {told}"),
                 other => panic!("{told}: {other:?}"),
             }
-            assert!(stays || !none_failed, "{told}");
+            assert!(stays() || came > 0, "{told}");
+            // It may remove an empty file that the save could not.
             let named = cleaned(&place, volume);
-            assert_eq!(!named.is_empty(), stays && way != Way::Granted, "{told}");
+            assert_eq!(!named.is_empty(), stays() && way != Way::Granted, "{told}");
             drop(noted_in(&place));
             fs::remove_dir_all(&place).unwrap();
-            if none_failed {
-                assert!(look > 1, "{told}");
-                break;
-            }
-        }
+            came
+        });
     }
 }
 
 /// The same for the looks of a later cleanup, of what lies there and of what is gone since.
 #[test]
-fn a_cleanup_names_what_was_renamed_whichever_look_fails() {
+fn a_cleanup_names_what_was_renamed_whichever_looks_fail() {
     for ((way, volume), gone) in
         each_on_each(BESIDE, VOLUMES).flat_map(|each| [false, true].map(|gone| (each, gone)))
     {
-        for look in 0.. {
-            let told = format!("{way:?}, {volume:?}, gone: {gone}, look {look}");
+        with_failing_looks(|looks| {
+            let told = format!("{way:?}, {volume:?}, gone: {gone}, {looks:?}");
             let place = scratch("failing-cleanup");
             let (failed, made) = way.renames(&place, volume);
             assert_eq!(stays_at(failed), made, "{told}");
@@ -162,19 +198,17 @@ fn a_cleanup_names_what_was_renamed_whichever_look_fails() {
                     .or_else(|_| fs::remove_file(place.join("renamed")))
                     .unwrap();
             }
-            FAILS_LOOK.set(Some(look));
+            looks.begins();
             let named = cleaned(&place, volume);
-            let none_failed = FAILS_LOOK.take().is_some();
-            if !gone || none_failed {
+            let came = looks.ends();
+            if !gone || came == 0 {
                 assert_eq!(!named.is_empty(), !gone, "{told}");
             }
             assert_eq!(!cleaned(&place, volume).is_empty(), !gone, "{told}");
             drop(noted_in(&place));
             fs::remove_dir_all(&place).unwrap();
-            if none_failed {
-                break;
-            }
-        }
+            came
+        });
     }
 }
 
@@ -209,6 +243,50 @@ fn a_refusal_to_another_save_counts_until_the_copy_is_found_again() {
     }
 }
 
+/// The same where a look of that other save fails too, whichever it is: what the drive refused to
+/// it is known to every save, and nothing is where it refused nothing.
+#[test]
+fn a_refusal_counts_though_a_look_of_the_save_that_met_it_failed() {
+    for ((way, volume), comes_back) in
+        each_on_each(BESIDE, VOLUMES).flat_map(|each| [false, true].map(|back| (each, back)))
+    {
+        for look in 0.. {
+            let told = format!("{way:?}, {volume:?}, comes back: {comes_back}, look {look}");
+            let place = scratch("refused-and-unseen");
+            let out = scratch("taken-out-unseen");
+            let (failed, made) = way.renames(&place, volume);
+            assert_eq!(stays_at(failed), made, "{told}");
+            assert_eq!(cleaned(&place, volume), [&*made], "{told}");
+            REFUSES_AFTER.set(Some(0));
+            FAILS_LOOK.set(Some(look));
+            let other = while_mounted(volume, || {
+                let options = SaveOptions::new().allow_open_volume();
+                options.publish_file(&place.join("other"), |file| file.write_all(WORDS))
+            });
+            let came = FAILS_LOOK.take().is_none();
+            let refused = REFUSES_AFTER.take().is_none();
+            assert!(refused || came, "{told}");
+            assert_eq!(other.is_err(), refused || came, "{told}: {other:?}");
+            let renamed = place.join("renamed");
+            if comes_back {
+                fs::rename(renamed, &made).unwrap();
+            } else {
+                fs::rename(renamed, out.join("renamed")).unwrap();
+            }
+            for _ in 0..3 {
+                let named = cleaned(&place, volume).contains(&made);
+                assert_eq!(named, refused && !comes_back, "{told}");
+            }
+            drop(noted_in(&place));
+            fs::remove_dir_all(&place).unwrap();
+            fs::remove_dir_all(&out).unwrap();
+            if !came {
+                break;
+            }
+        }
+    }
+}
+
 /// One name of the copy removed settles no other: neither one that went while the drive refused a
 /// flush, as long as the file has a name somewhere, nor another file that lay at the staged name.
 #[test]
@@ -216,7 +294,7 @@ fn what_comes_back_settles_nothing_but_itself() {
     if !takes_a_second_name() {
         return;
     }
-    let [private, open, _] = VOLUMES;
+    let [private, open, ..] = VOLUMES;
     let place = scratch("one-of-two");
     let out_there = scratch("its-other-name");
     let out = out_there.join("words");

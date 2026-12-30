@@ -114,6 +114,7 @@ impl Left {
             unrefused(since)
         });
         let folder = self.holder.as_file();
+        sought.iter_mut().for_each(|seen| seen.let_go(folder));
         let mut others = Vec::new();
         if self.container.is_none() {
             others.extend(sought.iter_mut().chain(first.as_mut()));

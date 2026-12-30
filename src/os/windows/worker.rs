@@ -1997,7 +1997,7 @@ pub(super) mod tests {
             );
             let (begun, begins) = std::sync::mpsc::channel();
             // The time from the flag on, without the pauses of a machine that stands still.
-            let ((cancelled, was_set, ran), took) = crate::patience::unpaused(|counted| {
+            let ((cancelled, took, was_set, ran), _) = crate::patience::unpaused(|counted| {
                 std::thread::scope(|scope| {
                     let (flag, waited_on) = (&flag, &worker);
                     let set = scope.spawn(move || {
@@ -2014,7 +2014,9 @@ pub(super) mod tests {
                         // A pipe read that the end of the worker breaks: here a wait for that end.
                         Ok(waited_on.state(COMING_MILLIS))
                     });
-                    (cancelled, flag.load(Ordering::SeqCst), set.join())
+                    // As the work returns: the thread that sets the flag may end late.
+                    let took = crate::patience::so_far(counted);
+                    (cancelled, took, flag.load(Ordering::SeqCst), set.join())
                 })
             });
             ran.unwrap().expect("the work never ran");

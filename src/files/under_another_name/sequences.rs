@@ -364,10 +364,12 @@ impl World {
         let taken_for_one = self.again && at.is_some_and(|at| self.things[at].reused);
         let alike = lie_there.any(alike) || taken_for_one;
         let left = left.filter(|left| !(one_number && left.empty) || left.names.contains(&own));
+        // Where the volume tells the save's from what others made, a refused flush counts until it
+        // is found again, whatever hides it.
+        let doubted_there = doubted && !mount.without_modes && !mount.renumbers;
         match (named, left) {
-            (false, Some(left)) if !untold => Some(format!("forgotten: {left:?}")),
-            // Where the volume tells the save's from what others made.
-            (false, None) if doubted && !mount.without_modes && !mount.renumbers => {
+            (false, Some(left)) if !untold || doubted_there => Some(format!("forgotten: {left:?}")),
+            (false, None) if doubted_there => {
                 Some("what the drive may hold is forgotten".to_owned())
             }
             (true, None) if how == Clean && !alike && !doubted => {

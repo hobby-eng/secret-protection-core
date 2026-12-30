@@ -62,9 +62,9 @@ pub(crate) use files::{
 pub(crate) use files::{BEFORE_FLUSH, LOOKS, as_a_drive, no_drives};
 #[cfg(all(unix, test))]
 pub(crate) use files::{
-    Empties, FAILS_LOOK, MOUNT, Mount, Put, REFUSES_AFTER, REMOVALS, Unanswered, another_drive,
-    flushed_from, let_trials_stay, no_numbers, refuse_what_is_made, renumber_where_asked, stays_as,
-    the_volumes_stayed, trial_stays,
+    Empties, FAILS_LOOK, FAILS_THEN, MOUNT, Mount, Put, REFUSES_AFTER, REMOVALS, Unanswered,
+    another_drive, flushed_from, let_trials_stay, no_numbers, refuse_what_is_made,
+    renumber_where_asked, stays_as, the_volumes_stayed, trial_stays,
 };
 #[cfg(all(test, any(unix, windows)))]
 pub(crate) use files::{before_a_look, in_each_way, no_hard_links, while_looking};

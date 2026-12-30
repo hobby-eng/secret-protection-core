@@ -61,7 +61,7 @@ impl WritableFolder {
         let path = path.as_path();
         let (parent, name) = parent_of(path)?;
         let (device, inode) = identity(&status(parent.as_raw_fd())?);
-        let drive = Drive::numbered(Some((device, inode.into())));
+        let drive = Drive::numbered((device, inode.into()));
         // SAFETY: a NUL-terminated name, relative to the parent held. mkdirat refuses a name
         // that exists and follows no symbolic link at it.
         if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {

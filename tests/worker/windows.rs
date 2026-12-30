@@ -2,7 +2,7 @@
 //! the program that starts workers imports.
 use std::mem::size_of;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
@@ -344,24 +344,56 @@ impl HeldTurn {
     /// What `start` answers, and whether it came to the turn meanwhile: this process opened the
     /// mutex once more, on which the start then waits. Another process that opens it, as a second
     /// run of this program does, is not counted. A start that ends before that says nothing of the
-    /// turn.
-    pub(super) fn reached_by<T>(&self, start: impl FnOnce(&Looks) -> T) -> (T, bool) {
+    /// turn. The [`Looks`] tell what a start that was not seen there may have done unseen.
+    pub(super) fn reached_by<T>(&self, start: impl FnOnce(&Looks) -> T) -> (T, Looks) {
+        self.watched(Duration::from_millis(2), start)
+    }
+
+    /// The late answer of `start`, a worker's start with `within` as its time, which was seen to
+    /// wait for the turn. One during which nobody looked, as where the machine holds up the thread
+    /// that looks, tells nothing of that and is made again.
+    pub(super) fn waited_on_by<T: std::fmt::Debug>(
+        &self,
+        within: Duration,
+        start: impl Fn() -> T,
+    ) -> T {
+        let begun = Instant::now();
+        loop {
+            let (late, looks) = self.reached_by(|_| start());
+            if looks.came() {
+                return late;
+            }
+            // Of its time, all but what came before the turn was spent there.
+            let unseen = looks.unseen();
+            assert!(
+                unseen >= within / 2 && begun.elapsed() < COMING,
+                "late before it came to the turn, unseen for {unseen:?} at most: {late:?}"
+            );
+        }
+    }
+
+    /// As [`Self::reached_by`], with a pause of `look` between two looks.
+    fn watched<T>(&self, look: Duration, start: impl FnOnce(&Looks) -> T) -> (T, Looks) {
         use std::sync::mpsc::RecvTimeoutError;
         let before = own_handles_to(&self.mutex);
         let looks = Looks::default();
+        let started = Instant::now();
         let answer = std::thread::scope(|scope| {
             // Dropped at the end of the start, a panic of it included.
             let (ended, ends) = std::sync::mpsc::channel::<()>();
             let looks = &looks;
             scope.spawn(move || {
+                let mut last = started;
                 loop {
+                    let begun = Instant::now();
                     if own_handles_to(&self.mutex) > before {
                         return looks.came.store(true, Ordering::SeqCst);
                     }
+                    looks.saw_nobody_since(last);
+                    last = begun;
                     looks.done.fetch_add(1, Ordering::SeqCst);
-                    let look = Duration::from_millis(2);
                     if ends.recv_timeout(look) != Err(RecvTimeoutError::Timeout) {
-                        return;
+                        return looks.saw_nobody_since(last);
                     }
                 }
             });
@@ -369,7 +401,7 @@ impl HeldTurn {
             drop(ended);
             answer
         });
-        (answer, looks.came.into_inner())
+        (answer, looks)
     }
 }
 
@@ -380,9 +412,27 @@ pub(super) struct Looks {
     done: AtomicUsize,
     /// Set by the one that showed this process there, the last.
     came: AtomicBool,
+    /// The longest time, in microseconds, that lay between two looks or beside them.
+    unseen: AtomicU64,
 }
 
 impl Looks {
+    /// Whether this process was seen at the turn.
+    pub(super) fn came(&self) -> bool {
+        self.came.load(Ordering::SeqCst)
+    }
+
+    /// The longest time for which it may have been there without being seen, where it was not.
+    fn unseen(&self) -> Duration {
+        Duration::from_micros(self.unseen.load(Ordering::SeqCst))
+    }
+
+    /// Takes in that what came after `look` began and went before now was not seen.
+    fn saw_nobody_since(&self, look: Instant) {
+        let since = u64::try_from(look.elapsed().as_micros()).unwrap();
+        self.unseen.fetch_max(since, Ordering::SeqCst);
+    }
+
     /// Waits for a whole look from now on.
     fn one_more(&self) {
         let start = Instant::now();
@@ -474,7 +524,7 @@ pub(super) fn only_this_process_comes_to_the_turn() {
         let more = (1..handles).map(|_| first.try_clone().unwrap());
         more.chain([first.try_clone().unwrap()]).collect::<Vec<_>>()
     });
-    let ((), came) = held.reached_by(|looks| {
+    let ((), looks) = held.reached_by(|looks| {
         let mut run = std::process::Command::new(std::env::current_exe().unwrap())
             .env(super::ROLE, "turn-elsewhere")
             .stdin(std::process::Stdio::piped())
@@ -489,18 +539,37 @@ pub(super) fn only_this_process_comes_to_the_turn() {
         super::support::role_ended("turn-elsewhere", run.status, &run.stderr);
         assert_eq!(opened.unwrap(), 1, "it said nothing of the turn");
     });
-    assert!(!came, "another process's look at the turn counted");
-    let ((), came) = held.reached_by(|looks| {
+    assert!(!looks.came(), "another process's look at the turn counted");
+    let ((), looks) = held.reached_by(|looks| {
         let _another = two[0].try_clone().unwrap();
         looks.one_more();
     });
-    assert!(!came, "a handle to another mutex counted");
-    let ((), came) = held.reached_by(|looks| {
+    assert!(!looks.came(), "a handle to another mutex counted");
+    let ((), looks) = held.reached_by(|looks| {
         let _turn = open_mutex(turn_name().as_ptr());
         looks.one_more();
     });
-    assert!(came, "this process's own look at the turn did not count");
+    assert!(
+        looks.came(),
+        "this process's own look at the turn did not count"
+    );
     drop((two, three));
+    // Looks that are far between may miss it, and tell for how long it may have been there.
+    for look in [2, 400].map(Duration::from_millis) {
+        let (open, looks) = held.watched(look, |_| {
+            let turn = open_mutex(turn_name().as_ptr());
+            let opened = Instant::now();
+            std::thread::sleep(Duration::from_millis(50));
+            let open = opened.elapsed();
+            drop(turn);
+            open
+        });
+        let unseen = looks.unseen();
+        assert!(
+            looks.came() || unseen >= open,
+            "{look:?}: open {open:?}, unseen {unseen:?}"
+        );
+    }
 }
 
 /// The `turn-elsewhere` role: opens the turn's mutex, as a second run of this program does, says so
@@ -581,17 +650,16 @@ pub(super) fn window_turn_role() {
     use secret_protection_core::{Isolation, Options, Worker, WorkerError};
     let _isolation = Isolation::enter_for_window();
     let held = hold_turn();
-    for (within, comes) in [(0, false), (1500, true)] {
-        let within = std::time::Duration::from_millis(within);
-        let (late, came) = held.reached_by(|_| Worker::start_within(Options::new(), &[], within));
-        match late {
-            Err(WorkerError::Start(error)) => {
-                assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
-            }
-            other => panic!("{other:?}"),
+    let late = |within| match Worker::start_within(Options::new(), &[], within) {
+        Err(WorkerError::Start(error)) => {
+            assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
         }
-        assert_eq!(came, comes, "whether it came to the turn within {within:?}");
-    }
+        other => panic!("{other:?}"),
+    };
+    let ((), looks) = held.reached_by(|_| late(Duration::ZERO));
+    assert!(!looks.came(), "it came to the turn with no time left");
+    let within = Duration::from_millis(1500);
+    held.waited_on_by(within, || late(within));
     drop(held);
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
     assert_eq!(worker.call(b"public", 100).unwrap().as_bytes(), b"cilbup");

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds the default library and every_call.rs with it, as files.sh does, and runs every-call.sh.
+# every.sh [pairs]: builds the default library and every_call.rs with it, as files.sh does, and runs
+# every-call.sh, or pairs.py with faults.c.
 set -euo pipefail
 here=$(dirname "$(realpath "$0")")
 out=$(mktemp -d "${WORK:?private scratch folder}/build.XXXXXXXX")
@@ -15,4 +16,9 @@ while IFS=$'\t' read -r name path; do
     fi
 done < "$out/libraries"
 rustc --edition=2024 "$here/every_call.rs" "${args[@]}" -o "$out/every_call"
-bash "$here/every-call.sh" "$out/every_call"
+if [[ ${1:-} = pairs ]]; then
+    gcc -O2 -Wall -Wextra -Wno-nonnull-compare -fPIC -shared -o "$out/faults.so" "$here/faults.c"
+    python3 -IB "$here/pairs.py" "$out/every_call" "$out/faults.so" "$out/pairs"
+else
+    bash "$here/every-call.sh" "$out/every_call"
+fi

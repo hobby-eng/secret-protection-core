@@ -51,7 +51,7 @@ pub(super) struct Seen {
     /// Held, where it lies beside the name: Linux forgets a name no one holds, and on a FAT volume
     /// whose drive was taken out finds it no more. Until right before its removal, as NFS keeps a
     /// removed file for whoever holds it. On FAT it also tells the number that the file has now
-    /// ([`Seen::sought`]).
+    /// ([`Seen::sought`]), and so it may on a volume that is not told.
     pub(super) held: Option<File>,
 }
 
@@ -95,7 +95,8 @@ impl Seen {
     /// any time, as FAT does. All that lasts there else is the hundredth of a second it was made in,
     /// which other files have too.
     fn now(&self, folder: &File) -> Option<Mark> {
-        let held = self.held.as_ref().filter(|_| numbers_go(folder));
+        let held = self.held.as_ref();
+        let held = held.filter(|_| numbers_go(folder) != Some(false));
         held.and_then(|held| Mark::now(held).ok())
     }
 
@@ -130,10 +131,18 @@ impl Seen {
         none_there(self.elsewhere.is_some())
     }
 
-    /// The same, held on only where that tells more than its mark: elsewhere a file system may keep
-    /// what someone removes in the folder, under a name of its own, for whoever holds it.
-    pub(super) fn for_seeking(self, folder: &File) -> Self {
-        let held = self.held.filter(|_| numbers_go(folder));
-        Self { held, ..self }
+    /// The same, held on only where that may tell more than its mark ([`Seen::let_go`]).
+    pub(super) fn for_seeking(mut self, folder: &File) -> Self {
+        self.let_go(folder);
+        self
+    }
+
+    /// Holds it no more where its mark tells it as well: a file system may keep what someone removes
+    /// in the folder, under a name of its own, for whoever holds it. Asked again before each list,
+    /// as the volume may not have been told before.
+    pub(super) fn let_go(&mut self, folder: &File) {
+        if self.held.is_some() && numbers_go(folder) == Some(false) {
+            self.held = None;
+        }
     }
 }

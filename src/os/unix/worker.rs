@@ -959,7 +959,7 @@ mod tests {
         let (reader, mut writer) = io::pipe()?;
         let flag = AtomicBool::new(false);
         let started = Instant::now();
-        let ((waited, set, took), unpaused) = crate::patience::unpaused(|_| {
+        let ((waited, set, took, unpaused), _) = crate::patience::unpaused(|counted| {
             std::thread::scope(|scope| {
                 scope.spawn(|| {
                     std::thread::sleep(Duration::from_millis(150));
@@ -971,7 +971,9 @@ mod tests {
                     Until::new(None, Some(&flag)),
                 );
                 // As the wait returns: the scope's end waits for the thread that sets the flag.
-                (waited, flag.load(Ordering::SeqCst), started.elapsed())
+                let unpaused = crate::patience::so_far(counted);
+                let set = flag.load(Ordering::SeqCst);
+                (waited, set, started.elapsed(), unpaused)
             })
         });
         assert!(waited.is_err_and(|error| error.to_string() == "the call was cancelled"));

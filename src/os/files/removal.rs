@@ -217,7 +217,7 @@ impl Listing {
             let (kind, inode) = unsafe { ((*entry).d_type, (*entry).d_ino) };
             let inode = inode.into();
             #[cfg(test)]
-            let inode = super::mount::number_shown(inode);
+            let inode = super::mount::number_shown(inode, false);
             entries.push(Entry {
                 name: name.to_owned(),
                 kind,
@@ -334,7 +334,7 @@ pub(super) fn remove_made(
 /// name still leads to it, and has the drive take that. `NotFound` says that nothing is at the
 /// name, whether on its drive or on what lies there once that is gone ([`gone_with_its_folder`]).
 pub(crate) fn remove_folder(parent: OwnedFd, name: &CStr, made: Identity) -> io::Result<()> {
-    let parent = Parent::held(File::from(parent));
+    let parent = Parent::held(File::from(parent))?;
     let before = parent.watched();
     match remove_made(parent.dir(), name, Some(made), true) {
         Ok(()) => before.confirmed(),
@@ -595,11 +595,12 @@ pub(crate) fn gone_with_its_folder(path: &Path, made_on: u64, drive: &Drive) -> 
         folder if folder.as_os_str().is_empty() => Path::new("."),
         folder => folder,
     });
-    let there = above.find_map(|folder| {
-        let found = std::fs::metadata(folder).ok()?;
-        Some((folder, found.dev()))
+    let there = above.find_map(|folder| match std::fs::metadata(folder) {
+        // That alone says that it is gone: one that does not answer may hold what was made.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        found => Some(found.map(|found| (folder, found.dev()))),
     });
-    match there {
+    match there.transpose()? {
         Some((folder, volume)) if volume == made_on => gone_from_drive(folder, volume, drive, None),
         _ => Err(unanswered()),
     }
@@ -630,10 +631,10 @@ pub(crate) struct Parent {
     /// may hold what was removed still, and the next flush, with nothing left to write, goes well:
     /// so only what is found again and removed is gone from then on.
     drive: Drive,
-    /// Its device and inode, which on Linux no other folder bears while it is held; `None` where
-    /// nothing told them. On macOS one on a volume mounted after this one was forced off may, so
-    /// that what is taken for the same is asked for the name too.
-    numbers: Option<Identity>,
+    /// Its device and inode, which on Linux no other folder bears while it is held. On macOS one on
+    /// a volume mounted after this one was forced off may, so that what is taken for the same is
+    /// asked for the name too.
+    numbers: Identity,
 }
 
 /// The folder of a path, opened once for all that a cleanup asks and removes there: here the
@@ -641,8 +642,16 @@ pub(crate) struct Parent {
 pub(crate) type Opened = Parent;
 
 impl Parent {
-    pub(super) fn held(folder: File) -> Self {
-        let numbers = folder.metadata().ok().map(|found| identity_of(&found));
+    /// An error where nothing tells what `folder` is, and so whose refusals count for it.
+    pub(super) fn held(folder: File) -> io::Result<Self> {
+        #[cfg(test)]
+        super::mount::look_failed()?;
+        let numbers = identity_of(&folder.metadata()?);
+        Ok(Self::told(folder, numbers))
+    }
+
+    /// `folder`, which a look at it held showed to bear `numbers`.
+    pub(super) fn told(folder: File, numbers: Identity) -> Self {
         Self {
             folder: Arc::new(folder),
             drive: Drive::numbered(numbers),
@@ -655,8 +664,7 @@ impl Parent {
         #[cfg(test)]
         crate::os::before_a_look();
         let folder = c_path(&folder.join("."))?;
-        let folder = open_at(libc::AT_FDCWD, &folder, LOOK | libc::O_DIRECTORY)?;
-        Ok(Self::held(folder))
+        Self::held(open_at(libc::AT_FDCWD, &folder, LOOK | libc::O_DIRECTORY)?)
     }
 
     pub(crate) fn as_parent(&self) -> Self {
@@ -703,7 +711,7 @@ impl Parent {
     /// Whether `other` bears the numbers of this folder, and so is it but for what
     /// [`Parent::numbers`] says of macOS.
     pub(crate) fn is(&self, other: &Self) -> bool {
-        self.numbers.is_some() && self.numbers == other.numbers
+        self.numbers == other.numbers
     }
 
     /// Whether something lies in this folder under the name that `path` ends in: `None` where the
@@ -1072,6 +1080,24 @@ mod tests {
         for path in ["spc-nothing", "spc-nothing/within"] {
             gone_with_its_folder(Path::new(path), volume, &drive).unwrap();
         }
+    }
+
+    /// Only a folder that is not there says that it went with what lay in it: one that a look cannot
+    /// reach is not passed over for the one above, whose drive took nothing of it.
+    #[test]
+    fn a_folder_that_does_not_answer_is_not_taken_for_a_gone_one() {
+        let folder = crate::fixture_root("removal-unreached");
+        let volume = std::fs::metadata(&folder).unwrap().dev();
+        let drive = Drive::of(&File::open(&folder).unwrap());
+        // A link to itself is there, and leads nowhere.
+        std::os::unix::fs::symlink("round", folder.join("round")).unwrap();
+        gone_with_its_folder(&folder.join("none/made"), volume, &drive).unwrap();
+        for unreached in ["round/made", "round/within/made"] {
+            let told = gone_with_its_folder(&folder.join(unreached), volume, &drive);
+            let kind = told.map_err(|error| error.kind() == io::ErrorKind::NotFound);
+            assert_eq!(kind, Err(false), "{unreached}");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     /// A removal of what a look just found is no success where it finds nothing: an error of

@@ -31,10 +31,12 @@ fn takes_ticks() -> libc::pthread_t {
     }
 }
 
-// A wait counts as interrupted only where the ticks came to the thread that waited.
-fn came(ticks: bool) {
-    let came = TICKS.load(Ordering::Relaxed);
-    assert_eq!(came > 0, ticks, "{came} ticks came");
+// What the wait on this thread gives, and how many ticks came to it meanwhile. They are counted as it
+// returns: one that comes while the sending thread ends interrupted nothing.
+fn waited<T>(wait: impl FnOnce() -> T) -> (T, usize) {
+    let before = TICKS.load(Ordering::Relaxed);
+    let result = wait();
+    (result, TICKS.load(Ordering::Relaxed) - before)
 }
 
 // Each program is in its own job so that the shell which runs this test never stops.
@@ -49,7 +51,7 @@ fn program(ticks: bool) {
     let done = AtomicBool::new(false);
     let mut command = Command::new("/bin/sh");
     command.args(["-c", "kill -STOP $$; exit 0"]);
-    std::thread::scope(|scope| {
+    let (end, came) = std::thread::scope(|scope| {
         if ticks {
             scope.spawn(|| {
                 while !done.load(Ordering::Relaxed) {
@@ -59,11 +61,12 @@ fn program(ticks: bool) {
                 }
             });
         }
-        let end = run_passing_stop_signals(&mut command);
+        let waited = waited(|| run_passing_stop_signals(&mut command));
         done.store(true, Ordering::Relaxed);
-        assert_eq!(end.unwrap().code(), 0);
+        waited
     });
-    came(ticks);
+    assert_eq!(end.unwrap().code(), 0);
+    assert_eq!(came > 0, ticks, "{came} ticks came");
 }
 
 fn when_stopped(mode: &str) -> Duration {
@@ -150,7 +153,7 @@ fn delayed(ticks: bool) {
     let (mut reader, writer) = std::io::pipe().unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap());
     child.arg("command").stdout(writer);
-    std::thread::scope(|scope| {
+    let (result, came) = std::thread::scope(|scope| {
         let key = scope.spawn(move || {
             reader.read_exact(&mut [0]).unwrap();
             // SAFETY: only this job, which has its own process group.
@@ -165,15 +168,16 @@ fn delayed(ticks: bool) {
             }
             block_key(libc::SIG_UNBLOCK);
         });
-        let result = run_passing_stop_signals(&mut child);
+        let waited = waited(|| run_passing_stop_signals(&mut child));
         key.join().unwrap();
-        println!(
-            "command: {:?}, notification: {:?}",
-            result.unwrap(),
-            secret_protection_core::stop_signal()
-        );
+        waited
     });
-    came(ticks);
+    println!(
+        "command: {:?}, notification: {:?}",
+        result.unwrap(),
+        secret_protection_core::stop_signal()
+    );
+    assert_eq!(came > 0, ticks, "{came} ticks came");
 }
 
 fn save_error() {

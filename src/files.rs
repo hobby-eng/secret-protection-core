@@ -749,11 +749,12 @@ fn finished(
 /// Windows; on Unix each file or folder staged beside a name, whose removal is refused, keeps one
 /// too, and each folder saved to one more, however much stays in it, or two where an empty file or
 /// folder of a trial stays there beside what a save staged, but where saves to one folder began at
-/// the same moment, one for each of those. It takes what saves still running on other threads
-/// staged too: call it once no save is under way. Such a save gives no name and fails, with its
-/// writer's own error where that fails, as [`PublishError::Stopped`] where a stop was recorded
-/// before the naming, else with `Io`, or had given its name before, and what it saved is whole then.
-/// Calls at the same time wait for each other.
+/// the same moment, or the folder did not answer when what stays there was recorded, one for each of
+/// those. It takes what saves still running on other threads staged too: call it once no save is
+/// under way. Such a save gives no name and fails, with its writer's own error where that fails, as
+/// [`PublishError::Stopped`] where a stop was recorded before the naming, else with `Io`, or had
+/// given its name before, and what it saved is whole then. Calls at the same time wait for each
+/// other.
 pub fn remove_left() -> Vec<PathBuf> {
     let _alone = locked(&CLEANING);
     // Each list is free meanwhile, for the saves on other threads, and keeps what is tried until

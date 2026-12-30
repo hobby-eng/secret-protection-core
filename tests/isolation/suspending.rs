@@ -729,7 +729,9 @@ fn stopped_again_and_again() {
             start
         });
         let end = run_passing_stop_signals(&mut command).unwrap();
-        (end, key.join().unwrap().elapsed())
+        // As the command's end is told: the thread above may end late.
+        let ended = Instant::now();
+        (end, ended.duration_since(key.join().unwrap()))
     });
     let stops = i32::try_from(STOPS).unwrap();
     assert_eq!((end.code(), end.killed()), (stops, false), "{end:?}");

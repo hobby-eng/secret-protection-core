@@ -56,18 +56,12 @@ impl Drive {
     /// That of `object`, as it stands now.
     #[cfg(test)]
     pub(super) fn of(object: &File) -> Self {
-        Self::numbered(object.metadata().ok().map(|found| identity_of(&found)))
+        Self::numbered(identity_of(&object.metadata().unwrap()))
     }
 
-    /// That of what bears the numbers `identity`, as it stands now; where nothing told them, one
-    /// that only what it is asked itself is known of.
-    pub(crate) fn numbered(identity: Option<Identity>) -> Self {
-        let Some(identity) = identity else {
-            return Self {
-                refusals: Arc::default(),
-                before: 0,
-            };
-        };
+    /// That of what bears the numbers `identity`, as it stands now. Who does not know them has no
+    /// drive to go by: one of its own would know nothing of what this one refused to anyone else.
+    pub(crate) fn numbered(identity: Identity) -> Self {
         #[cfg(test)]
         let volume = super::mount::drive_of(identity);
         #[cfg(not(test))]
@@ -315,12 +309,12 @@ mod tests {
     }
 
     /// A volume is known by its number: another that nothing asked about before was refused nothing,
-    /// one that refused something is known for that as long as the process runs, also while nothing
-    /// holds it, and one that has no number is known to who asked it alone.
+    /// and one that refused something is known for that as long as the process runs, also while
+    /// nothing holds it.
     #[test]
     fn a_volume_that_refused_something_is_remembered() {
         let numbers: [Identity; 2] = [(u64::from(u32::MAX), 1), (u64::from(u32::MAX) - 1, 1)];
-        let drive = |at: usize| Drive::numbered(Some(numbers[at]));
+        let drive = |at: usize| Drive::numbered(numbers[at]);
         let refuses = |drive: &Drive| {
             let refused = drive.asked(|_| false, || Err(io::ErrorKind::Other.into()));
             assert!(refused.is_err());
@@ -328,9 +322,5 @@ mod tests {
         refuses(&drive(0));
         assert!(drive(0).never_refused().is_err() && drive(0).unrefused().is_ok());
         drive(1).never_refused().unwrap();
-        let unnumbered = Drive::numbered(None);
-        refuses(&unnumbered);
-        assert!(unnumbered.never_refused().is_err());
-        Drive::numbered(None).never_refused().unwrap();
     }
 }

@@ -4,7 +4,7 @@
 //! any save of the process staged.
 #![cfg(any(unix, windows))]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -114,6 +114,8 @@ fn what_a_cleanup_took_is_not_published() {
 #[derive(Debug)]
 struct Saved {
     answer: Result<(), PublishError>,
+    /// Whether its writer had written all, and what was to be done meanwhile was done.
+    wrote: bool,
     path: PathBuf,
     /// The files that a save that went well has, with their words.
     files: Vec<PathBuf>,
@@ -151,12 +153,14 @@ fn what_is_saved_is_whole_whenever_a_cleanup_comes() {
     let save = |turn: usize, meanwhile: fn()| {
         let options = &options[turn / 2 % options.len()];
         let path = place.join(turn.to_string());
+        let wrote = Cell::new(false);
         let (answer, files) = if turn.is_multiple_of(2) {
             let saved = options.publish_folder(&path, |staged: &StagedFolder| {
                 for name in FILES {
                     staged.new_file(name)?.write_all(WORDS)?;
                 }
                 meanwhile();
+                wrote.set(true);
                 Ok(())
             });
             let files = FILES.map(|name| path.join(name)).to_vec();
@@ -165,12 +169,14 @@ fn what_is_saved_is_whole_whenever_a_cleanup_comes() {
             let saved = options.publish_file(&path, |file| {
                 file.write_all(WORDS)?;
                 meanwhile();
+                wrote.set(true);
                 Ok(())
             });
             (saved.map(|_| ()), vec![path.clone()])
         };
         Saved {
             answer,
+            wrote: wrote.get(),
             path,
             files,
         }
@@ -183,7 +189,7 @@ fn what_is_saved_is_whole_whenever_a_cleanup_comes() {
     };
     all.extend((ways..2 * ways).map(|turn| save(turn, cleaned)));
     all.extend((2 * ways..3 * ways).map(|turn| save(turn, || ())));
-    for (turn, Saved { answer, .. }) in all.iter().enumerate() {
+    for (turn, Saved { answer, wrote, .. }) in all.iter().enumerate() {
         let taken =
             matches!(answer, Err(PublishError::Io(error)) if error.kind() == ErrorKind::NotFound);
         let as_arranged = if turn / ways == 1 {
@@ -191,7 +197,7 @@ fn what_is_saved_is_whole_whenever_a_cleanup_comes() {
         } else {
             answer.is_ok()
         };
-        assert!(as_arranged, "{turn}: {answer:?}");
+        assert!(as_arranged && *wrote, "{turn}: {answer:?}, wrote: {wrote}");
     }
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {

@@ -28,6 +28,12 @@ pub(crate) fn unpaused<T>(work: impl FnOnce(&AtomicU32) -> T) -> (T, Duration) {
     counted_in(&counted, || work(&counted))
 }
 
+/// What `counted` holds: the time of [`unpaused`] until now, for `work` that waits for another
+/// thread after what is measured. It may lack what came since the last addition.
+pub(crate) fn so_far(counted: &AtomicU32) -> Duration {
+    Duration::from_micros(counted.load(Ordering::SeqCst).into())
+}
+
 /// [`unpaused`] that adds the time up in `counted`, for a thread that goes on after `work` to set
 /// it to 0: what that one does then is no part of the time.
 pub(crate) fn counted_in<T>(counted: &AtomicU32, work: impl FnOnce() -> T) -> (T, Duration) {
@@ -58,6 +64,5 @@ pub(crate) fn counted_in<T>(counted: &AtomicU32, work: impl FnOnce() -> T) -> (T
         let _done = Done(&done);
         work()
     });
-    let counted = u64::from(counted.load(Ordering::Relaxed));
-    (result, Duration::from_micros(counted))
+    (result, so_far(counted))
 }

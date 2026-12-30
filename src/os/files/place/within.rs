@@ -18,7 +18,7 @@ impl Within {
     /// volume that keeps no access rights as an open one, as the folder was made there all the
     /// same.
     pub(crate) fn granted(folder: BorrowedFd<'_>, path: &Path) -> io::Result<Self> {
-        let folder = Parent::held(File::from(folder.try_clone_to_owned()?));
+        let folder = Parent::held(File::from(folder.try_clone_to_owned()?))?;
         let open = !keeps_rights(&folder, path)?;
         Ok(Self {
             folder,
@@ -60,9 +60,10 @@ impl Within {
     /// [`Within::new_file`] says.
     pub(crate) fn new_folder(&self, name: &OsStr) -> io::Result<(Self, Noted)> {
         let (folder, made) = new_folder_at(self.folder.dir(), &c_name(name)?, self.open)?;
+        let numbers = made.mark.number();
         let noted = self.note(made);
         let within = Self {
-            folder: Parent::held(folder),
+            folder: Parent::told(folder, numbers),
             path: self.path.join(name),
             open: self.open,
             marks: Arc::clone(&self.marks),
