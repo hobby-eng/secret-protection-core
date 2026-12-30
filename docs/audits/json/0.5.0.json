@@ -149483,10 +149483,11 @@
         "commitComplete": true
       },
       "fixCommits": [
-        "85ddef99207c266579dccec77a875b21632ed1a0"
+        "85ddef99207c266579dccec77a875b21632ed1a0",
+        "87c42d5473a28d7a1dfb538369cdc3b5bdf92004"
       ],
       "verificationCommit": null,
-      "evidence": "A replacement counts as someone else's unless the volume cannot tell it from the copy. A step that cannot happen, a sequence that ends early and one that goes to its end are counted apart. TARGETS.md has the new figures. Two tests of the model itself: a stranger's file that goes is an error, and a search small enough to count by hand gives 14 sequences, 6 impossible, 5 early and 3 whole. No wrong answer in 26,902 sequences of up to three steps, 167,312 of up to four (both in memory and on ext4) and 1,124,110 of up to five. The stricter model showed one limit that the guide now names: where a system numbers a file by its name, as macOS does on an SMB share set up for Macs, a file that someone put at the copy's name goes with it, as on FAT."
+      "evidence": "A replacement counts as someone else's unless the volume cannot tell it from the copy. A step that cannot happen, a sequence that ends early and one that goes to its end are counted apart. TARGETS.md has the new figures. The counts asked for a second name, which Android refuses, so the test failed in both emulators; now it asks first whether one is given. Two tests of the model itself: a stranger's file that goes is an error, and a search small enough to count by hand gives 14 sequences, 6 impossible, 5 early and 3 whole, or 7, 5 and 2 where no file takes a second name. No wrong answer in 26,902 sequences of up to three steps, 167,312 of up to four (both in memory and on ext4) and 1,124,110 of up to five. The stricter model showed one limit that the guide now names: where a system numbers a file by its name, as macOS does on an SMB share set up for Macs, a file that someone put at the copy's name goes with it, as on FAT."
     },
     {
       "id": "AUD-103-BLD005",
