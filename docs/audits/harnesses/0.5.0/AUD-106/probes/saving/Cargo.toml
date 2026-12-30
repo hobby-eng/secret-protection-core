@@ -1,0 +1,26 @@
+[package]
+name = "saving-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+secret-protection-core = { path = "../../../../../../.." }
+libc = "0.2.192"
+
+[[bin]]
+name = "matrix"
+path = "src/matrix.rs"
+
+[[bin]]
+name = "forked"
+path = "src/forked.rs"
+
+[[bin]]
+name = "one"
+path = "src/one.rs"
+
+[profile.dev]
+debug = 0

@@ -1,0 +1,53 @@
+[package]
+name = "aud106-references"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+# The library this folder lies in, or the copy of it that run.sh lays around a copy of this folder.
+secret-protection-core = { path = "../../../../../.." }
+
+[[bin]]
+name = "ref_terminal"
+path = "fuzz_targets/ref_terminal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ref_setting"
+path = "fuzz_targets/ref_setting.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ref_frames"
+path = "fuzz_targets/ref_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ref_uid_map"
+path = "fuzz_targets/ref_uid_map.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ref_cgroup"
+path = "fuzz_targets/ref_cgroup.rs"
+test = false
+doc = false
+bench = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[workspace]

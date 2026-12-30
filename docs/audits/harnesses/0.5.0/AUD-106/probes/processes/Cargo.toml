@@ -1,0 +1,21 @@
+[package]
+name = "processes"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Probes of AUD-106 for the workers, the commands, the stop signals and the hold against sleep"
+
+[workspace]
+
+[features]
+# The probes of src/more.rs.
+more = []
+
+[dependencies]
+secret-protection-core = { path = "../../../../../../.." }
+libc = "0.2"
+
+[profile.dev]
+opt-level = 1
+debug = 1
+incremental = false
