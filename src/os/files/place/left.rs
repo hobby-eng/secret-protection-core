@@ -13,7 +13,7 @@ use std::io;
 use std::path::Path;
 use std::sync::{MutexGuard, PoisonError};
 
-use super::super::mark::{Going, Mark};
+use super::super::mark::{Going, Lies, Mark};
 use super::super::removal::{
     Answer, Parent, Watched, gone, is_empty, remove_at, remove_made, still, was_removed,
 };
@@ -129,7 +129,7 @@ impl Left {
         for (seen, told) in others.into_iter().zip(told) {
             let listed = told.and_then(|_| lists.as_mut()?.next());
             // What a list does not show is gone only once the drive took that.
-            if taken.is_ok() || listed != Some(false) {
+            if taken.is_ok() || listed != Some(Lies::Not) {
                 elsewhere = elsewhere.and(seen.listed(listed, &now));
             }
         }

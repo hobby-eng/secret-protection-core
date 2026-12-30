@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io;
 
 use super::super::drive::Drive;
-use super::super::mark::{Mark, numbers_go};
+use super::super::mark::{Lies, Mark, numbers_go};
 use super::super::removal::none_there;
 use super::Identity;
 
@@ -42,7 +42,8 @@ pub(super) struct Seen {
     /// its removal.
     pub(super) drive: Drive,
     /// The same of the last list that showed it under another name, whose removal the drive has
-    /// not taken as far as is known.
+    /// not taken as far as is known. Where a list could not tell whether it is there, it counts as
+    /// there since it was last known to be.
     pub(super) elsewhere: Option<Drive>,
     /// What tells it: as it was made, or as it was last found, which on an open volume may be with
     /// another number. `None` in a private folder, where nothing has to, and where the look at a
@@ -117,10 +118,13 @@ impl Seen {
     /// Notes whether a list of the folder shows it under another name, on the drive as it stood
     /// `now`; `None` where none could tell that. An error where it does, where it did and the drive
     /// refused a flush since, so that it may hold that name still, and where nothing tells.
-    pub(super) fn listed(&mut self, lists: Option<bool>, now: &Drive) -> io::Result<()> {
+    pub(super) fn listed(&mut self, lists: Option<Lies>, now: &Drive) -> io::Result<()> {
         match lists {
-            Some(true) => self.elsewhere = Some(now.clone()),
-            Some(false) => {
+            Some(Lies::There) => self.elsewhere = Some(now.clone()),
+            Some(Lies::Untold) => {
+                self.elsewhere.get_or_insert_with(|| self.drive.clone());
+            }
+            Some(Lies::Not) => {
                 if let Some(last) = &self.elsewhere {
                     last.unrefused()?;
                 }

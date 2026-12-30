@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use super::super::unix::wide::{self, readdir};
 use super::drive::Drive;
-use super::mark::{Mark, listed_of, lists_any};
+use super::mark::{Lies, Mark, listed_of, lists_any};
 use super::place::{
     FOLDER, Identity, LOOK, MadeAs, identity_at, identity_in, identity_of, is_empty_at, open_at,
     shown_at,
@@ -846,7 +846,7 @@ impl Watched<'_> {
                 taken = taken.and(Err(error));
                 None
             }
-            None => was_removed(dir).then(|| vec![false; self.removed.len()]),
+            None => was_removed(dir).then(|| vec![Lies::Not; self.removed.len()]),
         };
         Answer { taken, lists, now }
     }
@@ -867,15 +867,17 @@ pub(super) struct Answer {
     pub(super) taken: io::Result<()>,
     /// Whether the folder lists what [`Watched::without`] was told, each in its turn, under another
     /// name; `None` where it cannot be read.
-    pub(super) lists: Option<Vec<bool>>,
+    pub(super) lists: Option<Vec<Lies>>,
     /// The drive as it stood right before it was read.
     pub(super) now: Drive,
 }
 
 impl Answer {
+    /// What nothing tells there ([`Lies::Untold`]) counts as gone, for the files of a writer, which
+    /// nothing holds: every fill that failed on such a volume would tell of a copy else.
     fn gone(self) -> io::Result<()> {
         self.taken?;
-        none_there(self.lists.is_some_and(|lists| lists.contains(&true)))
+        none_there((self.lists).is_some_and(|lists| lists.contains(&Lies::There)))
     }
 }
 

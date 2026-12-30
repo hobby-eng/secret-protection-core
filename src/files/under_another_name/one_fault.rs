@@ -4,9 +4,10 @@
 use super::*;
 use crate::os::{FAILS_LOOK, FAILS_THEN, REFUSES_AFTER};
 
-/// One that keeps access rights, one that keeps none, and two that know no numbers either, the last
-/// one with another for a file once that got its first bytes.
-const VOLUMES: [Mount; 4] = {
+/// One that keeps access rights, one that keeps none, and three that know no numbers either, two of
+/// them with another for a file once that got its first bytes, the last where nothing tells when a
+/// file was made, as Android does not.
+const VOLUMES: [Mount; 5] = {
     let private = Mount {
         unflushed: true,
         ..Mount::NONE
@@ -23,7 +24,11 @@ const VOLUMES: [Mount; 4] = {
         empties: Empties::MadeUp,
         ..fat
     };
-    [private, open, fat, made_up]
+    let undated = Mount {
+        unknown_driver: true,
+        ..made_up
+    };
+    [private, open, fat, made_up, undated]
 };
 
 const WORDS: &[u8] = b"public words";
@@ -154,11 +159,23 @@ fn refused_to_another(place: &Path, volume: Mount) {
     assert_eq!(REFUSES_AFTER.take(), None);
 }
 
+/// Whether something tells on `volume` what its writer renamed in a folder granted, where nothing
+/// holds that: the number that it keeps, or when it was made. The guide names the limit.
+fn is_told_unheld(volume: Mount) -> bool {
+    let place = scratch("dated");
+    let dated = fs::metadata(&place).unwrap().created().is_ok();
+    fs::remove_dir(place).unwrap();
+    volume.empties == Empties::Lasting || (dated && !volume.unknown_driver)
+}
+
 /// Whichever look at what a save made fails, or two of them: what its writer renamed is told while
 /// it lies there, by the save and by each cleanup, and by none once it is gone.
 #[test]
 fn what_a_writer_renamed_is_told_whichever_looks_fail() {
     for (way, volume) in each_on_each(WAYS, VOLUMES) {
+        if way == Way::Granted && !is_told_unheld(volume) {
+            continue;
+        }
         with_failing_looks(|looks| {
             let told = format!("{way:?}, {volume:?}, {looks:?}");
             let place = scratch("failing-look");

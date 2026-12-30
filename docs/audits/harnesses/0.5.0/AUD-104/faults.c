@@ -2,7 +2,7 @@
  * sets, and has those that SPC_FAIL numbers, from 1 on, fail with EIO. Each that failed is written
  * at once to the file SPC_LOG, and all of them at the end to SPC_CALLS, as "phase call". A flush
  * that does not fail does nothing, as the runs are thousands. With SPC_FAT every volume says that
- * it is FAT, and knows no second names. */
+ * it is FAT, and knows no second names. With SPC_UNDATED none tells when a file was made. */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <dlfcn.h>
@@ -20,7 +20,7 @@
 #define BEGINS "/spc-begin-"
 #define ENDS "/spc-end"
 
-static int fails[4], n_fails, count, fat;
+static int fails[4], n_fails, count, fat, undated;
 static char phase[16], calls[1 << 16];
 static size_t written;
 
@@ -32,6 +32,7 @@ __attribute__((constructor)) static void begin(void) {
         if (asked) asked++;
     }
     fat = getenv("SPC_FAT") != NULL;
+    undated = getenv("SPC_UNDATED") != NULL;
 }
 
 /* Adds the text to the file that the variable names. */
@@ -87,7 +88,10 @@ static int fail(const char *name) {
 int statx(int d, const char *restrict p, int f, unsigned m, struct statx *restrict s) {
     static __typeof__(&statx) real;
     if (!real) real = (__typeof__(&statx))dlsym(RTLD_NEXT, "statx");
-    return marks(p) || (p && fail("statx")) ? -1 : real(d, p, f, m, s);
+    if (marks(p) || (p && fail("statx"))) return -1;
+    int answer = real(d, p, f, m, s);
+    if (undated && !answer) s->stx_mask &= ~STATX_BTIME;
+    return answer;
 }
 int lstat64(const char *restrict p, struct stat64 *restrict s) {
     static __typeof__(&lstat64) real;

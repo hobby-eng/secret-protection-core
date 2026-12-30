@@ -512,14 +512,25 @@ pub(super) fn numbers_go(folder: &File) -> Option<bool> {
     is_fat(folder).ok()
 }
 
-/// Which of `sought` the folder `folder` lists under a name that is not `apart`, each told in its
+/// What the list of a folder tells of something sought in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Lies {
+    /// It lies there, or what cannot be told from it.
+    There,
+    Not,
+    /// Nothing shows it, but it may lie there: numbers go or may go there, and neither who holds it
+    /// told the one that it has now nor anything when it was made.
+    Untold,
+}
+
+/// Whether the folder `folder` lists each of `sought` under a name that is not `apart`, told in its
 /// turn. Where the volume is not told, whatever tells a file on any of them does ([`numbers_go`]).
 /// A number that the folder bears too, from a server that knows none, tells nothing. What
 /// cannot be one of them is not looked at, by its number, name and kind, and a folder that answers
 /// no look is none where the list gives it another number: someone else's may be the mount of a
 /// server that is gone.
-pub(super) fn listed_of(folder: File, sought: &[Mark], apart: &[CString]) -> io::Result<Vec<bool>> {
-    let mut lists = vec![false; sought.len()];
+pub(super) fn listed_of(folder: File, sought: &[Mark], apart: &[CString]) -> io::Result<Vec<Lies>> {
+    let mut lists = vec![Lies::Not; sought.len()];
     let own = identity_of(&folder.metadata()?);
     // A folder that was removed has no other name: no file system gives it one.
     let sought = sought.iter().enumerate();
@@ -547,8 +558,9 @@ pub(super) fn listed_of(folder: File, sought: &[Mark], apart: &[CString]) -> io:
         .iter()
         .filter(|(_, mark)| !numbers_last && !mark.now)
     {
-        if let Some(made) = mark.made_in() {
-            by_time.entry((made, mark.folder)).or_default().push(*at);
+        match mark.made_in() {
+            Some(made) => by_time.entry((made, mark.folder)).or_default().push(*at),
+            None => lists[*at] = Lies::Untold,
         }
     }
     let mut by_number: BTreeMap<Identity, Vec<(usize, &Mark)>> = BTreeMap::new();
@@ -605,7 +617,8 @@ pub(super) fn listed_of(folder: File, sought: &[Mark], apart: &[CString]) -> io:
                 let made = found.made_in().map(|made| (made, found.folder));
                 let made = made.and_then(|made| by_time.get(&made));
                 for at in alike.map(|(at, _)| at).chain(made.into_iter().flatten()) {
-                    unfound -= usize::from(!std::mem::replace(&mut lists[*at], true));
+                    let before = std::mem::replace(&mut lists[*at], Lies::There);
+                    unfound -= usize::from(before != Lies::There);
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -618,7 +631,7 @@ pub(super) fn listed_of(folder: File, sought: &[Mark], apart: &[CString]) -> io:
 
 /// Whether the folder lists any of them.
 pub(super) fn lists_any(folder: File, sought: &[Mark], apart: &[CString]) -> io::Result<bool> {
-    listed_of(folder, sought, apart).map(|lists| lists.contains(&true))
+    listed_of(folder, sought, apart).map(|lists| lists.contains(&Lies::There))
 }
 
 #[cfg(test)]
@@ -1090,6 +1103,34 @@ mod tests {
             assert_eq!(told, finds, "go: {numbers_go}, answers: {answers}");
             let told = asked(&|| mark.accounted_for_by(&mark, &dir));
             assert_eq!(told, accounts, "go: {numbers_go}, answers: {answers}");
+            // Without the time that it was made only a number that lasts, or that who holds it was
+            // told now, says that it is not there; one removed at its own name is gone from FAT.
+            let undated = Mark {
+                born: None,
+                ..renumbered
+            };
+            let removed = Mark {
+                names: Names::Kept,
+                ..undated
+            };
+            let now = Mark {
+                now: true,
+                ..undated
+            };
+            let same = Mark { born: None, ..mark };
+            let lasts = !numbers_go && answers;
+            for (mark, says) in [
+                (undated, if lasts { Lies::Not } else { Lies::Untold }),
+                (removed, Lies::Not),
+                (now, Lies::Not),
+                (same, Lies::There),
+            ] {
+                let there = asked(&|| {
+                    let folder = File::open(&folder).unwrap();
+                    listed_of(folder, &[mark], &[]).unwrap() == [says]
+                });
+                assert!(there, "go: {numbers_go}, answers: {answers}, {mark:?}");
+            }
         }
         std::fs::remove_dir_all(folder).unwrap();
     }
