@@ -1,0 +1,74 @@
+--- a/src/files/reserved.rs
++++ b/src/files/reserved.rs
+@@ -429,6 +429,46 @@
+         fs::remove_dir_all(&folder).unwrap();
+     }
+ 
++    #[cfg(unix)]
++    #[test]
++    fn probe_a_writer_that_empties_the_file_itself() {
++        use crate::os::{MOUNT, Mount};
++        let out = Mount { unwritten: true, ..Mount::default() };
++        for by_itself in [false, true] {
++            let (folder, mut file) = reserved(if by_itself { "probe-itself" } else { "probe-not" });
++            let failed = file.fill(|file| {
++                file.write_all(b"public words")?;
++                file.sync_all()?;
++                MOUNT.set(out);
++                if by_itself {
++                    file.set_len(0)?;
++                }
++                Err(io::Error::other("the writer fails"))
++            });
++            MOUNT.set(Mount::default());
++            eprintln!("probe: drive taken out, writer emptied it itself {by_itself}: {failed:?}");
++            fs::remove_dir_all(&folder).unwrap();
++        }
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn probe_a_name_that_another_program_removed() {
++        use crate::os::{MOUNT, Mount};
++        let out = Mount { unwritten: true, ..Mount::default() };
++        for by_another in [false, true] {
++            let (folder, file) = reserved(if by_another { "probe-other" } else { "probe-own" });
++            if by_another {
++                fs::remove_file(folder.join("saved")).unwrap();
++            }
++            MOUNT.set(out);
++            let removed = file.remove();
++            MOUNT.set(Mount::default());
++            eprintln!("probe: drive taken out, name removed by another {by_another}: {removed:?}");
++            let _ = fs::remove_dir_all(&folder);
++        }
++    }
++
+     /// An emptying that the system refused is asked for again by the next filling, though the file
+     /// reads as empty by then.
+     #[cfg(unix)]
+--- a/src/protect/folder.rs
++++ b/src/protect/folder.rs
+@@ -446,6 +446,22 @@
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn probe_a_folder_removed_on_a_drive_taken_out() {
++        use crate::os::{MOUNT, Mount};
++        let place = crate::fixture_root("folder-probe");
++        let mut folder = WritableFolder::create(place.join("made")).unwrap();
++        let failed = folder.fill(|folder| {
++            folder.new_file("one")?.sync_all()?;
++            MOUNT.set(Mount { unwritten: true, ..Mount::default() });
++            Err::<(), _>(io::Error::other("the writer fails"))
++        });
++        let removed = folder.remove();
++        MOUNT.set(Mount::default());
++        eprintln!("probe: drive taken out, a folder filled: {failed:?}; then removed: {removed:?}");
++        let _ = std::fs::remove_dir_all(&place);
++    }
++
+     /// A final `/.` is no part of the path kept, which a check follows by name.
+     #[test]
+     fn a_folder_keeps_its_path_without_a_final_separator() {

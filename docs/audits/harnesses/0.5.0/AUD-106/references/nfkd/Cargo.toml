@@ -1,0 +1,13 @@
+[package]
+name = "aud106-nfkd-vectors"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+secret-protection-core = { path = "../../../../../../..", features = ["nfkd"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[workspace]
