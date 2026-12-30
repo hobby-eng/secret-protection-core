@@ -176,7 +176,9 @@ impl WritableFolder {
     /// out, something else lies at its name, a folder it made holds what is not its own, or the
     /// folder holds it under another name: after a rename by the writer, or as NFS and many FUSE
     /// file systems keep a removed file until it is closed. A mount that numbers each name by
-    /// itself, as sshfs does, does not tell the last. Filled once, it is `Taken`.
+    /// itself, as sshfs does, does not tell the last, and FAT32 and exFAT may not where the system
+    /// does not know when a file was made, as Android: a writer that renames what it made looks
+    /// for it there itself after a failure. Filled once, it is `Taken`.
     ///
     /// The path is looked at first: where it no longer leads to the folder, `Replaced`, and the
     /// writer is not called. After the writer the first failure is the answer: its own error, a

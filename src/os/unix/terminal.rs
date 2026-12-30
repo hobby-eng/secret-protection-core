@@ -526,12 +526,12 @@ impl HiddenTerminal {
 
     /// Whether a key waits, or comes within `wait`, in waits of 100 ms. A signal cuts the wait
     /// short as `Interrupted`; after a restore by a signal handler, and for a request to stop, it
-    /// ends `Interrupted` too, at once on the handler's thread, else within 100 ms, also where a key
-    /// came or the time ran out meanwhile. The end of the input waits as a key does, so that a
-    /// caller that looks until a key comes goes on to the read, which tells the end; so does the
-    /// error of a read where nobody is left who brings the program to the front. The terminal is
-    /// looked at as before a read ([`HiddenTerminal::next_char`]), and another program's keys are
-    /// none here either.
+    /// ends `Interrupted` too, at once on the handler's thread, else after the wait under way,
+    /// which a busy machine can stretch, also where a key came or the time ran out meanwhile. The
+    /// end of the input waits as a key does, so that a caller that looks until a key comes goes on
+    /// to the read, which tells the end; so does the error of a read where nobody is left who
+    /// brings the program to the front. The terminal is looked at as before a read
+    /// ([`HiddenTerminal::next_char`]), and another program's keys are none here either.
     pub(crate) fn key_within(&mut self, wait: Duration) -> io::Result<bool> {
         looks_within(Instant::now, wait, |left| {
             if !self.cancelled_by_signal() {

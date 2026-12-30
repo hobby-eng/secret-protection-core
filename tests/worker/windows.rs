@@ -2,7 +2,7 @@
 //! the program that starts workers imports.
 use std::mem::size_of;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
@@ -344,56 +344,24 @@ impl HeldTurn {
     /// What `start` answers, and whether it came to the turn meanwhile: this process opened the
     /// mutex once more, on which the start then waits. Another process that opens it, as a second
     /// run of this program does, is not counted. A start that ends before that says nothing of the
-    /// turn. The [`Looks`] tell what a start that was not seen there may have done unseen.
+    /// turn, nor does one that was there between two looks alone.
     pub(super) fn reached_by<T>(&self, start: impl FnOnce(&Looks) -> T) -> (T, Looks) {
-        self.watched(Duration::from_millis(2), start)
-    }
-
-    /// The late answer of `start`, a worker's start with `within` as its time, which was seen to
-    /// wait for the turn. One during which nobody looked, as where the machine holds up the thread
-    /// that looks, tells nothing of that and is made again.
-    pub(super) fn waited_on_by<T: std::fmt::Debug>(
-        &self,
-        within: Duration,
-        start: impl Fn() -> T,
-    ) -> T {
-        let begun = Instant::now();
-        loop {
-            let (late, looks) = self.reached_by(|_| start());
-            if looks.came() {
-                return late;
-            }
-            // Of its time, all but what came before the turn was spent there.
-            let unseen = looks.unseen();
-            assert!(
-                unseen >= within / 2 && begun.elapsed() < COMING,
-                "late before it came to the turn, unseen for {unseen:?} at most: {late:?}"
-            );
-        }
-    }
-
-    /// As [`Self::reached_by`], with a pause of `look` between two looks.
-    fn watched<T>(&self, look: Duration, start: impl FnOnce(&Looks) -> T) -> (T, Looks) {
         use std::sync::mpsc::RecvTimeoutError;
         let before = own_handles_to(&self.mutex);
         let looks = Looks::default();
-        let started = Instant::now();
         let answer = std::thread::scope(|scope| {
             // Dropped at the end of the start, a panic of it included.
             let (ended, ends) = std::sync::mpsc::channel::<()>();
             let looks = &looks;
             scope.spawn(move || {
-                let mut last = started;
                 loop {
-                    let begun = Instant::now();
                     if own_handles_to(&self.mutex) > before {
                         return looks.came.store(true, Ordering::SeqCst);
                     }
-                    looks.saw_nobody_since(last);
-                    last = begun;
                     looks.done.fetch_add(1, Ordering::SeqCst);
-                    if ends.recv_timeout(look) != Err(RecvTimeoutError::Timeout) {
-                        return looks.saw_nobody_since(last);
+                    let pause = Duration::from_millis(2);
+                    if ends.recv_timeout(pause) != Err(RecvTimeoutError::Timeout) {
+                        return;
                     }
                 }
             });
@@ -403,6 +371,30 @@ impl HeldTurn {
         });
         (answer, looks)
     }
+
+    /// Starts workers with `within` as their time, each of which has to be late ([`starts_late`]),
+    /// until one was seen to wait for the turn. One that was not seen there is no sign against it:
+    /// where the machine stands still, the time can go before the turn, or between two looks.
+    pub(super) fn keeps_a_start(&self, within: Duration) {
+        let begun = Instant::now();
+        while !self.reached_by(|_| starts_late(within)).1.came() {
+            assert!(begun.elapsed() < COMING, "no start came to the turn");
+        }
+    }
+}
+
+/// Starts a worker with `within` as its time, which has to end late, and not before that time.
+fn starts_late(within: Duration) {
+    use secret_protection_core::{Options, Worker, WorkerError};
+    let begun = Instant::now();
+    let started = Worker::start_within(Options::new(), &[], within);
+    let took = begun.elapsed();
+    let Err(WorkerError::Start(error)) = started else {
+        panic!("{started:?}");
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
+    let least = within.saturating_sub(Duration::from_millis(100));
+    assert!(took >= least, "{took:?} of {within:?}: {error}");
 }
 
 /// The looks at the turn while a start runs.
@@ -412,25 +404,12 @@ pub(super) struct Looks {
     done: AtomicUsize,
     /// Set by the one that showed this process there, the last.
     came: AtomicBool,
-    /// The longest time, in microseconds, that lay between two looks or beside them.
-    unseen: AtomicU64,
 }
 
 impl Looks {
     /// Whether this process was seen at the turn.
     pub(super) fn came(&self) -> bool {
         self.came.load(Ordering::SeqCst)
-    }
-
-    /// The longest time for which it may have been there without being seen, where it was not.
-    fn unseen(&self) -> Duration {
-        Duration::from_micros(self.unseen.load(Ordering::SeqCst))
-    }
-
-    /// Takes in that what came after `look` began and went before now was not seen.
-    fn saw_nobody_since(&self, look: Instant) {
-        let since = u64::try_from(look.elapsed().as_micros()).unwrap();
-        self.unseen.fetch_max(since, Ordering::SeqCst);
     }
 
     /// Waits for a whole look from now on.
@@ -554,22 +533,6 @@ pub(super) fn only_this_process_comes_to_the_turn() {
         "this process's own look at the turn did not count"
     );
     drop((two, three));
-    // Looks that are far between may miss it, and tell for how long it may have been there.
-    for look in [2, 400].map(Duration::from_millis) {
-        let (open, looks) = held.watched(look, |_| {
-            let turn = open_mutex(turn_name().as_ptr());
-            let opened = Instant::now();
-            std::thread::sleep(Duration::from_millis(50));
-            let open = opened.elapsed();
-            drop(turn);
-            open
-        });
-        let unseen = looks.unseen();
-        assert!(
-            looks.came() || unseen >= open,
-            "{look:?}: open {open:?}, unseen {unseen:?}"
-        );
-    }
 }
 
 /// The `turn-elsewhere` role: opens the turn's mutex, as a second run of this program does, says so
@@ -647,19 +610,12 @@ impl Drop for HeldTurn {
 /// turn another holds, whose mutex this process made, until its deadline, and starts a worker once
 /// it has it. One that is late before it comes to the turn tells nothing of that.
 pub(super) fn window_turn_role() {
-    use secret_protection_core::{Isolation, Options, Worker, WorkerError};
+    use secret_protection_core::{Isolation, Options, Worker};
     let _isolation = Isolation::enter_for_window();
     let held = hold_turn();
-    let late = |within| match Worker::start_within(Options::new(), &[], within) {
-        Err(WorkerError::Start(error)) => {
-            assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
-        }
-        other => panic!("{other:?}"),
-    };
-    let ((), looks) = held.reached_by(|_| late(Duration::ZERO));
+    let ((), looks) = held.reached_by(|_| starts_late(Duration::ZERO));
     assert!(!looks.came(), "it came to the turn with no time left");
-    let within = Duration::from_millis(1500);
-    held.waited_on_by(within, || late(within));
+    held.keeps_a_start(Duration::from_millis(1500));
     drop(held);
     let mut worker = Worker::start(Options::new(), &[]).unwrap();
     assert_eq!(worker.call(b"public", 100).unwrap().as_bytes(), b"cilbup");

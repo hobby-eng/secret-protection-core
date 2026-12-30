@@ -71,7 +71,8 @@ impl WritableFolder {
     /// still leads to it; what anyone put into the folder otherwise stays, and the folder can be
     /// filled once more. `LeftCopy` where something of it may stay: a removal failed, also that of
     /// what was refused as it was made, the drive was taken out, something else lies at its name, a
-    /// folder it made holds what is not its own, or the writer gave it another name in the folder.
+    /// folder it made holds what is not its own, or the writer gave it another name in the folder,
+    /// which FAT32 and exFAT may not tell where another file had that name some seconds before.
     /// Where its path does not lead to it at the start, `Replaced`, and the writer is not called;
     /// from then on the folder is held, so that no one can move or remove it. After the writer its
     /// own error is the answer, else a stop signal that came by then. Filled once, it is `Taken`.

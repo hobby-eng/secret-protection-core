@@ -25,3 +25,10 @@ pub(crate) fn room_told(
             .then_some(true),
     }
 }
+
+/// Whether a figure that [`room_told`] refuses may be right all the same, as a look at the use of
+/// the limit failed: the library's, which then tells zero, or the check's own. Both are made again
+/// then. More than the limit or `most`, or than a known use leaves, is wrong at once.
+pub(crate) fn a_look_failed(told: u64, [most, limit]: [u64; 2], used: Option<u64>) -> bool {
+    told == 0 || (used.is_none() && told <= most.min(limit))
+}

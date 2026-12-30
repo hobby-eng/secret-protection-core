@@ -145506,6 +145506,1487 @@
               }
             }
           }
+        },
+        {
+          "id": "AUD-104-R2",
+          "date": "2026-12-30",
+          "recordedUTC": "2026-12-30T12:24:55Z",
+          "reviewer": {
+            "name": "Codex",
+            "model": null,
+            "reasoningEffort": null
+          },
+          "snapshot": {
+            "commit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+            "tree": "bf78132fc2c09adcae2f67b6ca5024173a230bbf",
+            "workingTree": "Clean tracked files on main. Two unrelated KIMI drafts excluded.",
+            "files": 747,
+            "sourceFingerprint": "029459738e552cde38fac76f83419e0c75ff3b67d41f2fe15cad2ba57ab4cf26",
+            "diffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "commitComplete": true
+          },
+          "procedureHashes": {
+            "FULL_AUDIT_GUIDE_V2.md": "ad7f6cd9042eb4c157df3653d18397766e2ba7691ffe30385e78cd1ee36e99d5",
+            "AUDIT_STANDARD.md": "ff28db10127c1bf0be5ad20d1265ba5c1c2bb7a3d5bd2db04e6afe8d3cd5a504",
+            "AUDIT_TEMPLATE.md": "e7c41d4d728676c8bd654b8c8873ef9d6d3a179f3c37478966632e92071895b3",
+            "audit-report.schema.json": "78703a18559795a8eb3ef448fc09901895a839b2f5550dc9c6900b3418cd702d",
+            "audit-report-rust.schema.json": "9a3c9114d1d4a2aa0eedb874b73186e583de898d712dcdb009b328287f7c3600",
+            "audit-version.schema.json": "e11f7e620875d20ea137fa86d384581a6fd71387e76e30cadba31361d1ecdb76",
+            "audits.instructions.md": "904e68fb34d061e6b30295fe11b3c1e083ac7b5b34b6fcce3adf3f8631df178b",
+            "TARGETS.md": "5ef441916682609a4365325d0acd754a158914ecc790a38c70e23c404b9e6d48"
+          },
+          "verdict": "PASS",
+          "scope": "V2 follow-up to AUD-104-R1. All ten reopened items and nine additional findings, four subsequent commits and 43 changed paths, with callers, adjacent cases, tests, harnesses and documentation. The release candidate and package are outside this check.",
+          "results": [
+            {
+              "id": "AUD-102-BLD007",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "A delayed helper could make prompt cancellation look slow.",
+              "after": "Both clocks now stop before joining. The Unix interval still starts before the setter runs.",
+              "siblings": "Unix and Windows worker tests and the running-time sampler.",
+              "neighbours": "Delay the setter three seconds after the store, then before it. Keep the sampler running.",
+              "status": "open",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "src/os/unix/worker.rs:962–983. The first delay passed. The second charged 3.158 s for a return 10.6 ms after publication began. Measure the upper bound from publication and retain the separate lower bound. See timer-before.log."
+            },
+            {
+              "id": "AUD-103-FUN001",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "Two overlapping saves and some sequential saves could keep distinct parent descriptors.",
+              "after": "The API guide and rustdoc cover a failed comparison. The technical guide still exempts only simultaneous saves.",
+              "siblings": "Staged and trial lists each share parents independently.",
+              "neighbours": "Distinguish an initial lookup failure from one when comparing an entry for reuse.",
+              "status": "open",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "docs/TECHNICAL.md:203 omits the exception in docs/API.md:1151 and src/files.rs:752. See src/os/files/place/left.rs:51–58 and removal.rs:719–728. Qualify descriptor sharing when identity cannot be read. Only the wording remains open."
+            },
+            {
+              "id": "AUD-103-BLD003",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "A middle save could fail before calling cleanup and still pass.",
+              "after": "The writer records completion only after the intervening cleanup.",
+              "siblings": "Pre-writer failures and overlapping publication of a complete file.",
+              "neighbours": "Compare the early NotFound case with a callback that actually ran.",
+              "status": "verified",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "R1 ctl-middle.log and tests/cleanup_beside_saves.rs:200. Both tests passed locally and the hosted logs show the ordinary paths."
+            },
+            {
+              "id": "AUD-103-DOC001",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "The guide assigned the same error to all saves interrupted by cleanup.",
+              "after": "The guide covers a failed flush. The remove_left rustdoc can still promise Stopped when that flush fails first.",
+              "siblings": "Writer error, flush error, stop and naming in save_file_in.",
+              "neighbours": "Let the writer succeed. Compare failure of the subsequent flush with a pending stop.",
+              "status": "open",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "src/files.rs:553–555 applies stopped only after success. See src/os/files/drive.rs:179–181 and R1 ctl-doc3.log. Add the flush alongside the writer in src/files.rs:754–756, as docs/API.md:1151 does."
+            },
+            {
+              "id": "AUD-103-DOC006",
+              "fixCommit": "7b8478c016c523e060974430859167c0ce67a6be",
+              "before": "Five summaries attributed extra builds to their original runs. One retry had the wrong description.",
+              "after": "The record separates the later builds and corrects the ARMv5 attempt.",
+              "siblings": "Both records and the five summaries from AUD-098 through AUD-102.",
+              "neighbours": "Compare the host plus twelve targets with the extra builds and the failed and repeated step.",
+              "status": "verified",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "docs/audits/0.5.0.md:21310,21921,21948,22595,23261,23903 and the matching JSON. AUD-099-evidence/round.log:47–49 shows the retry."
+            },
+            {
+              "id": "AUD-104-BLD001",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "Signals counted after return could satisfy the interruption test.",
+              "after": "The count is sampled across the operation, before joining the sender.",
+              "siblings": "The suspension helper, late key and the AUD-103 contract probe.",
+              "neighbours": "Inherit a blocked SIGUSR1. Compare the delayed sender with real ticks.",
+              "status": "verified",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "blocked.log passed. R1 fix-late-sender.log records an old pass and a new rejection with zero ticks."
+            },
+            {
+              "id": "AUD-104-BLD010",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "On Windows one failed memory query could contradict a second independent reading.",
+              "after": "A suspect zero is retried. A valid positive answer with a missing independent sample still fails on the first try.",
+              "siblings": "The job limit, PrivateUsage and system bounds in room_told.",
+              "neighbours": "Use 16 MiB under a 64 MiB limit. Withhold only the first comparison sample. Follow with a 4 MiB usage reading.",
+              "status": "open",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "tests/isolation/windows.rs:388–409 and tests/support/estimate.rs:19–26. estimate.log shows one call and None. Retry missing evidence inside the hard limits. Preserve the immediate rejection of an excessive value. Synthetic decision test only."
+            },
+            {
+              "id": "AUD-104-BLD011",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "The elapsed time included a late helper join.",
+              "after": "The gate and end of the observed call now bound the interval.",
+              "siblings": "Helper launch and the independent stop notifications.",
+              "neighbours": "An immediate return with a slow helper must still fail.",
+              "status": "verified",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "tests/isolation/suspending.rs:727–739. R1 fix-slips.log rejected a 1.31 ms interval. The ordinary suspension checks passed in CI."
+            },
+            {
+              "id": "AUD-104-BLD012",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "A missed look could rule out a real wait on the correct mutex.",
+              "after": "Long gaps now cause a retry. A gap shorter than half the budget may still cover the entire turn.",
+              "siblings": "Real starts with 1.5 s and 5 s budgets. The control holds the mutex for about 50 ms.",
+              "neighbours": "Take 1.2 s before the turn. The turn from 1.2 to 1.5 s fits inside an observation gap from 1.15 to 1.55 s.",
+              "status": "open",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "tests/worker/windows.rs:355–371,558–571,661 and src/os/windows/worker.rs:75–80. turn.log shows a retry at 800 ms and an assertion at 400 ms. Require evidence of the actual turn before drawing a conclusion. Synthetic timing input only."
+            },
+            {
+              "id": "AUD-104-DOC003",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "Several descriptions treated a wait budget as a guarantee about elapsed time.",
+              "after": "The public caveats now describe the budget. One internal comment still says within 100 ms.",
+              "siblings": "Terminal settings, signal restoration and clock-based waits.",
+              "neighbours": "A delayed wake can exceed the requested step even though the wait was bounded.",
+              "status": "open",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "src/os/unix/terminal.rs:529 versus the loop at 548–563. Describe the maximum requested step. No timing change is needed."
+            },
+            {
+              "id": "AUD-104-FUN003",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "R1 observed three missing warnings after consecutive parent and flush failures.",
+              "after": "A refused parent lookup now ends the save before the writer. A reachable flush refusal preserves the warning.",
+              "siblings": "Parent construction, shared drive state, naming, removal and subsequent saves.",
+              "neighbours": "Keep the file away, then repeat with the original staging path restored. Trace both boundaries.",
+              "status": "verified",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "src/os/files/removal.rs:644–672 and src/os/files/place.rs:486. R1 pair.log had 000 for the combined case. stop.log shows no second writer or flush after EIO, 111 on a reachable flush refusal and 000 upon return in all three passes."
+            },
+            {
+              "id": "AUD-104-FUN004",
+              "fixCommit": "faca2ba99433a1291b1501335732531e18dca97e",
+              "before": "The old listing reported absence after a type lookup failed and a number changed. A stale number alone also failed without a creation time.",
+              "after": "A matching time gives There. An old number without a usable time yields Untold for the tracked copy. The cleanup record survives.",
+              "siblings": "Stale and current numbers, equal and different times, known and unknown volume type, tracked and unheld files.",
+              "neighbours": "Run the no-time sequences on both Android emulators and check the changed-number fixture separately.",
+              "status": "verified",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "R1 ctl-fat.log had a definite negative. granted.log returned There, There, Untold, Not, Not on both paths. See src/os/files/mark.rs:505–630, place/known.rs:97–148 and place/left.rs:116–147. The separate fill limit is DOC009."
+            },
+            {
+              "id": "AUD-104-BLD015",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "The sequence test could accept a missing warning after a refusal.",
+              "after": "The doubtful state now matters both with and without a reported copy.",
+              "siblings": "Presence, absence, hidden rename and no prior refusal.",
+              "neighbours": "Replay the hidden rename with a refused operation and deliberately omit the warning.",
+              "status": "verified",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "src/files/under_another_name/sequences.rs:367–373. R1 ctl-model.log accepted the omission. oracle.log flags the forgotten item."
+            },
+            {
+              "id": "AUD-104-BLD016",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "A granted-folder baseline could succeed without writing or renaming anything.",
+              "after": "The expected action and outcomes must be observed before counting an injection.",
+              "siblings": "Granted, ordinary and reserved saves. Both single and paired sweep entry points.",
+              "neighbours": "Return NotFound before the first new file. Check that the baseline rejects the attempt.",
+              "status": "verified",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "R1 ctl-early.log and fix-sweep-controls.log. early.log shows NOT AS PLANNED and child exit 101 as required. The unaltered sweeps passed."
+            },
+            {
+              "id": "AUD-104-BLD017",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "Subtracting one from an overflow UID could underflow for zero.",
+              "after": "Toggling the low bit produces a different valid value at either endpoint.",
+              "siblings": "The root, overflow and mixed identity cases.",
+              "neighbours": "Evaluate zero and the unsigned maximum, with no change to system settings.",
+              "status": "verified",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "src/os/unix/root.rs:209–210. Zero becomes one and the maximum becomes its predecessor. root.log records four passes and one ignored test."
+            },
+            {
+              "id": "AUD-104-BLD018",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "A successful timeout test could leave a slow child running.",
+              "after": "The test holds the work until the deadline and checks termination after the broken-pipe assertion.",
+              "siblings": "Unix release and collection, Windows thread handles and cancellation.",
+              "neighbours": "Compare the no-pidfd run with the normal worker test. Failure unwinding is outside the passing-path claim.",
+              "status": "verified",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "tests/worker.rs:1521–1531 and tests/worker/cancel.rs:106–138. R1 fix-worker-left.log has an empty child set. workers.log passed the deadline case."
+            },
+            {
+              "id": "AUD-104-DOC006",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "The technical guide said the save continued after an extra open failed.",
+              "after": "The guide now describes the early error.",
+              "siblings": "Staging beside the destination and saving through an opened parent.",
+              "neighbours": "Distinguish failure before creation from failure after a file exists.",
+              "status": "verified",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "docs/TECHNICAL.md:201 agrees with held_beside and the early error path. The single sweep passed."
+            },
+            {
+              "id": "AUD-104-DOC007",
+              "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+              "before": "The guide omitted the fallback when one Windows identifier is unavailable.",
+              "after": "It describes the creation-time comparison and its limits.",
+              "siblings": "Missing identifier on either side and a reused timestamp.",
+              "neighbours": "Compare an identifier match, a missing value and creation in the same hundredth of a second.",
+              "status": "verified",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "docs/API.md:392 matches the Windows folder and place code. The Windows jobs passed. This does not extend the Windows rule to Unix."
+            },
+            {
+              "id": "AUD-104-DOC008",
+              "fixCommit": "7b8478c016c523e060974430859167c0ce67a6be",
+              "before": "The record described all waits as shared and two required results as a single read.",
+              "after": "The Markdown and JSON now distinguish direct waits and the two metadata results.",
+              "siblings": "The waitpid sites and the Windows told_of calls.",
+              "neighbours": "Check the positive child ID before the wait and both calls that can read the identifier.",
+              "status": "verified",
+              "previousStatus": "fixed",
+              "releaseBlocking": false,
+              "evidence": "docs/audits/0.5.0.md:25567,25590 and the parallel JSON now match tests/secret_memory.rs, tests/isolation/aborting.rs and src/os/windows/place.rs."
+            }
+          ],
+          "findings": [
+            {
+              "id": "AUD-104-DOC009",
+              "category": "DOC",
+              "kind": "finding",
+              "title": "The fill rustdoc omits a limit on identifying renamed files",
+              "severity": "low",
+              "status": "open",
+              "area": "documentation",
+              "origin": "existing",
+              "originEvidence": "The same wording appears at 1cdb561 in src/protect/folder.rs:174–180. The Unix fallback already depended on a number or creation time. The latest API guide describes the limit.",
+              "confirmation": "code-analysis",
+              "confirmationReason": "The discrepancy is between two descriptions. The isolated predicate reproduces the decision, without a physical device.",
+              "releaseBlocking": false,
+              "releaseBlockingReason": "The API guide documents the unsupported identification case. The owner of a granted folder must account for its own renames. This does not change the contract for tracked staging copies.",
+              "affectedFiles": [
+                "src/protect/folder.rs",
+                "docs/API.md",
+                "src/os/files/mark.rs",
+                "src/os/files/removal.rs"
+              ],
+              "locations": "src/protect/folder.rs:174–188, docs/API.md:392, src/os/files/mark.rs:633–635 and src/os/files/removal.rs:876–881",
+              "evidence": "granted.log shows Untold and false for the unheld file when its old number no longer matches and it has no creation time. A matching creation time produced a positive answer.",
+              "reproduction": "Compare the two descriptions of WritableFolder::fill. In the listing control change number 2 to 3 and remove the saved creation time. Compare the held cleanup and the unheld writer decisions.",
+              "expected": "Both descriptions should say when a writer rename can go unreported.",
+              "observed": "The rustdoc cites name-based identifiers but leaves out a changed number on FAT or exFAT when no creation time is available, including on Android.",
+              "impact": "A caller reading only rustdoc may assume that every writer rename produces LeftCopy after failure. The original error alone can be returned. remove_left does not track these writer-created entries.",
+              "recommendedFix": "Add the missing case beside the sshfs exception. Advise writers to keep their original names until fill succeeds or account for their own renames after failure.",
+              "requiredVerification": "Compare the API guide and rustdoc against the positive and uncertain listing cases. Retain a separate test for the tracked copy."
+            }
+          ],
+          "tally": {
+            "missed": {
+              "count": 1,
+              "of": "AUD-104-DOC009. This paragraph was already present at the AUD-104 snapshot."
+            },
+            "regressions": {
+              "count": 0,
+              "of": null
+            },
+            "closedWrongly": {
+              "count": 6,
+              "of": "AUD-102-BLD007, AUD-103-FUN001, AUD-103-DOC001, AUD-104-BLD010, AUD-104-BLD012, AUD-104-DOC003. Submitted as fixed in cc5738e after AUD-104-R1. The remaining cases concern tests and wording."
+            },
+            "unfounded": {
+              "count": 0,
+              "of": null
+            }
+          },
+          "reviewBasis": "The reviewer did not implement the submitted repairs. The before evidence combines the R1 reproductions, the retained before and after runs and source comparisons. The current checks and the exact-revision hosted run are reported separately. V2 sections 3 and 17.5 apply to this scope.",
+          "reviewedChanges": {
+            "baseCommit": "ac6b85d99e0631d7d48bddcf289cab0c82b5203e",
+            "fixCommit": "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
+            "recordCommit": "7b8478c016c523e060974430859167c0ce67a6be",
+            "androidFixCommit": "faca2ba99433a1291b1501335732531e18dca97e",
+            "reviewedCommit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+            "files": {
+              "CHANGELOG.md": "71c95c9d1822d80d2f1b14e8e461c7b3b825f7717f7e2323fbda74277d69ed43",
+              "SECURITY.md": "cb63e9c7aaf92186841809b1f2e33cabcce05fa3196708f4a2719ed0fb403825",
+              "docs/API.md": "3d64761db31888de4b8a778e3dd4aa8950c4b5effbabe433d7f8cfe370e13a2b",
+              "docs/TECHNICAL.md": "9c37ece140d86b6e4cb4603348415abd71f5fb36d0c0059aeba00427902172af",
+              "docs/audits/0.5.0.md": "37a62ae251e27130c2fe1a00846410a862b1b7fda8f81a31f81513fab70416f5",
+              "docs/audits/README.md": "cad7126d81ae4232e1a3872dfff8c03ae409ef16acb6093973c74d7ed299a98d",
+              "docs/audits/harnesses/0.5.0/AUD-103/contract.rs": "af300030b09500b62110ac4034cd34c6dba8ca424624711f17d1c79fc4a0dd1b",
+              "docs/audits/harnesses/0.5.0/AUD-104-R1/README.md": "7c8780059da9e6c9d7d4a4ea06df7b535a1e589ba5e006e951984d958c891435",
+              "docs/audits/harnesses/0.5.0/AUD-104-R1/controls.py": "70517394f178d773954b2bfa4b691bec8b09ee1743d78e6b24aac6310012a969",
+              "docs/audits/harnesses/0.5.0/AUD-104-R1/refusals.rs": "bc583baebcbebe84924eb7d0580805cc0d6f0f50b21570cf0affb341cae9dd47",
+              "docs/audits/harnesses/0.5.0/AUD-104/README.md": "e92317b1bd27629f16c604d4ea7f636e51a86ed74dfc7dc4a134bd38c6cd3210",
+              "docs/audits/harnesses/0.5.0/AUD-104/every-call.sh": "cc86c6ae393906cf2cbb3cb045a693a6c15811f0234f1f553c1a6e89ea5405ad",
+              "docs/audits/harnesses/0.5.0/AUD-104/every.sh": "f5399a11f140e82742f0eb856a814bcecffedcef285ef0342c75d373a7a4f0e7",
+              "docs/audits/harnesses/0.5.0/AUD-104/every_call.rs": "a2897f8e7d2975dfe4ad4f785a2434c52157d775f6a68c9d342ae78b966eb51c",
+              "docs/audits/harnesses/0.5.0/AUD-104/faults.c": "be8480315e533e753a689d98e62b3ee8271e03631329ad3b3b87aca45cd32343",
+              "docs/audits/harnesses/0.5.0/AUD-104/pairs.py": "2197ff9f8dd16dc0da3549a2ced96ce151276ea8f28f58a9de08c72bb9883f5f",
+              "docs/audits/json/0.5.0.json": "0a9c0afd452b7a437a471841bf015f0355bd07c96a00de97898d248b7aa2e78d",
+              "src/files.rs": "524ac0c8efb295da79a1cd75eb8d32ba91e7db77b2c9c06e72186457032468d1",
+              "src/files/under_another_name/one_fault.rs": "81bee893ee311b5e7a88aff6644a41218f0a69e8b5936ace7587717a97e7e26d",
+              "src/files/under_another_name/sequences.rs": "f49363289333f5a44bc3d545b13feeebe096f95258f3f6a1254b9bbc6dbe1a34",
+              "src/input/hidden.rs": "809ea509847729eb2237b31e75eb11046ec990b2f753ae7fd44f8ff5d3acd4ed",
+              "src/os.rs": "0de593a17cff793937b84155e34004d47e5c039c20917f6c48c69b3a4c704568",
+              "src/os/files.rs": "c375f83725bc70bd3998b7eb4077c7f2c8f0b5e5e04a815a4ecc1c43d32e0f25",
+              "src/os/files/drive.rs": "cf00af30faba631c29a9d7b3dcaf54ecdb2378c9213492151f88021242b0fd61",
+              "src/os/files/mark.rs": "1ef2d35338438a66560d083bb548c94f6a0760bc1a9b8cc86fc5e02ab2a1ae18",
+              "src/os/files/mount.rs": "f728db3279e6e8f3e2ef36a4f6763aacb8283a66809e117429bb769094201d55",
+              "src/os/files/place.rs": "66ebf958165cb2390055443f4ce34e4b2e516f66066605b2dfca5022277fab97",
+              "src/os/files/place/known.rs": "0cb8c7da865404c7dc150898f4879e52b954ea825f4bc68e9fb1c6c8ca08d0af",
+              "src/os/files/place/left.rs": "dc5362cc7df414219b24f45a2c8acdbf75af6edfea95cda91db6f17f3b431fa8",
+              "src/os/files/place/within.rs": "09b9232a970ffc5526aafabb32c077346788103ef0a4b1a6ff6fcb56d3f511d0",
+              "src/os/files/removal.rs": "0704ee92b941cba4ee400f6d288992b9e8dc62e1add46da0293833700e9fc3bb",
+              "src/os/unix/root.rs": "6d347addee3b3ef648ee7c67b7109f7931a05d0e21c5dfa0e02ab927b40dc18c",
+              "src/os/unix/worker.rs": "f1026897cc813a7da8bc01493d119916cf1db4f8eaf07cab8f9e67aecd0f7119",
+              "src/os/windows/worker.rs": "ab510d3adaecf28461ed629fcd4273c3cefeee11f1efa7db3abfe1b68354989c",
+              "src/protect/folder.rs": "8a982fdbeaee2a4d48996a3877cef04c5d6257681c39d269967d85310ce51cb6",
+              "src/screen.rs": "cf97a1564344f944259bbdfcc6b811f8338f854b8cd99e399d1d0ab1db650047",
+              "tests/cleanup_beside_saves.rs": "a47119f155e248bb01e3063c375660712c1972e3bf9da092b95f51fcb8774dc4",
+              "tests/isolation/suspending.rs": "dadef0bfb2d1b0a06656f7d5d5b37f00a0b024643791b5f7b8099ef109498084",
+              "tests/isolation/windows.rs": "c6ed166e9ddb0470410776b2a219ece745c1e4391712912b3a2fd80446c8e064",
+              "tests/support/patience.rs": "ac4fad72dd8c1963503ef69ea02cdf8339aab405814b04b2e36875ef31137ce2",
+              "tests/worker.rs": "e0dd649c4fa29c9cf8cff18c15f943c2c9ab80b63ac93bacd6984812a48fc7cc",
+              "tests/worker/cancel.rs": "222855c19c2afadb780bd622eee9560c42e671e2c549611818bc1f66dc1d5fb2",
+              "tests/worker/windows.rs": "d2a1ada97518cfbd10eace4f898fe304e88d500805f848c440dc6125f311624d"
+            }
+          },
+          "limitations": [
+            "Before results come from retained logs and the source at ac6b85d. No old build was recreated. A matching log digest checks file integrity and does not establish its source revision by itself.",
+            "The host ran focused Linux checks. All other runtime results come from the listed GitHub jobs. Android 34 and 35 ran on x86-64 emulators, iOS on a simulator. ARMv5 Linux, ARM64 Android and device iOS had cross-lint evidence only.",
+            "No physical Android FAT or exFAT drive was used. The Linux shim changes filesystem replies. A separate listing fixture changes the file number. Neither measures how often this happens on a device.",
+            "The two Windows scheduling and memory scenarios exercise extracted decisions on Linux. They do not describe failures observed on Windows in the hosted run.",
+            "The worker suite omitted the restart subcase marked Forbidden. Local file and root filters ignored ten and one tests respectively. Hosted omissions are counted separately by job.",
+            "No full-project rerun, new coverage measurement, fuzz campaign, sanitizer run, release rehearsal or tagged artifact check was part of R2."
+          ],
+          "grants": [
+            "The parent must be identified before staging. A tracked save keeps its cleanup record when the directory cannot establish absence. A granted folder lets its writer create entries directly. Cleanup does not acquire a retry record for the writer’s own renames."
+          ],
+          "checks": [
+            {
+              "checkId": "CHECK-SEC-001",
+              "category": "Threat model and secret ownership",
+              "group": "SEC",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-SEC-002",
+              "category": "Secret Vault, CSP, sandbox, and transport",
+              "group": "SEC",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-SEC-003",
+              "category": "Network egress and secret guards",
+              "group": "SEC",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-SEC-004",
+              "category": "Randomness, encryption, and authentication",
+              "group": "SEC",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-SEC-005",
+              "category": "Secret lifecycle and exceptional paths",
+              "group": "SEC",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-SEC-006",
+              "category": "Browser injection, persistence, and sensitive APIs",
+              "group": "SEC",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-SEC-007",
+              "category": "Read-only guarantees and availability bounds",
+              "group": "SEC",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-SEC-008",
+              "category": "Grants and mechanisms",
+              "group": "SEC",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-FUN-001",
+              "category": "BIP39, entropy, and seed interpretation",
+              "group": "FUN",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-FUN-002",
+              "category": "HD derivation and every coin/profile",
+              "group": "FUN",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-FUN-003",
+              "category": "BIP85, BIP38, messages, and Silent Payments",
+              "group": "FUN",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-FUN-004",
+              "category": "Scripts, descriptors, Miniscript, and multisig",
+              "group": "FUN",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-FUN-005",
+              "category": "Transactions, PSBT version context, and commitments",
+              "group": "FUN",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-FUN-006",
+              "category": "Recovery and backup formats",
+              "group": "FUN",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-FUN-007",
+              "category": "Discovery, providers, proofs, and accounting",
+              "group": "FUN",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-API-001",
+              "category": "Actual dependency call contracts",
+              "group": "API",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-API-002",
+              "category": "Async state, cancellation, and revisions",
+              "group": "API",
+              "outcome": "passed",
+              "method": "V2 repair verification",
+              "evidence": "Cancellation time and cleanup ordering. Current worker, cleanup and blocked-signal checks passed. See the separate timing controls."
+            },
+            {
+              "checkId": "CHECK-API-003",
+              "category": "Public export schema and monetary fidelity",
+              "group": "API",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-API-004",
+              "category": "Encoding and import/export interoperability",
+              "group": "API",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-BLD-001",
+              "category": "Manifest, flags, and feature composition",
+              "group": "BLD",
+              "outcome": "passed",
+              "method": "V2 repair verification",
+              "evidence": "Locked default library and focused tests on Linux. Other profiles are limited to the hosted workflow and retained runs."
+            },
+            {
+              "checkId": "CHECK-BLD-002",
+              "category": "Matrix depth and runtime sampling",
+              "group": "BLD",
+              "outcome": "passed",
+              "method": "V2 repair verification",
+              "evidence": "Twelve hosted jobs passed for the exact commit. Three triples are cross-lint only."
+            },
+            {
+              "checkId": "CHECK-BLD-003",
+              "category": "Lockfiles, source provenance, and licenses",
+              "group": "BLD",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-BLD-004",
+              "category": "Canonical WASM and Docker bytes",
+              "group": "BLD",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-BLD-005",
+              "category": "Artifacts, CI, and release workflows",
+              "group": "BLD",
+              "outcome": "passed",
+              "method": "V2 repair verification",
+              "evidence": "Reviewed the CI jobs and their checkout identity only. No tag, package or publication claim."
+            },
+            {
+              "checkId": "CHECK-UI-001",
+              "category": "Real files and representative viewports",
+              "group": "UI",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-UI-002",
+              "category": "Navigation, inputs, and state preservation",
+              "group": "UI",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-UI-003",
+              "category": "Secret visibility, help, QR, and accessibility",
+              "group": "UI",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-ARC-001",
+              "category": "Ownership, imports, and composition seams",
+              "group": "ARC",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-ARC-002",
+              "category": "Dead code, duplication, and false positives",
+              "group": "ARC",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-ARC-003",
+              "category": "Comments, tests, and production-path fidelity",
+              "group": "ARC",
+              "outcome": "passed",
+              "method": "V2 repair verification",
+              "evidence": "Compared oracle and test changes with the actual calls, before traces and controls. Three test assumptions remain open. The runtime cases have separate positive evidence."
+            },
+            {
+              "checkId": "CHECK-ARC-004",
+              "category": "Workspace coding rules on the whole snapshot",
+              "group": "ARC",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-DOC-001",
+              "category": "User-facing capability and safety descriptions",
+              "group": "DOC",
+              "outcome": "passed",
+              "method": "V2 repair verification",
+              "evidence": "Checked the affected guide, technical descriptions and rustdoc against the save and wait paths. Remaining omissions are identified by ID."
+            },
+            {
+              "checkId": "CHECK-DOC-002",
+              "category": "Commands, metadata, links, and legal materials",
+              "group": "DOC",
+              "outcome": "passed",
+              "method": "V2 repair verification",
+              "evidence": "Checked the altered API example against the valid version and the intentionally unknown function."
+            },
+            {
+              "checkId": "CHECK-DOC-003",
+              "category": "Audit records and evidence consistency",
+              "group": "DOC",
+              "outcome": "passed",
+              "method": "V2 repair verification",
+              "evidence": "Compared the target summaries, ARMv5 retry, waits and identifier reads with the records and code."
+            },
+            {
+              "checkId": "CHECK-DOC-004",
+              "category": "Claims per target",
+              "group": "DOC",
+              "outcome": "passed",
+              "method": "V2 repair verification",
+              "evidence": "Reviewed the platform-specific time and identity limits. The guide documents the Android limitation. DOC009 concerns the parallel rustdoc."
+            },
+            {
+              "checkId": "CHECK-SEC-009",
+              "category": "Rust soundness on every target",
+              "group": "SEC",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-SEC-010",
+              "category": "Processes, IPC and the same-user attacker",
+              "group": "SEC",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-API-005",
+              "category": "Platform fallbacks and boundary inputs",
+              "group": "API",
+              "outcome": "passed",
+              "method": "V2 repair verification",
+              "evidence": "Both R1 blockers passed the phase and listing checks. Android 34 and 35 exercised the no-time cases."
+            },
+            {
+              "checkId": "CHECK-BLD-006",
+              "category": "Every target linked and run",
+              "group": "BLD",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            },
+            {
+              "checkId": "CHECK-BLD-007",
+              "category": "Dynamic analysis minimum",
+              "group": "BLD",
+              "outcome": "not-run",
+              "method": "Scope classification",
+              "evidence": "Outside the changed guarantees and the R1 follow-up. No new result."
+            }
+          ],
+          "harnessHashes": {
+            "README.md": "cb56054c402944e69e0580ad30ef35dba7f08196b27529dc211afcb50725ffef",
+            "build.sh": "8b240b587c6ad470a09cb10e4c7daaa8ae1108ecc0277703ddc786adccd17763",
+            "controls.py": "4b3186260532ba5ac5d84f385cb5904093bc9b0eddd7de20be2a0848ac4a31b0"
+          },
+          "evidenceFiles": {
+            "original-both.trace": "81815f3b2ecf271e72bd95bd6a3998a5317fa799ebdfdc1333fdb6a216d0a9d0",
+            "ci-build.tsv": "2dfd27adbfc87f8bc4140f7dcf4f86e63a1086cf8538788470bb5379d5c8a3de",
+            "ci-omissions.tsv": "b6795e50a3ee7585b7a123ac76ad5518254afb591ab95acf8ed599b5f8632587",
+            "ci-sample.tsv": "f7e1cbbf68690b3c429f55a97c717a3101340d5726133e32dbbd4eb2d65cbd0f",
+            "ci-summary.json": "f8f22766fe590be49c2549d7f9e4bc04c61b1c4557d2de52d0e41900c0940251",
+            "start.sha256": "029459738e552cde38fac76f83419e0c75ff3b67d41f2fe15cad2ba57ab4cf26",
+            "delta": "589429ff33623d8836798951626484a7fca622327f5885fe69942a46b396e318",
+            "manifest.json": "bfbdb281f9dd9713614898b52ea4fc3b333ee415ae722debb5455a6112412029",
+            "runner.py": "f26a24319178f8aa100cd2fa58e26cebd6d929dc2d48eeffb812fba55007cc67",
+            "trials": "d284da4a0630ab0baff16a80e0ba94d842f16d091170554a4a0abe1ef9c452b0",
+            "controls": "fae70f0768fec513c44bfce551720d2f3b9c7d4695fe3dc35e5c0ceb576fb2a4",
+            "pairs": "fa44a047bd31c2bb66e987e966173ed3cca40bd496815e126c31a1393db4818a",
+            "extra": "28150cebb83c2ccbd3323bd9426d4c8f1756a10dc62969bddb58731ea8d3f09a",
+            "final-controls": "74e15008bb67ec2297668123eb6fc20adab0997101239197b5fc4a7df2eb2149"
+          },
+          "localCommands": [
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c 'umask 077; mkdir \"$WORK\"; date -u; uname -smr; rustc -Vv; cargo -V; rustup target list --installed; cat /proc/meminfo |head -4; dprint --version; strace -V|head -1'",
+              "startedUTC": "2026-12-30T12:08:53Z",
+              "endedUTC": "2026-12-30T12:08:54Z",
+              "exitCode": 0,
+              "logSha256": "83cc36d454eeaf9be6894ccb679d4a09f390dbc1168438c91d9e590c39867f23",
+              "name": "environment"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c 'cargo fmt --check && dprint check'",
+              "startedUTC": "2026-12-30T12:08:54Z",
+              "endedUTC": "2026-12-30T12:08:55Z",
+              "exitCode": 0,
+              "logSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "name": "fmt"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c 'umask 077; taskset -c 14,15 bash \"$H/AUD-104/every.sh\"'",
+              "startedUTC": "2026-12-30T12:08:55Z",
+              "endedUTC": "2026-12-30T12:09:36Z",
+              "exitCode": 0,
+              "logSha256": "2ec79e68d474d0444dba0c3290761fb5131a01d6289406f810393efad5bf71e5",
+              "name": "single"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c 'taskset -c 14,15 cargo test --locked --lib files:: -- --nocapture'",
+              "startedUTC": "2026-12-30T12:09:39Z",
+              "endedUTC": "2026-12-30T12:12:06Z",
+              "exitCode": 0,
+              "logSha256": "9e85764151ab95ea41fe0b6b19ad5620813ef685dcf118765bbf2ab63bb1cde7",
+              "name": "files"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c 'taskset -c 14,15 cargo test --locked --test cleanup_beside_saves -- --nocapture'",
+              "startedUTC": "2026-12-30T12:12:06Z",
+              "endedUTC": "2026-12-30T12:12:25Z",
+              "exitCode": 0,
+              "logSha256": "e872c9bdbb7506f324fe7ae8fc0ccf89ed39f65456ef3fded50203a732865230",
+              "name": "cleanup"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c 'taskset -c 14,15 cargo test --locked --lib os::unix::root:: -- --nocapture'",
+              "startedUTC": "2026-12-30T12:12:26Z",
+              "endedUTC": "2026-12-30T12:12:26Z",
+              "exitCode": 0,
+              "logSha256": "2647fb8997617524ad7adc3001dfdf65207bbc353696447b9b197bb1ad2b9c09",
+              "name": "root"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c 'taskset -c 14,15 cargo test --locked --test worker'",
+              "startedUTC": "2026-12-30T12:12:26Z",
+              "endedUTC": "2026-12-30T12:13:06Z",
+              "exitCode": 0,
+              "logSha256": "73c70662611cbb3101febdd4212fdf8e78ed8945478fb0167711fe82ef2e6012",
+              "name": "workers"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c 'umask 077; mkdir -p \"$WORK/cases\"; WORK=\"$WORK/cases\" taskset -c 14,15 bash \"$H/AUD-104-R2/build.sh\"'",
+              "startedUTC": "2026-12-30T12:12:56Z",
+              "endedUTC": "2026-12-30T12:12:57Z",
+              "exitCode": 0,
+              "logSha256": "7c4931807ed736d8247679e9d1457ebc0447876c39e81a2ac961d20cfca8c522",
+              "name": "build-controls"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c '\"$WORK/cases/listing\"'",
+              "startedUTC": "2026-12-30T12:12:58Z",
+              "endedUTC": "2026-12-30T12:12:58Z",
+              "exitCode": 0,
+              "logSha256": "b71008e581d3d9926d0924b6f58177280ebf82c3fa3f6f3e7bdce8e7e8606924",
+              "name": "listing"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c '\"$WORK/cases/model\"'",
+              "startedUTC": "2026-12-30T12:12:58Z",
+              "endedUTC": "2026-12-30T12:12:58Z",
+              "exitCode": 0,
+              "logSha256": "db070df6aef3fa97ccec1738be4f4dee2c0dfadf991d2e965f5d7f41206f7b6f",
+              "name": "model"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c 'umask 077; for pass in 1 2 3; do WORK=\"$WORK/cases\" \"$WORK/cases/refusals\"; done'",
+              "startedUTC": "2026-12-30T12:12:58Z",
+              "endedUTC": "2026-12-30T12:12:58Z",
+              "exitCode": 101,
+              "logSha256": "a98e6e287a4e3935d5a4e2aa31b4876c38af1bb5722534fce3f177a48f7078f2",
+              "name": "replay-pair"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c '\"$WORK/cases/timer\" plain'",
+              "startedUTC": "2026-12-30T12:12:58Z",
+              "endedUTC": "2026-12-30T12:12:59Z",
+              "exitCode": 0,
+              "logSha256": "8a479eb48eca261b7cec134d065718f50bf18bd6c621d17ea0451cf29b6533ba",
+              "name": "timer-plain"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c '\"$WORK/cases/timer\" after'",
+              "startedUTC": "2026-12-30T12:12:59Z",
+              "endedUTC": "2026-12-30T12:13:02Z",
+              "exitCode": 0,
+              "logSha256": "59f96f33488f20b726f8b7355dd10e188ed8657655e330ab9a8b0ef81c0d3c26",
+              "name": "timer-after"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c '\"$WORK/cases/timer\" before'",
+              "startedUTC": "2026-12-30T12:13:02Z",
+              "endedUTC": "2026-12-30T12:13:06Z",
+              "exitCode": 101,
+              "logSha256": "05c25f506fd4799e2438271b4f7f621b72c8c1afad4d9b753368cf1e044f094b",
+              "name": "timer-before"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c 'taskset -c 14,15 python3 -c '\"'\"'import os,signal;signal.pthread_sigmask(signal.SIG_BLOCK,[signal.SIGUSR1]);os.execvp(\"bash\",[\"bash\",os.environ[\"H\"]+\"/AUD-104/check.sh\"])'\"'\"''",
+              "startedUTC": "2026-12-30T12:13:06Z",
+              "endedUTC": "2026-12-30T12:13:24Z",
+              "exitCode": 0,
+              "logSha256": "0f8db356f87dab20db1c2739cee61c5b04b839f099fd987709b2b7d6698670c0",
+              "name": "blocked"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c 'umask 077; mkdir \"$WORK/candidate\"; WORK=\"$WORK/candidate\" SPC_FAT=1 SPC_UNDATED=1 taskset -c 12-15 bash \"$H/AUD-104/every.sh\" pairs'",
+              "startedUTC": "2026-12-30T12:13:31Z",
+              "endedUTC": "2026-12-30T12:16:12Z",
+              "exitCode": 0,
+              "logSha256": "56abf217953bfc19de179c6786111aa94a06ec0a1d58ca2e52bc6ab5cfb8dac2",
+              "name": "fat-undated"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c 'umask 077; mkdir \"$WORK/recheck\"; WORK=\"$WORK/recheck\" taskset -c 14,15 bash \"$H/AUD-104-R2/build.sh\"'",
+              "startedUTC": "2026-12-30T12:17:26Z",
+              "endedUTC": "2026-12-30T12:17:28Z",
+              "exitCode": 0,
+              "logSha256": "201e2caece49f0eed151d5ed058b2e53887d2c2582c479099c86743900bbc42d",
+              "name": "rebuild"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c 'umask 077; for pass in 1 2 3; do WORK=\"$WORK/recheck\" \"$WORK/recheck/separated\"; done'",
+              "startedUTC": "2026-12-30T12:17:28Z",
+              "endedUTC": "2026-12-30T12:17:29Z",
+              "exitCode": 0,
+              "logSha256": "4ebfa700e149293b7c339361da653c3240188ded9a49b50c81c9cfae44bc0d6a",
+              "name": "stop"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c '\"$WORK/recheck/estimate\"'",
+              "startedUTC": "2026-12-30T12:17:29Z",
+              "endedUTC": "2026-12-30T12:17:30Z",
+              "exitCode": 101,
+              "logSha256": "cf4e2b4d7ea4d2a96e4c5887f7014d4b8d95b9bafcd601783fb20ba8456c32ed",
+              "name": "estimate"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c '\"$WORK/recheck/listing\"'",
+              "startedUTC": "2026-12-30T12:17:29Z",
+              "endedUTC": "2026-12-30T12:17:29Z",
+              "exitCode": 0,
+              "logSha256": "3dbfee9b3661d54e139efe15ce48a333f18398787ef757acad0c0c2979a403b8",
+              "name": "granted"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c '\"$WORK/recheck/model\"'",
+              "startedUTC": "2026-12-30T12:17:29Z",
+              "endedUTC": "2026-12-30T12:17:29Z",
+              "exitCode": 0,
+              "logSha256": "db070df6aef3fa97ccec1738be4f4dee2c0dfadf991d2e965f5d7f41206f7b6f",
+              "name": "oracle"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c 'umask 077; mkdir -p \"$WORK/early/home\"; cd \"$WORK/early\"; x=0; \"$WORK/recheck/early\" granted renames back > trial.log 2>&1 || x=$?; cat trial.log; test \"$x\" = 101; grep -q '\"'\"'NOT AS PLANNED'\"'\"' trial.log'",
+              "startedUTC": "2026-12-30T12:17:30Z",
+              "endedUTC": "2026-12-30T12:17:30Z",
+              "exitCode": 0,
+              "logSha256": "0b03ef8bc2920f42fe621b98bacbb99a261fcb9c806f40f5ac0e6f708a946f51",
+              "name": "early"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c 'umask 077; mkdir \"$WORK/final\"; WORK=\"$WORK/final\" taskset -c 14,15 bash \"$H/AUD-104-R2/build.sh\"'",
+              "startedUTC": "2026-12-30T12:19:23Z",
+              "endedUTC": "2026-12-30T12:19:25Z",
+              "exitCode": 0,
+              "logSha256": "06e26cbcbea335d2585a8e7a738faa192c75fb951a9131947db174669d9cb1c1",
+              "name": "build-final"
+            },
+            {
+              "command": "run-capped --time 35m -- bash -eo pipefail -c '\"$WORK/final/turn\"'",
+              "startedUTC": "2026-12-30T12:19:25Z",
+              "endedUTC": "2026-12-30T12:19:26Z",
+              "exitCode": 101,
+              "logSha256": "b3bf31ad79f3c357a264cf095614a39e5424696761fb56f46f27cdb729ead68c",
+              "name": "turn"
+            }
+          ],
+          "retainedLogsChecked": {
+            "abort-build": "c38cbbf0e8d1dc396f9ff957776601d15e410b764393815aaa03e73532dbb709",
+            "all-lints": "c79d4b4fa4fa8282365d7f76ee4569fbed17be8c6ab55cd29aa850d6d06ce6be",
+            "artifacts": "0b5fe2277fd2b29cc111b76604c482f8ec516047dbc0954657203c5614f4e4db",
+            "before": "67887605806cfd783081b62e2c2e0b69b30d7e06c9dbb130b32cebb1ba87817a",
+            "blocked": "b79bd93f70147c6c5ee4002637589c67678c1017b9f943c9cb861db3552073ae",
+            "ctl-doc": "c02689fd1572417bf8d66fe92b2b71a63f230a9ea1952301f327191a59eb37e2",
+            "ctl-doc2": "d97765fac9ac4a8431d81e5e38ae473ba4fe5372b760cf752c2fb44898c96a27",
+            "ctl-doc3": "27ae51000d34d2e6985ba0c416e1e0015ed2c83746d365f96b03d10a3fdd867a",
+            "ctl-early": "8e23bfc1ba0c94c46251ccdb97ae749a761c2e93a8603bd31159f9a61ec8dc93",
+            "ctl-fat": "d77044bd7025b4f05da6eb818a4414ad3c4bc4eb888a7c8f0e0b3a6b888fad2c",
+            "ctl-middle": "0ceaad30fd51b5e9aaf4f9f29ff57e993e77982d3b3915bd36bbeeba15d47dd1",
+            "ctl-model": "9f0de1c370f94b82a7f37a62473dd627769bd1c4a8f6982ac01f97a525fa7000",
+            "ctl-pre": "90a8ff6d945aeebf2e13ea57a8a47fc2c29baa2290612fa53db4f8c4ccb887d7",
+            "ctl-tick": "b891f601423906ef7888eb142aa965dc31aaec4d3c1ac1b666d4dad820b43517",
+            "debt": "fc8e465a0e0e65ec1f99021ab586b246ce0308785bac58ecdefacda21db13a55",
+            "debt2": "036b50ad96a0874d23eb8899a557406b90055da5b95a8002a8f407d59e702164",
+            "debug": "8ff9f1649be7fccd81f780b28fdae0f3b6142e16eb37673d29c0f632b08fac7b",
+            "earlier-build": "94c338d6823ecaf5be08fd597971761145cda3b551d94cc7d14419081893100d",
+            "earlier-every": "338ca34a65db7d8b6de14d48dd93048dee73e4ce01f409821dfa2fc37052bcb2",
+            "environment": "aa2011871fcbd394c900efc07c1b7411ee204a68b63ec68ca7bffdd553e7cfd2",
+            "every": "d54a4df431734f1be4876e1e22efae12314366162b319c86f07af7cc19cf6ae8",
+            "features": "d683e561e137f66b233f5b028ab1c5cc3964e6729f397bdab3db2c35b9ebbfdd",
+            "fix-auditor": "ec1d174e04cb9c471b2147003558f365da97e9d3d6d79fa867406ac8aaf9f51a",
+            "fix-check": "440d6ecc0c763bb54bf9c2cc5d87e2f15bbeace60709b31184509356ef3c245f",
+            "fix-default-release": "2c187ac21c1fb86a5bd5d06566fb5c861ddec93f29da90018d56724ccba6b1cb",
+            "fix-every": "90fbda634b47574f67eb6e5da4a64e5405fcd478aee26c65abc784c77a9dca38",
+            "fix-files-ext4": "156c246dd90eac3f6c660e9b49116b2b710ee390f5099154313bb9540486649c",
+            "fix-late-sender": "dc5deb4e171857622c4f6a88d3c25d53f5cde7446e73ae8c6a4efc4f8623c47a",
+            "fix-lint-more": "d431038698ff63f4187be150a9079a9ab86566b40ce0cb69132a21148a44ec37",
+            "fix-model-4-ext4": "e9285602719d18709e0521e28cb4b89656d4f58ad82a6719744cef30c8c7ad6f",
+            "fix-model-5": "bd85684b2d89db3b4d30d0e44d297c96b15147684fd5915889d83ff64c7c0818",
+            "fix-pairs-ac6b85d": "864c5de17f3a172f4d2a472e80fa4d59296f7cb1949a695d4711868d21c91e02",
+            "fix-pairs-fat-ac6b85d": "6640bc14c8bf75f3929c7fab16a3dc39aa60244ca0d748284945ea6548b09903",
+            "fix-pairs-fat": "a3a98812f554d2da8ff36d498077e5bbe6770ad376664c173c29ba59c1f7e0e9",
+            "fix-pairs": "ff3381264baa15acc4b7837ee652b71e6bb69d463e8eeec694639a8be026bd98",
+            "fix-round": "d752d86c3f9d944ebee456bb8d509ae7940b9df82a3605247106ab214cf64545",
+            "fix-slips": "64b0e6d2d891802e3ff5faaa1ea51e2d9886df1cfc4c54d555cb3aeea553929c",
+            "fix-sweep-controls": "5c9e3dcde7e76cbdb0594654556000e6eb98b1019bddd6dd6f47eb0c02659d0c",
+            "fix-worker-left": "a8335364aa0a4344f782db6a07e1b1ae185aa27c258075b112a715fc2c07f93a",
+            "fix2-default-release": "d2d2d4c90507edf6a1390be87075854a9c82b17e3c700cf90381ca7383153950",
+            "fix2-every": "730d284fa79a4f70e410411185f864a17e0eafe19ebc532fca39cede447ea631",
+            "fix2-files-ext4": "234d337c473902af339b4aa925e3825a353d8233493ab6effff1fc3d113c7cbf",
+            "fix2-lint-more": "e6439efb655cad3aa53f6659850556789c0622e606a43e9ed3e2d434e8b623d3",
+            "fix2-model-4-ext4": "e1fd549f40a0f926bf230900b941ff365e07ef18882ce140700819bbfd1966bf",
+            "fix2-model-5": "bd85684b2d89db3b4d30d0e44d297c96b15147684fd5915889d83ff64c7c0818",
+            "fix2-pairs-fat-undated": "b77effd4e33b046771ba4ea35088292808b09b8e01d7d4ec4d37a84be035bfa5",
+            "fix2-pairs-fat": "dd0ca50b79e0a759384a2031cc03ff05edb2c0cf5955c2e68f950d9cee887e8d",
+            "fix2-pairs": "66a631aad801447f4f7439fa5455ca09149d8d3db738d153c2f88616a30b3834",
+            "fix2-round": "9e630d0b0aa07f1934cb352165b7168d1cf2c1ffab9d3707db38ccf1034c2676",
+            "fix2-undated": "b25a23d3bbe789ee32f1510383062a4dccecb46912ea4d85ce8b090878fc5d90",
+            "fixture": "a67694da951a7b9f479c092b1e80e0c4736575a16f42cc8318287e7cc18becbc",
+            "fmt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "gone": "a765c86b7c58f9d026be3a107308580f1645a153f9237c77abb1fe8a967d5a27",
+            "harness-build": "e11a25eed3e1c7242dc3d705f5f76408755e110517c64cfecae51145efeed825",
+            "host": "339c3008066adf6bf36b2a8b96e0c812ccb9888e29b3ba2797dba130e25467c4",
+            "limits": "ca6446a9ad252dd3df4e134dd17be640496c74bbca76a675efe9cff7a04ce995",
+            "lint-aarch64-apple-darwin": "148d2b0b2463ca6222dfcc021f84f07c531486c17577eed2b2980f2e4a6339d7",
+            "lint-aarch64-apple-ios-sim": "bcada999ee89cee0cdfd80153991862216c5e5b950ef8b090561e2e2550cd63d",
+            "lint-aarch64-apple-ios": "8063c13519be4c7fba2b701610ad010151b68d556d094ce1fb285156bd955ce1",
+            "lint-aarch64-linux-android": "b8e0113cad6eb94a3832dec7209920977c54409d38cdab4f81f35774b01daa89",
+            "lint-aarch64-pc-windows-msvc": "609fa3742bb2ab9068c6da242d97aa92f2536bd0d3de2715c7ea27be8a001e68",
+            "lint-aarch64-unknown-linux-gnu": "c31ea4b509d31c63415c2979831237488e8203f3b6c4c1e0a60093455e08efa2",
+            "lint-armv5te-unknown-linux-gnueabi": "092e5128eea08cafd58394813f392a54e6c5a905133d6b6a2ccece86fd5ec473",
+            "lint-i686-unknown-linux-gnu": "607183d2586e0ffdc14a20109350f7c2abc4c9fa027e0072fce77274b03bee12",
+            "lint-wasm32-unknown-unknown": "d8924484f00689b07cc3f87a5a10d5f0a1b6e1e0c579f4b9241da4d59d9f531c",
+            "lint-x86_64-apple-darwin": "47a9b1cf63159e59dac4b457264a8d47f8ee0f8c824bfb7e387c0da83ea492a6",
+            "lint-x86_64-linux-android": "6233814d34191d82cb6458dba97f0dd19fcb98a3c1f21c50f91e27194fc08516",
+            "lint-x86_64-pc-windows-gnu": "3c7572306d47122ccb8faeb97b2516cb6a3853ff24a8988d1ba8bc3ee03c787d",
+            "lint-x86_64-pc-windows-msvc": "aaf6a1f74e597dcbf549cc4342164e8ac91a59aab2a412370033cd045b241c61",
+            "listing": "d79c6d548a8fa5241ac583a930b3240674bfdad83cf7188ca33ac960714b21c8",
+            "lock-table": "de3d5309fb0effe320094424464774e4efd4d6286c26be53ce8c4ce7e1a77412",
+            "masked-example": "8f88e4239dc915c9cc9cca4a7cef2d7184295e692be57a05ebc9c6a10f7a22ee",
+            "model": "4b0f050fba73048acee0df03e8f8f33652ba5051e069064886c60ee4da4eb5b9",
+            "ns-log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "ns-oracle": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "pair": "0ec32ef255f62360fa9b11b8f7182b53e25da84fa41b10567ebd5b5153bfe0d2",
+            "phase": "c51b14aedfcc9f425d05e1691d632204b2d129350a70c5c36ebd896e281641c2",
+            "prior-oracle": "b382faaa6ade82dec46d93b2bef7663b5c4f35d33bc5dc68e3cdf8402782ca2a",
+            "regression": "86c9d91aeb9f92568b3388bb63fa30e6e87f8cf205a18dc320af1437de1606eb",
+            "release": "00f7cd27c3f88f5d004978e339a6c9cba88e763f95fc3ded3700a0a2cbbe1073",
+            "reserve-capped": "f0c606e226bb5dba4b6b35e872b89c14bdda875a04141f16e499dcd28bffdd81",
+            "reserve-default": "a265ceb13e432ab58b05b8cf5e0fd9e8ef59cba73442e1aba0f58a013dea1ff5",
+            "roundtrip": "35f512513d92071497e42a9368d218cd75c52640d13946e8e7009b969fb0f5f6",
+            "rustdoc": "2b47c08d2e296096f83a9dc8c928d7e2bcf52efc8bab8e19cc30fe1fd9156e13",
+            "same-depth": "61f06e141a7b5f63ded892980a4d00c2108bb12442f07964da5a8a815a7b3248",
+            "sharing": "ce985a0ea653b3c4ea4446f0387096ec5ad12f6ba674344688ad1df993fb297b",
+            "stack": "0fbc35cc283ef966ff19a20514611b234b220086cb6a07ff1df645ac3315b78b",
+            "steps": "d74bf0e9e3704c8ac9e8c117fbd697c58632415484e8d9f2f44e1beef81bb2ee",
+            "taken": "d374b66524fb7a3c1dd6b239600830016c3f8f9feef615262c83a3f13b4b99cc",
+            "trace-compare": "70a45354de3c0023c22fcc15ad9c042b099960059733d541b1700a0299d66f53"
+          },
+          "localEnvironment": {
+            "kernel": "Linux 7.0.0-56-generic x86_64",
+            "rust": "1.100.1",
+            "cargo": "1.100.1",
+            "profile": "debug, default features",
+            "offline": true,
+            "buildJobs": 1,
+            "testThreads": 2,
+            "variables": {
+              "H": "docs/audits/harnesses/0.5.0 (absolute)",
+              "WORK": "private scratch directory",
+              "E": "private evidence directory"
+            },
+            "librarySHA256": "db9c9b697d261334a1732fa0d1533491f77673b7086f0ab29f30572d82de81a6"
+          },
+          "localTestCounts": {
+            "files": {
+              "passed": 266,
+              "ignored": 10,
+              "filtered": 398
+            },
+            "root": {
+              "passed": 4,
+              "ignored": 1,
+              "filtered": 669
+            },
+            "cleanup": {
+              "passed": 2
+            },
+            "workers": {
+              "ok": 38,
+              "partial": 1
+            },
+            "single": 1767,
+            "fatWithoutCreationTime": {
+              "single": 1855,
+              "pairs": 72744,
+              "incorrect": 0
+            }
+          },
+          "controls": {
+            "replay-pair": "101. The second injection moved beyond the second save. The trace guard rejected it. Replaced by the phase-separated checks in stop.",
+            "timer-before": "101. Pre-publication delay charged to cancellation.",
+            "estimate": "101. The valid figure lost its independent usage reading.",
+            "turn": "101. A late short turn fits inside the shorter gap.",
+            "early": "Wrapper exit 0. The bad child exited 101 with NOT AS PLANNED.",
+            "blocked": "Wrapper exit 0. The altered guide example failed with E0425 as expected."
+          },
+          "hostedChecks": [
+            {
+              "id": 163234022773,
+              "name": "ios-simulator",
+              "url": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234022773",
+              "status": "success",
+              "commit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "image": "Image: macos-26-arm64",
+              "runner": "Current runner version: '2.338.2'",
+              "okLines": 491,
+              "ignoredLines": 30,
+              "partialLines": 4,
+              "failedLines": 0,
+              "untimedFat": 9,
+              "faultLines": 6,
+              "selectedBuildLinesSHA256": "8141428ae5bdd2e65f2161801aa96d3a3a26614f24ba486bda24c2edb9d75e61"
+            },
+            {
+              "id": 163234023003,
+              "name": "android-emulator (34)",
+              "url": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023003",
+              "status": "success",
+              "commit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "image": "Image: ubuntu-24.04",
+              "runner": "Current runner version: '2.338.2'",
+              "okLines": 543,
+              "ignoredLines": 34,
+              "partialLines": 22,
+              "failedLines": 0,
+              "untimedFat": 9,
+              "faultLines": 6,
+              "selectedBuildLinesSHA256": "cc3bd91ea706f74f86342598fac6df9d3b8c24069cf584b3c920300bc0252507"
+            },
+            {
+              "id": 163234023064,
+              "name": "wasm",
+              "url": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023064",
+              "status": "success",
+              "commit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "image": "Image: ubuntu-24.04",
+              "runner": "Current runner version: '2.338.2'",
+              "okLines": 0,
+              "ignoredLines": 0,
+              "partialLines": 0,
+              "failedLines": 0,
+              "untimedFat": 0,
+              "faultLines": 0,
+              "selectedBuildLinesSHA256": "f40650af0811831bd94e97facdc3a91a90729552449ccc7214afc4dd0904d127"
+            },
+            {
+              "id": 163234023073,
+              "name": "linux-32",
+              "url": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023073",
+              "status": "success",
+              "commit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "image": "Image: ubuntu-24.04",
+              "runner": "Current runner version: '2.338.2'",
+              "okLines": 910,
+              "ignoredLines": 59,
+              "partialLines": 7,
+              "failedLines": 0,
+              "untimedFat": 9,
+              "faultLines": 6,
+              "selectedBuildLinesSHA256": "88a0f1894c9fe69e06d06afb5f229c04cedd5991d0b347f2e7f821852fd30d33"
+            },
+            {
+              "id": 163234023086,
+              "name": "native (macos-15-intel)",
+              "url": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023086",
+              "status": "success",
+              "commit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "image": "Image: macos-15",
+              "runner": "Current runner version: '2.338.2'",
+              "okLines": 740,
+              "ignoredLines": 42,
+              "partialLines": 2,
+              "failedLines": 0,
+              "untimedFat": 9,
+              "faultLines": 6,
+              "selectedBuildLinesSHA256": "b65e2bd92c459b03c1914b2f608122aafb5e22584f047261c51dcfdda5f086be"
+            },
+            {
+              "id": 163234023119,
+              "name": "native (windows-11-arm, true)",
+              "url": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023119",
+              "status": "success",
+              "commit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "image": "Image: windows-11-vs2026-arm64",
+              "runner": "Current runner version: '2.338.2'",
+              "okLines": 441,
+              "ignoredLines": 8,
+              "partialLines": 0,
+              "failedLines": 0,
+              "untimedFat": 0,
+              "faultLines": 0,
+              "selectedBuildLinesSHA256": "b6c591a9c2351219029ac0e836fcd99b7585f4a5ae54cd65e4e27b652482d27a"
+            },
+            {
+              "id": 163234023145,
+              "name": "checks",
+              "url": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023145",
+              "status": "success",
+              "commit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "image": "Image: ubuntu-24.04",
+              "runner": "Current runner version: '2.338.2'",
+              "okLines": 2015,
+              "ignoredLines": 114,
+              "partialLines": 20,
+              "failedLines": 0,
+              "untimedFat": 18,
+              "faultLines": 12,
+              "selectedBuildLinesSHA256": "98256068c5790f682ce60b188fbfb5e5dd764040aae705069f001abc9cbc2f5c"
+            },
+            {
+              "id": 163234023151,
+              "name": "native (macos-latest)",
+              "url": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023151",
+              "status": "success",
+              "commit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "image": "Image: macos-26-arm64",
+              "runner": "Current runner version: '2.338.2'",
+              "okLines": 736,
+              "ignoredLines": 42,
+              "partialLines": 3,
+              "failedLines": 0,
+              "untimedFat": 9,
+              "faultLines": 6,
+              "selectedBuildLinesSHA256": "9811a1e10745f7f6b6505ce6596a7571f7a3c0c45de4ed310ec136487f7e975c"
+            },
+            {
+              "id": 163234023159,
+              "name": "native (windows-latest, true, -D warnings -C link-arg=/CETCOMPAT)",
+              "url": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023159",
+              "status": "success",
+              "commit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "image": "Image: windows-2025-vs2026",
+              "runner": "Current runner version: '2.338.2'",
+              "okLines": 445,
+              "ignoredLines": 8,
+              "partialLines": 1,
+              "failedLines": 0,
+              "untimedFat": 0,
+              "faultLines": 0,
+              "selectedBuildLinesSHA256": "da9e5cb67cbff3124909326b939dd324bc72df5949fa4c93c327358a3e15efe6"
+            },
+            {
+              "id": 163234023246,
+              "name": "native (ubuntu-24.04-arm, true)",
+              "url": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023246",
+              "status": "success",
+              "commit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "image": "Image: ubuntu-24.04-arm",
+              "runner": "Current runner version: '2.338.2'",
+              "okLines": 982,
+              "ignoredLines": 57,
+              "partialLines": 6,
+              "failedLines": 0,
+              "untimedFat": 9,
+              "faultLines": 6,
+              "selectedBuildLinesSHA256": "0e85df10292acff460b7be16e4f7c308dff0f6765538b7c481de6e067d4ea605"
+            },
+            {
+              "id": 163234023320,
+              "name": "android-emulator (35)",
+              "url": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023320",
+              "status": "success",
+              "commit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "image": "Image: ubuntu-24.04",
+              "runner": "Current runner version: '2.338.2'",
+              "okLines": 543,
+              "ignoredLines": 34,
+              "partialLines": 22,
+              "failedLines": 0,
+              "untimedFat": 9,
+              "faultLines": 6,
+              "selectedBuildLinesSHA256": "9696183244cbd81fef5acc37e1af32ea5c1bb9e1760f3a9da6c5607c9a24ab2c"
+            },
+            {
+              "id": 163234023425,
+              "name": "native (windows-latest, x86_64-pc-windows-gnu)",
+              "url": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023425",
+              "status": "success",
+              "commit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "image": "Image: windows-2025-vs2026",
+              "runner": "Current runner version: '2.338.2'",
+              "okLines": 446,
+              "ignoredLines": 8,
+              "partialLines": 0,
+              "failedLines": 0,
+              "untimedFat": 0,
+              "faultLines": 0,
+              "selectedBuildLinesSHA256": "62d85a2988e91bdced0bf364b3b742da0f753cdd15547aa2f01738d417f3a43e"
+            }
+          ],
+          "targetMatrix": [
+            {
+              "target": "aarch64-apple-darwin",
+              "revision": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "environment": [
+                "native (macos-latest)"
+              ],
+              "rust": "1.100.1",
+              "clippy": "passed",
+              "lintJob": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023145",
+              "link": "passed",
+              "run": "passed",
+              "runtimeJobs": [
+                "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023151"
+              ],
+              "runtimeRequired": true,
+              "profile": "CI jobs as configured at the reviewed revision"
+            },
+            {
+              "target": "aarch64-apple-ios",
+              "revision": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "environment": [
+                "Linux cross-lint only"
+              ],
+              "rust": "1.100.1",
+              "clippy": "passed",
+              "lintJob": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023145",
+              "link": "not-run",
+              "run": "not-run",
+              "runtimeJobs": [],
+              "runtimeRequired": false,
+              "profile": "cross-lint only"
+            },
+            {
+              "target": "aarch64-apple-ios-sim",
+              "revision": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "environment": [
+                "ios-simulator"
+              ],
+              "rust": "1.100.1",
+              "clippy": "passed",
+              "lintJob": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023145",
+              "link": "passed",
+              "run": "passed",
+              "runtimeJobs": [
+                "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234022773"
+              ],
+              "runtimeRequired": true,
+              "profile": "CI jobs as configured at the reviewed revision"
+            },
+            {
+              "target": "aarch64-linux-android",
+              "revision": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "environment": [
+                "Linux cross-lint only"
+              ],
+              "rust": "1.100.1",
+              "clippy": "passed",
+              "lintJob": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023145",
+              "link": "not-run",
+              "run": "not-run",
+              "runtimeJobs": [],
+              "runtimeRequired": false,
+              "profile": "cross-lint only"
+            },
+            {
+              "target": "aarch64-pc-windows-msvc",
+              "revision": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "environment": [
+                "native (windows-11-arm, true)"
+              ],
+              "rust": "1.100.1",
+              "clippy": "passed",
+              "lintJob": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023119",
+              "link": "passed",
+              "run": "passed",
+              "runtimeJobs": [
+                "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023119"
+              ],
+              "runtimeRequired": true,
+              "profile": "CI jobs as configured at the reviewed revision"
+            },
+            {
+              "target": "aarch64-unknown-linux-gnu",
+              "revision": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "environment": [
+                "native (ubuntu-24.04-arm, true)"
+              ],
+              "rust": "1.100.1",
+              "clippy": "passed",
+              "lintJob": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023246",
+              "link": "passed",
+              "run": "passed",
+              "runtimeJobs": [
+                "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023246"
+              ],
+              "runtimeRequired": true,
+              "profile": "CI jobs as configured at the reviewed revision"
+            },
+            {
+              "target": "armv5te-unknown-linux-gnueabi",
+              "revision": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "environment": [
+                "Linux cross-lint only"
+              ],
+              "rust": "1.100.1",
+              "clippy": "passed",
+              "lintJob": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023145",
+              "link": "not-run",
+              "run": "not-run",
+              "runtimeJobs": [],
+              "runtimeRequired": false,
+              "profile": "cross-lint only"
+            },
+            {
+              "target": "i686-unknown-linux-gnu",
+              "revision": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "environment": [
+                "linux-32"
+              ],
+              "rust": "1.100.1",
+              "clippy": "passed",
+              "lintJob": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023145",
+              "link": "passed",
+              "run": "passed",
+              "runtimeJobs": [
+                "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023073"
+              ],
+              "runtimeRequired": true,
+              "profile": "CI jobs as configured at the reviewed revision"
+            },
+            {
+              "target": "wasm32-unknown-unknown",
+              "revision": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "environment": [
+                "wasm"
+              ],
+              "rust": "1.100.1",
+              "clippy": "passed",
+              "lintJob": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023064",
+              "link": "passed",
+              "run": "passed",
+              "runtimeJobs": [
+                "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023064"
+              ],
+              "runtimeRequired": true,
+              "profile": "CI jobs as configured at the reviewed revision"
+            },
+            {
+              "target": "x86_64-apple-darwin",
+              "revision": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "environment": [
+                "native (macos-15-intel)"
+              ],
+              "rust": "1.100.1",
+              "clippy": "passed",
+              "lintJob": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023145",
+              "link": "passed",
+              "run": "passed",
+              "runtimeJobs": [
+                "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023086"
+              ],
+              "runtimeRequired": true,
+              "profile": "CI jobs as configured at the reviewed revision"
+            },
+            {
+              "target": "x86_64-linux-android",
+              "revision": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "environment": [
+                "android-emulator (34)",
+                "android-emulator (35)"
+              ],
+              "rust": "1.100.1",
+              "clippy": "passed",
+              "lintJob": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023145",
+              "link": "passed",
+              "run": "passed",
+              "runtimeJobs": [
+                "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023003",
+                "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023320"
+              ],
+              "runtimeRequired": true,
+              "profile": "CI jobs as configured at the reviewed revision"
+            },
+            {
+              "target": "x86_64-pc-windows-gnu",
+              "revision": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "environment": [
+                "native (windows-latest, x86_64-pc-windows-gnu)"
+              ],
+              "rust": "1.100.1",
+              "clippy": "passed",
+              "lintJob": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023145",
+              "link": "passed",
+              "run": "passed",
+              "runtimeJobs": [
+                "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023425"
+              ],
+              "runtimeRequired": true,
+              "profile": "CI jobs as configured at the reviewed revision"
+            },
+            {
+              "target": "x86_64-pc-windows-msvc",
+              "revision": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "environment": [
+                "native (windows-latest, true, -D warnings -C link-arg=/CETCOMPAT)"
+              ],
+              "rust": "1.100.1",
+              "clippy": "passed",
+              "lintJob": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023159",
+              "link": "passed",
+              "run": "passed",
+              "runtimeJobs": [
+                "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023159"
+              ],
+              "runtimeRequired": true,
+              "profile": "CI jobs as configured at the reviewed revision"
+            },
+            {
+              "target": "x86_64-unknown-linux-gnu",
+              "revision": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+              "environment": [
+                "checks"
+              ],
+              "rust": "1.100.1",
+              "clippy": "passed",
+              "lintJob": "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023145",
+              "link": "passed",
+              "run": "passed",
+              "runtimeJobs": [
+                "https://github.com/hobby-eng/secret-protection-core/actions/runs/52741033295/job/163234023145"
+              ],
+              "runtimeRequired": true,
+              "profile": "CI jobs as configured at the reviewed revision"
+            }
+          ]
         }
       ]
     }
@@ -154634,7 +156115,7 @@
       "id": "AUD-102-BLD007",
       "severity": "low",
       "title": "Tests give up after a few seconds, and fail where the machine stands still for longer",
-      "status": "fixed",
+      "status": "open",
       "foundIn": {
         "auditId": "AUD-102",
         "commit": "aef939aa258800a8f9e8b9bd8451dd0d71e2a355",
@@ -154651,7 +156132,7 @@
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
       "verificationCommit": null,
-      "evidence": "Reopened by AUD-104-R1, which says why. The time of a cancelled worker is read as its call returns, before the thread that set the mark is waited for. The Unix test next to it had the same mistake and has the same repair. With that thread ending 3 seconds late the Unix test of the reviewed commit fails and the new one passes. The Windows test is linted here and runs in CI."
+      "evidence": "AUD-104-R2. Both clocks now stop before joining. The Unix interval still starts before the setter runs. src/os/unix/worker.rs:962–983. The first delay passed. The second charged 3.158 s for a return 10.6 ms after publication began. Measure the upper bound from publication and retain the separate lower bound. See timer-before.log."
     },
     {
       "id": "AUD-102-BLD008",
@@ -154726,7 +156207,7 @@
       "id": "AUD-103-FUN001",
       "title": "Two simultaneous saves can retain separate descriptors for one destination",
       "severity": "low",
-      "status": "fixed",
+      "status": "open",
       "foundIn": {
         "auditId": "AUD-103",
         "commit": "e8aec163cf7569b075e317f82c3e0991d0e32b19",
@@ -154739,7 +156220,7 @@
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
       "verificationCommit": null,
-      "evidence": "Reopened by AUD-104-R1, which says why. Checked again after AUD-104-FUN003: a save whose folder does not answer now ends before it makes anything, so it holds nothing. One case is left, where the look at what stays fails just as it is recorded, and the guide and the rustdoc name it. Two saves in a row with each look of the second one failing once: two folders held in 3 of 60 runs, all of them that case, and one in all others."
+      "evidence": "AUD-104-R2. The API guide and rustdoc cover a failed comparison. The technical guide still exempts only simultaneous saves. docs/TECHNICAL.md:203 omits the exception in docs/API.md:1151 and src/files.rs:752. See src/os/files/place/left.rs:51–58 and removal.rs:719–728. Qualify descriptor sharing when identity cannot be read. Only the wording remains open."
     },
     {
       "id": "AUD-103-BLD001",
@@ -154779,7 +156260,7 @@
       "id": "AUD-103-BLD003",
       "title": "The concurrent cleanup check can miss a changed destination or reject a valid run",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-103",
         "commit": "e8aec163cf7569b075e317f82c3e0991d0e32b19",
@@ -154790,8 +156271,8 @@
         "85ddef99207c266579dccec77a875b21632ed1a0",
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
-      "verificationCommit": null,
-      "evidence": "Reopened by AUD-104-R1, which says why. Each arranged turn has to come to its cleanup, or it counts as not arranged and the test fails. With one turn that ends before its cleanup the test of the reviewed commit passes and the new one fails."
+      "verificationCommit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+      "evidence": "AUD-104-R2. The writer records completion only after the intervening cleanup. R1 ctl-middle.log and tests/cleanup_beside_saves.rs:200. Both tests passed locally and the hosted logs show the ordinary paths."
     },
     {
       "id": "AUD-103-BLD004",
@@ -154904,7 +156385,7 @@
       "id": "AUD-103-DOC001",
       "title": "The guide promises NotFound for every unfinished save",
       "severity": "low",
-      "status": "fixed",
+      "status": "open",
       "foundIn": {
         "auditId": "AUD-103",
         "commit": "e8aec163cf7569b075e317f82c3e0991d0e32b19",
@@ -154917,7 +156398,7 @@
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
       "verificationCommit": null,
-      "evidence": "Reopened by AUD-104-R1, which says why. The guide says that such a save can also end with the error of the flush that follows its writer. Read against `src/files.rs`: the flush comes between the writer and the naming."
+      "evidence": "AUD-104-R2. The guide covers a failed flush. The remove_left rustdoc can still promise Stopped when that flush fails first. src/files.rs:553–555 applies stopped only after success. See src/os/files/drive.rs:179–181 and R1 ctl-doc3.log. Add the flush alongside the writer in src/files.rs:754–756, as docs/API.md:1151 does."
     },
     {
       "id": "AUD-103-DOC002",
@@ -154991,7 +156472,7 @@
       "id": "AUD-103-DOC006",
       "title": "The AUD-102 matrix assigns results to profiles the cited log does not establish",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-103",
         "commit": "e8aec163cf7569b075e317f82c3e0991d0e32b19",
@@ -155000,10 +156481,11 @@
       },
       "fixCommits": [
         "467c04787ea49efa965fba42947a9607e8a08294",
-        "ac6b85d99e0631d7d48bddcf289cab0c82b5203e"
+        "ac6b85d99e0631d7d48bddcf289cab0c82b5203e",
+        "7b8478c016c523e060974430859167c0ce67a6be"
       ],
-      "verificationCommit": null,
-      "evidence": "Reopened by AUD-104-R1, which says why. The five summaries say what the rounds of AUD-098 to AUD-102 ran: Clippy for this machine and twelve targets, rustdoc for this machine and ten, neither for 64-bit ARM Windows. The row of ARMv5 names the second run and its result. Counted in `round.log` of each of the five audits. The tables and the JSON were changed together."
+      "verificationCommit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+      "evidence": "AUD-104-R2. The record separates the later builds and corrects the ARMv5 attempt. docs/audits/0.5.0.md:21310,21921,21948,22595,23261,23903 and the matching JSON. AUD-099-evidence/round.log:47–49 shows the retry."
     },
     {
       "id": "AUD-104-FUN001",
@@ -155043,7 +156525,7 @@
       "id": "AUD-104-BLD001",
       "title": "The interruption test inherits a blocked SIGUSR1",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-104",
         "commit": "1cdb561b585e463deef5700fd0ba0e2987345297",
@@ -155054,8 +156536,8 @@
         "8fb5ef186f3435a5f1c107b3a11297f6a2433310",
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
-      "verificationCommit": null,
-      "evidence": "Reopened by AUD-104-R1, which says why. The collector counts the signals as the command returns, before it waits for the thread that sends them. With a sender that starts only after the return the collector of the reviewed commit passes and the new one fails with 0 signals. `check.sh` passes."
+      "verificationCommit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+      "evidence": "AUD-104-R2. The count is sampled across the operation, before joining the sender. blocked.log passed. R1 fix-late-sender.log records an old pass and a new rejection with zero ticks."
     },
     {
       "id": "AUD-104-BLD002",
@@ -155197,7 +156679,7 @@
       "id": "AUD-104-BLD010",
       "title": "A legitimate zero memory estimate can fail the independent limit checks",
       "severity": "low",
-      "status": "fixed",
+      "status": "open",
       "foundIn": {
         "auditId": "AUD-104",
         "commit": "1cdb561b585e463deef5700fd0ba0e2987345297",
@@ -155209,13 +156691,13 @@
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
       "verificationCommit": null,
-      "evidence": "Reopened by AUD-104-R1, which says why. On Windows a zero with room left beside it is asked again, up to four times, as the library's own question about the memory in use may have failed just then. Any other wrong figure fails at once. Linted here, runs in CI."
+      "evidence": "AUD-104-R2. A suspect zero is retried. A valid positive answer with a missing independent sample still fails on the first try. tests/isolation/windows.rs:388–409 and tests/support/estimate.rs:19–26. estimate.log shows one call and None. Retry missing evidence inside the hard limits. Preserve the immediate rejection of an excessive value. Synthetic decision test only."
     },
     {
       "id": "AUD-104-BLD011",
       "title": "The repeated-stop test starts its clock after releasing the command",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-104",
         "commit": "1cdb561b585e463deef5700fd0ba0e2987345297",
@@ -155226,14 +156708,14 @@
         "8fb5ef186f3435a5f1c107b3a11297f6a2433310",
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
-      "verificationCommit": null,
-      "evidence": "Reopened by AUD-104-R1, which says why. The end is read as the command returns, before the thread of the key is waited for. With a command that does not pause at all and that thread ending 700 ms late the test of the reviewed commit passes and the new one fails."
+      "verificationCommit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+      "evidence": "AUD-104-R2. The gate and end of the observed call now bound the interval. tests/isolation/suspending.rs:727–739. R1 fix-slips.log rejected a 1.31 ms interval. The ordinary suspension checks passed in CI."
     },
     {
       "id": "AUD-104-BLD012",
       "title": "The Windows turn observer cannot identify a mutex by type and count",
       "severity": "low",
-      "status": "fixed",
+      "status": "open",
       "foundIn": {
         "auditId": "AUD-104",
         "commit": "1cdb561b585e463deef5700fd0ba0e2987345297",
@@ -155245,7 +156727,7 @@
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
       "verificationCommit": null,
-      "evidence": "Reopened by AUD-104-R1, which says why. The observer notes the longest time between two of its looks. A start during which nobody looked for half of the time in question proves nothing and is repeated. A control has two looks 400 ms apart and must be told so. Linted here, runs in CI."
+      "evidence": "AUD-104-R2. Long gaps now cause a retry. A gap shorter than half the budget may still cover the entire turn. tests/worker/windows.rs:355–371,558–571,661 and src/os/windows/worker.rs:75–80. turn.log shows a retry at 800 ms and an assertion at 400 ms. Require evidence of the actual turn before drawing a conclusion. Synthetic timing input only."
     },
     {
       "id": "AUD-104-BLD013",
@@ -155302,7 +156784,7 @@
       "id": "AUD-104-DOC003",
       "title": "Unix wait descriptions omit the clock call and treat step budgets as hard deadlines",
       "severity": "low",
-      "status": "fixed",
+      "status": "open",
       "foundIn": {
         "auditId": "AUD-104",
         "commit": "1cdb561b585e463deef5700fd0ba0e2987345297",
@@ -155314,7 +156796,7 @@
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
       "verificationCommit": null,
-      "evidence": "Reopened by AUD-104-R1, which says why. The guide says at its start that a time is what the crate asks the system to wait, not a bound on the whole call. The three places, the rustdoc and the comments speak of steps that come to 100 ms. Read against `src/os/unix/terminal.rs` and `src/os/unix/signals.rs`, with every other time in the guides."
+      "evidence": "AUD-104-R2. The public caveats now describe the budget. One internal comment still says within 100 ms. src/os/unix/terminal.rs:529 versus the loop at 548–563. Describe the maximum requested step. No timing change is needed."
     },
     {
       "id": "AUD-104-DOC004",
@@ -155371,7 +156853,7 @@
       "id": "AUD-104-FUN003",
       "title": "A failed parent lookup can hide a later flush refusal from an older save",
       "severity": "medium",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-104",
         "fixCheck": "AUD-104-R1",
@@ -155382,14 +156864,14 @@
       "fixCommits": [
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
-      "verificationCommit": null,
-      "evidence": "A save has to know the device and inode of its folder. Where the system does not tell them, it fails before it makes anything, in a granted folder too. So every save knows what its drive refused to the others. `refusals.rs` of the audit: the second save ends at the failed look and its writer never starts. `every.sh pairs` lets each two calls of a save and its cleanups fail: three wrong answers at the reviewed commit and none now. New tests fail each look of a save, alone and by twos, on four kinds of volume."
+      "verificationCommit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+      "evidence": "AUD-104-R2. A refused parent lookup now ends the save before the writer. A reachable flush refusal preserves the warning. src/os/files/removal.rs:644–672 and src/os/files/place.rs:486. R1 pair.log had 000 for the combined case. stop.log shows no second writer or flush after EIO, 111 on a reachable flush refusal and 000 upon return in all three passes."
     },
     {
       "id": "AUD-104-FUN004",
       "title": "A failed filesystem query can turn an uncertain rename into an absent file",
       "severity": "medium",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-104",
         "fixCheck": "AUD-104-R1",
@@ -155401,14 +156883,14 @@
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a",
         "faca2ba99433a1291b1501335732531e18dca97e"
       ],
-      "verificationCommit": null,
-      "evidence": "A volume that does not tell its kind counts as not known. What the writer renamed is then looked for by its old number, by its present one and by the time it was made. A list of the folder now has a third answer beside yes and no: that nothing tells the file any more. Such a file is named as one that may be there. The same rule went through the rest of the cleanup: only a clear answer of the system that nothing is there counts as one. The listing case of `controls.py` fails on the reviewed commit and passes on the repaired function. A new test asks the same of both kinds of volume. The pairs on the stand-in for a FAT volume give six wrong answers at the reviewed commit and none now. The third answer came after the run of `7b8478c`, in which two tests failed on Android. They fail on Linux too since a volume without creation times is among those they try, and pass with the third answer."
+      "verificationCommit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+      "evidence": "AUD-104-R2. A matching time gives There. An old number without a usable time yields Untold for the tracked copy. The cleanup record survives. R1 ctl-fat.log had a definite negative. granted.log returned There, There, Untold, Not, Not on both paths. See src/os/files/mark.rs:505–630, place/known.rs:97–148 and place/left.rs:116–147. The separate fill limit is DOC009."
     },
     {
       "id": "AUD-104-BLD015",
       "title": "The sequence oracle can accept a missing warning after a refusal",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-104",
         "fixCheck": "AUD-104-R1",
@@ -155419,14 +156901,14 @@
       "fixCommits": [
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
-      "verificationCommit": null,
-      "evidence": "The model takes a missing warning after a refusal for an error on every volume with lasting numbers, also after a rename. The model case of `controls.py` fails on the reviewed commit and passes on the repaired function."
+      "verificationCommit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+      "evidence": "AUD-104-R2. The doubtful state now matters both with and without a reported copy. src/files/under_another_name/sequences.rs:367–373. R1 ctl-model.log accepted the omission. oracle.log flags the forgotten item."
     },
     {
       "id": "AUD-104-BLD016",
       "title": "A granted-folder baseline can pass without a write or rename",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-104",
         "fixCheck": "AUD-104-R1",
@@ -155437,14 +156919,14 @@
       "fixCommits": [
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
-      "verificationCommit": null,
-      "evidence": "Without a failure the program answers for the run itself: the writer came to its end, renamed what it was to rename, its own error was told, and a second save went well. The script also checks that the failed call lay in its phase. `every.sh pairs` is new. Six wrong controls are all refused, among them a writer that ends early, one that renames nothing and calls that fail in another phase."
+      "verificationCommit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+      "evidence": "AUD-104-R2. The expected action and outcomes must be observed before counting an injection. R1 ctl-early.log and fix-sweep-controls.log. early.log shows NOT AS PLANNED and child exit 101 as required. The unaltered sweeps passed."
     },
     {
       "id": "AUD-104-BLD017",
       "title": "The neighbouring overflow UID test subtracts one from a possible zero",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-104",
         "fixCheck": "AUD-104-R1",
@@ -155455,14 +156937,14 @@
       "fixCommits": [
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
-      "verificationCommit": null,
-      "evidence": "The other number comes from flipping the last bit, so that zero gives one. Read with an overflow ID of 0, 1 and 65534 against the function that is asked."
+      "verificationCommit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+      "evidence": "AUD-104-R2. Toggling the low bit produces a different valid value at either endpoint. src/os/unix/root.rs:209–210. Zero becomes one and the maximum becomes its predecessor. root.log records four passes and one ignored test."
     },
     {
       "id": "AUD-104-BLD018",
       "title": "The deadline test can return while its slow worker still runs",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-104",
         "fixCheck": "AUD-104-R1",
@@ -155473,14 +156955,14 @@
       "fixCommits": [
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
-      "verificationCommit": null,
-      "evidence": "The test uses the request that ends when the test lets it go, and waits for the worker's end. With no stable process handle the test of the reviewed commit leaves its worker running for about 3 seconds into the next checks, the new one leaves none."
+      "verificationCommit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+      "evidence": "AUD-104-R2. The test holds the work until the deadline and checks termination after the broken-pipe assertion. tests/worker.rs:1521–1531 and tests/worker/cancel.rs:106–138. R1 fix-worker-left.log has an empty child set. workers.log passed the deadline case."
     },
     {
       "id": "AUD-104-DOC006",
       "title": "The technical guide says a save continues when the extra open fails",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-104",
         "fixCheck": "AUD-104-R1",
@@ -155491,14 +156973,14 @@
       "fixCommits": [
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
-      "verificationCommit": null,
-      "evidence": "The technical guide says that such a save ends before its writer runs, takes back what it made, and tells by a `LeftCopy` what it cannot remove. Read against `held_beside` and `stage` in `src/os/files/place.rs`."
+      "verificationCommit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+      "evidence": "AUD-104-R2. The guide now describes the early error. docs/TECHNICAL.md:201 agrees with held_beside and the early error path. The single sweep passed."
     },
     {
       "id": "AUD-104-DOC007",
       "title": "The Windows rename description leaves out the missing-identifier fallback",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-104",
         "fixCheck": "AUD-104-R1",
@@ -155509,14 +156991,14 @@
       "fixCommits": [
         "cc5738e5b8d5c23c7244e67da02d53ae85fe6d3a"
       ],
-      "verificationCommit": null,
-      "evidence": "The guide tells the two comparisons apart: by number where both sides have one, else by the hundredth of a second, on whatever file system, where two files of one such moment can be taken for each other. Read against `taking_away` in `src/os/windows/place.rs`, with a number missing on either side and on none."
+      "verificationCommit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+      "evidence": "AUD-104-R2. It describes the creation-time comparison and its limits. docs/API.md:392 matches the Windows folder and place code. The Windows jobs passed. This does not extend the Windows rule to Unix."
     },
     {
       "id": "AUD-104-DOC008",
       "title": "The repair record overstates two implementation changes",
       "severity": "low",
-      "status": "fixed",
+      "status": "verified",
       "foundIn": {
         "auditId": "AUD-104",
         "fixCheck": "AUD-104-R1",
@@ -155524,9 +157006,27 @@
         "sourceFingerprint": "e03874e9227c1bb134da7a86d569334acac5d2ba20e4336983a48b8726753375",
         "commitComplete": true
       },
+      "fixCommits": [
+        "7b8478c016c523e060974430859167c0ce67a6be"
+      ],
+      "verificationCommit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+      "evidence": "AUD-104-R2. The Markdown and JSON now distinguish direct waits and the two metadata results. docs/audits/0.5.0.md:25567,25590 and the parallel JSON now match tests/secret_memory.rs, tests/isolation/aborting.rs and src/os/windows/place.rs."
+    },
+    {
+      "id": "AUD-104-DOC009",
+      "title": "The fill rustdoc omits a limit on identifying renamed files",
+      "severity": "low",
+      "status": "open",
+      "foundIn": {
+        "auditId": "AUD-104",
+        "fixCheck": "AUD-104-R2",
+        "commit": "586d9a7a65b769a06ff909fea0c7ea5bf85b116f",
+        "sourceFingerprint": "029459738e552cde38fac76f83419e0c75ff3b67d41f2fe15cad2ba57ab4cf26",
+        "commitComplete": true
+      },
       "fixCommits": [],
       "verificationCommit": null,
-      "evidence": "The two sentences of the record say it as it is: seven waits in the tests come after a check of the number of their own, and on Windows the two reads remain, both of which have to succeed. Read against the tests that call `waitpid` and against `told_of`. No code was changed for it."
+      "evidence": "AUD-104-R2. src/protect/folder.rs:174–188, docs/API.md:392, src/os/files/mark.rs:633–635 and src/os/files/removal.rs:876–881. The rustdoc cites name-based identifiers but leaves out a changed number on FAT or exFAT when no creation time is available, including on Android."
     }
   ],
   "developmentReviews": [

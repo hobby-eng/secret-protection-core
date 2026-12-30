@@ -959,11 +959,13 @@ mod tests {
         let (reader, mut writer) = io::pipe()?;
         let flag = AtomicBool::new(false);
         let started = Instant::now();
+        let published = crate::patience::Event::new();
         let ((waited, set, took, unpaused), _) = crate::patience::unpaused(|counted| {
             std::thread::scope(|scope| {
                 scope.spawn(|| {
                     std::thread::sleep(Duration::from_millis(150));
                     flag.store(true, Ordering::SeqCst);
+                    published.came(counted);
                 });
                 let waited = ready(
                     reader.as_raw_fd(),
@@ -971,7 +973,7 @@ mod tests {
                     Until::new(None, Some(&flag)),
                 );
                 // As the wait returns: the scope's end waits for the thread that sets the flag.
-                let unpaused = crate::patience::so_far(counted);
+                let unpaused = published.since(counted);
                 let set = flag.load(Ordering::SeqCst);
                 (waited, set, started.elapsed(), unpaused)
             })

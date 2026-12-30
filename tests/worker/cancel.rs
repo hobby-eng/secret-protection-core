@@ -1,14 +1,14 @@
 //! Calls that a cancel can end: by a flag the program sets, by a Ctrl+C a reading recorded, and on
 //! Unix by a real SIGINT that the program's handlers take.
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use secret_protection_core::{CallEnd, Options, Worker};
 
 #[cfg(unix)]
 use super::ROLE;
-use super::patience::{COMING, counted_in, unpaused};
+use super::patience::{COMING, Event, so_far, unpaused};
 #[cfg(windows)]
 use super::{snapshot::threads_of, windows};
 
@@ -136,8 +136,10 @@ impl Drop for Slow {
 struct Watched {
     /// How it ended.
     end: io::Result<CallEnd>,
-    /// How long after `then` began it ended, as [`unpaused`] counts: `then` itself may go on.
+    /// How long the call took, as [`unpaused`] counts: `then` may go on after it.
     took: Duration,
+    /// How much of that came once `then` was done.
+    since: Duration,
     /// How long after its start at most the worker was seen at work on the request; `None` where
     /// the call ended without that.
     begun: Option<Duration>,
@@ -152,23 +154,28 @@ fn at_work(
 ) -> Watched {
     let slow = Slow::of(worker);
     let ended = AtomicBool::new(false);
-    let counted = AtomicU32::new(0);
-    let watched = std::thread::scope(|scope| {
-        let asked = Instant::now();
-        let watch = scope.spawn(|| {
-            let begun = slow.begun(&ended);
-            counted.store(0, Ordering::Relaxed);
-            then();
-            begun
-        });
-        let (end, took) = counted_in(&counted, || {
+    let done = Event::new();
+    let (watched, _) = unpaused(|counted| {
+        std::thread::scope(|scope| {
+            let asked = Instant::now();
+            let watch = scope.spawn(|| {
+                let begun = slow.begun(&ended);
+                then();
+                done.came(counted);
+                begun
+            });
             let end = call(worker, &slow.request());
+            let (took, since) = (so_far(counted), done.since(counted));
             ended.store(true, Ordering::SeqCst);
-            end
-        });
-        let begun = watch.join().unwrap();
-        let begun = begun.map(|begun| begun.duration_since(asked));
-        Watched { end, took, begun }
+            let begun = watch.join().unwrap();
+            let begun = begun.map(|begun| begun.duration_since(asked));
+            Watched {
+                end,
+                took,
+                since,
+                begun,
+            }
+        })
     });
     if worker.given_up() {
         slow.over();
@@ -176,15 +183,20 @@ fn at_work(
     watched
 }
 
-/// As [`at_work`], for a `cancel` that must come while the worker works on the request.
+/// As [`at_work`], for a `cancel` that must come while the worker works on the request, and how long
+/// after it the call ended.
 fn cancelled_at_work(
     worker: &mut Worker,
     call: impl FnOnce(&mut Worker, &[u8]) -> io::Result<CallEnd>,
     cancel: impl FnOnce() + Send,
 ) -> (io::Result<CallEnd>, Duration) {
-    let Watched { end, took, begun } = at_work(worker, call, cancel);
-    assert!(begun.is_some(), "the call ended before the cancel: {end:?}");
-    (end, took)
+    let watched = at_work(worker, call, cancel);
+    let end = watched.end;
+    assert!(
+        watched.begun.is_some(),
+        "the call ended before the cancel: {end:?}"
+    );
+    (end, watched.since)
 }
 
 /// Asks the worker how many requests it has had, this one counted.

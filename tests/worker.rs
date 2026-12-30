@@ -668,32 +668,18 @@ fn main() {
     run(
         "a start waits for a turn another holds, and goes on without one it cannot have",
         || {
-            // How long the start alone took, and what came of it: the worker's first answer and
-            // its end take a time of their own.
-            let timed = |start: &dyn Fn() -> Result<Worker, WorkerError>| {
-                let begun = std::time::Instant::now();
-                let started = start();
-                (begun.elapsed(), started)
-            };
             let answers = |started: Result<Worker, WorkerError>| {
                 let answer = started.unwrap().call(b"public", 100);
                 assert_eq!(answer.unwrap().as_bytes(), b"cilbup");
             };
             let held = windows::hold_turn();
             // The deadline comes before the turn: the start is late.
-            let within = Duration::from_secs(5);
-            let (took, late) = held.waited_on_by(within, || {
-                timed(&|| Worker::start_within(Options::new(), &[], within))
-            });
-            match late {
-                Err(WorkerError::Start(error)) => {
-                    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-                }
-                other => panic!("{other:?}"),
-            }
-            assert!(took >= Duration::from_millis(4900), "{took:?}");
+            held.keeps_a_start(Duration::from_secs(5));
             // Without a deadline it waits out the patience of 10 seconds and goes on.
-            let (took, started) = timed(&|| Worker::start(Options::new(), &[]));
+            let begun = std::time::Instant::now();
+            let started = Worker::start(Options::new(), &[]);
+            // Of the start alone: the first answer takes a time of its own.
+            let took = begun.elapsed();
             drop(held);
             assert!(took >= Duration::from_secs(9), "{took:?}");
             answers(started);

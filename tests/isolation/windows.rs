@@ -394,10 +394,11 @@ pub(super) fn limited_role() {
         (room, told, used, others)
     };
     let mut asked = ask();
-    // The library's own look at the use may fail where this one does not, and takes the whole limit
-    // then: zero with room beside it is wrong only where it stays.
+    // Windows may not answer one of the looks at the use: what speaks against the figure then is
+    // wrong only where it stays.
     for _ in 0..4 {
-        if !matches!(asked, (None, 0, ..)) {
+        let (room, told, used, _) = asked;
+        if room.is_some() || !crate::estimate::a_look_failed(told, [most, LIMIT], used) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));

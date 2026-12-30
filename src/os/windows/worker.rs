@@ -1996,17 +1996,18 @@ pub(super) mod tests {
                 "work that ended first ended the worker"
             );
             let (begun, begins) = std::sync::mpsc::channel();
+            let published = crate::patience::Event::new();
             // The time from the flag on, without the pauses of a machine that stands still.
             let ((cancelled, took, was_set, ran), _) = crate::patience::unpaused(|counted| {
                 std::thread::scope(|scope| {
-                    let (flag, waited_on) = (&flag, &worker);
+                    let (flag, waited_on, published) = (&flag, &worker, &published);
                     let set = scope.spawn(move || {
                         // An error where the work never ran, as its end of the channel is gone
                         // then.
                         begins.recv().ok()?;
                         std::thread::sleep(crate::worker::CANCEL_LOOK * 8);
-                        counted.store(0, Ordering::SeqCst);
                         flag.store(true, Ordering::SeqCst);
+                        published.came(counted);
                         Some(())
                     });
                     let cancelled = super::within(&worker.0, until, move || {
@@ -2015,7 +2016,7 @@ pub(super) mod tests {
                         Ok(waited_on.state(COMING_MILLIS))
                     });
                     // As the work returns: the thread that sets the flag may end late.
-                    let took = crate::patience::so_far(counted);
+                    let took = published.since(counted);
                     (cancelled, took, flag.load(Ordering::SeqCst), set.join())
                 })
             });
