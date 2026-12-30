@@ -3,36 +3,30 @@
 //! every item declared `pub` in `src/` is reachable from its root; this check reads them from the
 //! source, each member with the type that owns it, and looks each up in the inline code of the
 //! description: an item of its own by its name, a member as `Owner::name`, or by its name in a
-//! section whose inline code names its owner too. It reads the checkout, which a phone or an
-//! emulator the tests run in has not.
+//! section whose inline code names its owner too, and a variant's field in one span with its
+//! variant, as `Variant { field }`, in such a section, as variants share the names of fields. It
+//! reads the checkout, which a phone or an emulator the tests run in has not.
+//!
+//! The source and the code in the guide are read by the grammar of Rust itself (`syn`), and the
+//! guide by a parser of Markdown (`pulldown-cmark`): a reading of its own takes the one form it was
+//! not made for in a wrong way. What the check makes of what they read knows some forms only, and
+//! any other ends it.
 #![cfg(not(any(target_os = "android", target_os = "ios")))]
 
 use std::collections::BTreeSet;
-use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// The source files that build only for the fuzz targets, whose items the description names by
-/// their module alone, as it says ("Fuzz builds only").
+#[path = "api_description/guide.rs"]
+mod guide;
+#[path = "api_description/source.rs"]
+mod source;
+
+use guide::{Description, listed_before, table_links};
+use source::{Item, growing_types, item, public_items};
+
+/// The source file of the module that only fuzz builds have. The guide lists its items under
+/// "Fuzz builds only", as members of `fuzzing`.
 const FUZZ_ONLY: &str = "fuzzing.rs";
-
-/// One public item: the type, enum or trait that owns it, if any, its name, what it is, and the
-/// file that declares it.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct Item {
-    owner: Option<String>,
-    name: String,
-    kind: &'static str,
-    file: String,
-}
-
-impl fmt::Debug for Item {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.owner {
-            Some(owner) => write!(f, "{} {owner}::{} ({})", self.kind, self.name, self.file),
-            None => write!(f, "{} {} ({})", self.kind, self.name, self.file),
-        }
-    }
-}
 
 #[test]
 fn every_public_item_is_named_in_the_api_description() {
@@ -40,15 +34,7 @@ fn every_public_item_is_named_in_the_api_description() {
     let description = Description::of(&text_of(&root.join("docs/API.md")));
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
-    let items: BTreeSet<Item> = files
-        .iter()
-        .filter(|file| !file.ends_with(FUZZ_ONLY))
-        .flat_map(|file| {
-            let text = text_of(file);
-            let shown = file.strip_prefix(root).unwrap().display().to_string();
-            public_items(&text, &shown)
-        })
-        .collect();
+    let items: BTreeSet<Item> = files.iter().flat_map(|file| items_of(root, file)).collect();
     // The reading finds the items it must: a few the crate is sure to have, of each kind, each
     // in a file of its own.
     for (owner, name, kind) in [
@@ -63,6 +49,8 @@ fn every_public_item_is_named_in_the_api_description() {
         (Some("SecretError"), "capacity", "field"),
         (Some("Step"), "BYTES", "const"),
         (None, "Step16K", "struct"),
+        (Some("fuzzing"), "terminal_filter", "fn"),
+        (Some("fuzzing"), "PIPE_PREFIX", "const"),
     ] {
         assert!(
             items.iter().any(|item| item.owner.as_deref() == owner
@@ -81,6 +69,19 @@ fn every_public_item_is_named_in_the_api_description() {
     );
 }
 
+/// The public items of the source file `file`: those of the module of the fuzz builds as its
+/// members, since their short names, such as `answer`, name other things elsewhere in the guide.
+fn items_of(root: &Path, file: &Path) -> Vec<Item> {
+    let shown = file.strip_prefix(root).unwrap().display().to_string();
+    let mut items = public_items(&text_of(file), &shown);
+    if file.ends_with(FUZZ_ONLY) {
+        for item in &mut items {
+            item.owner.get_or_insert_with(|| "fuzzing".to_owned());
+        }
+    }
+    items
+}
+
 /// A file's text with one kind of line end: Git gives a checkout on Windows the other.
 fn text_of(path: &Path) -> String {
     let text = std::fs::read_to_string(path).unwrap();
@@ -92,26 +93,17 @@ fn text_of(path: &Path) -> String {
 #[test]
 fn the_types_that_may_grow_are_listed() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let text = text_of(&root.join("docs/API.md"));
-    let (before, _) = text.split_once(" are `#[non_exhaustive]`").unwrap();
-    let sentence = before.rsplit_once(". ").unwrap().1;
-    let listed: BTreeSet<&str> = sentence.split('`').skip(1).step_by(2).collect();
+    let listed: BTreeSet<String> =
+        listed_before(&text_of(&root.join("docs/API.md")), "#[non_exhaustive]")
+            .into_iter()
+            .collect();
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
-    let mut marked = BTreeSet::new();
-    for file in files {
-        let source = text_of(&file);
-        for after in source.split("#[non_exhaustive]\n").skip(1) {
-            let declared = after.lines().find_map(|line| {
-                line.strip_prefix("pub enum ")
-                    .or_else(|| line.strip_prefix("pub struct "))
-            });
-            let name = declared.unwrap().split([' ', '<', '(', '{']).next();
-            marked.insert(name.unwrap().to_owned());
-        }
-    }
+    let marked: BTreeSet<String> = (files.iter())
+        .flat_map(|file| growing_types(&text_of(file), &file.display().to_string()))
+        .collect();
     assert!(marked.contains("SecretError"), "{marked:?}");
-    assert_eq!(listed, marked.iter().map(String::as_str).collect());
+    assert_eq!(listed, marked);
 }
 
 /// The module table of docs/TECHNICAL.md links every source file, but the crate's root and the
@@ -120,8 +112,7 @@ fn the_types_that_may_grow_are_listed() {
 fn the_module_table_links_every_source_file() {
     const LEFT_OUT: [&str; 2] = ["src/lib.rs", "src/os/unix/test_support.rs"];
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let text = text_of(&root.join("docs/TECHNICAL.md"));
-    let table = text.split_once("\n## Source modules\n").unwrap().1;
+    let table = table_links(&text_of(&root.join("docs/TECHNICAL.md")), SOURCE_MODULES);
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
     let missing: Vec<String> = files
@@ -132,9 +123,97 @@ fn the_module_table_links_every_source_file() {
             names.join("/")
         })
         .filter(|path| !LEFT_OUT.contains(&path.as_str()))
-        .filter(|path| !table.contains(&format!("](../{path})")))
+        .filter(|path| !table.contains(&format!("../{path}")))
         .collect();
     assert!(missing.is_empty(), "the table links none of {missing:?}");
+}
+
+/// The section of docs/TECHNICAL.md that holds the module table.
+const SOURCE_MODULES: &str = "Source modules";
+
+/// Only a link in a row of that section counts: not one after it or beside the table, nor an
+/// example of one, an image, one that a comment hides or one in a fenced block.
+#[test]
+fn only_a_link_of_the_module_table_counts() {
+    let link = "[compare](../src/compare.rs)";
+    let guide = |row: &str, beside: &str, after: &str| {
+        let text = format!(
+            "# Guide\n\n## Source modules\n\n| Area | Files |\n| --- | --- |\n\
+             | Comparing | {row} |\n\n{beside}\n\n\
+             ## What is planned\n\n| Area | Files |\n| --- | --- |\n| Later | {after} |\n"
+        );
+        table_links(&text, SOURCE_MODULES)
+    };
+    for row in [
+        link.to_owned(),
+        format!("`a \\| b` and {link}"),
+        format!("<!-- hidden --> {link}"),
+        "[`compare` it](../src/compare.rs)".to_owned(),
+        format!("[a](b) {link}"),
+        format!("**{link}**"),
+    ] {
+        let found = guide(&row, "", "");
+        assert!(found.contains(&"../src/compare.rs".to_owned()), "{row}");
+    }
+    for (row, beside, after) in [
+        ("", "", link),
+        ("", link, ""),
+        (&*format!("`{link}`"), "", ""),
+        (&format!("``a ` {link}``"), "", ""),
+        (&format!("!{link}"), "", ""),
+        (&format!("<!-- {link} -->"), "", ""),
+        // A cell more than the table has columns is not shown.
+        (&format!("a | {link}"), "", ""),
+        // Rows without a head are none.
+        ("", &format!("| Example | {link} |"), ""),
+        ("\\[compare](../src/compare.rs)", "", ""),
+        ("[compare]\\(../src/compare.rs)", "", ""),
+        ("", &format!("```\n| Example | {link} |\n```"), ""),
+        ("", &format!("~~~text\n```\n| Example | {link} |\n~~~"), ""),
+        ("", &format!("<!-- hidden\n| Example | {link} |\n-->"), ""),
+    ] {
+        assert_eq!(
+            guide(row, beside, after),
+            Vec::<String>::new(),
+            "{row}{beside}"
+        );
+    }
+    let within = format!("## Source modules\n\n### Of one system\n\n| {link} |\n| --- |\n");
+    assert_eq!(table_links(&within, SOURCE_MODULES), ["../src/compare.rs"]);
+}
+
+/// A type is one that may grow by an attribute of its own, not by the text of a comment; one in a
+/// place that the reading does not look at ends it.
+#[test]
+fn an_attribute_in_a_comment_marks_no_type() {
+    let marked = |before: &str| growing_types(&format!("{before}\npub enum Kind {{ A }}"), "x.rs");
+    for before in [
+        "#[non_exhaustive]",
+        "#[derive(Debug)] #[ non_exhaustive ]",
+        "#[cfg_attr(unix, non_exhaustive)]",
+    ] {
+        assert_eq!(marked(before), ["Kind"], "{before}");
+    }
+    for before in [
+        "",
+        "// #[non_exhaustive]",
+        "/* #[non_exhaustive] */",
+        "/// #[non_exhaustive]",
+        "#[doc = \"#[non_exhaustive]\"]",
+        "#[non_exhaustive]\nenum Inner { B }",
+    ] {
+        assert_eq!(marked(before), Vec::<String>::new(), "{before}");
+    }
+    for elsewhere in [
+        "mod a { #[non_exhaustive] pub enum Kind { A } }",
+        "macro_rules! m { ($n:ident) => { #[non_exhaustive] pub struct $n; }; }",
+        "fn a() { #[non_exhaustive] struct Inner; }",
+    ] {
+        let read = std::panic::catch_unwind(|| growing_types(elsewhere, "x.rs"));
+        assert!(read.is_err(), "{elsewhere}");
+    }
+    let guide = "Text `Other`. `One` and `Two` are `#[non_exhaustive]`: `Three`.";
+    assert_eq!(listed_before(guide, "#[non_exhaustive]"), ["One", "Two"]);
 }
 
 /// The reading of a source finds each kind of public item with its owner, and the description
@@ -166,6 +245,16 @@ impl Shown {
         let _ = format!("{{ {} }}", '}');
     }
     pub const fn made() -> Self { todo!() }
+    pub fn told(&self) -> bool {
+        if self.folder() == r"\Device\" {
+            let _ = ['\'','}'];
+        }
+        say("one text over two lines, with a } in \
+             the first and another } in the second") || {
+            true // and a comment with a }
+        }
+    }
+    pub fn after_the_texts(&self) {}
 }
 impl std::fmt::Display for Shown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -223,14 +312,17 @@ pub fn past_their_file() {}
         "enum Kind (x.rs)",
         "variant Kind::First (x.rs)",
         "variant Kind::Second (x.rs)",
-        "field Kind::at (x.rs)",
-        "field Kind::by (x.rs)",
+        "field Kind::Second::at (x.rs)",
+        "field Kind::Second::by (x.rs)",
         "variant Kind::Third (x.rs)",
         "variant Kind::Fourth (x.rs)",
-        "field Kind::place (x.rs)",
+        "field Kind::Fourth::place (x.rs)",
         "const Shown::LIMIT (x.rs)",
         "fn Shown::raw (x.rs)",
         "fn Shown::made (x.rs)",
+        "fn Shown::told (x.rs)",
+        "fn Shown::after_the_texts (x.rs)",
+        "use Reexported (x.rs)",
         "mod part (x.rs)",
         "trait Trait (x.rs)",
         "type Alias (x.rs)",
@@ -251,6 +343,7 @@ pub fn past_their_file() {}
     );
     let item = |owner: Option<&str>, name: &str| Item {
         owner: owner.map(str::to_owned),
+        variant: None,
         name: name.to_owned(),
         kind: "fn",
         file: String::new(),
@@ -267,6 +360,381 @@ pub fn past_their_file() {}
     assert!(!description.names(&item(None, "bare")));
 }
 
+/// What builds for tests alone hides itself and nothing after it, wherever it stands; a field's
+/// type names no field; and a form that the reading does not know ends it.
+#[test]
+fn each_form_of_an_item_is_read_by_the_grammar() {
+    let read = |source: &str| -> Vec<String> {
+        let items = public_items(source, "x.rs");
+        items.iter().map(|item| format!("{item:?}")).collect()
+    };
+    let hidden = "#[cfg(test)]\n pub fn probe() {}\n";
+    for (source, expected) in [
+        (format!("pub struct S;\nimpl S {{\n{hidden}}}\npub fn live() {{}}"), &["struct S", "fn live"][..]),
+        (format!("impl S {{\n{hidden} pub fn own() {{}}\n}}\n{hidden}pub fn live() {{}}"), &["fn S::own", "fn live"]),
+        ("#[cfg(all(test, unix))] pub fn a() {}\n#[cfg(any(test, unix))] pub fn b() {}".to_owned(), &["fn b"]),
+        ("#[cfg(any(test, all(unix, test)))] pub fn a() {}\n#[cfg(not(test))] pub fn b() {}".to_owned(), &["fn b"]),
+        ("#[cfg(test)]\nimpl S { pub fn a() {} }\npub enum E { #[cfg(test)] A, B { #[cfg(test)] c: u8 } }".to_owned(), &["enum E", "variant E::B"]),
+        ("pub enum E {\n V { a: Result<u8, std::io::Error> },\n}".to_owned(), &["enum E", "variant E::V", "field E::V::a"]),
+        ("pub enum E { V { a: Pair<u8, fn(b: u8) -> u8>, c: [u8; 2] } W }".replace(" W", ", W"), &["enum E", "variant E::V", "field E::V::a", "field E::V::c", "variant E::W"]),
+        ("pub struct S { pub a: Pair<u8, S>, b: u8, pub(crate) c: u8 }\npub struct T(pub u8);".to_owned(), &["struct S", "field S::a", "struct T"]),
+        ("pub fn a() { struct Within; }\npub(crate) fn b() {}\npub mod m { pub fn c() {} }\nmod n { pub fn d() {} }".to_owned(), &["fn a", "mod m", "fn c", "fn d"]),
+        ("pub use a::{b, c::D as E, f::{G}};\nuse a::h;\npub(crate) use a::i;".to_owned(), &["use b", "use E", "use G"]),
+        ("#[macro_export]\nmacro_rules! m { () => {}; }\nmacro_rules! n { () => {}; }".to_owned(), &["macro m"]),
+        ("mod m { impl crate::S { pub fn a() {} } mod n { impl S { pub fn b() {} } pub trait T { fn c(); } } }".to_owned(), &["fn S::a", "fn S::b"]),
+        ("m! { A; }\nmacro_rules! m { ($($n:ident;)*) => { $(pub struct $n;)* }; }\nmod a { crate::m! { B; } }".to_owned(), &["struct A", "struct B"]),
+        ("thread_local! { static A: u8 = 0; }\ncrate::os::thread_word! { static B; }".to_owned(), &[]),
+        ("pub struct T(pub (u8, u8), pub(crate) u8, #[cfg(test)] pub u8);".to_owned(), &["struct T"]),
+        ("impl<T: Pair<u8, u8>> a::S<T> where T: Copy { pub const A: u8 = 1; }\nimpl From<u8> for S { fn from(_: u8) -> S { S } }".to_owned(), &["const S::A"]),
+    ] {
+        let expected: Vec<String> = expected.iter().map(|item| format!("{item} (x.rs)")).collect();
+        assert_eq!(read(&source), expected, "{source}");
+    }
+    for unknown in [
+        "pub use a::*;",
+        "pub union U { a: u8 }",
+        "macro_rules! m { ($n:ident) => { pub fn $n() {} }; }",
+        "macro_rules! m { ($n:ident) => { mod a { pub enum $n {} } }; }",
+        "extern \"C\" { pub fn a(); }",
+        // What a macro makes of its call, wherever that is defined.
+        "macro_rules! m { ($($t:tt)*) => { $($t)* }; }\nm! { pub fn a() {} }",
+        "macro_rules! m { ($i:item) => { $i }; }\nm! { pub fn a() {} }",
+        "macro_rules! m { ($v:vis $n:ident) => { $v struct $n; }; }\nm! { pub S }",
+        "std::thread_local! { pub static A: u8 = 0; }",
+        "m! { A: 1; }",
+        // A macro whose call would make a type that no line of it names first, or more than one.
+        "macro_rules! m { ($($n:ident;)*) => { $(pub struct $n;)* }; }\n\
+         macro_rules! outer { ($n:ident) => { m! { $n; } }; }\nouter! { A }",
+        "macro_rules! outer { ($n:ident) => { crate::m! { $n; } }; }\nouter! { A }",
+        "macro_rules! outer { ($n:ident) => { include!(\"a.rs\"); }; }\nouter! { A }",
+        "macro_rules! m { ($($a:ident $b:ident;)*) => { $(pub struct $a; pub struct $b;)* }; }\n\
+         m! { A B; }",
+        "macro_rules! m { ($($a:ident $b:ident;)*) => { $(struct $a; pub struct $b;)* }; }\n\
+         m! { A B; }",
+        // The later of two macros of one name says nothing of what the earlier makes.
+        "macro_rules! m { ($($n:ident;)*) => { $(pub struct $n;)* }; }\nm! { A; }\n\
+         #[cfg(test)]\nmod tests { macro_rules! m { () => {}; } }",
+        "crate::m! { A: 1; }",
+        "include!(\"a.rs\");",
+        "impl S { m! {} }",
+        // An item that is public from within a body, or by an export of a hidden trait.
+        "pub fn a() { pub struct Within; }",
+        "fn a() { impl S { pub fn b() {} } }",
+        "impl Tell for S { fn a() { impl S { pub fn b() {} } } }",
+        "const A: u8 = { impl S { pub fn b() {} } 0 };",
+        "mod m { pub trait T { fn a(); } }\npub use m::T;",
+        "impl dyn Tell { pub fn a(&self) {} }",
+        "pub fn a( {}",
+    ] {
+        assert!(
+            std::panic::catch_unwind(|| read(unknown)).is_err(),
+            "{unknown}"
+        );
+    }
+}
+
+/// Only code that a reader of the guide sees as code names an item, and only an item that no
+/// other type's path leads to.
+#[test]
+fn only_code_the_reader_sees_names_an_item() {
+    let equal = item(None, "equal_bytes", "fn", "x.rs");
+    for shown in [
+        "See `equal_bytes`.",
+        "See `` equal_bytes ``",
+        "- a\n  - `equal_bytes`\n",
+        "1. a\n\n   `equal_bytes`\n",
+        "See `compare::equal_bytes(a, b)`",
+        "Not \\`this, `equal_bytes`",
+        "`\u{2192}` leads to `equal_bytes`",
+        "`'\u{2192}'.\"\u{e9}\u{1f511}\", equal_bytes`",
+        "| a |\n| - |\n| `a \\| equal_bytes` |",
+        "<https://example.org/a> `equal_bytes`",
+        "```text\nhidden\n```\n`equal_bytes`",
+        "~~~\n```\n~~~\n`equal_bytes`",
+        "``` one line ``` and `equal_bytes`",
+        "<!-- a\nb -->\n`equal_bytes`",
+        "a <!-- b --> `equal_bytes`",
+        // A quote, code over two lines, and each form of a heading and a table.
+        "- > `equal_bytes`",
+        "`a\nequal_bytes`",
+        "`equal_bytes`\n===",
+        "a | b\n--|--\n`a` | `equal_bytes`",
+        "| a | b |\n| - | - |\n`equal_bytes`",
+        "[`equal_bytes`](https://example.org/a)",
+        "*`equal_bytes`* and ~~a~~",
+        "- [ ] `equal_bytes`",
+    ] {
+        assert!(Description::of(shown).names(&equal), "{shown}");
+    }
+    for hidden in [
+        // A backtick is no character of Rust's.
+        "See ``a ` equal_bytes``",
+        "See equal_bytes, `a` and `b`",
+        "`\"equal_bytes\"` and `'e'`",
+        "`\u{2192}\"equal_bytes\"`",
+        "`r#\"\u{e9}\" equal_bytes\"#`",
+        "`equal_bytes_more` or `not_equal_bytes`",
+        "`Secret::equal_bytes`",
+        "`Secret::<4>::equal_bytes`",
+        "```\n    ```\n`equal_bytes`\n```",
+        "```\n`equal_bytes`\n```",
+        "~~~\n```\n`equal_bytes`\n~~~",
+        "<!-- `equal_bytes` -->",
+        "<!-- a\n`equal_bytes`\n-->",
+        // A comment that begins a block hides the rest of the line it ends on.
+        "<!-- a --> `equal_bytes`",
+        "<!-- a\nb --> `equal_bytes`",
+        "<!-- a --><b>`equal_bytes`</b>",
+        "- <!-- a --> `equal_bytes`",
+        "1. <!-- a --> `equal_bytes`",
+        // Marks of both kinds end no block of code, nor does its end lie past the guide's.
+        "```\n```~\n`equal_bytes`\n```",
+        "```\n`equal_bytes`",
+        "`a\n`equal_bytes`\nb`",
+        // A cell more than the table has columns is not shown, and an image shows no code.
+        "| a |\n| --- |\n| b | `equal_bytes` |",
+        "![`equal_bytes`](a.png)",
+        // A backtick without its other one.
+        "See `equal_bytes",
+        "See equal_bytes`",
+        "See ``equal_bytes`",
+        "See `equal_bytes``",
+        "See \\`equal_bytes`",
+        "| a | b |\n| - | - |\n| `a | equal_bytes` |",
+        // Code by its indentation, also in a list, and what a quote holds.
+        "    `equal_bytes`",
+        "\t`equal_bytes`",
+        "- a\n\n      `equal_bytes`",
+        "-      `equal_bytes`",
+        "1.      `equal_bytes`",
+        "- -      `equal_bytes`",
+        "> ```\n> `equal_bytes`\n> ```",
+        "- ```\n  `equal_bytes`\n  ```",
+        "[`equal_bytes`]: https://example.org/a",
+    ] {
+        assert!(!Description::of(hidden).names(&equal), "{hidden}");
+    }
+    // What HTML shows is not read.
+    for unknown in [
+        "<b>`equal_bytes`</b>",
+        "a <!-- b --> <kbd>`equal_bytes`</kbd>",
+        "<details>\n\n`equal_bytes`\n\n</details>",
+    ] {
+        let read = std::panic::catch_unwind(|| Description::of(unknown).names(&equal));
+        assert!(read.is_err(), "{unknown}");
+    }
+}
+
+/// Each field of each variant is looked for by itself, also where another variant of the enum has
+/// one of the same name: the description must name it in one span with its own variant, in a
+/// section that names the enum.
+#[test]
+fn a_field_is_looked_for_beside_its_own_variant() {
+    let source = "pub enum Failed {\n    Early { at: u8, why: u8 },\n    Late {\n        \
+                  /// Where.\n        at: u8,\n        why: u8,\n    },\n    Never(u8),\n}\n";
+    let items: BTreeSet<Item> = public_items(source, "x.rs").into_iter().collect();
+    assert_eq!(items.len(), 8, "{items:?}");
+    let missing = |described: &str| -> Vec<String> {
+        let description = Description::of(described);
+        let missing = items.iter().filter(|item| !description.names(item));
+        missing.map(|item| format!("{item:?}")).collect()
+    };
+    let whole =
+        "# Saves\n\n`Failed`: `Early { at, why }` first, `Failed::Late { at, why }` or `Never`.";
+    assert_eq!(missing(whole), Vec::<String>::new());
+    for (described, field) in [
+        ("Early { why }", "Early::at"),
+        ("Early { at }", "Early::why"),
+        ("Late { why }", "Late::at"),
+        ("Late { at }", "Late::why"),
+        ("Late { why, .. }", "Late::at"),
+        // What a field is bound to, its type and the fields of what lies in it are none of them.
+        ("Late { why: at, .. }", "Late::at"),
+        ("Late { at: why }", "Late::why"),
+        ("Late { why: Inner { at }, .. }", "Late::at"),
+        ("Late { why: Pair<why, at> }", "Late::at"),
+        // Nor is the text of a literal, whose brace or quote ends nothing.
+        ("Late { why: b'}' }", "Late::at"),
+        ("Late { why: b'\\'', .. }", "Late::at"),
+        ("Late { why: \", at, \" }", "Late::at"),
+        // A variant named in a literal or a comment is no part of the code either.
+        ("Late { why: 7, .. } => \"Late { at }\"", "Late::at"),
+        ("Late { why: 7, .. } => \"Late { x }\"", "Late::at"),
+        ("Late { why, .. } => r#\"\"Late { at }\"#", "Late::at"),
+        ("Late { why, .. } // Late { at }", "Late::at"),
+        ("Late { why, .. } /* Late { at } */", "Late::at"),
+        ("Late { why, .. } /* /* */ Late { at } */", "Late::at"),
+        ("Late { /* at, */ why }", "Late::at"),
+        // An arrow in a type ends no bracket.
+        ("Late { why: Pair<fn() -> u8, at> }", "Late::at"),
+        ("Late { why: fn(at: u8) -> Pair<why, at> }", "Late::at"),
+    ] {
+        let variant = described.split(' ').next().unwrap();
+        let without = whole.replace(&format!("{variant} {{ at, why }}"), described);
+        assert_ne!(without, whole);
+        assert_eq!(missing(&without), [format!("field Failed::{field} (x.rs)")]);
+    }
+    for described in [
+        "Late { at: u8, why: Pair<u8, u8> }",
+        "Late { why: Inner { at: 1 }, at }",
+        "Late { ref at, why: _ }",
+        "Late { why: b'a', at }",
+        "Late { why: b'}', at }",
+        "Late { why: ',' | '\\u{7d}' | '\\\\', at }",
+        "Late { why: b'\\'' | b'}', at }",
+        "Late { why: '\\''|'}', at }",
+        "Late { why: \"}\" | \"\\\"}\", at }",
+        "Late { why: r\"\\\", at }",
+        "Late { why: br#\"\"}\"#, at }",
+        "Late { why: &'a str, at }",
+        "Late { why: Pair<'a, 'b>, at }",
+        "Late { why: /* }, */ u8, at }",
+        // Nor does a sign of comparison or a shift open one.
+        "Late { why: 1 << 2, at }",
+        "Late { why: 1 < 2, at }",
+        "Late { why: Pair<fn() -> u8, u8>, at }",
+        "Late { why: |x: u8| -> u8 { x }, at }",
+        "Late { why, at, ..old }",
+        "\"Late { why }\" => Late { why, at }",
+    ] {
+        let shown = whole.replace("Late { at, why }", described);
+        assert_ne!(shown, whole);
+        assert_eq!(missing(&shown), Vec::<String>::new(), "{described}");
+    }
+    // Without the brace that closes it, or with another bracket closed first, it is no pattern.
+    for described in [
+        "Late { at, why",
+        "Late { at, why: Inner { x }",
+        "Late { at, why: (u8 }",
+        "Late { at, why: [u8) }",
+        "Late { at, why )",
+        "Late { at, why: \"}\"",
+        "Late { at, why /* }",
+    ] {
+        let without = whole.replace("Late { at, why }", described);
+        assert_ne!(without, whole);
+        let all = [
+            "variant Failed::Late (x.rs)",
+            "field Failed::Late::at (x.rs)",
+            "field Failed::Late::why (x.rs)",
+        ];
+        assert_eq!(missing(&without), all, "{described}");
+    }
+    // A section is the enum's by its heading too: by a word or by code, not by the text of a
+    // literal or a comment in it.
+    let elsewhere = "# Saves\n\n`Failed`: `Early { at, why }`, `Late { why }` or `Never`.\n\n";
+    for (heading, owns) in [
+        ("`Failed`", true),
+        ("Failed", true),
+        ("What `Failed` says", true),
+        ("`Other`", false),
+        ("`\"Failed\"`", false),
+        ("`/* Failed */`", false),
+        ("`x // Failed`", false),
+        ("Other <!-- Failed -->", false),
+        ("Other <!-- `Failed` -->", false),
+        ("``Failed``", true),
+        ("Other `` `Failed` ``", false),
+    ] {
+        let described = format!("{elsewhere}## {heading}\n\n`Late {{ at }}`\n");
+        let lacks = ["field Failed::Late::at (x.rs)"];
+        assert_eq!(missing(&described), lacks[usize::from(owns)..], "{heading}");
+    }
+    // A variant of a longer name is another, and so is one of another enum's section.
+    let field = item(Some("Failed"), "at", "field", "x.rs");
+    let field = Item {
+        variant: Some("Late".to_owned()),
+        ..field
+    };
+    for other in [
+        "`Failed`: `TooLate { at }`",
+        "`Failed`: `Late` and `at`",
+        "`Other`: `Late { at }`",
+        "`Failed` and `Other::Late { at }`",
+        "`Failed`: `Other::Late { at }`, as `Late { why }`",
+        "`Failed`: `Other:: Late { at }`",
+        "`Failed`: `Other :: Late { at }`",
+        "`Failed`: `Late` is `{ at }`",
+    ] {
+        assert!(!Description::of(other).names(&field), "{other}");
+    }
+    // Its own enum before it is no other, also where another's variant comes first in the span.
+    for own in [
+        "`Failed::Late { at }`",
+        "`Failed :: Late { at }`",
+        "`Failed`: `Other::Late { why } or Late { at }`",
+    ] {
+        assert!(Description::of(own).names(&field), "{own}");
+    }
+}
+
+/// A member that a section names by another type's path is that type's, though the section names
+/// the owner too.
+#[test]
+fn a_member_named_by_another_types_path_is_not_the_owners() {
+    let push = item(Some("Secret"), "push", "fn", "src/protect.rs");
+    for other in [
+        "`Secret` or `Line::push`",
+        "`Secret`: `Line::push(key)`",
+        "`Secret`: `ClosedSecret::push`",
+        "`Secret`: `Line:: push(key)`",
+        "`Secret`: `Line ::push(key)`",
+        "`Secret`: `Line ::  push(key)`",
+    ] {
+        assert!(!Description::of(other).names(&push), "{other}");
+    }
+    for own in [
+        "`Secret`: `push`",
+        "`Secret`: `Line::push`, `push(byte)`",
+        "`Secret`: `fn push(byte)`",
+        "`Secret:: push(byte)`",
+        "`Secret ::push(byte)`",
+    ] {
+        assert!(Description::of(own).names(&push), "{own}");
+    }
+}
+
+/// Each item of the fuzz builds is missed where the guide leaves it out, and no other is.
+#[test]
+fn a_fuzz_item_left_out_of_the_guide_is_missed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let guide = text_of(&root.join("docs/API.md"));
+    let items = items_of(root, &root.join("src").join(FUZZ_ONLY));
+    assert!(items.len() >= 23, "{items:?}");
+    let missing = |guide: &str| -> Vec<String> {
+        let description = Description::of(guide);
+        let missing = items.iter().filter(|item| !description.names(item));
+        missing.map(|item| item.name.clone()).collect()
+    };
+    assert_eq!(missing(&guide), Vec::<String>::new());
+    for item in &items {
+        assert_eq!(
+            missing(&without_word(&guide, &item.name)),
+            [item.name.as_str()]
+        );
+    }
+}
+
+/// `text` with `x` in the place of every `word` that stands by itself in it.
+fn without_word(text: &str, word: &str) -> String {
+    let mut left = String::new();
+    let mut from = 0;
+    for (at, _) in text.match_indices(word) {
+        let (before, after) = (&text[..at], &text[at + word.len()..]);
+        if !before.ends_with(in_name) && !after.starts_with(in_name) {
+            left.push_str(&text[from..at]);
+            left.push('x');
+            from = at + word.len();
+        }
+    }
+    left + &text[from..]
+}
+
+/// Whether an identifier may hold `c`.
+fn in_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 /// Every `.rs` file under `folder`, in a stable order.
 fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(folder)
@@ -281,365 +749,6 @@ fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) {
             found.push(path);
         }
     }
-}
-
-/// What the reading of a source is inside of: what kind of body, the item that owns its members,
-/// and the depth of braces there.
-struct Body {
-    kind: BodyKind,
-    owner: String,
-    depth: usize,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BodyKind {
-    /// A public `enum`, whose variants and their fields take no `pub` of their own.
-    Enum,
-    /// A public `trait`, whose items take none either.
-    Trait,
-    /// A public `struct`, whose public fields its members are.
-    Struct,
-    /// The inherent `impl` of a type, whose `pub` items its members are.
-    Impl,
-    /// The invocation of a macro that declares a public type for each of its lines, as `steps!`
-    /// does, whose lines name them.
-    Made,
-    /// What no program can name: a module written inline without `pub`, as a sealed trait's,
-    /// an implementation of a trait, whose items are the trait's, and items built for tests.
-    Hidden,
-}
-
-/// The public items that `text`, the source of `file`, declares outside its tests, each member
-/// with its owner. Re-exports (`pub use`) name items declared elsewhere, and a macro's patterns
-/// (`pub struct $name`) none of their own: an invocation of such a macro of the file declares the
-/// type each of its lines names, as `steps!` does.
-fn public_items(text: &str, file: &str) -> Vec<Item> {
-    let makers = declaring_macros(text);
-    let mut items = Vec::new();
-    let mut inside: Option<Body> = None;
-    // Whether the item that comes next builds for tests only (`#[cfg(test)]`).
-    let mut for_tests = false;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with("#[cfg(test)]") {
-            for_tests = true;
-            continue;
-        }
-        if line.is_empty() || line.starts_with("//") || line.starts_with("#[") {
-            continue;
-        }
-        if let Some(body) = inside.as_mut() {
-            items.extend(member(body, line, file));
-            body.depth = (body.depth + opened(line)).saturating_sub(closed(line));
-            if body.depth == 0 {
-                inside = None;
-            }
-            continue;
-        }
-        if std::mem::take(&mut for_tests) {
-            if opened(line) > closed(line) {
-                inside = Some(body(BodyKind::Hidden, "", line));
-            }
-            continue;
-        }
-        if line.starts_with("mod ") && line.ends_with('{') {
-            inside = Some(body(BodyKind::Hidden, "", line));
-            continue;
-        }
-        if (makers.iter()).any(|maker| line.starts_with(&format!("{maker}! {{"))) {
-            inside = Some(body(BodyKind::Made, "", line));
-            continue;
-        }
-        if line.starts_with("impl") && line.ends_with('{') {
-            inside = Some(match impl_owner(line) {
-                Some(owner) => body(BodyKind::Impl, owner, line),
-                None => body(BodyKind::Hidden, "", line),
-            });
-            continue;
-        }
-        let Some(rest) = line.strip_prefix("pub ") else {
-            continue;
-        };
-        if rest.contains('$') {
-            continue;
-        }
-        let Some(found) = declared(rest, None, file) else {
-            continue;
-        };
-        let kind = match found.kind {
-            "enum" => Some(BodyKind::Enum),
-            "trait" => Some(BodyKind::Trait),
-            "struct" => Some(BodyKind::Struct),
-            _ => None,
-        };
-        if let Some(kind) = kind
-            && opened(line) > closed(line)
-        {
-            inside = Some(body(kind, &found.name, line));
-        }
-        items.push(found);
-    }
-    // A body whose end was missed would hide what comes after it.
-    assert!(inside.is_none(), "a body of {file} does not end");
-    items
-}
-
-/// The macros that `text` defines whose body declares a public type by a pattern
-/// (`pub struct $name`), each of whose invocations declares the types its lines name.
-fn declaring_macros(text: &str) -> Vec<&str> {
-    (text.split("macro_rules! ").skip(1))
-        .filter_map(|rest| {
-            let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
-            let definition = rest.split("\n}").next()?;
-            definition.contains("pub struct $").then_some(&rest[..end])
-        })
-        .collect()
-}
-
-/// The body that `line` opens, owned by `owner`.
-fn body(kind: BodyKind, owner: &str, line: &str) -> Body {
-    Body {
-        kind,
-        owner: owner.to_owned(),
-        depth: opened(line).saturating_sub(closed(line)),
-    }
-}
-
-/// The members `line` declares in `body`: a variant and the fields written beside it, a field of
-/// a variant written on lines of its own, a trait's item, a public field of a struct, a public
-/// item of an `impl`.
-fn member(body: &Body, line: &str, file: &str) -> Vec<Item> {
-    let owner = Some(body.owner.as_str());
-    match (body.kind, body.depth) {
-        (BodyKind::Enum, 1) => {
-            let Some(name) = leading_identifier(line) else {
-                return Vec::new();
-            };
-            let mut found = vec![item(owner, name, "variant", file)];
-            if let Some((_, fields)) = line.split_once('{') {
-                let fields = fields.split('}').next().unwrap_or_default();
-                found.extend(
-                    fields
-                        .split(',')
-                        .filter_map(|field| field.split_once(':'))
-                        .map(|(name, _)| item(owner, name.trim(), "field", file)),
-                );
-            }
-            found
-        }
-        (BodyKind::Enum, 2) => line
-            .split_once(':')
-            .filter(|(name, _)| is_identifier(name))
-            .map(|(name, _)| vec![item(owner, name, "field", file)])
-            .unwrap_or_default(),
-        (BodyKind::Trait, 1) => declared(line, owner, file).into_iter().collect(),
-        (BodyKind::Made, 1) => leading_identifier(line)
-            .map(|name| vec![item(None, name, "struct", file)])
-            .unwrap_or_default(),
-        (BodyKind::Struct | BodyKind::Impl, 1) => line
-            .strip_prefix("pub ")
-            .and_then(|rest| match rest.split_once(':') {
-                Some((name, _)) if is_identifier(name) => Some(item(owner, name, "field", file)),
-                _ => declared(rest, owner, file),
-            })
-            .into_iter()
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// The type whose inherent `impl` `line` opens, as `impl<T: Zeroize> SecretVec<T> {` names
-/// `SecretVec`; `None` for an implementation of a trait, or a macro's pattern.
-fn impl_owner(line: &str) -> Option<&str> {
-    let mut rest = line.strip_prefix("impl")?.trim_start();
-    if rest.starts_with('<') {
-        let mut depth = 0;
-        let end = rest.find(|c| {
-            depth += i32::from(c == '<') - i32::from(c == '>');
-            depth == 0
-        })?;
-        rest = rest[end + 1..].trim_start();
-    }
-    if rest.contains(" for ") || rest.contains('$') {
-        return None;
-    }
-    let end = rest
-        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .unwrap_or(rest.len());
-    Some(&rest[..end]).filter(|name| !name.is_empty())
-}
-
-/// The item a declaration without its `pub` makes, such as `const fn new() -> Self` or
-/// `type Full: AsMut<[u8]>`: its kind and name, after a function's qualifiers (`const`, `unsafe`,
-/// `extern "C"`); `None` for a line that declares none, such as `use`.
-fn declared(text: &str, owner: Option<&str>, file: &str) -> Option<Item> {
-    let mut words = text
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .filter(|word| !word.is_empty())
-        .peekable();
-    let mut kind = words.next()?;
-    while matches!(kind, "const" | "unsafe" | "async" | "extern" | "C")
-        && words
-            .peek()
-            .is_some_and(|next| matches!(*next, "fn" | "unsafe" | "extern" | "C"))
-    {
-        kind = words.next()?;
-    }
-    let kind = match kind {
-        "fn" => "fn",
-        "struct" => "struct",
-        "enum" => "enum",
-        "trait" => "trait",
-        "type" => "type",
-        "static" => "static",
-        "mod" => "mod",
-        "const" => "const",
-        _ => return None,
-    };
-    Some(item(owner, words.next()?, kind, file))
-}
-
-fn item(owner: Option<&str>, name: &str, kind: &'static str, file: &str) -> Item {
-    Item {
-        owner: owner.map(str::to_owned),
-        name: name.to_owned(),
-        kind,
-        file: file.to_owned(),
-    }
-}
-
-fn is_identifier(text: &str) -> bool {
-    !text.is_empty() && text.chars().all(|c| c.is_alphanumeric() || c == '_')
-}
-
-/// The identifier a line of an enum's body starts with, such as a variant's name.
-fn leading_identifier(line: &str) -> Option<&str> {
-    let end = line
-        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .unwrap_or(line.len());
-    let name = &line[..end];
-    name.starts_with(|c: char| c.is_ascii_uppercase())
-        .then_some(name)
-}
-
-/// The code of `line`, without its string and character literals and its comment, whose braces
-/// open and close nothing: a string's text, an escape, and a character such as `'{'`, which a
-/// lifetime such as `'a` is not.
-fn code_of(line: &str) -> String {
-    let mut code = String::new();
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                while let Some(inner) = chars.next() {
-                    match inner {
-                        '\\' => {
-                            chars.next();
-                        }
-                        '"' => break,
-                        _ => {}
-                    }
-                }
-            }
-            '\'' => {
-                let rest: String = chars.clone().take(12).collect();
-                let literal = if rest.starts_with('\\') {
-                    rest.find('\'').filter(|&end| end > 1)
-                } else {
-                    rest.chars()
-                        .nth(1)
-                        .filter(|&next| next == '\'')
-                        .map(|_| rest.chars().next().map_or(1, char::len_utf8))
-                };
-                if let Some(end) = literal {
-                    for _ in 0..=rest[..end].chars().count() {
-                        chars.next();
-                    }
-                }
-            }
-            '/' if chars.peek() == Some(&'/') => break,
-            _ => code.push(c),
-        }
-    }
-    code
-}
-
-fn opened(line: &str) -> usize {
-    code_of(line).matches('{').count()
-}
-
-fn closed(line: &str) -> usize {
-    code_of(line).matches('}').count()
-}
-
-/// The inline code of docs/API.md: the spans between single backticks outside fenced blocks,
-/// whose examples show code without describing it, and the identifiers of each section's heading
-/// and spans.
-struct Description {
-    spans: Vec<String>,
-    all: BTreeSet<String>,
-    sections: Vec<BTreeSet<String>>,
-}
-
-impl Description {
-    fn of(markdown: &str) -> Self {
-        let mut spans = Vec::new();
-        let mut sections = vec![BTreeSet::new()];
-        let mut fenced = false;
-        for line in markdown.lines() {
-            if line.trim_start().starts_with("```") {
-                fenced = !fenced;
-                continue;
-            }
-            if fenced {
-                continue;
-            }
-            // A heading names what its section describes, such as `### ClosedSecret`.
-            if let Some(heading) = line.strip_prefix('#') {
-                sections.push(identifiers(heading.trim_start_matches('#')).collect());
-            }
-            for span in line.split('`').skip(1).step_by(2) {
-                spans.push(span.to_owned());
-                let section = sections.last_mut().unwrap();
-                section.extend(identifiers(span));
-            }
-        }
-        // An item of its own is named by inline code alone, not by a heading's words.
-        let all = spans.iter().flat_map(|span| identifiers(span)).collect();
-        Self {
-            spans,
-            all,
-            sections,
-        }
-    }
-
-    /// Whether the description names `item`: an item of its own by its name, a member as
-    /// `Owner::name` or by its name in a section that names its owner.
-    fn names(&self, item: &Item) -> bool {
-        let Some(owner) = &item.owner else {
-            return self.all.contains(&item.name);
-        };
-        let path = format!("{owner}::{}", item.name);
-        let as_path = self.spans.iter().any(|span| {
-            span.match_indices(&path).any(|(at, _)| {
-                let after = span[at + path.len()..].chars().next();
-                let before = span[..at].chars().next_back();
-                let in_name = |c: char| c.is_alphanumeric() || c == '_';
-                !before.is_some_and(in_name) && !after.is_some_and(in_name)
-            })
-        });
-        as_path
-            || self
-                .sections
-                .iter()
-                .any(|section| section.contains(owner) && section.contains(&item.name))
-    }
-}
-
-fn identifiers(span: &str) -> impl Iterator<Item = String> + '_ {
-    span.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .filter(|word| !word.is_empty())
-        .map(str::to_owned)
 }
 
 #[test]

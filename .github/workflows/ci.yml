@@ -70,6 +70,9 @@ jobs:
             { echo "THIRD_PARTY_NOTICES.md and the dependency tree differ: < only in the tree, > only in the notices"; exit 1; }
       - name: Lint the fuzz targets
         run: RUSTFLAGS="--cfg fuzzing" cargo clippy --locked --manifest-path fuzz/Cargo.toml --bins -- -D warnings
+      # The one example of docs/API.md that calls what only a fuzz build has: ignored elsewhere.
+      - name: Build the example of the fuzz builds
+        run: RUSTFLAGS="--cfg fuzzing" RUSTDOCFLAGS="--cfg fuzzing" cargo test --locked --doc --all-features -- --ignored
       - name: Lint the host and every target
         run: |
           cargo clippy --locked --all-targets -- -D warnings
@@ -93,8 +96,10 @@ jobs:
       - name: Run the tests
         run: |
           cargo test --locked --no-fail-fast
-          cargo test --locked --features fault-injection --doc fault_injection
-          cargo test --locked --features nfkd --lib nfkd::
+          # Every test again with every feature: one behind a feature runs in no other job. The
+          # examples of docs/API.md, but that of the fuzz builds, are built with the
+          # documentation's tests here.
+          cargo test --locked --no-fail-fast --all-features
       # A KeepAwake test that cannot read the system's list of holds passes and says why on
       # standard error, which the harness shows for a failed test only: shown here, so that the
       # log tells a hold seen from a check not made.
@@ -140,7 +145,10 @@ jobs:
             "$binary" os::unix::terminal --test-threads=1
           grep -q TCFLSH "$RUNNER_TEMP/ioctl.log"
           if grep -E 'TCSET[ASX][WF]|TCSBRK' "$RUNNER_TEMP/ioctl.log"; then exit 1; fi
-          if grep -rnE 'libc::(\{[^}]*)?(TCSADRAIN|TCSAFLUSH|TIOCSETA[WF]|TIOCDRAIN|tcdrain|tcsendbreak)' src; then exit 1; fi
+          # Each name wherever it stands but in a line of comment: an import may give it over
+          # several lines, or by another name.
+          if grep -rnE '\b(TCSADRAIN|TCSAFLUSH|TIOCSETA[WF]|TIOCDRAIN|tcdrain|tcsendbreak)\b' src |
+            grep -vE '^[^:]+:[0-9]+: *//'; then exit 1; fi
       # Volumes that keep no access rights, as most flash drives are, which no unit test can mount:
       # FAT32, and NTFS as ntfs-3g mounts it, a FUSE file system, which has hard links and no rename
       # that refuses a taken name, and keeps a removed file that is still open in its folder.
@@ -165,6 +173,22 @@ jobs:
           SECRET_PROTECTION_CORE_OPEN_VOLUME="$RUNNER_TEMP/ntfs" \
             cargo test --locked --test open_volume -- --ignored --nocapture
           sudo umount "$RUNNER_TEMP/ntfs"
+      # A folder of another machine's, as a program meets it: sshfs numbers each name of a file
+      # apart. OpenSSH's own file server answers it through a pipe, so that no login is needed.
+      - name: Save on a folder mounted with sshfs
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q && sudo apt-get install -y -q sshfs openssh-sftp-server
+          printf '#!/bin/sh\nexec /usr/lib/openssh/sftp-server\n' > "$RUNNER_TEMP/sftp"
+          chmod +x "$RUNNER_TEMP/sftp"
+          mkdir "$RUNNER_TEMP/far" "$RUNNER_TEMP/sshfs"
+          sshfs --version
+          sshfs -o ssh_command="$RUNNER_TEMP/sftp" "far:$RUNNER_TEMP/far" "$RUNNER_TEMP/sshfs"
+          grep "$RUNNER_TEMP/sshfs" /proc/mounts
+          SECRET_PROTECTION_CORE_NETWORK_FOLDER="$RUNNER_TEMP/sshfs" \
+            cargo test --locked --test network_folder -- --ignored --nocapture --test-threads=1
+          fusermount3 -u -z "$RUNNER_TEMP/sshfs"
+          test -z "$(ls -A "$RUNNER_TEMP/far")"
       # As a stick pulled out: from then on the device-mapper fails every access, the second time
       # with nothing of the volume left in memory. What returns is a copy of the image, so that the
       # drive is read, and not what the system still has of it.
@@ -207,7 +231,19 @@ jobs:
             sudo losetup --detach "$device"
             rm "$VOLUME.img" "$VOLUME-returned.img"
           done
-      # Last, as it changes the runner: while Yama lets any process of the user attach, no worker
+      # Ubuntu's AppArmor lets a program make a user namespace and do nothing in it, so that the
+      # tests above, run as programs meet that system, leave out what is inside one: who is root
+      # there, IDs that map to nobody's, and a PID namespace in another. Here, with the variable, a test
+      # that would leave something of it out fails. One of the library makes its namespace in a process
+      # of its own, as the kernel gives none to a process with other threads, and its name says so.
+      - name: Run the tests that need user namespaces
+        env:
+          SECRET_PROTECTION_CORE_NAMESPACES_GIVEN: "1"
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          cargo test --locked --lib -- in_a_process_of_its_own
+          cargo test --locked --test isolation
+      # Last, as it changes the runner too: while Yama lets any process of the user attach, no worker
       # may start.
       - name: Run the worker tests with Yama's ptrace_scope at 0
         env:
@@ -259,9 +295,13 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force target | Out-Null
           icacls target /grant "*S-1-15-2-2:(OI)(CI)RX"
+      # With bash, as PowerShell would answer for the last command alone.
       - name: Lint on this system
         if: matrix.clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        shell: bash
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --all-features -- -D warnings
       - name: Run the tests
         run: cargo test --locked --no-fail-fast ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
       - name: Run the KeepAwake tests with their output shown
@@ -280,37 +320,114 @@ jobs:
             cargo test --locked --release --lib --no-run ${{ matrix.target && format('--target {0}', matrix.target) || '' }} 2>&1
           } | tee "$RUNNER_TEMP/build.log"
           if grep -E '^warning' "$RUNNER_TEMP/build.log"; then exit 1; fi
+      # As in the checks job.
+      - name: Run the tests that need user namespaces
+        if: runner.os == 'Linux'
+        env:
+          SECRET_PROTECTION_CORE_NAMESPACES_GIVEN: "1"
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          cargo test --locked --lib -- in_a_process_of_its_own
+          cargo test --locked --test isolation
       # As in the job above, on what each system makes of FAT32 and exFAT; `drive_taken_out` has the
       # volume taken away while it saves there and brought back.
       - name: Save on FAT32 and exFAT volumes (macOS)
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
+          # By the disk, not by its folder: an attempt can take the volume from the folder and leave
+          # the disk attached, as the system's own services may still look at it.
           cat > "$RUNNER_TEMP/goes" <<'E'
           #!/bin/sh
           sync
-          exec hdiutil detach -force "$RUNNER_TEMP/open"
+          for try in 1 2 3 4 5 6 7 8 9 10; do
+            hdiutil detach -force "$(cat "$RUNNER_TEMP/disk")" && exit 0
+            sleep 3
+          done
+          exit 1
           E
           cat > "$RUNNER_TEMP/returns" <<'E'
           #!/bin/sh
-          exec hdiutil attach -mountpoint "$RUNNER_TEMP/open" "$RUNNER_TEMP/open.dmg"
+          set -e
+          hdiutil attach -mountpoint "$RUNNER_TEMP/open" "$RUNNER_TEMP/open.dmg" > "$RUNNER_TEMP/attached"
+          cat "$RUNNER_TEMP/attached"
+          # The first line names the whole disk.
+          awk 'NR == 1 { print $1 }' "$RUNNER_TEMP/attached" > "$RUNNER_TEMP/disk"
+          grep -q "^/dev/disk" "$RUNNER_TEMP/disk"
           E
           chmod +x "$RUNNER_TEMP/goes" "$RUNNER_TEMP/returns"
           for system in "MS-DOS FAT32" ExFAT; do
             hdiutil create -size 64m -fs "$system" -volname OPENVOL "$RUNNER_TEMP/open.dmg"
-            hdiutil attach -mountpoint "$RUNNER_TEMP/open" "$RUNNER_TEMP/open.dmg"
+            "$RUNNER_TEMP/returns"
             SECRET_PROTECTION_CORE_OPEN_VOLUME="$RUNNER_TEMP/open" \
               SECRET_PROTECTION_CORE_DRIVE_GOES="$RUNNER_TEMP/goes" \
               SECRET_PROTECTION_CORE_DRIVE_RETURNS="$RUNNER_TEMP/returns" \
               cargo test --locked --test open_volume --test drive_taken_out -- --ignored --nocapture
-            # The system's own services may still look at a volume just written to.
-            tries=0
-            until hdiutil detach "$RUNNER_TEMP/open"; do
-              tries=$((tries + 1))
-              [ "$tries" -lt 10 ]
-              sleep 3
-            done
+            "$RUNNER_TEMP/goes"
             rm "$RUNNER_TEMP/open.dmg"
+          done
+      # A network share as a Mac meets it: macOS's own client on a Samba server on this machine,
+      # which offers no full flush, neither as it comes nor set up for Macs, where macOS numbers a
+      # file by its name. On Apple silicon alone, as Homebrew builds its packages for that. Samba
+      # makes a folder under another name and renames it over an empty one without any rights,
+      # which macOS refuses its owner: `vfs mkdir use tmp name` turns that off.
+      # The server ends its whole process group with itself: it must have one of its own, as it
+      # makes unless told not to, or it ends the runner.
+      - name: Save on the shares of a Samba server (macOS)
+        if: matrix.os == 'macos-latest'
+        timeout-minutes: 12
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: |
+          set -euo pipefail
+          brew install --quiet samba
+          base="$RUNNER_TEMP/samba"
+          conf="$base/smb.conf"
+          mkdir -p "$base/state/ncalrpc" "$base/plain" "$base/fruit" "$base/mount"
+          cat > "$conf" <<E
+          [global]
+          server role = standalone server
+          smb ports = 4450
+          interfaces = lo0
+          bind interfaces only = yes
+          load printers = no
+          disable spoolss = yes
+          lock directory = $base/state
+          state directory = $base/state
+          cache directory = $base/state
+          pid directory = $base/state
+          private dir = $base/state
+          ncalrpc dir = $base/state/ncalrpc
+          vfs mkdir use tmp name = no
+          [plain]
+          path = $base/plain
+          read only = no
+          [fruit]
+          path = $base/fruit
+          read only = no
+          vfs objects = catia fruit streams_xattr
+          E
+          word=$(uuidgen | tr -d -)
+          printf '%s\n%s\n' "$word" "$word" | pdbedit --configfile="$conf" -t -a -u "$USER" > /dev/null
+          "$(brew --prefix samba)/sbin/samba-dot-org-smbd" -F --configfile="$conf" \
+            --debug-stdout > "$base/log" 2>&1 < /dev/null &
+          server=$!
+          trap 'if [ $? -ne 0 ]; then tail -80 "$base/log"; fi; kill "$server" || true' EXIT
+          for try in $(seq 30); do
+            smbclient --configfile="$conf" -p 4450 -U "$USER%$word" //127.0.0.1/plain -c ls && break
+            test "$try" -lt 30
+            sleep 1
+          done
+          for share in plain fruit; do
+            echo "== the share $share"
+            mount_smbfs -N "//$USER:$word@127.0.0.1:4450/$share" "$base/mount" < /dev/null
+            smbutil statshares -m "$base/mount" || true
+            SECRET_PROTECTION_CORE_NETWORK_FOLDER="$base/mount" \
+              cargo test --locked --test network_folder -- --ignored --nocapture --test-threads=1
+            umount "$base/mount" || diskutil unmount force "$base/mount"
+            ls -lA "$base/$share"
           done
       - name: Save on FAT32 and exFAT volumes (Windows)
         if: runner.os == 'Windows'
@@ -471,8 +588,14 @@ jobs:
     timeout-minutes: 45
     env:
       RUSTFLAGS: -D warnings
+      # The oldest version the programs are linked for, whatever the image.
       API: "34"
-      IMAGE: system-images;android-34;default;x86_64
+      IMAGE: system-images;android-${{ matrix.system }};default;x86_64
+    strategy:
+      fail-fast: false
+      matrix:
+        # Android 14, and 15, the first whose C library counts 16 KiB of guard as a thread's stack.
+        system: ["34", "35"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -587,3 +710,11 @@ jobs:
             cargo test --locked --release --lib --no-run --target i686-unknown-linux-gnu 2>&1
           } | tee "$RUNNER_TEMP/build.log"
           if grep -E '^warning' "$RUNNER_TEMP/build.log"; then exit 1; fi
+      # As in the checks job.
+      - name: Run the tests that need user namespaces
+        env:
+          SECRET_PROTECTION_CORE_NAMESPACES_GIVEN: "1"
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          cargo test --locked --target i686-unknown-linux-gnu --lib -- in_a_process_of_its_own
+          cargo test --locked --target i686-unknown-linux-gnu --test isolation
